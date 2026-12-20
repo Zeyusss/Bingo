@@ -1,4 +1,12 @@
-// Every column that is declared @db.ObjectId, checked for rows that are not one.
+// The columns below, checked for rows that are not an ObjectId - the ones where a typed read misses
+// a row and answers cleanly while doing it.
+//
+// Nine of the schema's 159 `@db.ObjectId` columns, chosen rather than sampled: every one of them is
+// filtered on by a read in the order and case paths, where a miss is a guard that lets something
+// through instead of refusing it. The rest are not covered, and this file does not claim they are -
+// a check that says "every column" over a table of nine is the defect this table's own history is
+// about, where the sentence citing it ("the only mixed column is orderId") rested on an instrument
+// that never looked at the other four.
 //
 //   DATABASE_URL='mongodb://...' node scripts/check-objectid-columns.mjs
 //
@@ -23,6 +31,16 @@ const COLUMNS = [
   { collection: "order_cases", column: "orderId", label: "status" },
   { collection: "orders", column: "userId", label: "orderNumber" },
   { collection: "orders", column: "shopId", label: "orderNumber" },
+  // The case's own references. A string in any of these makes the case invisible to the reads that
+  // join it to its order, its buyer or its shop - the same clean-but-wrong answer one level down.
+  { collection: "order_cases", column: "userId", label: "status" },
+  { collection: "order_cases", column: "shopId", label: "status" },
+  { collection: "order_cases", column: "helpRequestId", label: "status" },
+  // The row's own id. A string `_id` cannot be addressed as an ObjectId at all, so the row is
+  // invisible to every typed read of its collection rather than to one column's filter - and no
+  // update can repair it, which is why it is reported here and left to a person.
+  { collection: "orders", column: "_id", label: "orderNumber" },
+  { collection: "order_cases", column: "_id", label: "status" },
 ];
 
 /** How many offending rows to name before the count is left to speak for the rest. */
@@ -105,7 +123,7 @@ const main = async () => {
   }
 
   if (failed === 0) {
-    console.log("Every ObjectId column holds ObjectIds, so no read that filters on one is missing a row.");
+    console.log("Every column in this table holds ObjectIds, so no read that filters on one is missing a row.");
     return 0;
   }
   console.error(`${failed} of ${COLUMNS.length} columns hold rows that are not ObjectIds. Each row is either scratch data to delete or a write path this app does not have.`);

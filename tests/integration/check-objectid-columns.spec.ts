@@ -31,6 +31,7 @@ jest.setTimeout(120000);
 // A plain string in an ObjectId column is the shape the guard is for, and the value a person
 // would have to recognise: it is printed, so it has to be a value this spec can look for.
 const MALFORMED_ORDER_ID = "e2e-objectid-guard-plain-string";
+const MALFORMED_USER_ID = "e2e-objectid-guard-plain-user";
 const WELL_FORMED_ORDER_ID = "0123456789abcdef01234567";
 const MALFORMED_CASE_ID = "0123456789abcdef01234570";
 const WELL_FORMED_CASE_ID = "0123456789abcdef01234571";
@@ -42,7 +43,11 @@ const runGuard = () =>
     encoding: "utf8",
   });
 
-const insertCase = (id: string, orderId: string | { $oid: string }) =>
+const insertCase = (
+  id: string,
+  orderId: string | { $oid: string },
+  userId: string | { $oid: string } = { $oid: WELL_FORMED_ORDER_ID },
+) =>
   prisma.$runCommandRaw({
     insert: "order_cases",
     documents: [
@@ -52,7 +57,7 @@ const insertCase = (id: string, orderId: string | { $oid: string }) =>
         // way a hand insert does.
         orderId,
         helpRequestId: { $oid: id },
-        userId: { $oid: WELL_FORMED_ORDER_ID },
+        userId,
         shopId: { $oid: WELL_FORMED_ORDER_ID },
         status: "open",
         type: "other",
@@ -77,11 +82,16 @@ const removeCases = () =>
 
 // The guard walks a table, and nothing else pins the table's membership: an edit that renamed a
 // column or dropped one would leave every other case green while the guard silently stopped
-// looking at it. So the membership is asserted here, by name and by count - a fifth column
+// looking at it. So the membership is asserted here, by name and by count - a tenth column
 // appearing is a change somebody should have to notice, not a widening nobody reads.
+//
+// The four it started with were the columns the code's own sentence named. The five added on
+// 20 Dec are the case's other references and the two collections' own `_id`, because a string in
+// any of them is the same clean-but-wrong read one level down, and because the sentence that said
+// "the only mixed column is orderId" rested on a table that never looked at them.
 const GUARD_SOURCE = path.join(__dirname, "../../scripts/check-objectid-columns.mjs");
 
-it("the guard's table names exactly the four columns it covers", () => {
+it("the guard's table names exactly the nine columns it covers", () => {
   // Resolved from this file's own directory, so it does not depend on the working directory jest
   // happens to run from - and if it is not there, the failure says so rather than reporting an
   // empty table, which would read like a broken guard instead of a moved file.
@@ -95,8 +105,13 @@ it("the guard's table names exactly the four columns it covers", () => {
     ([, collection, column]) => `${collection}.${column}`,
   );
   expect(pairs.sort()).toEqual([
+    "order_cases._id",
+    "order_cases.helpRequestId",
     "order_cases.orderId",
+    "order_cases.shopId",
+    "order_cases.userId",
     "order_events.orderId",
+    "orders._id",
     "orders.shopId",
     "orders.userId",
   ]);
@@ -136,6 +151,19 @@ describe("the ObjectId guard", () => {
     expect(run.status).toBe(1);
     expect(run.stderr).toContain("order_cases.orderId");
     expect(run.stderr).toContain(MALFORMED_ORDER_ID);
+    await removeCases();
+    expect(runGuard().status).toBe(baseline);
+  });
+
+  it("reds a case whose user id is a plain string, which the table did not look at before", async () => {
+    // The five columns added on 20 Dec are the point of this case: the same row, the same insert,
+    // and the only thing different is which column holds the string. Before the widening the guard
+    // read this row as clean, because it never asked about `order_cases.userId`.
+    await insertCase(WELL_FORMED_CASE_ID, { $oid: WELL_FORMED_ORDER_ID }, MALFORMED_USER_ID);
+    const run = runGuard();
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("order_cases.userId");
+    expect(run.stderr).toContain(MALFORMED_USER_ID);
     await removeCases();
     expect(runGuard().status).toBe(baseline);
   });
