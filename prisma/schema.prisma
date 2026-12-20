@@ -2276,6 +2276,22 @@ model payment_drifts {
   // when the row was stamped. The same two figures the warning line carries.
   providerMinor   Int?
   recordedMinor   Int?
+  // The provider refunds that moved on this payment, as the charge's own refund list named them when
+  // this row was stamped - the money the two figures above are the sum of. The row said how much came
+  // back and nothing said which refunds it was, so a person clearing the drift could record their
+  // attribution only as an amount: an amount is what a failure of the wrong refund can take off, and
+  // it is what a second refund of the same figure cannot be told apart from.
+  //
+  // Replaced on every restatement, like the figures: this row is the payment's current state, not a
+  // log, and a refund the provider no longer names is one this row must not go on naming.
+  //
+  // No `@default([])`, on purpose. A default would make a row stamped before this column existed read
+  // back as an empty list, and an empty list here means "nothing was named when this row was written" -
+  // the provider named no refund, or its list could not be read. Those are not the same fact as "no
+  // refund moved", so the column must not manufacture one for rows nobody asked about. Absent reads as
+  // absent; a row created while the list could not be read carries an empty list and says nothing, and
+  // a row that already held ids is never emptied by an unreadable list - the update omits the field.
+  refundIds       String[]
   stampedAt       DateTime @default(now())
   // Set by the admin clear. A cleared row is a person's answer, so it stops holding cases; the
   // figures stay, which is why the row is cleared rather than deleted.

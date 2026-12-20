@@ -3357,6 +3357,14 @@ export const createOrder = async (
           // stamp on any order is exactly the state a column-only reader goes blind on, and two
           // statements can leave it. The fan-out ends in step 2; until then this makes the pair
           // atomic rather than merely adjacent.
+          // The refunds this row is the sum of, named by the provider rather than left as a figure.
+          // The money could not be placed on an order, so nothing downstream holds the refund's id:
+          // the order rows keep what they were told, and a person clearing the drift had only the
+          // amount to record. The ids come from the list read above, and only when that list was read
+          // - an unreadable list is not evidence that no refund moved, so it must not replace ids a
+          // previous event recorded with nothing.
+          const movedRefundIdsForDrift =
+            rawRefundsForPlan === null ? null : [...settledRefundIds];
           await prisma.$transaction(async (tx: any) => {
           await tx.payment_drifts.upsert({
             where: { paymentIntentId: intentId },
@@ -3365,15 +3373,23 @@ export const createOrder = async (
               reason: driftReason,
               providerMinor: refundedMinor,
               recordedMinor: recordedTotal,
+              // A required list with no default has to be given on create. A create whose list could not
+              // be read carries an empty one and claims nothing: there was no earlier list on this row to
+              // destroy, which is the only place the two facts can be conflated.
+              refundIds: movedRefundIdsForDrift ?? [],
               stampedAt: new Date(),
             },
             // A second event for the same payment restates the same fact: refresh the figures and
             // clear any earlier clearance, because a person clearing a drift cannot have been
-            // answering a drift that had not happened yet.
+            // answering a drift that had not happened yet. The ids are restated with the figures for
+            // the same reason, and they are SET rather than pushed: this row is the payment's current
+            // state, and an id kept here after the provider stopped naming it would be an identity for
+            // money that is no longer in the sum above it.
             update: {
               reason: driftReason,
               providerMinor: refundedMinor,
               recordedMinor: recordedTotal,
+              ...(movedRefundIdsForDrift ? { refundIds: { set: movedRefundIdsForDrift } } : {}),
               stampedAt: new Date(),
               clearedAt: null,
               clearedBy: null,
