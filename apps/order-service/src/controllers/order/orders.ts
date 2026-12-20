@@ -5838,12 +5838,12 @@ export const resolveDeliveryDispute = async (
                         // reverse: the cash is with the seller, so the refund is a
                         // manual one and is recorded as such rather than pretending
                         // a refund was issued.
-                        refundStatus: order.paymentMethod === "Cash on Delivery" ? "manual" : "pending",
+                        refundStatus: isCashOnDeliveryOrder(order.paymentMethod) ? "manual" : "pending",
                         // The reason, recorded in the same write that says a person
                         // is needed: a queue row without it is a blank line where the
                         // one thing the person needs to know should be.
                         refundNote:
-                          order.paymentMethod === "Cash on Delivery"
+                          isCashOnDeliveryOrder(order.paymentMethod)
                             ? "Cash on delivery: the cash is with the seller, so the refund has to be sent by hand."
                             : "The refund was sent to the payment provider and has not settled yet.",
                         // What still has to be sent. refundedMinor is written as
@@ -6246,7 +6246,11 @@ export const disputeDelivery = async (
     if (order.deliveryStatus !== "Delivered") {
       return next(new ValidationError("This order has not been delivered yet."));
     }
-    if (order.status !== "Pending" || order.paymentMethod !== "Cash on Delivery") {
+    // Row 2561: the predicate the package owns, not a string compare. The page offers cash
+    // by the flag and the column stores whatever the checkout wrote, so "COD" or "cash on
+    // delivery" was refused here while the page accepted it - the buyer's own confirmation
+    // refused a cash order it should have accepted.
+    if (order.status !== "Pending" || !isCashOnDeliveryOrder(order.paymentMethod)) {
       return next(new ValidationError("This order cannot be reported as a delivery problem."));
     }
     if (order.deliveryDisputedAt) {
