@@ -9,6 +9,15 @@
 //   same write as the status, auto-decisions included, and `order-expiry-escalation.ts` does
 //   the same - and `closed` is only reachable from `decided` in the status machine, so a
 //   closed case carries it too.
+//
+//   The dispute window is the number's whole justification, and until now nothing read it: the
+//   cutoff ran from the decision while the provider's window runs from the payment, so a case
+//   decided early in an order's life reached decidedAt + 120d while a chargeback on that payment
+//   could still open. A case whose order carries a dispute is therefore held while that dispute is
+//   live, and measured from the dispute's decision rather than from the case's when the dispute
+//   resolved later - which is what the window was chosen for in the first place. The arm is
+//   unexercised in production (no case row carries photos, and the folder has never held an
+//   object), so this is a rule that would not have noticed rather than one that has failed.
 // - ORPHANS. An object in the folder that no case row references at all. Every refusal after
 //   an upload used to leave one behind permanently, and a delete that failed was logged and
 //   never retried.
@@ -36,6 +45,9 @@ const storedPhotos = (row) => {
 /** The statuses whose photos the retention rule may take. */
 const SETTLED_STATUSES = ["decided", "closed"];
 
+/** A dispute the bank has not decided yet. `won`, `lost` and `closed_other` are all resolved. */
+const LIVE_DISPUTE_STATES = new Set(["open"]);
+
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
 /**
@@ -54,25 +66,77 @@ const ORPHAN_MIN_AGE_HOURS = 24;
  * sweep cannot date is a row it does not delete, and the count of them is reported so the
  * gap is visible rather than silent.
  */
+/**
+ * The dispute clock for one case row, from the disputes its order carries.
+ *
+ * `chargeback_disputes.state` is `open` while the bank is deciding and `won`, `lost` or
+ * `closed_other` once it has. A live dispute holds the photos whatever the case's own age: the
+ * evidence a dispute is argued with is exactly what this sweep deletes. A resolved one moves the
+ * clock to the latest decision among them, because the window the retention number was chosen for
+ * starts when the dispute ends, not when the case did.
+ */
+const disputeClock = (row) => {
+  const disputes = Array.isArray(row?.disputes)
+    ? row.disputes.filter((entry) => entry && typeof entry === "object")
+    : [];
+  if (disputes.length === 0) return { live: false, resolvedAt: null, states: [] };
+  const states = disputes.map((entry) => String(entry.state ?? "").trim()).filter(Boolean);
+  if (states.some((state) => LIVE_DISPUTE_STATES.has(state))) {
+    return { live: true, resolvedAt: null, states };
+  }
+  const decided = disputes
+    .map((entry) => (entry.decidedAt ? new Date(entry.decidedAt) : null))
+    .filter((date) => date && !Number.isNaN(date.getTime()));
+  const resolvedAt = decided.length
+    ? new Date(Math.max(...decided.map((date) => date.getTime())))
+    : null;
+  return { live: false, resolvedAt, states };
+};
+
 const retentionCandidates = (cases, now, retentionDays) => {
   const cutoff = new Date(now.getTime() - retentionDays * MS_PER_DAY);
   const picked = [];
   const undated = [];
+  const held = [];
   for (const row of cases) {
     if (!SETTLED_STATUSES.includes(row?.status)) continue;
     const photos = storedPhotos(row);
     if (photos.length === 0) continue;
+    const dispute = disputeClock(row);
+    if (dispute.live) {
+      // Not a candidate and not an error: the photos are the evidence the open dispute is argued
+      // with, and the window has not started. Reported so a run says why a settled case stayed.
+      held.push({
+        caseId: row.id,
+        photos: photos.length,
+        states: dispute.states,
+        reason: "a chargeback dispute on this order is still open, so the window this rule exists for has not started",
+      });
+      continue;
+    }
     const decidedAt = row?.decidedAt ? new Date(row.decidedAt) : null;
-    if (!decidedAt || Number.isNaN(decidedAt.getTime())) {
+    const decided = decidedAt && !Number.isNaN(decidedAt.getTime()) ? decidedAt : null;
+    // The later of the two clocks. A dispute that resolved after the case did is the one the
+    // provider's window runs from; a case decided after its dispute already closed keeps its own
+    // decision, because the evidence is no more live than the case is.
+    const clock = dispute.resolvedAt && (!decided || dispute.resolvedAt > decided) ? dispute.resolvedAt : decided;
+    if (!clock) {
       undated.push({ caseId: row.id, photos: photos.length });
       continue;
     }
-    if (decidedAt > cutoff) continue;
+    if (clock > cutoff) continue;
     for (const photo of photos) {
-      picked.push({ caseId: row.id, ...photo, reason: `decided ${decidedAt.toISOString()}, past ${retentionDays} days` });
+      picked.push({
+        caseId: row.id,
+        ...photo,
+        reason:
+          clock === dispute.resolvedAt
+            ? `dispute decided ${clock.toISOString()}, past ${retentionDays} days`
+            : `decided ${clock.toISOString()}, past ${retentionDays} days`,
+      });
     }
   }
-  return { photos: picked, undatedCases: undated, cutoff };
+  return { photos: picked, undatedCases: undated, heldCases: held, cutoff };
 };
 
 /** Every fileId and path any case row still references, whatever its status. */
@@ -147,6 +211,7 @@ const planSweep = ({ cases, files, now, retentionDays }) => {
   return {
     retention: retention.photos,
     undatedCases: retention.undatedCases,
+    heldCases: retention.heldCases,
     cutoff: retention.cutoff,
     orphans,
     tooNew: orphanPass.tooNew,
@@ -175,5 +240,7 @@ module.exports = {
   orphanCandidates,
   planSweep,
   remainingPhotos,
+  disputeClock,
   ORPHAN_MIN_AGE_HOURS,
+  LIVE_DISPUTE_STATES,
 };

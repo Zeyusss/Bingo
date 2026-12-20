@@ -53,8 +53,30 @@ const listFolder = async () => {
 
 // Every case row, whatever its status: a photo referenced by a case that is still open is
 // referenced, and the orphan pass must not take it. Only the fields the sweep reads.
-const loadCases = () =>
-  prisma.order_cases.findMany({ select: { id: true, status: true, decidedAt: true, photos: true } });
+//
+// `orderId` rides this read for the dispute clock, and the disputes come with it: the retention
+// window is the provider's dispute window, so a case whose order carries a live dispute is not a
+// candidate and one whose dispute resolved after the decision is measured from the resolution.
+// Without this the number's justification was unenforced - the cutoff ran from the decision while
+// the provider's window runs from the payment.
+const loadCases = async () => {
+  const rows = await prisma.order_cases.findMany({
+    select: { id: true, orderId: true, status: true, decidedAt: true, photos: true },
+  });
+  const orderIds = [...new Set(rows.map((row) => row.orderId).filter(Boolean).map(String))];
+  if (orderIds.length === 0) return rows;
+  const disputes = await prisma.chargeback_disputes.findMany({
+    where: { orderId: { in: orderIds } },
+    select: { orderId: true, state: true, openedAt: true, decidedAt: true },
+  });
+  const byOrder = new Map();
+  for (const dispute of disputes) {
+    const key = String(dispute.orderId);
+    if (!byOrder.has(key)) byOrder.set(key, []);
+    byOrder.get(key).push(dispute);
+  }
+  return rows.map((row) => ({ ...row, disputes: byOrder.get(String(row.orderId)) ?? [] }));
+};
 
 const main = async () => {
   const now = new Date();
@@ -68,6 +90,13 @@ const main = async () => {
     console.warn(
       `${plan.undatedCases.length} decided or closed case(s) carry photos but no decidedAt, so the sweep cannot date them and will not delete them: ` +
         plan.undatedCases.map((row) => row.caseId).join(", "),
+    );
+  }
+
+  if (plan.heldCases.length) {
+    console.log(
+      `\nHeld by an open dispute: ${plan.heldCases.length} case(s) - the photos are the evidence the dispute is argued with, so they stay until it is decided: ` +
+        plan.heldCases.map((row) => row.caseId).join(", "),
     );
   }
 

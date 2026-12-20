@@ -4,6 +4,7 @@
 // next pass would let a broken cut-off hide behind the collector.
 
 const {
+  disputeClock,
   planSweep,
   retentionCandidates,
   orphanCandidates,
@@ -172,5 +173,61 @@ describe("one run, retention first", () => {
   it("keeps the running case's photo off both lists", () => {
     const all = [...plan.retention.map((photo: any) => photo.fileId), ...plan.orphans.map((file: any) => file.fileId)];
     expect(all).not.toContain("file-live");
+  });
+});
+
+// The dispute arm (row: case-photo retention). The retention number is 120 days because that is the
+// provider's dispute window, and until this arm existed nothing read a dispute at all: the cutoff ran
+// from `decidedAt` while the provider's window runs from the payment, so a case decided early in an
+// order's life reached decidedAt + 120d while a chargeback on that payment could still open. No case
+// row in production carries photos and the folder has never held an object, so the defect is
+// unexercised rather than absent - the state is constructed here because there is no instance of it
+// to find.
+describe("retention: the dispute clock", () => {
+  const disputed = (overrides = {}) => ({
+    ...caseRow({ decidedAt: daysAgo(200) }),
+    disputes: [{ state: "open", openedAt: daysAgo(30) }],
+    ...overrides,
+  });
+
+  it("holds the photos of a settled case whose dispute is still open", () => {
+    const plan = retentionCandidates([disputed()], NOW, 120);
+
+    expect(plan.photos).toHaveLength(0);
+    expect(plan.heldCases).toEqual([
+      expect.objectContaining({ caseId: "case-1", states: ["open"] }),
+    ]);
+  });
+
+  it("measures the window from the dispute's decision, not the case's", () => {
+    // Decided 200 days ago, dispute decided 10 days ago: inside the window the number was chosen
+    // for, because that window starts when the bank ruled.
+    const recentlyResolved = disputed({ disputes: [{ state: "lost", decidedAt: daysAgo(10) }] });
+    expect(retentionCandidates([recentlyResolved], NOW, 120).photos).toHaveLength(0);
+
+    // Both clocks past the window: the photo goes, and the reason names the dispute.
+    const longResolved = disputed({ disputes: [{ state: "won", decidedAt: daysAgo(150) }] });
+    const plan = retentionCandidates([longResolved], NOW, 120);
+    expect(plan.photos).toHaveLength(1);
+    expect(plan.photos[0].reason).toContain("dispute decided");
+  });
+
+  it("keeps the case's own clock when it was decided after its dispute closed", () => {
+    // The evidence is no more live than the case is: a dispute closed 300 days ago and a case
+    // decided 200 days ago is measured from the decision.
+    const row = disputed({
+      decidedAt: daysAgo(200),
+      disputes: [{ state: "closed_other", decidedAt: daysAgo(300) }],
+    });
+    const plan = retentionCandidates([row], NOW, 120);
+    expect(plan.photos).toHaveLength(1);
+    expect(plan.photos[0].reason).toContain("decided ");
+  });
+
+  it("counts a settled case with no date and no dispute as undated, as before", () => {
+    const row = caseRow({ decidedAt: null, disputes: [] });
+    const plan = retentionCandidates([row], NOW, 120);
+    expect(plan.photos).toHaveLength(0);
+    expect(plan.undatedCases).toEqual([{ caseId: "case-1", photos: 1 }]);
   });
 });
