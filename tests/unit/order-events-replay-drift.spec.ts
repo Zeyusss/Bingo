@@ -604,6 +604,54 @@ describe("fixture-marked rows", () => {
     expect(result.findings.every((finding) => finding.orderId === FIXTURE)).toBe(true);
   });
 
+  it("counts the excluded rows over the table when the read was bounded, so the sentence is about the set it names", async () => {
+    // `take: limit` makes the page the population, so the page's own subtraction is a fact about the
+    // first N rows while the line reports it as a fact about the set. Two fixture rows in a page of
+    // two is "2 left out" over a page and "7 left out" over the table, and the old code printed the
+    // first as though it were the second.
+    const fixtureA = "64b7f0f0f0f0f0f0f0f0f0f6";
+    const fixtureB = "64b7f0f0f0f0f0f0f0f0f0f7";
+    const page = [
+      row({ id: fixtureA, sessionId: "mizan-1", status: "Paid", deliveryStatus: "Ordered" }),
+      row({ id: fixtureB, sessionId: "sess-money3-1", status: "Paid", deliveryStatus: "Ordered" }),
+    ];
+    const counted = jest.fn(async () => 7);
+    const result = await findProjectionDrift(
+      { orders: { findMany: async () => page, count: counted }, order_events: { findMany: async () => [] } },
+      { limit: 2 },
+    );
+
+    expect(counted).toHaveBeenCalledTimes(1);
+    expect(result.excludedFixtures).toBe(7);
+    expect(result.excludedOver).toBe("table");
+    // No window in the sentence: this number is about the set.
+    expect(summariseReplayFindings(result).summary).toMatch(/7 order\(s\) left out/);
+    expect(summariseReplayFindings(result).summary).not.toMatch(/of the first/);
+  });
+
+  it("names the window when the table count cannot be taken, because the page's count is still true", async () => {
+    const fixtureA = "64b7f0f0f0f0f0f0f0f0f0f8";
+    const page = [row({ id: fixtureA, sessionId: "mizan-1", status: "Paid", deliveryStatus: "Ordered" })];
+    const result = await findProjectionDrift(
+      {
+        orders: {
+          findMany: async () => page,
+          count: async () => {
+            throw new Error("count unavailable");
+          },
+        },
+        order_events: { findMany: async () => [] },
+      },
+      { limit: 1 },
+    );
+
+    expect(result.excludedFixtures).toBe(1);
+    expect(result.excludedOver).toBe("page");
+    // A count over one row, said to be a count over the first one read: honest either way, and the
+    // alternative would be printing a number the run did not get.
+    expect(summariseReplayFindings(result).summary).toMatch(/1 of the first 1 read order\(s\) left out/);
+  });
+
   it("says nothing about fixtures when the set holds none", async () => {
     const result = await findProjectionDrift(
       db([row({ status: "Paid", deliveryStatus: "Shipped" })], [event(ORDER, 1, "order_placed"), event(ORDER, 2, "payment_settled"), event(ORDER, 3, "shipped")]),

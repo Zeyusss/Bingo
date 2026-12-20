@@ -46,7 +46,13 @@ export const main = async (argv: string[], deps: ReplayDeps): Promise<number> =>
     return 2;
   }
 
-  const { orders, compared, findings, excludedFixtures } = replay;
+  const { orders, compared, findings, excludedFixtures, excludedOver } = replay;
+  // A count over a bounded read is a fact about the first N rows, so the sentence names the window
+  // when that is what it has. Without this the line says "N orders not compared" about a page.
+  const excludedNote =
+    excludedFixtures > 0
+      ? ` (${excludedFixtures}${excludedOver === "page" ? ` of the first ${orders + excludedFixtures} read` : ""} order(s) not compared: their session id is not a bare UUID)`
+      : "";
 
   if (orders === 0) {
     // A page that held rows and compared none of them is not an empty table, and saying so is
@@ -70,17 +76,13 @@ export const main = async (argv: string[], deps: ReplayDeps): Promise<number> =>
     console.log(
       `Every order agrees with its log: ${compared} of ${orders} compared` +
         (compared < orders ? ` (${orders - compared} carry no events)` : "") +
-        (excludedFixtures > 0
-          ? ` (${excludedFixtures} order(s) not compared: their session id is not a bare UUID)`
-          : "") +
+        excludedNote +
         ".",
     );
   } else {
     console.log(
       `${findings.length} finding(s) across ${orders} order(s)` +
-        (excludedFixtures > 0
-          ? ` (${excludedFixtures} order(s) not compared: their session id is not a bare UUID)`
-          : "") +
+        excludedNote +
         ":\n",
     );
     for (const finding of findings) {

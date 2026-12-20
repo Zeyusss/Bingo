@@ -95,7 +95,7 @@ export const summariseReplayFindings = (
    * the line says how many. Zero is the ordinary night and stays out of the sentence.
    */
 ): { contradicting: number; silent: number; structural: number; heals: number; summary: string } => {
-  const { orders, compared, findings, heals, excludedFixtures } = replay;
+  const { orders, compared, findings, heals, excludedFixtures, excludedOver } = replay;
   const contradictingKinds = new Set(["status", "deliveryStatus", "refundSettledMinor"]);
   const contradicting = findings.filter((finding) => contradictingKinds.has(finding.kind)).length;
   const silent = findings.filter((finding) => finding.kind === "log-silent").length;
@@ -118,9 +118,11 @@ export const summariseReplayFindings = (
   const healed = heals > 0 ? `; ${heals} log(s) healed to their version` : "";
   // Rows left out because their sessionId is not one this checkout minted (see PRODUCT_SESSION_ID).
   // Said out loud, because a filtered baseline that does not name its filter reads as a clean one.
+  // The window is named when the count is the page's, not the table's: "N left out" over a bounded
+  // read is a statement about the first N rows, and saying so is what makes it true.
   const excluded =
     excludedFixtures > 0
-      ? `; ${excludedFixtures} order(s) left out because their sessionId is not one this checkout minted`
+      ? `; ${excludedFixtures}${excludedOver === "page" ? ` of the first ${orders + excludedFixtures} read` : ""} order(s) left out because their sessionId is not one this checkout minted`
       : "";
   const summary =
     `${findings.length} finding(s) across ${ordersWithFindings} order(s): ${contradicting} where the log contradicts the row, ` +
@@ -157,6 +159,18 @@ export type ProjectionReplay = {
    * has to say how many, or the next reader cannot tell a quiet night from a filtered one.
    */
   excludedFixtures: number;
+  /**
+   * Where the exclusion was counted, when the answer is not the obvious one.
+   *
+   * `page` means the count is over the first N rows a `limit` read, because the caller bounded the
+   * read and the population count could not be taken. Absent means `table`: an unbounded run reads
+   * the whole table, so its subtraction already is the population, and a caller that predates this
+   * field said the same thing by not naming it.
+   *
+   * The sentence says which, because a count over a window reported as a count over the set is the
+   * defect this field exists to prevent - and it is invisible from the number alone.
+   */
+  excludedOver?: "table" | "page";
   compared: number;
   findings: ProjectionDrift[];
   /** Log rows that say the writer moved a row's version up to its log's next number. */
@@ -195,6 +209,30 @@ export type ReplayOptions = {
  */
 const PRODUCT_SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/**
+ * How many orders the fixture filter would exclude from the whole table, or null when that cannot be
+ * answered.
+ *
+ * Needed only when the caller bounded the read: `take: limit` makes the page the population, so the
+ * exclusion the page yields is a fact about the first N rows while the sentence reports it as a fact
+ * about the set. One `count`, which is DB-side and transfers no rows - the alternative, reading the
+ * table to count it, is the cost a bounded pass exists to avoid.
+ *
+ * Null rather than zero on a failure: the caller then says the count is over the page, which is true,
+ * instead of printing a number it did not get. `$not` on a missing field matches in Mongo, so a row
+ * with no `sessionId` at all counts as excluded here exactly as the in-memory filter excludes it.
+ */
+const countExcludedOverTable = async (db: any): Promise<number | null> => {
+  try {
+    const counted = await db.orders.count({
+      where: { NOT: { sessionId: { matches: PRODUCT_SESSION_ID.source } } },
+    });
+    return Number.isFinite(Number(counted)) ? Number(counted) : null;
+  } catch {
+    return null;
+  }
+};
+
 export const findProjectionDrift = async (db: any, options: ReplayOptions = {}): Promise<ProjectionReplay> => {
   const read: any[] = await db.orders.findMany({
     where: options.orderId ? { id: options.orderId } : {},
@@ -218,9 +256,20 @@ export const findProjectionDrift = async (db: any, options: ReplayOptions = {}):
   const orders = options.orderId
     ? read
     : read.filter((order) => PRODUCT_SESSION_ID.test(String(order.sessionId ?? "")));
-  const excludedFixtures = read.length - orders.length;
+  // A limit bounds the READ, so the page's own subtraction is a fact about the first N rows. Counted
+  // over the table when a limit was given, and said to be the page's when that count is unavailable.
+  const pageExcluded = read.length - orders.length;
+  let excludedFixtures = pageExcluded;
+  let excludedOver: "table" | "page" = "table";
+  if (!options.orderId && options.limit) {
+    const overTable = await countExcludedOverTable(db);
+    if (overTable === null) excludedOver = "page";
+    else excludedFixtures = overTable;
+  }
 
-  if (orders.length === 0) return { orders: 0, compared: 0, findings: [], heals: 0, excludedFixtures };
+  if (orders.length === 0) {
+    return { orders: 0, compared: 0, findings: [], heals: 0, excludedFixtures, excludedOver };
+  }
 
   // One read for the whole page, then grouped in memory: a per-order query turns a
   // replay of a large table into a round trip per row, which is how a nightly check
@@ -449,5 +498,5 @@ export const findProjectionDrift = async (db: any, options: ReplayOptions = {}):
     }
   }
 
-  return { orders: orders.length, compared, findings, heals, excludedFixtures };
+  return { orders: orders.length, compared, findings, heals, excludedFixtures, excludedOver };
 };
