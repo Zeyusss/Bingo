@@ -270,6 +270,10 @@ export const createShop = async (
     }
     const categoryArray = Array.isArray(category) ? category : [category];
     const shopData: any = {
+      // Named rather than left to `@default(false)`: `shops.isDeleted` is an optional Boolean,
+      // and the client refuses a shop create that omits it
+      // (packages/libs/prisma/is-deleted-writer-guard.ts).
+      isDeleted: false,
       name,
       slug: await generateUniqueSlug(prisma, name),
       bio,
