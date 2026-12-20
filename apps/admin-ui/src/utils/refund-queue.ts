@@ -484,6 +484,30 @@ export const settleNeedsReference = (row: RefundQueueRow): boolean =>
   (refundOutstanding(row) ?? 0) > 0;
 
 /**
+ * The three answers the reference field needs, which the boolean above cannot give.
+ *
+ * `refundOutstanding` answers null for a queued row with no recorded cap - manual, manual_pending or
+ * pending - and its own comment says that state is not "nothing owed". `settleNeedsReference` folds
+ * that null into `false`, which is right for the BUTTON (the route prices the row at settle time, so
+ * the screen must not block an action the route would allow) and wrong for the COPY: the dialog read
+ * the same false as "nothing is owed on this row, so it can be recorded without it", the label
+ * dropped "(required)", and the click was what discovered the money. The route refuses then, with
+ * `owedMinor > 0 && !reference`.
+ *
+ * So the screen carries three states rather than two. Unknown keeps the button live and the label
+ * unmarked, and says in words that the figure is priced when it is recorded and that a reference
+ * will be asked for if money is still owed. Demanding a reference for a figure nobody can see would
+ * be a dead end for the person holding the row.
+ */
+export type SettleReferenceState = "required" | "optional" | "unknown";
+
+export const settleReferenceState = (row: RefundQueueRow): SettleReferenceState => {
+  const owed = refundOutstanding(row);
+  if (owed === null) return "unknown";
+  return owed > 0 ? "required" : "optional";
+};
+
+/**
  * The row's whole attempt line: the stamp's distance and the count beside it, read together.
  *
  * Row 957: the label was the stamp alone. `waitedFor` answers "not attempted yet" for an absent,

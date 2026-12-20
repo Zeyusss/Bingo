@@ -9,6 +9,7 @@ import {
   recordOwedWouldBeRead,
   refundOutstanding,
   settleNeedsReference,
+  settleReferenceState,
   providerSent,
   reasonStatesTheHandNote,
   refundReason,
@@ -49,6 +50,7 @@ const RefundsTable = ({
     refundStatus?: string | null,
     settleKind?: RefundQueueRow["settleKind"],
     needsReference?: boolean,
+    referenceState?: "required" | "optional" | "unknown",
   ) => void;
   settling?: string;
   /**
@@ -293,7 +295,7 @@ const RefundsTable = ({
                 <>
                   {row.canSettle && onSettle && (
                     <button
-                      onClick={() => onSettle(row.id, row.refundStatus, row.settleKind, settleNeedsReference(row))}
+                      onClick={() => onSettle(row.id, row.refundStatus, row.settleKind, settleNeedsReference(row), settleReferenceState(row))}
                       disabled={settling === row.id}
                       className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
                     >

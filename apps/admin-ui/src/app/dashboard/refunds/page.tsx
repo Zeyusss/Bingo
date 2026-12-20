@@ -55,6 +55,8 @@ const RefundsNeedingAttentionPage = () => {
      * a refusal. It is a copy of the route's condition, and the util's comment says so.
      */
     needsReference?: boolean;
+    /** Whether the field is required, optional, or priced only when the row is recorded. */
+    referenceState?: "required" | "optional" | "unknown";
   } | null>(null);
   const [reference, setReference] = useState("");
   const providerOnly = pendingSettle?.settleKind === "confirm_provider_only";
@@ -271,7 +273,9 @@ const RefundsNeedingAttentionPage = () => {
                 A confirm-first row that still owes a figure needs the reference in fact - the
                 button refuses to press without one - and the label used to key on the kind, so
                 the field was required and unmarked. One condition, asked once. */}
-            {pendingSettle.needsReference ? " (required)" : ""}
+            {pendingSettle.referenceState === "required" || (pendingSettle.referenceState === undefined && pendingSettle.needsReference)
+              ? " (required)"
+              : ""}
           </label>
           <input
             id="settle-reference"
@@ -289,12 +293,17 @@ const RefundsNeedingAttentionPage = () => {
                 with no reference and the person reading this has usually already sent
                 the money: the sentence has to send them to the transfer they made, not
                 back to the buyer. */}
-            {pendingSettle.needsReference
+            {pendingSettle.referenceState === "required" || (pendingSettle.referenceState === undefined && pendingSettle.needsReference)
               ? // Said before the click, and only where it is true: this row cannot be recorded
                 // without it. The sentence used to be unconditional, so a row that owed nothing
                 // still told the person the route would refuse.
                 "The reference the transfer carries. This row is recorded with it, and it cannot be recorded without one. If you have already sent the money, use that transfer's reference rather than sending it again."
-              : "The reference the transfer carries, if you have one. Nothing is owed on this row, so it can be recorded without it."}
+              : pendingSettle.referenceState === "unknown"
+                ? // The third state: a queued row this screen cannot price. The route prices it when
+                  // it records, and asks for a reference if it finds money still owed - so the copy
+                  // says that rather than claiming nothing is owed, which is what it used to say.
+                  "The reference the transfer carries, if you have one. This screen cannot price this row: the figure is worked out when it is recorded, and if the order still owes money the route will ask for a reference before it writes."
+                : "The reference the transfer carries, if you have one. Nothing is owed on this row, so it can be recorded without it."}
           </p>
           </>)}
           <div className="flex flex-wrap gap-3">
@@ -329,11 +338,11 @@ const RefundsNeedingAttentionPage = () => {
           rows={rows}
           loading={loading}
           error={error}
-          onSettle={(id, status, kind, needsReference) => {
+          onSettle={(id, status, kind, needsReference, referenceState) => {
             setSettleError("");
             setNotice("");
             setReference("");
-            setPendingSettle({ id, refundStatus: status, settleKind: kind, needsReference });
+            setPendingSettle({ id, refundStatus: status, settleKind: kind, needsReference, referenceState });
           }}
           settling={settling}
           onRecordOwed={(row, amountText) => void recordOwed(row, amountText)}
