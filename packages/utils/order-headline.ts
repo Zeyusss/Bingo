@@ -3,7 +3,7 @@ import { moneyOutcomeOf } from "./money-outcome";
 import { orderStatusView, STATE_MAY_BE_BEHIND_LINE, type DerivedOrderState, type OrderStatusContext } from "./order-state";
 import { deliveryLabelOf, isDeliveryStatus } from "./delivery-status";
 import { isCashOnDelivery } from "./payment-method";
-import { CHARGEBACK_LOST_LINE, partialRefundSentence, refundLabelFor, refundLineFor, settledReachesTotal } from "./refund-copy";
+import { BUYER_CHARGEBACK_LOST_LABEL, CHARGEBACK_LOST_LINE, partialRefundSentence, refundLabelFor, refundLineFor, settledReachesTotal } from "./refund-copy";
 import { partialRefundLabel, refundLabel, refundViewOf } from "./refund-status";
 
 /** Public display copy only. Never a transition, eligibility decision or money input. */
@@ -178,7 +178,14 @@ export function orderHeadlineForScreen(
     const stepView = recordStepHeadline(record.deliveryStatus);
     const sentenceSource = ordinary ? "state" as const : stepView ? "record" as const : "unavailable" as const;
     return {
-      label: moneySpeaks ? refund.label : refundLabelFor("disputed"),
+      // The buyer's word for a chargeback the bank has already decided, and the open word for
+      // everything else. The payload proves which one this is - `refundSweepStopped` is
+      // "chargebackLoss" exactly when a loss was recorded - and this label used to ignore it while
+      // the sentence beside it read it, so a buyer whose bank had ruled was still told "Payment
+      // disputed". Seller and admin vocabulary is untouched.
+      label: moneyOutcome.kind === "taken_back_by_bank"
+        ? BUYER_CHARGEBACK_LOST_LABEL
+        : moneySpeaks ? refund.label : refundLabelFor("disputed"),
       // Only the step's own sentence survives in the slot, and a row with no log keeps the
       // sentence that says why its progress is missing rather than losing it to this arm.
       sentence: sentenceSource === "state"
