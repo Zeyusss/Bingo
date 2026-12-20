@@ -130,9 +130,75 @@ const scanTree = () =>
     return unprovencedCapWrites(readFileSync(file, "utf8")).map((finding) => `${rel}: ${finding}`);
   });
 
+/**
+ * Every source stamp in one source text, with the object keys it hangs from, outermost first.
+ *
+ * A stamp is only a write stamp when the object it sits in is the one being written. `where:` is a
+ * read: the figure beside that stamp is a predicate (`{ gt: 0 }`), which the walk deliberately does
+ * not treat as a figure - so counting the stamp would demand a figure the matcher is right to
+ * refuse, and the pair would be unsatisfiable rather than informative.
+ *
+ * The scan is a stack over the flattened text rather than a look-behind regex, because the answer
+ * depends on nesting: a `where:` inside a write's `data:` is still a write's own clause and must
+ * count, which a nearest-keyword search gets backwards. Strings are skipped so a brace in a
+ * sentence cannot open or close a level.
+ */
+const sourceStamps = (text: string): Array<{ text: string; keys: string[] }> => {
+  const body = flat(text);
+  const stamps: Array<{ text: string; keys: string[] }> = [];
+  const keys: string[] = [];
+  let quote: string | null = null;
+  for (let i = 0; i < body.length; i += 1) {
+    const char = body[i];
+    if (quote) {
+      if (char === "\\") i += 1;
+      else if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'" || char === "`") {
+      quote = char;
+      continue;
+    }
+    if (char === "{") {
+      // A key, or the variable an object is assigned to: the queue's filter is built as
+      // `const where = { OR: [...] }` and passed as shorthand, so its arms hang from an assignment
+      // rather than from a `where:` key. Both spellings are the same fact about the object.
+      const key = /([A-Za-z0-9_$]+)\s*[:=]\s*$/.exec(body.slice(Math.max(0, i - 48), i));
+      keys.push(key ? key[1] : "");
+      continue;
+    }
+    if (char === "}") {
+      keys.pop();
+      continue;
+    }
+    if (body.startsWith("refundOwedSource:", i)) {
+      const stamp = /^refundOwedSource: "(?:person|cap)"/.exec(body.slice(i, i + 48));
+      if (stamp) stamps.push({ text: stamp[0], keys: [...keys] });
+    }
+  }
+  return stamps;
+};
+
+/** The keys an object hangs from that make it a read rather than the object being written. */
+const FILTER_KEYS = new Set(["where", "having", "filter"]);
+
+/** The keys that make an object a write, so a filter nested inside one is still the write's clause. */
+const WRITE_KEYS = new Set(["data", "create", "update", "upsert"]);
+
+/**
+ * Whether a stamp is a predicate rather than a write. Fails closed: a stamp with no enclosing key,
+ * or with a chain this does not recognise, is a stamp - an unclassifiable stamp is not a licence to
+ * skip it, which is the shape that would let a renamed filter silently stop being counted.
+ */
+const isFilterStamp = (keys: string[]) =>
+  keys.some((key) => FILTER_KEYS.has(key)) && !keys.some((key) => WRITE_KEYS.has(key));
+
+/** The stamps in one source text that are writes, which is what the walk has to keep up with. */
+export const countedStamps = (text: string) =>
+  sourceStamps(text).filter((stamp) => !isFilterStamp(stamp.keys)).map((stamp) => stamp.text);
+
 /** What the tree carries, read straight off the files, to be compared against what the matcher walks. */
-const stampsIn = () =>
-  SOURCES.flatMap((file) => readFileSync(file, "utf8").match(/refundOwedSource: "(?:person|cap)"/g) ?? []);
+const stampsIn = () => SOURCES.flatMap((file) => countedStamps(readFileSync(file, "utf8")));
 
 /** What the matcher walks in the tree: the only figure that proves the walk is still looking. */
 const figuresWalked = () => SOURCES.flatMap((file) => capFigureWrites(readFileSync(file, "utf8")));
@@ -163,6 +229,40 @@ describe("every cap write in the tree records its source", () => {
     // by code. This half reads the files directly on purpose - it is about the tree, not the walk.
     expect(stamped.filter((s) => s.includes("person")).length).toBeGreaterThanOrEqual(3);
     expect(stamped.filter((s) => s.includes("cap")).length).toBeGreaterThanOrEqual(5);
+  });
+
+  it("counts the walk and the stamps in the same number, not merely in the same direction", () => {
+    // The direction is not enough on its own: a stamp this scan stopped counting would leave the
+    // walk free to stop matching the site it belongs to, and `walked >= stamped` would still hold
+    // because the number it is compared against shrank with it. Both halves are counted through
+    // their own matcher, so the equality is the two of them meeting in the middle.
+    expect(stampsIn().length).toBe(figuresWalked().length);
+  });
+});
+
+describe("a stamp is a write stamp only where it is written", () => {
+  it("counts the one in a write's data, and the one beside it in the same statement's where", () => {
+    expect(
+      countedStamps(`db.orders.updateMany({ where: { id, refundOwedSource: "person" }, data: { refundOwedMinor: owed, refundOwedSource: "person" } })`),
+    ).toEqual(['refundOwedSource: "person"']);
+  });
+
+  it("does not count a predicate, which is the shape the queue's fifth arm is", () => {
+    // The arm's figure is a range, so the walk does not see it and never will: counting its stamp
+    // made the pair unsatisfiable, which is what this cut exists to fix.
+    expect(countedStamps(`db.orders.findMany({ where: { refundStatus: { isSet: false }, refundOwedSource: "person", refundOwedMinor: { gt: 0 } } })`)).toEqual([]);
+  });
+
+  it("still counts a where nested inside a write, because that clause belongs to the write", () => {
+    // The shape condition: a filter is skipped for being a read, and a filter inside `data:` is not
+    // a read of its own - it is the write's own clause, so it counts.
+    expect(countedStamps(`db.orders.update({ where: { id }, data: { items: { deleteMany: { where: { refundOwedSource: "person" } } } } })`)).toHaveLength(1);
+  });
+
+  it("counts a stamp it cannot place, rather than skipping it", () => {
+    // Fail closed: no enclosing object at all, and a chain with neither kind of key.
+    expect(countedStamps(`const patch = { refundOwedSource: "person" };`)).toHaveLength(1);
+    expect(countedStamps(`db.orders.updateMany({ data: { nested: { refundOwedSource: "cap" } } })`)).toHaveLength(1);
   });
 });
 
