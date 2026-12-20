@@ -400,7 +400,7 @@ export function refundReason(order: RefundQueueRow): string {
     // it there: a number the code computed from the order and a number a person typed are the same
     // digits, and only one of them is a claim about what the buyer is owed rather than an
     // arithmetic over what the order says.
-    return "A person recorded this amount as what the order still owes, so it is a figure someone entered rather than one the payment provider reports. Pay it by hand, then record the reference here.";
+    return "A person recorded this amount as what the order still owes - a figure someone entered, not one the payment provider reports. There is no separate provider check on this row: the settle route asks the provider before it saves anything, and refuses if a refund is already on its way. So record it only if you have already paid the buyer by hand.";
   }
   if (order.settleKind === "confirm_provider_first") {
     // Two writers park a row here and neither knows what the provider did: a refund

@@ -3373,7 +3373,13 @@ describe("a person-priced owed figure with no status", () => {
     expect(row.canSettle).toBe(true);
     expect(row.settleKind).toBe("settle_person_priced");
     expect(refundReason(row)).toContain("a figure someone entered");
-    expect(refundReason(row)).toContain("Pay it by hand");
+    // The row must not tell an admin to send money before the provider has been asked: the
+    // provider check happens inside the settle route, before it saves, so the instruction is to
+    // record only a payout already made - and it says plainly that there is no separate check
+    // control on this row, because there is not one.
+    expect(refundReason(row)).toContain("record it only if you have already paid the buyer by hand");
+    expect(refundReason(row)).toContain("no separate provider check");
+    expect(refundReason(row)).not.toContain("Pay it by hand");
     expect(settleActionLabel(row.settleKind)).toBe("Record the hand payout");
     // The provider question stays available beside the payout: a row a person priced can still be
     // one where the provider already sent something, and asking is the safe move before sending.
