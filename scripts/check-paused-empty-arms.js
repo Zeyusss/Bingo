@@ -58,64 +58,6 @@ const EXEMPT = new Map([
     },
   ],
   [
-    "apps/admin-ui/src/app/dashboard/chats/page.tsx",
-    {
-      clause: ") : chats.length === 0 ? (",
-      kind: "unconverted",
-      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
-    },
-  ],
-  [
-    "apps/admin-ui/src/app/dashboard/events/page.tsx",
-    {
-      clause: ") : table.getRowModel().rows.length === 0 ? (",
-      kind: "unconverted",
-      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
-    },
-  ],
-  [
-    "apps/admin-ui/src/app/dashboard/notifications/page.tsx",
-    {
-      clause: ") : filteredNotifications.length === 0 ? (",
-      kind: "unconverted",
-      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
-    },
-  ],
-  [
-    "apps/admin-ui/src/app/dashboard/products/page.tsx",
-    {
-      clause: ") : filteredProducts.length === 0 ? (",
-      kind: "unconverted",
-      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
-    },
-  ],
-  [
-    "apps/admin-ui/src/app/dashboard/users/page.tsx",
-    {
-      clauses: [
-        { clause: ") : filteredEntities.length === 0 ? (", kind: "unconverted", why: "the admin users table empty state; named for the sweep" },
-        { clause: "{viewDetails.data.shop.products.length === 0 ? (", kind: "unconverted", why: "a sub-list inside the seller drawer, fed by the drawer's own detail query rather than the page's, so converting it needs that query's status; named for the sweep" },
-        { clause: "{viewDetails.data.orders.length === 0 ? (", kind: "unconverted", why: "the drawer's orders sub-list, same detail query as the products list above; named for the sweep" },
-      ],
-    },
-  ],
-  [
-    "apps/admin-ui/src/app/dashboard/verifications/page.tsx",
-    {
-      clause: ") : filteredVerifications.length === 0 ? (",
-      kind: "unconverted",
-      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
-    },
-  ],
-  [
-    "apps/admin-ui/src/app/dashboard/withdraw/page.tsx",
-    {
-      clause: ") : sellers.length === 0 ? (",
-      kind: "unconverted",
-      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
-    },
-  ],
-  [
     "apps/seller-ui/src/app/(routes)/dashboard/all-events/page.tsx",
     {
       clause: ") : table.getRowModel().rows.length === 0 ? (",

@@ -1,6 +1,8 @@
 "use client";
 import toast from "react-hot-toast";
 import React, { useEffect, useState } from "react";
+import { readStateOf, readStateHasAnswer } from "@packages/utils/query-read-state";
+
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   Search,
@@ -72,12 +74,23 @@ const VerificationManagementPage = () => {
   const {
     data: verifications,
     isLoading,
+    isPending,
+    isError,
+    fetchStatus,
     error,
   } = useQuery({
     queryKey: ["pending-verifications", currentPage],
     queryFn: () => fetchPendingVerifications(currentPage, 10),
     staleTime: 1000 * 60 * 5,
   });
+
+  // What the read has answered, asked once. `isLoading` is `isPending && isFetching`, so a paused
+  // read is neither loading nor errored: the empty arm below printed "No pending verifications
+  // found" about a list nobody had read, which reads as a fact about the queue.
+  const readState = readStateOf(
+    { isPending, isLoading, isError, fetchStatus, data: verifications },
+    (payload: any) => !(payload?.verifications?.length),
+  );
 
   // A review takes the row it was on out of the list, so the last page can end
   // up empty while the operator is still looking at it. Clamp back to the last
@@ -227,7 +240,7 @@ const VerificationManagementPage = () => {
               </div>
 
               <div className="max-h-96 overflow-y-auto">
-                {isLoading ? (
+                {readState === "reading" ? (
                   <div className="p-4 space-y-3">
                     {Array.from({ length: 3 }).map((_, index) => (
                       <div
@@ -235,6 +248,14 @@ const VerificationManagementPage = () => {
                         className="h-20 bg-gray-200 animate-pulse rounded"
                       ></div>
                     ))}
+                  </div>
+                ) : readState === "paused" ? (
+                  <div className="p-8 text-center">
+                    <p className="text-gray-500">
+                      This list has not been read yet. Nothing has gone wrong with it: the request is
+                      waiting for a connection, and the verifications will appear on their own when
+                      one returns.
+                    </p>
                   </div>
                 ) : error ? (
                   <div className="p-8 text-center">
@@ -248,7 +269,7 @@ const VerificationManagementPage = () => {
                         : "Please try again later"}
                     </p>
                   </div>
-                ) : filteredVerifications.length === 0 ? (
+                ) : readStateHasAnswer(readState) && filteredVerifications.length === 0 ? (
                   <div className="p-8 text-center">
                     <AlertTriangle
                       className="mx-auto text-gray-400 mb-3"
