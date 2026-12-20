@@ -30,7 +30,7 @@ export default function StarPicker({
   disabled = false,
 }: {
   /** How many stars are filled, 0 to 5. */
-  value: number;
+  value: number | null;
   onChange: (rating: number) => void;
   size?: number;
   /** The group's name for a screen reader: "Rating", "Your rating". */
@@ -41,7 +41,7 @@ export default function StarPicker({
     <div className="flex items-center gap-2" role="group" aria-label={label}>
       {Array.from({ length: 5 }).map((_, index) => {
         const rating = index + 1;
-        const filled = index < value;
+        const filled = value !== null && index < value;
         return (
           <button
             key={rating}

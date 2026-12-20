@@ -15,7 +15,7 @@ const ProductReviews = ({ productId }: { productId: string }) => {
 
   const [showReviewForm, setShowReviewForm] = useState(false);
   const [editingReview, setEditingReview] = useState(false);
-  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewRating, setReviewRating] = useState<number | null>(null);
   const [reviewText, setReviewText] = useState("");
 
   const { data: reviews, isLoading: isReviewsLoading } = useQuery({
@@ -56,6 +56,7 @@ const ProductReviews = ({ productId }: { productId: string }) => {
 
   const createReviewMutation = useMutation({
     mutationFn: async () => {
+      if (reviewRating === null) return;
       await axiosInstance.post(`/product/api/create-review`, {
         productId,
         rating: reviewRating,
@@ -64,7 +65,7 @@ const ProductReviews = ({ productId }: { productId: string }) => {
     },
     onSuccess: () => {
       setReviewText("");
-      setReviewRating(5);
+      setReviewRating(null);
       setShowReviewForm(false);
       queryClient.invalidateQueries({ queryKey: ["product-reviews", productId] });
       queryClient.invalidateQueries({ queryKey: ["product-user-review", productId, user?.id] });
@@ -79,6 +80,7 @@ const ProductReviews = ({ productId }: { productId: string }) => {
   // than one that vanished.
   const updateReviewMutation = useMutation({
     mutationFn: async () => {
+      if (reviewRating === null) return;
       await axiosInstance.patch(`/product/api/update-review`, {
         reviewId: userReview?.id,
         rating: reviewRating,
@@ -88,7 +90,7 @@ const ProductReviews = ({ productId }: { productId: string }) => {
     onSuccess: () => {
       setEditingReview(false);
       setReviewText("");
-      setReviewRating(5);
+      setReviewRating(null);
       queryClient.invalidateQueries({ queryKey: ["product-reviews", productId] });
       queryClient.invalidateQueries({ queryKey: ["product-user-review", productId, user?.id] });
     },
@@ -160,7 +162,7 @@ const ProductReviews = ({ productId }: { productId: string }) => {
               <div className="flex gap-2">
                 <button
                   onClick={() => updateReviewMutation.mutate()}
-                  disabled={!reviewText.trim() || updateReviewMutation.isPending}
+                  disabled={!reviewText.trim() || reviewRating === null || updateReviewMutation.isPending}
                   className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50"
                 >
                   {updateReviewMutation.isPending ? "Saving..." : "Save changes"}
@@ -169,7 +171,7 @@ const ProductReviews = ({ productId }: { productId: string }) => {
                   onClick={() => {
                     setEditingReview(false);
                     setReviewText("");
-                    setReviewRating(5);
+                    setReviewRating(null);
                   }}
                   className="px-4 py-2 bg-gray-300 text-gray-700 rounded-lg hover:bg-gray-400"
                 >
@@ -245,7 +247,7 @@ const ProductReviews = ({ productId }: { productId: string }) => {
               <div className="flex gap-2">
                 <button
                   onClick={() => createReviewMutation.mutate()}
-                  disabled={!reviewText.trim() || createReviewMutation.isPending}
+                  disabled={!reviewText.trim() || reviewRating === null || createReviewMutation.isPending}
                   className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50"
                 >
                   {createReviewMutation.isPending ? "Submitting..." : "Submit Review"}
@@ -254,7 +256,7 @@ const ProductReviews = ({ productId }: { productId: string }) => {
                   onClick={() => {
                     setShowReviewForm(false);
                     setReviewText("");
-                    setReviewRating(5);
+                    setReviewRating(null);
                   }}
                   className="px-4 py-2 bg-gray-300 text-gray-700 rounded-lg hover:bg-gray-400"
                 >
