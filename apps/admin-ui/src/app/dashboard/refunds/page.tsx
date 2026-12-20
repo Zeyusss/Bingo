@@ -58,6 +58,9 @@ const RefundsNeedingAttentionPage = () => {
   } | null>(null);
   const [reference, setReference] = useState("");
   const providerOnly = pendingSettle?.settleKind === "confirm_provider_only";
+  // Row 1298: the close arm sends the figure the route will accept and nothing else - no reference,
+  // because nothing is paid, and no payout field, because the money is already the buyer's.
+  const closesAsChargebackLoss = pendingSettle?.settleKind === "close_chargeback_loss";
 
   const load = useCallback(async (wantedPage: number) => {
     setLoading(true);
@@ -168,6 +171,14 @@ const RefundsNeedingAttentionPage = () => {
         `/order/api/admin-settle-refund/${id}`,
         providerOnly
           ? { providerOnly: true }
+          : closesAsChargebackLoss
+          ? {
+              // The figure the row carried, sent back as the confirmation the route requires. The
+              // person read it in the dialog; the route compares it with the order's own loss.
+              chargebackLossMinor: Number(
+                rows.find((row) => row.id === id)?.chargebackLossMinor ?? 0
+              ),
+            }
           : {
               reference: String(referenceText ?? "").trim(),
               // The acknowledgement the route requires on an unverified row: the person has been
@@ -253,7 +264,7 @@ const RefundsNeedingAttentionPage = () => {
               ? "Check whether the payment provider already sent this refund and record it if confirmed. No payout will be sent."
               : settleConfirmText(pendingSettle.refundStatus, pendingSettle.settleKind)}
           </p>
-          {!providerOnly && (<>
+          {!providerOnly && !closesAsChargebackLoss && (<>
           <label htmlFor="settle-reference" className="block font-medium mb-1">
             Transfer or receipt reference
             {pendingSettle.settleKind === "pay_by_hand" ? " (required)" : ""}
@@ -292,7 +303,7 @@ const RefundsNeedingAttentionPage = () => {
               }
               className="inline-flex items-center gap-2 rounded-lg bg-amber-600 px-4 py-2 font-semibold text-white hover:bg-amber-500 disabled:opacity-60"
             >
-              {providerOnly ? "Check provider" : "Record it"}
+              {providerOnly ? "Check provider" : closesAsChargebackLoss ? "Record the loss" : "Record it"}
             </button>
             <button
               type="button"

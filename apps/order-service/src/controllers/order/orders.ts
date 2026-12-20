@@ -6,6 +6,7 @@ import { RELEASE_IF_OURS } from "@packages/libs/cron-lock";
 import redis from "@packages/libs/redis";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
+import { formatEgp } from "@packages/utils/currency";
 import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
 import { formatDay } from "@packages/utils/date";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
@@ -6644,7 +6645,7 @@ export { REFUND_QUEUE_LISTED_STATUSES, REFUND_QUEUE_STATUSES };
  * work whose first move is a 409 is a support ticket.
  */
 export const REFUND_QUEUE_LISTED_AFTER_LOSS_NOTE =
-  "The bank already took this payment back, so nothing is owed. This row is listed so it can be reported.";
+  "The bank already took this payment back, so nothing is owed on this row and no refund is sent from here. Recording the loss closes it: the order keeps the loss named.";
 
 /**
  * What an order says when the provider answered the send itself and refused it.
@@ -6972,7 +6973,12 @@ export const getRefundsNeedingAttention = async (
         // provider may already have refunded is a money risk rather than a wording one.
         // The rail is the split the settle route itself makes, so it is the same
         // question asked in the same place (row 905).
-        settleKind: canSettle
+        // Row 1298: the row whose loss is recorded and whose retries are spent has one job left, and
+        // it is not a payout. Its kind is its own so the screen asks the right question and the route
+        // reads the right confirmation - the figure the bank took, named by the person.
+        settleKind: listedAfterLoss
+          ? "close_chargeback_loss"
+          : canSettle
           ? order.refundStatus === "unverified"
             ? "confirm_provider_first"
             : order.refundStatus === "manual"
@@ -6985,8 +6991,14 @@ export const getRefundsNeedingAttention = async (
               : null
           : null,
         // A new payout requires a recorded price. Recording a provider refund already sent does not.
-        canSettle,
+        // The close arm is not a payout at all, so it is offered without one: the row's price is the
+        // cap it no longer has, and what closes it is the loss the person names.
+        canSettle: canSettle || listedAfterLoss,
         canConfirmProvider,
+        // The figure the person has to name to close the row, and the only figure the route accepts.
+        chargebackLossMinor: listedAfterLoss
+          ? Math.max(0, Math.round(Number((order as { chargebackLostMinor?: number | null }).chargebackLostMinor ?? 0)))
+          : null,
         refundPriceMissing,
         // True when the row is here because a case owns the refund rather than
         // because of what the order says. A row that reads "refunded" and is
@@ -7226,6 +7238,23 @@ export const declareHandPayoutUnrecorded = async (
   }
 };
 
+
+ * A whole number of minor units from a body field, or null.
+ *
+ * The chargeback-loss confirmation is a figure the person has to name, so it is parsed rather than
+ * trusted: a string of digits is accepted because that is what a form posts, and anything else is
+ * "no figure named" - which the route refuses rather than reading as zero.
+ */
+const wholeMinorOrNull = (value: unknown): number | null => {
+  if (typeof value === "number" && Number.isInteger(value)) return value;
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) return Number(value.trim());
+  return null;
+};
+
+/** The sentence a row closed on a recorded chargeback loss carries, and the person reads. */
+export const chargebackLossClosedNote = (lossMinor: number): string =>
+  `Closed with nothing sent from here: the buyer's bank already returned ${formatEgp(lossMinor / 100)} of this payment in a lost chargeback, so the refund this row carried is not owed. The loss is recorded on the order and no refund will be sent.`;
+
 export const settleManualOrderRefund = async (
   req: any,
   res: Response,
@@ -7333,8 +7362,34 @@ export const settleManualOrderRefund = async (
     // here reads the dispute, so without this a row whose payment is disputed is a
     // row this route settles - the buyer keeps the bank's reversal and is paid again.
     const disputeBlock = handPayoutBlockedByDispute(order as any);
-    if (disputeBlock.blocked) {
+    if (disputeBlock.blocked && !disputeBlock.lost) {
       return sendApiError(res, 409, disputeBlock.message);
+    }
+    // Row 1298. A recorded loss used to be a wall on this route and on the close at once: the close
+    // needs a dispute stamp and recording the loss is what cleared it, so a row whose loss was
+    // recorded had no exit a person could reach - it sat in the queue with nothing to send and no
+    // control that would end it. The exit is this route, and the confirmation is the loss itself:
+    // the request has to name the figure the order records, so it cannot be pressed by accident and
+    // cannot be used on a row whose loss moved underneath it.
+    let chargebackLossMinorAcknowledged = 0;
+    if (disputeBlock.blocked && disputeBlock.lost) {
+      const recordedLossMinor = Math.max(0, Math.round(Number(order.chargebackLostMinor ?? 0)));
+      if (recordedLossMinor <= 0) {
+        return sendApiError(
+          res,
+          409,
+          "This order's payment was taken back through a chargeback, but the order records no figure for what the bank took, so there is nothing to confirm and nothing to close here. Read the amount from the dispute in the payment provider and record it before closing this row. Nothing was written."
+        );
+      }
+      const namedLossMinor = wholeMinorOrNull(req.body?.chargebackLossMinor);
+      if (namedLossMinor !== recordedLossMinor) {
+        return sendApiError(
+          res,
+          409,
+          `This order's payment was taken back through a chargeback: the bank returned ${formatEgp(recordedLossMinor / 100)} to the buyer, so no refund is sent from here and nothing is owed on this row. To close it, confirm the loss by sending chargebackLossMinor as ${recordedLossMinor} - the figure recorded on the order. Nothing was written.`
+        );
+      }
+      chargebackLossMinorAcknowledged = recordedLossMinor;
     }
 
     // The stamp the queue row is gated on, asked here so the button and the route cannot disagree.
@@ -7381,6 +7436,16 @@ export const settleManualOrderRefund = async (
       }
       const blocked = handPayoutBlockedByDispute(fresh ?? {});
       if (!blocked.blocked) return false;
+      // Row 1298: the close arm is the one request this question may answer "not blocked" for, and
+      // only while the loss the person named is still the loss on the row. A loss that moved between
+      // the read and this write is a different row, and the confirmation named the old figure.
+      if (
+        blocked.lost &&
+        chargebackLossMinorAcknowledged > 0 &&
+        Math.max(0, Math.round(Number(fresh?.chargebackLostMinor ?? 0))) === chargebackLossMinorAcknowledged
+      ) {
+        return false;
+      }
       disputeInside = blocked.message;
       return true;
     };
@@ -7561,8 +7626,8 @@ export const settleManualOrderRefund = async (
 
     // A hand payout uses the same recorded price as the sweep. The order total does not prove a debt.
     const price = refundPayoutPrice(order);
-    const owedMinor = price.owedMinor;
-    if (owedMinor === null) {
+    const pricedOwedMinor = price.owedMinor;
+    if (pricedOwedMinor === null) {
       return sendApiError(
         res,
         REFUND_AMOUNT_NOT_RECORDED.code,
@@ -7570,6 +7635,14 @@ export const settleManualOrderRefund = async (
         { reason: REFUND_AMOUNT_NOT_RECORDED.reason },
       );
     }
+    // What a person may still send on this row: the figure the record owes, less the loss the bank
+    // already took back. On the ordinary row the loss is zero and this is the price unchanged; on a
+    // row whose loss covers what was owed it is zero, and zero is what closes the row without a
+    // payout - the arm below that already records nothing, writes no ledger row and sends no notice.
+    const owedMinor = Math.max(0, pricedOwedMinor - chargebackLossMinorAcknowledged);
+    // The arm this request takes, decided once: the named loss covers the row, so it closes on the
+    // loss and nothing is sent.
+    const closesAsChargebackLoss = chargebackLossMinorAcknowledged > 0 && owedMinor === 0;
     if (providerOnly) {
       return sendApiError(res, 409, "The provider did not send this refund. No payout was sent or recorded.");
     }
@@ -7620,7 +7693,12 @@ export const settleManualOrderRefund = async (
           // cannot be paid at a price taken before it.
           where: { id: orderId, refundStatus: order.refundStatus as string, AND: pricedAsRead },
           data: {
-            refundStatus: "refunded",
+            // Row 1298: a row closed because the bank already returned the money keeps the refund
+            // state it had. "refunded" would price it as a full refund on the seller's side -
+            // netRevenueOf reads a refunded row carrying no amount as the whole order - while the
+            // chargeback debit already carries what the bank took, so one payment would be debited
+            // twice. The loss columns and the note below are what say this row is closed.
+            refundStatus: closesAsChargebackLoss ? (order.refundStatus as string) : "refunded",
             // refundedMinor already carries the committed amount, written by
             // whichever path put this order in the queue. Adding it again here
             // would record one payout twice. Absent is not zero: the cancel path
@@ -7638,7 +7716,9 @@ export const settleManualOrderRefund = async (
             // no cap ever saw. A later cap sets its own base from the marker it reads.
             refundOwedMinor: null,
             refundSettledBaseMinor: null,
-            refundNote: null,
+            refundNote: closesAsChargebackLoss
+              ? chargebackLossClosedNote(chargebackLossMinorAcknowledged)
+              : null,
             // The money moved by hand, so the marker that says how much has moved records
             // it here, in the write that moves the status: raised by what this payout sent,
             // never assigned to the decision's figure, so a provider partial that landed
@@ -7679,7 +7759,9 @@ export const settleManualOrderRefund = async (
         // current writer, because each one sets refundedMinor in the same guarded write
         // that sets refundSettledMinor. It stays correct for a future writer that sets
         // the marker without the amount.
-        if (amountMissing) {
+        // Not on the close arm: that row is not "refunded", so an amount written here would say
+        // zero went back on a row whose money came back from the bank rather than from us.
+        if (amountMissing && !closesAsChargebackLoss) {
           await tx.orders.updateMany({
             where: {
               id: orderId,
@@ -7717,7 +7799,9 @@ export const settleManualOrderRefund = async (
         // The seller's reversal, in this commit: the reservation hold stops here and the
         // debit that replaces it is written here, so there is no window where the shop
         // reads the seller's share as available.
-        await syncSellerLedgerInTransaction(orderId, tx, { refundSettled: true });
+        // On the close arm nothing moved, so the refund reversal is not planned: the chargeback
+        // debit the dispute handler wrote is the only ledger fact this payment has.
+        await syncSellerLedgerInTransaction(orderId, tx, { refundSettled: !closesAsChargebackLoss });
         wrote = true;
       });
     } catch (error: any) {
@@ -7745,7 +7829,7 @@ export const settleManualOrderRefund = async (
     // The money went out by hand, so the seller's wallet owes the reversal now.
     // This arm used to write the status and return without it, which left the one
     // path with a coarse key also being the one path with no reversal at all.
-    await syncSellerLedgerQuietly(orderId, logger, { refundSettled: true });
+    await syncSellerLedgerQuietly(orderId, logger, { refundSettled: !closesAsChargebackLoss });
 
     if (owedMinor === 0) {
       // Nothing was owed, so there is no payout to record. Said out loud rather
@@ -7804,7 +7888,19 @@ export const settleManualOrderRefund = async (
     logger.info(
       `Admin ${req.user?.id ?? "unknown"} marked order ${orderId} refunded by hand (${owedMinor} minor units)${probeAnswer}.`
     );
-    return res.status(200).json({ settled: true, amountMinor: owedMinor });
+    return res.status(200).json({
+      settled: true,
+      amountMinor: owedMinor,
+      // Row 1298: the answer says which of the two things happened, so a screen can tell a person
+      // that nothing was sent rather than showing a settlement of zero.
+      ...(closesAsChargebackLoss
+        ? {
+            closedAsChargebackLoss: true,
+            chargebackLossMinor: chargebackLossMinorAcknowledged,
+            message: chargebackLossClosedNote(chargebackLossMinorAcknowledged),
+          }
+        : {}),
+    });
   } catch (error) {
     return next(error);
   }

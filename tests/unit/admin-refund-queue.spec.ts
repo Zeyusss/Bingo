@@ -216,10 +216,11 @@ describe("getRefundsNeedingAttention", () => {
     expect(queued({ refundStatus: "manual" })).toBe(true);
   });
 
-  it("tells a person why a stuck row carrying a loss is listed, instead of offering work", async () => {
-    // The row is listed on purpose: row 1298 tracks the missing exit. What it must not do is
-    // read like work, because the hand-payout guard refuses it - a person pressing it gets a
-    // 409 and files a support ticket for a row that says nothing is owed.
+  it("lists a stuck row carrying a loss with the control that closes it", async () => {
+    // Row 1298. The row used to be listed "so it can be reported" with no action at all, because
+    // the hand-payout guard refuses it: a person could see it and do nothing with it. The action it
+    // has now is not a payout - the bank returned the money - it is recording the loss, and the row
+    // carries the figure the route will accept so the screen does not compose one.
     db.orders.findMany.mockResolvedValue([
       {
         id: "order-1",
@@ -239,11 +240,12 @@ describe("getRefundsNeedingAttention", () => {
 
     const row = body(res).orders[0];
     expect(row.handPayoutBlocked).toBe(
-      "The bank already took this payment back, so nothing is owed. This row is listed so it can be reported.",
+      "The bank already took this payment back, so nothing is owed on this row and no refund is sent from here. Recording the loss closes it: the order keeps the loss named.",
     );
     expect(row.handPayoutBlockedLost).toBe(true);
-    expect(row.canSettle).toBe(false);
-    expect(row.settleKind).toBeNull();
+    expect(row.canSettle).toBe(true);
+    expect(row.settleKind).toBe("close_chargeback_loss");
+    expect(row.chargebackLossMinor).toBe(30000);
   });
 
   // The row cannot know whether its order has a history, so the queue tells it - and the answer has
@@ -2874,7 +2876,7 @@ describe("settleManualOrderRefund on a payment with a chargeback", () => {
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
   });
 
-  it("refuses a row whose chargeback loss is recorded, even when the status looks settleable", async () => {
+  it("refuses a row whose chargeback loss is recorded unless the request names the loss", async () => {
     db.orders.findUnique.mockResolvedValue({
       id: "o1",
       refundStatus: "manual",
@@ -2887,8 +2889,11 @@ describe("settleManualOrderRefund on a payment with a chargeback", () => {
 
     const { res } = await settle();
 
+    // Row 1298: the row has an exit now, and the exit is the confirmation. A request that does not
+    // name the figure the order records is refused, and the sentence names the control and the
+    // number so the person can act on it.
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(String(body(res).message)).toMatch(/already has the money/);
+    expect(String(body(res).message)).toMatch(/chargebackLossMinor as 40000/);
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
   });
 

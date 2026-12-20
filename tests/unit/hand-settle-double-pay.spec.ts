@@ -1254,3 +1254,182 @@ describe("an unverified row, settled by a person who read the provider", () => {
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
   });
 });
+describe("a row whose chargeback loss is already recorded (row 1298)", () => {
+  // The row the queue lists and nothing could end: the loss is recorded, so the lost-chargeback
+  // close refuses it (its stamp is gone), the settle route refused it (a lost chargeback blocks a
+  // hand payout), and the 24-hour flip only moved it. The exit is this route, behind a confirmation
+  // that names the loss - the figure the order records, and no other.
+  const lostRow = {
+    id: ORDER_ID,
+    status: "Cancelled",
+    refundStatus: "pending",
+    refundOwedMinor: 20000,
+    refundSettledMinor: 0,
+    refundAttempts: 4,
+    total: 300,
+    refundedMinor: 20000,
+    userId: "buyer-1",
+    paymentMethod: "Credit Card",
+    paymentIntentId: "pi_1",
+    needsReconciliationAt: null,
+    reconciliationReason: "a chargeback on this payment",
+    reconciliationKind: "dispute",
+    chargebackLostAt: new Date("2026-12-19T10:00:00Z"),
+    chargebackLostMinor: 20000,
+    chargebackDisputeId: "dp_1",
+    refundUnattributedAt: null,
+  };
+
+  const settleWith = async (body: Record<string, any>) => {
+    const res = makeRes();
+    const next = jest.fn();
+    await settleManualOrderRefund(
+      { params: { orderId: ORDER_ID }, user: { id: "admin-1" }, body } as any,
+      res,
+      next,
+    );
+    (res as any).next = next;
+    return res;
+  };
+
+  it("refuses without the figure, and the sentence names the control and the number", async () => {
+    db.orders.findUnique.mockResolvedValue({ ...lostRow });
+
+    const res = await settleWith({ reference: "vodafone-1" });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    const message = String(res.json.mock.calls[0][0]?.message ?? "");
+    expect(message).toContain("chargebackLossMinor as 20000");
+    expect(message).toContain("Nothing was written");
+    // Nothing was written: no claim, no ledger row, no notice.
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("refuses a figure that is not the one on the order", async () => {
+    db.orders.findUnique.mockResolvedValue({ ...lostRow });
+
+    const res = await settleWith({ chargebackLossMinor: 30000 });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(res.json.mock.calls[0][0]?.message ?? "")).toContain("chargebackLossMinor as 20000");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("closes the row on the loss when the figure is named: nothing sent, status kept", async () => {
+    db.orders.findUnique.mockResolvedValue({ ...lostRow });
+
+    const res = await settleWith({ chargebackLossMinor: 20000 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const payload = res.json.mock.calls[0][0];
+    expect(payload).toMatchObject({
+      settled: true,
+      amountMinor: 0,
+      closedAsChargebackLoss: true,
+      chargebackLossMinor: 20000,
+    });
+
+    const claim = db.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => args?.data && "refundOwedMinor" in args.data);
+    expect(claim).toBeTruthy();
+    // The status is left where it was: "refunded" would price this row as a full refund on the
+    // seller's side while the chargeback debit already carries the loss, and the seller would be
+    // debited twice for one payment.
+    expect(claim.data.refundStatus).toBe("pending");
+    expect(claim.data.refundOwedMinor).toBeNull();
+    expect(claim.data.refundSettledBaseMinor).toBeNull();
+    expect(String(claim.data.refundNote)).toContain("already returned");
+    expect(claim.data).not.toHaveProperty("refundedMinor");
+    // Nothing was sent, so there is no payout to record and nothing to tell the buyer.
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+    expect(db.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it("still refuses a dispute that is only open", async () => {
+    // 1281's refusal is the guard this cut must not go around: an open dispute may still be won,
+    // and recording a loss on it would write off money the bank may hand back.
+    db.orders.findUnique.mockResolvedValue({
+      ...lostRow,
+      chargebackLostAt: null,
+      chargebackLostMinor: null,
+      needsReconciliationAt: new Date("2026-12-19T09:00:00Z"),
+    });
+
+    const res = await settleWith({ chargebackLossMinor: 20000 });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(res.json.mock.calls[0][0]?.message ?? "")).toContain("chargeback dispute");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("leaves the loss and the note on the row, so the order page still reads them", async () => {
+    // The reviewer's gap: the row leaves the queue on a note and a cleared cap, and nothing proved
+    // that a closed-with-loss row is still readable afterwards. The order page reads the order's own
+    // columns, so the case applies the close's write to the row the route read and reads them back.
+    db.orders.findUnique.mockResolvedValue({ ...lostRow });
+
+    const res = await settleWith({ chargebackLossMinor: 20000 });
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    const claim = db.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => args?.data && "refundOwedMinor" in args.data);
+    // What the write does not touch is the point: the loss is the record that this payment was taken
+    // back, and the close has no business clearing it.
+    expect(claim.data).not.toHaveProperty("chargebackLostAt");
+    expect(claim.data).not.toHaveProperty("chargebackLostMinor");
+    expect(claim.data).not.toHaveProperty("chargebackDisputeId");
+
+    const after = { ...lostRow, ...claim.data };
+    expect(after.chargebackLostMinor).toBe(20000);
+    expect(after.chargebackLostAt).toEqual(lostRow.chargebackLostAt);
+    expect(String(after.refundNote)).toContain("200.00 EGP");
+    expect(after.refundOwedMinor).toBeNull();
+    // The status the row had is still the status it has: the order page's money line reads it, and
+    // "refunded" would say the platform sent money the bank returned.
+    expect(after.refundStatus).toBe("pending");
+  });
+
+  it("plans no seller reversal on the close arm, because nothing moved", async () => {
+    // What makes the close safe. The seller's debit for this payment is the chargeback entry the
+    // dispute handler wrote; a refund reversal planned on top of it would debit the seller twice for
+    // one payment. The flag is the only thing that suppresses it, so the case pins the flag rather
+    // than the absence of a ledger row: flipping `refundSettled` to true here has to make this red.
+    const ledger = require("../../apps/order-service/src/utils/seller-ledger-write");
+    db.orders.findUnique.mockResolvedValue({ ...lostRow });
+
+    const res = await settleWith({ chargebackLossMinor: 20000 });
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    const inside = mockSyncInTransaction.mock.calls.map((call: any[]) => call[2]).filter(Boolean);
+    expect(inside.some((opts: any) => opts.refundSettled === false)).toBe(true);
+    expect(inside.some((opts: any) => opts.refundSettled === true)).toBe(false);
+    const quiet = ledger.syncSellerLedgerQuietly.mock.calls.map((call: any[]) => call[2]).filter(Boolean);
+    expect(quiet.some((opts: any) => opts.refundSettled === false)).toBe(true);
+    expect(quiet.some((opts: any) => opts.refundSettled === true)).toBe(false);
+    // And nothing was sent, so there is no payout row to write.
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("pays only what the loss does not cover, never the part the bank took", async () => {
+    // A partial chargeback: the bank took 200.00 of a 300.00 refund. The buyer already has the
+    // 200.00, so the payout is the remaining 100.00 - the confirmation names the loss, and the
+    // figure the person may send is the record less that loss.
+    db.orders.findUnique.mockResolvedValue({
+      ...lostRow,
+      refundOwedMinor: 30000,
+      refundedMinor: 30000,
+    });
+
+    const res = await settleWith({ chargebackLossMinor: 20000, reference: "vodafone-1" });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json.mock.calls[0][0]).toMatchObject({ settled: true, amountMinor: 10000 });
+    const payout = db.ledger_entries.create.mock.calls
+      .map((call: any[]) => call[0]?.data)
+      .find((data: any) => data?.amountMinor !== undefined);
+    expect(payout?.amountMinor).toBe(10000);
+  });
+});
