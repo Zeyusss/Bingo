@@ -30,6 +30,21 @@ export type OrderHeadlineView = Readonly<{
    * the block. Every other surface prints `sentence`, which carries them (row 2271).
    */
   stateSentence?: string;
+  /**
+   * The code of the sentence in `sentence`, when the arm that chose it knows which sentence it is.
+   *
+   * The order page renders two statements about one order's money - this headline's and the money
+   * block's - and the only way it can tell "one fact" from "two facts" is by comparing codes. The
+   * service used to send the sentence and drop its code, so on every order it answered, the
+   * comparison was "unknown" and the page printed both: the same fact twice, one copy without the
+   * figure, which is what row 2873 documented one screen over.
+   *
+   * Absent wherever the sentence is not the status view's own - a refund reader's line, a record
+   * step, the empty buyer-only copy - because those have no code a block can be compared against.
+   * Absent means "not comparable", and not comparable prints both, which is the safe direction: a
+   * sentence dropped because it could not be identified reads as fine and is not.
+   */
+  key?: string;
 }>;
 
 export const ORDER_HEADLINE_UNAVAILABLE: OrderHeadlineView = {
@@ -130,6 +145,7 @@ export function orderHeadlineForScreen(
       label: ordinary.label,
       sentence: ordinary.sentence,
       buyerUpdate: ordinary.buyerUpdate,
+      key: ordinary.key,
       // No state sentence here: on a cancelled order the cause stays the status line and the buyer
       // reads the refund below it in `refundDetail`, which is the arrangement this arm documented
       // before the partial arm got a state-only form.
@@ -171,6 +187,9 @@ export function orderHeadlineForScreen(
           ? stepView!.sentence
           : ORDER_HEADLINE_UNAVAILABLE.sentence,
       buyerUpdate: ordinary?.buyerUpdate ?? false,
+      // The code follows the sentence slot: only the status view's own sentence has one the money
+      // block can be compared against.
+      ...(sentenceSource === "state" ? { key: ordinary!.key } : {}),
       ...(sentenceSource === "record" ? { recordStep: true as const } : {}),
       refundDetail: { sentence: moneySentence, buyerUpdate: true },
     };
@@ -192,7 +211,7 @@ export function orderHeadlineForScreen(
         sentence,
         buyerUpdate: true,
       };
-      if (ordinary) return { label: ordinary.label, sentence: ordinary.sentence, buyerUpdate: ordinary.buyerUpdate };
+      if (ordinary) return { label: ordinary.label, sentence: ordinary.sentence, buyerUpdate: ordinary.buyerUpdate, key: ordinary.key };
     }
     if (refund.kind === "settled" || (refund.kind === "status" && refund.status !== "disputed" && refund.status !== "failed")) {
       return {
@@ -218,7 +237,7 @@ export function orderHeadlineForScreen(
   }
   if (!ordinary) return recordStepHeadline(record.deliveryStatus) ?? ORDER_HEADLINE_UNAVAILABLE;
   if (state?.headline === "refunded" && ordinary.sentence) {
-    return { label: refundLabel("refunded"), sentence: ordinary.sentence, buyerUpdate: true };
+    return { label: refundLabel("refunded"), sentence: ordinary.sentence, buyerUpdate: true, key: ordinary.key };
   }
   // Keep buyer-addressed instructions on the buyer's detail. They must not tell
   // the seller that the seller pays at the door or that the seller raised a case.
@@ -229,5 +248,5 @@ export function orderHeadlineForScreen(
   if (state?.headline === "problem_reported" || buyerOnlyPlacedCopy) {
     return { label: ordinary.label, sentence: "", buyerUpdate: false };
   }
-  return { label: ordinary.label, sentence: ordinary.sentence, buyerUpdate: ordinary.buyerUpdate };
+  return { label: ordinary.label, sentence: ordinary.sentence, buyerUpdate: ordinary.buyerUpdate, key: ordinary.key };
 }

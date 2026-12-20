@@ -106,3 +106,90 @@ it("gives the money line the part sentence, not the whole-order one, on a part-s
   );
   expect(view.lines).not.toContain(HAND_OWED);
 });
+
+// The producer, not only the reader (row 2346's refusal). The page's failing case builds its payload
+// by hand, so it proves the page reads a code the fixture wrote and cannot prove the service writes
+// one. Dropping `key: ordinary.key` from the status arm left every case green: the page would be told
+// "not comparable" by a producer that dropped the field, both statements would print again, and the
+// suite would say nothing. These two hold the producer end.
+describe("the headline carries the code of the sentence it renders", () => {
+  const paidState = {
+    status: "Paid",
+    deliveryStatus: "Processing",
+    headline: "placed",
+    moneyState: "paid",
+    refundedMinor: 0,
+    problemOpen: false,
+    problemResolved: false,
+    caseOpen: false,
+    wasDelivered: false,
+    unknownKinds: [],
+  };
+
+  it("sets key from the status view on the ordinary arm", () => {
+    const order = {
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      total: 500,
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+      state: paidState,
+    };
+
+    const view = orderHeadlineForScreen(order.state as never, order as never, {}, {});
+
+    // The code the status view chose, carried out rather than dropped. Asserted against the status
+    // view's own answer, so the two cannot drift into two vocabularies.
+    const statusView = orderStatusView(order.state as never, { totalMajor: order.total });
+    expect(statusView.key).toBe("paid_in_progress");
+    expect(view.key).toBe(statusView.key);
+    expect(view.sentence).toBe(statusView.sentence);
+  });
+
+  it("carries the code on the step arm whose sentence slot the status view filled", () => {
+    // The disputed-payment arm: the money fact takes the label and the refund detail, and the status
+    // view's own sentence keeps the sentence slot - so the code has to follow it there. Dropping the
+    // `sentenceSource === "state"` branch leaves this green only if the code was never needed, which
+    // is the claim this case refuses.
+    const order = {
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      total: 500,
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+      state: { ...paidState, moneyState: "disputed" },
+    };
+
+    const view = orderHeadlineForScreen(order.state as never, order as never, {}, {});
+
+    const statusView = orderStatusView(order.state as never, { totalMajor: order.total });
+    expect(statusView.key).toBe("paid_in_progress");
+    expect(view.key).toBe(statusView.key);
+    expect(view.sentence).toBe(statusView.sentence);
+  });
+
+  it("leaves key absent on an arm whose sentence is not the status view's", () => {
+    // The buyer-only placed copy: the sentence slot is emptied for the seller's lists, so there is
+    // no code to carry. Absent is the answer the page reads as "not comparable", and it must stay
+    // absent rather than borrowing the status view's code for a sentence it is not printing.
+    // The state is chosen so the status view DOES have a code: a cash order whose payment term the
+    // buyer-only copy drops the sentence for. Against a state whose status view has no code, "absent"
+    // and "borrowed an undefined code" are the same assertion, which is what the first version of this
+    // case could not tell apart.
+    const order = {
+      status: "Paid",
+      paymentMethod: "Cash on delivery",
+      total: 500,
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+      state: { ...paidState, moneyState: "unpaid", paymentTerms: "cod" },
+    };
+
+    const view = orderHeadlineForScreen(order.state as never, order as never, {}, {});
+
+    const statusView = orderStatusView(order.state as never, { totalMajor: order.total, cashOnDelivery: true });
+    expect(statusView.key).toBe("cash_instruction");
+    expect(view.sentence).toBe("");
+    expect(view.key).toBeUndefined();
+  });
+});

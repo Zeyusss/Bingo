@@ -751,10 +751,15 @@ const page = () => {
   // The service's common headline wins. The old view still supplies the detail lines
   // and is the fallback during a rolling deploy with an older service.
   const orderHeadline: Pick<OrderHeadlineView, "label" | "sentence" | "stateSentence"> = order.orderHeadline ?? statusView ?? ORDER_HEADLINE_UNAVAILABLE;
-  // The code of the sentence the page is actually rendering, by provenance rather than by text:
-  // the status view carries a code when it knows which sentence it set, and a headline the server
-  // sent does not - so that case is "not comparable" and the block prints its own line.
-  const orderHeadlineKey: string | undefined = order.orderHeadline ? undefined : statusView?.key;
+  // The code of the sentence the page is actually rendering, by provenance rather than by text.
+  // The headline carries its own code now (`OrderHeadlineView.key`), on the arms whose sentence is
+  // the status view's - the arms that render a refund reader's line, a record step or the empty
+  // buyer-only copy leave it absent, and absent is "not comparable", where the block prints its own
+  // line. Before the headline carried it, every order the service answered was incomparable and the
+  // page printed both statements: one fact, two voices, one of them without the figure.
+  const orderHeadlineKey: string | undefined = order.orderHeadline
+    ? order.orderHeadline.key
+    : statusView?.key;
   const paymentLineKey = order?.state
     ? paymentLineKeyOf(
         { ...order.state, delivery: order.deliveryStatus === "Delivered" ? "arrived" : order.deliveryStatus ? "not_arrived" : "unknown" },
