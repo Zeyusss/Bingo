@@ -3,7 +3,7 @@ import prisma from "@packages/libs/prisma";
 import { resolveCouponFromDb } from "./resolve-coupon";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import { resolveVariant } from "./variant-key";
-import { sumLineAmounts, toPiastres } from "./money";
+import { cartTotalCeilingMessage, cartTotalOverCeiling, sumLineAmounts, toPiastres } from "./money";
 
 export interface CartLineInput {
   id: string;
@@ -230,6 +230,13 @@ export async function resolveCartFromDb(
   // order rows round the same sums per shop, so the rounding stays with the site
   // that knows which of the two it is.
   const subtotal = sumLineAmounts(resolved);
+  // The ceiling is checked where the subtotal is summed, before anything converts it to piastres:
+  // past 2^53 piastres the rounding stops being exact and the total is a few piastres off, which is
+  // still a plausible number. A refusal here is the only direction that cannot charge for goods the
+  // total does not describe.
+  if (cartTotalOverCeiling(subtotal)) {
+    throw new ValidationError(cartTotalCeilingMessage());
+  }
 
   return { cart: resolved, subtotal };
 }
@@ -320,6 +327,12 @@ export function sessionTotalFromSubtotal(
   const total = coupon
     ? Math.max(0, subtotal - Number(coupon.discountAmount ?? 0))
     : subtotal;
+  // The same ceiling, at the other door: a session priced from a cart that grew past it after the
+  // page was drawn must refuse here rather than convert a subtotal nothing can price exactly. Both
+  // readers take the figure and the sentence from money.ts, so the two doors cannot drift.
+  if (cartTotalOverCeiling(total)) {
+    throw new ValidationError(cartTotalCeilingMessage());
+  }
   return toPiastres(total);
 }
 
