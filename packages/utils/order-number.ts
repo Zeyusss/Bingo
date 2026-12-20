@@ -61,7 +61,14 @@ export const orderNumberFromTerm = (term: unknown): string | null => {
  */
 export const orderNumberOf = (order: any): string | null => {
   const value = order?.orderNumber;
-  return typeof value === "string" && value.trim() !== "" ? value : null;
+  // Trimmed on the way out, not only on the way in. This function asked a trimmed question -
+  // is there a number here at all - and then answered with the untrimmed value, so a row whose
+  // number arrived padded printed padded in every sentence that quoted it. One caller trimmed
+  // the answer itself (`orderRef`, deleted with this change), which is how the rule came to be
+  // private to one wrapper: the buyer's refund line calls `orderReferenceOf` directly and a
+  // padded number reached a buyer as " ORD-1042 ". Normalised here, every reader gets the same
+  // answer, and there is nothing left to trim at a call site.
+  return typeof value === "string" && value.trim() !== "" ? value.trim() : null;
 };
 
 /**

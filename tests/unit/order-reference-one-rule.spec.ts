@@ -10,26 +10,45 @@
 // So the case is not "the fallback produces a string". It is that the sentence and the page agree,
 // for the three shapes a caller can hold: a number, a padded number, and no number at all.
 import { orderReferenceOf } from "@packages/utils/order-number";
-import { orderRef } from "../../apps/order-service/src/utils/help-request-answer";
+import { helpAnswerLine } from "../../apps/order-service/src/utils/help-request-answer";
+import { buyerRefundCopy } from "../../apps/order-service/src/utils/buyer-refund-copy";
 
 const id = "ord_01HZX9ABCDEFGH";
+const fragment = `#${id.slice(-6).toUpperCase()}`;
 
-it("agrees with the page when the caller has the number", () => {
-  expect(orderRef(id, "ORD-1042")).toBe(orderReferenceOf({ id, orderNumber: "ORD-1042" }));
-  expect(orderRef(id, "ORD-1042")).toBe("ORD-1042");
+it("quotes a padded number as the number, at the one helper every sentence now reads", () => {
+  // The rule used to live in `orderRef`, which trimmed the argument and then called this helper -
+  // so the helper answered with whatever it was given and only one caller cleaned it. The trim
+  // belongs where the number is decided, and this is the assertion that it is there.
+  expect(orderReferenceOf({ id, orderNumber: "  ORD-1042  " })).toBe("ORD-1042");
 });
 
-it("quotes a padded number as the number, which is what the page prints for it", () => {
-  // The one place the sentence trims where the helper does not: a caller that read the field out
-  // of a document may hand it over with spaces, and the sentence should not quote them.
-  expect(orderRef(id, "  ORD-1042  ")).toBe(orderReferenceOf({ id, orderNumber: "ORD-1042" }));
+it("prints a padded number trimmed in the answer line", () => {
+  const line = helpAnswerLine({
+    orderId: id,
+    orderNumber: "  ORD-1042  ",
+    type: "not_received",
+    answer: "accept",
+  });
+  expect(line).toContain("order ORD-1042 (");
+  expect(line).not.toContain("  ORD-1042");
 });
 
-it("agrees with the page when there is no number, which is the case that used to differ", () => {
+it("prints a padded number trimmed on the buyer's refund line, which reads the helper directly", () => {
+  // The surface the private trim never reached: this module calls `orderReferenceOf` itself, so a
+  // padded number arrived in a buyer's sentence as " ORD-1042 " until the helper learned to trim.
+  const { message } = buyerRefundCopy.refunded({ orderId: id, orderNumber: "  ORD-1042  " });
+  expect(message).toContain("Order ORD-1042 was cancelled");
+  expect(message).not.toContain("  ORD-1042");
+});
+
+it("still names the fragment when there is no number, at the helper and in the sentence", () => {
   for (const missing of [null, undefined, "", "   "]) {
-    expect(orderRef(id, missing as any)).toBe(orderReferenceOf({ id, orderNumber: null }));
+    expect(orderReferenceOf({ id, orderNumber: missing as any })).toBe(fragment);
   }
-  expect(orderRef(id, null)).toBe(`#${id.slice(-6).toUpperCase()}`);
+  expect(
+    helpAnswerLine({ orderId: id, orderNumber: null, type: "not_received", answer: "accept" }),
+  ).toContain(`order ${fragment} (`);
 });
 
 // The agreement cases above cannot see a second implementation, because two copies of one rule
@@ -91,7 +110,7 @@ it("reds on a file that imports the helper and never calls it", () => {
   // And the shape the file has today passes: it calls the helper and takes no tail.
   expect(
     secondCopy(
-      'import { orderReferenceOf } from "@packages/utils/order-number";\nexport const orderRef = (id: string) => orderReferenceOf({ id });',
+      'import { orderReferenceOf } from "@packages/utils/order-number";\nexport const referenceFor = (id: string) => orderReferenceOf({ id });',
     ),
   ).toBeNull();
 });

@@ -12,7 +12,7 @@
 // find the row closed and change nothing, so the seller would still never hear.
 import prisma from "@packages/libs/prisma";
 import { createLogger } from "@packages/libs/logs/structured-logger";
-import { orderRef } from "./help-request-answer";
+import { orderReferenceOf } from "@packages/utils/order-number";
 
 const logger = createLogger("seller-chargeback-close-notice");
 
@@ -28,7 +28,7 @@ export const sellerClosedWithoutRefundMessage = (
   orderId: string,
   orderNumber?: string | null,
 ): string =>
-  `Order ${orderRef(orderId, orderNumber)} was closed without a refund: the buyer's bank reversed the payment through a chargeback, so the money went back to the buyer and this sale is no longer counted as earnings.`;
+  `Order ${orderReferenceOf({ id: orderId, orderNumber })} was closed without a refund: the buyer's bank reversed the payment through a chargeback, so the money went back to the buyer and this sale is no longer counted as earnings.`;
 
 /**
  * Tell the shop's seller that the chargeback closed the order. Returns whether a notice was

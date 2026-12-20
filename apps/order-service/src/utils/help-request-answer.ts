@@ -52,8 +52,6 @@ export const isHelpAnswer = (value: unknown): value is HelpAnswer =>
  * read it too. The trim is kept here because a number that arrived padded should still be
  * quoted as the number.
  */
-export const orderRef = (orderId: string, orderNumber?: string | null): string =>
-  orderReferenceOf({ id: orderId, orderNumber: String(orderNumber ?? "").trim() });
 
 export const helpAnswerLine = (input: {
   orderId: string;
@@ -68,7 +66,7 @@ export const helpAnswerLine = (input: {
   answer: HelpAnswer;
 }): string => {
   const problem = HELP_TYPE_LABELS[input.type] ?? "a problem was reported";
-  const ref = orderRef(input.orderId, input.orderNumber);
+  const ref = orderReferenceOf({ id: input.orderId, orderNumber: input.orderNumber });
   return input.answer === "accept"
     ? `The seller agreed to help with the problem reported on order ${ref} (${problem}).`
     : `The seller declined to help with the problem reported on order ${ref} (${problem}).`;
