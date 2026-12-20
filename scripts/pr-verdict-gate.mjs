@@ -259,7 +259,59 @@ try {
   fail("the commit list could not be read", String(error && error.message));
 }
 
-const VERDICT = /^\s*reviewed-by\s*:\s*(.+?)\s*,?\s*(head|tree|patch[- ]?id)\s+([0-9a-fA-F]{7,64})\s*$/i;
+// A review line names a reviewer and then one or more fields, in any order and separated by commas
+// or by nothing but spaces: `head`, `tree`, `patch-id`, and the three that identify a range and are
+// accepted and ignored - `base`, `merge-base`, `range`. A line is a signature when at least one of
+// `head`, `tree`, `patch-id` is on it; a line carrying only range fields is refused by name below
+// rather than counted, because a base is not something this gate can match a cut against.
+//
+// One field per line was the old grammar, and it made every lane write two lines to say what it
+// meant - which is how one reviewer came to count as two signatures. See the dedupe below.
+// A `range` names two commits, so its value is `A..B` (or `A...B`); every other field names one.
+const VERDICT_FIELDS = /\b(head|tree|patch[- ]?id|base|merge[- ]?base|range)\s+([0-9a-fA-F]{7,64}(?:\.\.[.]?[0-9a-fA-F]{7,64})?)\b/gi;
+
+/** One review line, or null when the line is not one. */
+const parseReviewLine = (line) => {
+  const head = /^\s*(reviewed-by|refused-by)\s*:\s*(.*)$/i.exec(line);
+  if (!head) return null;
+  const kind = head[1].toLowerCase() === "reviewed-by" ? "verdict" : "refusal";
+  let tail = head[2];
+  // A refusal may carry the reviewer's reason in a trailing parenthetical, and it is the part a
+  // person acts on: stripped here, kept as the reason.
+  let reason = "";
+  const trailing = /\s*\(([^()]*)\)\s*$/.exec(tail);
+  if (trailing) {
+    reason = trailing[1].trim();
+    tail = tail.slice(0, trailing.index);
+  }
+  VERDICT_FIELDS.lastIndex = 0;
+  const first = VERDICT_FIELDS.exec(tail);
+  if (!first) return { kind, bad: true, raw: line };
+  const reviewer = tail.slice(0, first.index).replace(/[,\s]+$/, "").trim();
+  if (!reviewer) return { kind, bad: true, raw: line };
+  const fields = [];
+  // The first field's preceding text is the reviewer's name, which is why the walk starts at it
+  // rather than at zero: everything between two fields must be a comma or whitespace, and everything
+  // before the first one is the name.
+  let cursor = first.index;
+  let match = first;
+  while (match) {
+    const between = tail.slice(cursor, match.index).replace(/[,\s]+/g, "");
+    // Anything between two field pairs that is not a comma or whitespace makes this a line this
+    // gate cannot read, and an unreadable line is not a signature.
+    if (between !== "") return { kind, bad: true, raw: line };
+    const spelled = match[1].toLowerCase();
+    const field = /^patch/.test(spelled) ? "patch-id" : /^merge/.test(spelled) ? "merge-base" : spelled;
+    fields.push({ field, sha: match[2].toLowerCase() });
+    cursor = match.index + match[0].length;
+    match = VERDICT_FIELDS.exec(tail);
+  }
+  if (tail.slice(cursor).replace(/[,\s]+/g, "") !== "") return { kind, bad: true, raw: line };
+  return { kind, reviewer, fields, reason };
+};
+
+/** The fields that can identify what a reviewer read. A base is not one of them. */
+const IDENTIFYING = new Set(["head", "tree", "patch-id"]);
 // A refusal is the other half of a review, and until this existed the gate had no concept of one:
 // it recomputed a patch-id and passed on a single signature. Tonight that meant four refusals
 // reached the merge lane as messages and none reached a pull request body, so nothing downstream
@@ -288,6 +340,8 @@ const indentColumns = (line) => {
 const verdicts = [];
 const refusals = [];
 const indented = [];
+const unreadable = [];
+const rangeOnly = [];
 let inFence = false;
 let mentions = 0;
 for (const line of body.split("\n")) {
@@ -302,27 +356,32 @@ for (const line of body.split("\n")) {
   // body whose only review line was a refusal report zero mentions and print "nothing in the body
   // says who reviewed which head", which is the opposite of what the body said.
   if (/reviewed-by|refused-by/i.test(line)) mentions += 1;
-  const refused = line.match(REFUSAL);
-  if (refused && indentColumns(line) < 4) {
-    const spelledRefused = refused[2].toLowerCase();
-    refusals.push({
-      reviewer: refused[1].trim(),
-      field: /^patch/.test(spelledRefused) ? "patch-id" : spelledRefused,
-      sha: refused[3].toLowerCase(),
-      // The reason the reviewer gave, when it gave one: it is the part a person acts on, and a gate
-      // that prints the objection without its reason sends the reader back to the body to find it.
-      reason: (refused[4] ?? "").trim(),
-    });
-    continue;
-  }
-  const match = line.match(VERDICT);
-  if (!match) continue;
+  const parsed = parseReviewLine(line);
+  if (!parsed) continue;
   if (indentColumns(line) >= 4) {
     indented.push(line.trim());
     continue;
   }
-  const spelled = match[2].toLowerCase();
-  verdicts.push({ reviewer: match[1].trim(), field: /^patch/.test(spelled) ? "patch-id" : spelled, sha: match[3].toLowerCase() });
+  if (parsed.bad) {
+    unreadable.push(line.trim());
+    continue;
+  }
+  if (!parsed.fields.some((field) => IDENTIFYING.has(field.field))) {
+    // A line that names only a base, a merge-base or a range identifies a comparison, not the thing
+    // that was read, so it is refused by name rather than silently counted as nothing.
+    rangeOnly.push(parsed);
+    continue;
+  }
+  if (parsed.kind === "refusal") refusals.push(parsed);
+  else verdicts.push(parsed);
+}
+
+if (rangeOnly.length > 0) {
+  fail(
+    "a review line names only a base or a range",
+    rangeOnly.map((v) => `Line: ${v.reviewer}: ${v.fields.map((f) => `${f.field} ${f.sha}`).join(", ")}`).join("\n") +
+      "\nA line has to name the head, its tree, or the cut's patch-id - the things this gate can match against what is being merged. A base or a merge-base says what the diff was taken against, which is context and not the thing that was read."
+  );
 }
 
 if (verdicts.length === 0) {
@@ -351,62 +410,95 @@ const inCommits = (sha) => commits.some((c) => c === sha || c.startsWith(sha) ||
 const namesHead = (sha) => head === sha || head.startsWith(sha) || sha.startsWith(head);
 const namesHeadTree = (sha) => Boolean(headTree) && (headTree === sha || headTree.startsWith(sha) || sha.startsWith(headTree));
 
-const shaVerdicts = verdicts.filter((v) => v.field !== "patch-id");
-const patchVerdicts = verdicts.filter((v) => v.field === "patch-id");
+const fieldOf = (review, name) => review.fields.find((field) => field.field === name);
+const namesPatchId = (sha) => Boolean(cutPatchId()) && sha === cutPatchId();
 
-// A refusal is checked before any signature, and it blocks the thing it names whatever sits beside
-// it. One signature and one refusal on the same patch-id does not land - that is the shape that
-// happened four times tonight, and the shape this case is written for.
-const shaRefusals = refusals.filter((r) => r.field !== "patch-id");
-const patchRefusals = refusals.filter((r) => r.field === "patch-id");
-
-const refusedHead = shaRefusals.find((r) => namesHead(r.sha) || namesHeadTree(r.sha));
+// A refusal blocks the thing it names whatever sits beside it, and it is checked before any
+// signature. With several fields on a line, any of them matching is enough: a reviewer who refused
+// a cut is refusing that content, whichever of its names they wrote down.
+const refusedHead = refusals.find((r) => {
+  const headField = fieldOf(r, "head");
+  const treeField = fieldOf(r, "tree");
+  return Boolean((headField && (namesHead(headField.sha) || namesHeadTree(headField.sha))) || (treeField && namesHeadTree(treeField.sha)));
+});
 if (refusedHead) {
   fail(
     "a reviewer refused this head",
-    `Refused-by: ${refusedHead.reviewer}, ${refusedHead.field} ${refusedHead.sha}` +
+    `Refused-by: ${refusedHead.reviewer}` +
+      (refusedHead.reason ? ` - ${refusedHead.reason}` : "") +
       `\nHead: ${head}${headTree ? ` (tree ${headTree})` : ""}` +
       "\nA refusal on the head being merged blocks it whatever signatures the body also carries. Resolve the objection and have the reviewer sign the head that lands."
   );
 }
 
-const computedRefusalId = patchRefusals.length > 0 ? cutPatchId() : "";
-const refusedPatch = computedRefusalId ? patchRefusals.find((r) => r.sha === computedRefusalId) : undefined;
+const patchRefusals = refusals.filter((r) => fieldOf(r, "patch-id"));
+const refusedPatch = patchRefusals.find((r) => namesPatchId(fieldOf(r, "patch-id").sha));
 if (refusedPatch) {
   fail(
     "a reviewer refused this cut's patch-id",
-    `Refused-by: ${refusedPatch.reviewer}, patch-id ${refusedPatch.sha}` +
+    `Refused-by: ${refusedPatch.reviewer}, patch-id ${fieldOf(refusedPatch, "patch-id").sha}` +
       (refusedPatch.reason ? `\nThe reviewer's reason, in its own words: ${refusedPatch.reason}` : "") +
-      `\nThe gate computes ${computedRefusalId} for the diff ${patchIdRange} (head ${head}${headTree ? `, tree ${headTree}` : ""}).` +
+      `\nThe gate computes ${cutPatchId()} for the diff ${patchIdRange} (head ${head}${headTree ? `, tree ${headTree}` : ""}).` +
       "\nA refusal blocks the patch-id it names however many signatures sit beside it. A cut that is refused and signed is refused: re-cut it, have the reviewer sign the new id, and leave the refusal in the body as the record."
   );
 }
 
-const byCommit = shaVerdicts.find((v) => namesHead(v.sha));
-const byTree = shaVerdicts.find((v) => namesHeadTree(v.sha));
-// A filter, not a find: every reviewer who signed this patch-id is a signature, and a find counted
-// only the first. Two patch-id lines by two reviewers then counted as one, so a money cut declared
-// with --require-signatures 2 could never pass in the shape every lane writes its lines in - a
-// requirement that cannot be met is the block that gets worked around by editing a line rather than
-// by fixing the counter.
-const byPatchIds = patchVerdicts.length > 0 && cutPatchId() ? patchVerdicts.filter((v) => v.sha === cutPatchId()) : [];
-const byPatchId = byPatchIds[0];
+// A patch-id a body names is never forgiven for being stale, even when a head or tree on the same
+// line matches: the id is the content, and content that moved was not read. The reverse is the
+// asymmetry this field exists for - a stale head or tree beside a matching patch-id is corroboration
+// that lagged, which is what a rebase leaves behind.
+const patchVerdicts = verdicts.filter((v) => fieldOf(v, "patch-id"));
+const namedPatchIds = patchVerdicts.map((v) => fieldOf(v, "patch-id").sha);
+if (patchVerdicts.length > 0 && !namedPatchIds.some((sha) => namesPatchId(sha))) {
+  const computed = cutPatchId();
+  if (!computed) {
+    fail(
+      "the patch-id in the body could not be recomputed",
+      `${patchIdProblem}.\n` +
+        patchVerdicts.map((v) => `Verdict: patch-id ${fieldOf(v, "patch-id").sha} (${v.reviewer})`).join("\n") +
+        "\nA patch-id verdict is only worth the arithmetic the gate does itself, so one it cannot recompute is refused rather than waved through. Pass --base <sha> (the branch this pull request merges into) and run where both commits are present."
+    );
+  }
+  fail(
+    "the patch-id in the body is not this cut's patch-id",
+    patchVerdicts.map((v) => `Verdict: patch-id ${fieldOf(v, "patch-id").sha} (${v.reviewer})`).join("\n") +
+      `\nThe gate computes ${computed} for the diff ${patchIdRange} (head ${head}${headTree ? `, tree ${headTree}` : ""}).` +
+      "\nA patch-id is compared whole and never by prefix, so a shortened one is refused. A different id means the diff from the merge base is not the diff that was reviewed - a replay that resolved differently, an edit since, or a base the cut does not contain - so the verdict is stale. Review the head and write a new line."
+  );
+}
 
-// How many signatures a cut needs is the caller's to declare, because nothing in the tree decides
-// which cuts are money cuts: the merge lane passes 2 for those. Default 1, which is the rule this
-// gate has always applied.
+// Every reviewer who signed, one entry per name. The dedupe is on the NAME, not on the line and not
+// on the field: one reviewer writing `head <H>` on one line and `patch-id <P>` on the next wrote two
+// lines about one review, and before this they counted as two signatures because the shas differ -
+// which is the shape every lane actually writes, and the hole a per-line dedupe leaves open. Two
+// distinct names is the most a body-only gate can mean, because the gate's header already says it
+// cannot require the reviewer to be anyone in particular.
+const matching = [];
+for (const review of verdicts) {
+  const patchField = fieldOf(review, "patch-id");
+  const headField = fieldOf(review, "head");
+  const treeField = fieldOf(review, "tree");
+  const patchOk = Boolean(patchField && namesPatchId(patchField.sha));
+  // A `head` field naming the head's tree, or a `tree` field naming the head, is the same claim: the
+  // word on the line says which of the two the reviewer meant to quote, and both are corroboration
+  // for the same commit.
+  const shaOk = (field) => Boolean(field && (namesHead(field.sha) || namesHeadTree(field.sha)));
+  const headOk = shaOk(headField);
+  const treeOk = shaOk(treeField);
+  if (!patchOk && !headOk && !treeOk) continue;
+  if (matching.some((seen) => seen.reviewer.toLowerCase() === review.reviewer.toLowerCase())) continue;
+  matching.push({
+    reviewer: review.reviewer,
+    field: patchOk ? "patch-id" : treeOk ? "tree" : "head",
+    sha: patchOk ? patchField.sha : treeOk ? treeField.sha : headField.sha,
+  });
+}
+
 const requiredSignatures = (() => {
   const raw = value("--require-signatures") ?? process.env.PR_REQUIRE_SIGNATURES ?? "1";
   const parsed = Number(raw);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : 1;
 })();
-const matching = [];
-for (const verdict of [byCommit, byTree, ...byPatchIds]) {
-  if (verdict && !matching.some((seen) => seen.reviewer === verdict.reviewer && seen.sha === verdict.sha)) {
-    matching.push(verdict);
-  }
-}
-
 if (matching.length >= requiredSignatures) {
   const first = matching[0];
   const how = first.field === "patch-id"
@@ -414,10 +506,15 @@ if (matching.length >= requiredSignatures) {
     : first.field === "tree"
       ? `tree ${first.sha}, which is the tree of the head being merged`
       : `head commit ${first.sha}, which is the head being merged`;
+  // The distinct names, not the matched lines. A gate that says "two signatures" and lists one name
+  // twice is a gate reporting its own bug, and the doubled name is how the last hole was found.
+  const names = matching.map((v) => v.reviewer);
   console.log(
-    `pr verdict: OK - ${matching.map((v) => v.reviewer).join(", ")} reviewed ${how}` +
+    `pr verdict: OK - ${names.join(", ")} reviewed ${how}` +
       ` (head ${head}${headTree ? `, tree ${headTree}` : ""})` +
-      (requiredSignatures > 1 ? `, and this cut requires ${requiredSignatures} signatures.` : ".")
+      (requiredSignatures > 1
+        ? `, and this cut requires ${requiredSignatures} signatures: ${names.length} distinct reviewer(s) signed.`
+        : ".")
   );
   process.exit(0);
 }
@@ -426,42 +523,31 @@ if (matching.length > 0 && matching.length < requiredSignatures) {
   fail(
     "fewer signatures than this cut requires",
     `Matching: ${matching.map((v) => `${v.reviewer} (${v.field} ${v.sha})`).join(", ")}` +
-      `\nThis cut was checked with --require-signatures ${requiredSignatures} and the body carries ${matching.length}.` +
+      `\nThis cut was checked with --require-signatures ${requiredSignatures} and the body carries ${matching.length} distinct reviewer(s).` +
       "\nA money cut needs the lanes it is supposed to have rather than any one verdict line: the count is declared by the caller, because nothing in the tree decides which cuts are money cuts."
   );
 }
 
-if (patchVerdicts.length > 0 && !byPatchId) {
-  const computed = cutPatchId();
-  if (!computed) {
-    fail(
-      "the patch-id in the body could not be recomputed",
-      `${patchIdProblem}.\n` +
-        patchVerdicts.map((v) => `Verdict: patch-id ${v.sha} (${v.reviewer})`).join("\n") +
-        "\nA patch-id verdict is only worth the arithmetic the gate does itself, so one it cannot recompute is refused rather than waved through. Pass --base <sha> (the branch this pull request merges into) and run where both commits are present."
-    );
-  }
-  fail(
-    "the patch-id in the body is not this cut's patch-id",
-    patchVerdicts.map((v) => `Verdict: patch-id ${v.sha} (${v.reviewer})`).join("\n") +
-      `\nThe gate computes ${computed} for the diff ${patchIdRange} (head ${head}${headTree ? `, tree ${headTree}` : ""}).` +
-      "\nA patch-id is compared whole and never by prefix, so a shortened one is refused. A different id means the diff from the merge base is not the diff that was reviewed - a replay that resolved differently, an edit since, or a base the cut does not contain - so the verdict is stale. Review the head and write a new line."
+const stale = verdicts
+  .filter((v) => !fieldOf(v, "patch-id") || !namesPatchId(fieldOf(v, "patch-id").sha))
+  .flatMap((v) =>
+    v.fields
+      // A field that names the head or its tree is the match, not a stale reference to it.
+      .filter((field) => field.field !== "patch-id" && !namesHead(field.sha) && !namesHeadTree(field.sha) && inCommits(field.sha))
+      .map((field) => ({ ...field, reviewer: v.reviewer }))
   );
-}
-
-const stale = shaVerdicts.filter((v) => inCommits(v.sha));
 if (stale.length > 0) {
   fail(
     "the verdict names a commit that is not the head being merged",
     `Head: ${head}${headTree ? ` (tree ${headTree})` : ""}\n` +
-      stale.map((v) => `Verdict: ${v.sha} (${v.reviewer})`).join("\n") +
+      stale.map((v) => `Verdict: ${v.field} ${v.sha} (${v.reviewer})`).join("\n") +
       "\nThe tree moved after it was reviewed - a force-push or a new commit - so the verdict is stale. Review the head and write a new line."
   );
 }
 
 fail(
   "the verdict names neither the head, its tree, nor the cut's patch-id",
-  verdicts.map((v) => `Verdict: ${v.field} ${v.sha} (${v.reviewer})`).join("\n") +
+  verdicts.map((v) => `Verdict: ${v.reviewer}: ${v.fields.map((f) => `${f.field} ${f.sha}`).join(", ")}`).join("\n") +
     `\nHead: ${head}${headTree ? ` (tree ${headTree})` : " (its tree was not given, so a verdict naming a tree could not match)"}` +
     `\nNone of those shas is the head, the head's tree, or one of the ${commits.length} commit(s) this pull request would merge.` +
     (base ? "" : "\nNo --base was given, so a verdict naming the cut's patch-id could not be checked either.")
