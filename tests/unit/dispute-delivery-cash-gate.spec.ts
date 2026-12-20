@@ -29,6 +29,10 @@ const SCHEMA = {
     "refundStatus", "refundedMinor", "refundSettledMinor", "shop", "orderNumber",
   ],
   shops: ["id", "sellerId"],
+  // The delivery gate reads the order's log head now, so the double has to be able to answer the
+  // log: an empty log is the ordinary answer for a row nothing has been recorded against, and a
+  // double without the model throws instead of answering.
+  order_events: ["id", "orderId", "seq", "kind", "actorType", "actorId", "at", "data", "idempotencyKey", "createdAt", "position"],
   notifications: ["id", "title", "message", "creatorId", "receiverId", "redirect_link"],
   users: ["id", "name", "email", "role"],
 };
@@ -73,7 +77,7 @@ const report = async (row: Record<string, any>) => {
 const storedOrder = () => double.rows.orders[0] as any;
 
 beforeEach(() => {
-  double = prismaDouble(SCHEMA, { orders: [], notifications: [], users: [] });
+  double = prismaDouble(SCHEMA, { orders: [], notifications: [], users: [], order_events: [] });
   for (const key of Object.keys(db)) delete db[key];
   Object.assign(db, double.client);
   jest.clearAllMocks();
