@@ -14,6 +14,27 @@ export type SearchFilters = {
 };
 
 /**
+ * The filters a search starts with: the object the drawer opens on and the object Clear All puts back.
+ *
+ * One definition rather than two literals. `clearAllFilters` rebuilt this shape by hand, and when
+ * `brand` was added to the type the clear kept not sending it, so Clear All left `brand` undefined
+ * where the drawer opens with `""`. Nothing read the difference - `appendSearchFilters` skips a falsy
+ * brand and `countFiltersDiffering` treats undefined and `""` alike - which is exactly why it went
+ * unnoticed, and why the next key added to this object would have been dropped the same way with no
+ * case to catch it. Two literals cannot be kept in step by review; one object cannot drift from
+ * itself.
+ */
+export const DEFAULT_SEARCH_FILTERS: SearchFilters = {
+  categories: "",
+  brand: "",
+  minPrice: "",
+  maxPrice: "",
+  tags: [],
+  inStock: true,
+  sortBy: "relevance",
+};
+
+/**
  * The filters an address carries, as the object the page and both drawers pass around.
  *
  * The inverse of `appendSearchFilters`, and the reason the address can be the source of truth: the
