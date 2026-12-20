@@ -50,10 +50,27 @@ describe("the COD receipt sweep", () => {
     // The per-order catch is what kept the body from throwing; it is now also a count.
     expect(body).toMatch(/catch \(orderError\) \{\s*failed \+= 1;/);
     // A reminder whose send failed is a failure to report, not a quiet retry.
-    expect(body).toMatch(/failed \+= 1;\s*logger\.error\(\s*`\[order-lifecycle\] Receipt reminder/);
-    expect(body).toContain("details: { scanned: candidates.length, confirmed, confirmedUnasked, reminded, failed }");
+    expect(body).toMatch(/failed \+= 1;\s*failedSends \+= 1;\s*stranded\.push\(order\.id\);\s*logger\.error\(\s*`\[order-lifecycle\] Receipt reminder/);
+    expect(body).toContain("details: { scanned: candidates.length, confirmed, confirmedUnasked, reminded, failed, failedSends }");
     expect(body).toContain("      failed,\n    };");
     expect(body).not.toMatch(/return \{\};/);
+  });
+
+  // The notice is the only part of this sweep that reaches a person, and its own spec cannot see
+  // the job: every case in receipt-reminder-failing-alert.spec.ts drives the function directly, so
+  // deleting the call from this body leaves them all green. Same shape as the pins above.
+  it("writes the reminder-failure notice from the counts the run is decided from", () => {
+    const body = receiptJobSource();
+    expect(body).toContain(
+      "await alertReceiptReminderFailures(prisma, logger, redis, { failed, failedSends, confirmedUnasked, stranded });",
+    );
+    // Both arms strand an order: the send that failed, and the order the sweep could not handle.
+    // A notice built from one arm would name half the stranded orders.
+    expect(body).toMatch(/catch \(orderError\) \{\s*failed \+= 1;\s*stranded\.push\(order\.id\);/);
+    // Exactly two: one arm per way an order is left waiting. A third would be an order counted
+    // twice in the notice; one would be an arm that stopped naming what it stranded.
+    expect(body.match(/stranded\.push\(order\.id\);/g)).toHaveLength(2);
+    expect(body).toMatch(/failedSends \+= 1;\s*stranded\.push\(order\.id\);/);
   });
 
   // Row 669, second half: the decision is the rule's, and the attempt is recorded on both

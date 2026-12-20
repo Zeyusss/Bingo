@@ -275,3 +275,146 @@ export const alertStockReconcileStopped = async (db: any, log: any, message: str
     log.error(`[order-lifecycle] Could not alert the admin about the reserved stock reconcile: ${notifyError}`);
   }
 };
+
+
+export const RECEIPT_REMINDER_FAILING_ALERT_TITLE = 'Receipt reminders are failing, so delivered orders are waiting';
+
+// The subject carries the count, because the count is what tells a reader whether this is a new
+// failure or the same one again. One order that keeps failing writes a notice every six hours
+// until someone fixes it, and that is the notice working - but only if the reader can see it is
+// the same one order. "1 delivered order was not asked" and "37 delivered orders were not asked"
+// are different events, and a title that says neither makes every repeat look like the first.
+export const receiptReminderFailingTitle = (count: number): string =>
+  count === 1
+    ? '1 delivered order was not asked whether it arrived'
+    : `${count} delivered orders were not asked whether they arrived`;
+
+// One notice per six hours, not one per run. The sweep runs hourly, and an alert per run for
+// as long as a provider outage lasts is how a person learns to skip the one that matters. Six
+// rather than twenty-four because the reminder is the only thing that asks the buyer: half a
+// day of silence here is half a day of delivered orders nobody asked about.
+export const RECEIPT_REMINDER_ALERT_WINDOW_SECONDS = 6 * 60 * 60;
+
+// The key names the job, not an order. The failure is one fact about the sweep and a stranded
+// order is a count inside it; a key per order would put one notification per stranded order in
+// the same inbox, which is the hourly noise this claim exists to stop at a smaller size.
+export const receiptReminderAlertKey = () => 'order-confirm-delivered:reminders-failing';
+
+// How long the claim may take before the notice is written without it. See the call site.
+export const CLAIM_TIMEOUT_MS = 2000;
+
+const claimTimeout = (ms: number): Promise<never> =>
+  new Promise((_, reject) => {
+    const timer = setTimeout(() => reject(new Error(`the claim did not answer within ${ms}ms`)), ms);
+    // Unref'd so a claim that answers promptly does not leave a timer holding the process open.
+    (timer as any).unref?.();
+  });
+
+// What the sweep's own run record cannot do: reach anyone.
+//
+// `trackedRun` records the run Failed whenever anything in it failed, and the admin cron page
+// renders that badge with the counts inside it - so the failure is visible to whoever opens that
+// page, and to nobody else. Nothing pushes it: jobRunOverdue is about lateness, the health route
+// does not read job runs, and no digest or threshold consumes a Failed status. A reminder send
+// that fails for every order - a provider outage, a bad key, a template a provider rejects - is
+// therefore a sweep that asks nobody, hour after hour, with its whole trace on a page someone
+// has to already be looking at.
+//
+// The ordering this alert assumes, and why it is the second cut and not the first: with the
+// confirm gated on the sent stamp (receipt-confirm-step.ts), a failed send strands the order
+// instead of confirming it, so what this shortens is a wait, not a loss. Before that gate the
+// same failure confirmed orders nobody had asked about, and this notice would have been the only
+// trace of money moving on a message that never arrived. The gate is the fix; this is what stops
+// the wait from being silent.
+//
+// The client, the logger and the Redis handle are all parameters for the reason the two reconcile
+// alerts take theirs: the job holds them, the specs hold doubles, and a module that reached for
+// its own would open a connection pool in every test that imports it.
+export const alertReceiptReminderFailures = async (
+  db: any,
+  log: any,
+  redis: { set: (...args: any[]) => Promise<any>; del?: (...args: any[]) => Promise<any> },
+  counts: { failed: number; failedSends: number; confirmedUnasked: number; stranded: string[] },
+): Promise<boolean> => {
+  // A run that handled everything says nothing. This is the common case, and it is why the
+  // claim below is taken only after there is something to say.
+  if (counts.failed === 0) return false;
+  try {
+    const adminId = await adminRecipientId(db);
+    if (!adminId) {
+      log.warning(
+        `[order-lifecycle] ${RECEIPT_REMINDER_FAILING_ALERT_TITLE} was not written: no admin account exists to receive it.`,
+      );
+      // Deliberately before the claim: a run with nobody to tell must not spend the window, or
+      // the first admin account created during an outage waits up to six hours to hear about it.
+      return false;
+    }
+    let claimed = true;
+    try {
+      // Bounded, because this runs inside an hourly job that already holds the cron lock: an
+      // ioredis command against a Redis that is refusing connections retries with backoff, and
+      // waiting for it would stall the sweep - the run this alert is about - behind the notice
+      // about the run. Two seconds is long enough for a healthy server and short enough that the
+      // sweep keeps going; a claim that answers late is still held, which can cost one repeat.
+      claimed = Boolean(
+        await Promise.race([
+          redis.set(receiptReminderAlertKey(), String(counts.failed), 'EX', RECEIPT_REMINDER_ALERT_WINDOW_SECONDS, 'NX'),
+          claimTimeout(CLAIM_TIMEOUT_MS),
+        ]),
+      );
+    } catch (claimError) {
+      // No claim means the noise the claim exists to stop, not silence. An alert that can be lost
+      // because Redis is down is the wrong trade for one whose whole subject is a failure nobody
+      // heard about, so it is written anyway and the line says why it may repeat.
+      log.warning(
+        `[order-lifecycle] ${RECEIPT_REMINDER_FAILING_ALERT_TITLE}: the six-hour claim could not be taken (${claimError}), so the notice is written anyway and may repeat on the next run.`,
+      );
+    }
+    if (!claimed) return false;
+    const named = counts.stranded.slice(0, 20).join(', ');
+    const more = counts.stranded.length > 20 ? ` and ${counts.stranded.length - 20} more` : '';
+    // The two counts are named apart because they say different things. `failedSends` is the
+    // reminder that never went out; `confirmedUnasked` is the order that confirmed with no
+    // reminder ever sent, which the gate makes structurally zero - so a number above zero is the
+    // gate having stopped reading the sent stamp, not a buyer who ignored a message.
+    const message =
+      `${counts.failed} delivered cash order(s) could not be handled by the receipt sweep in its last run, ` +
+      `${counts.failedSends} of them because the reminder itself could not be sent. Those buyers have not been ` +
+      `asked, so their orders are waiting to confirm instead of confirming. ` +
+      `Confirmed with no reminder sent: ${counts.confirmedUnasked} - a number above zero means the confirm ` +
+      `stopped reading the sent stamp. Waiting now: ${named}${more}. ` +
+      `A send that fails for a whole page is one cause each time - a provider outage, a key, a rejected ` +
+      `template - so check the notification path rather than the orders. No order was changed by this notice.`;
+    try {
+      await db.notifications.create({
+        data: {
+          // The count a reader sees in a list, and it is the sends: an order "was not asked" when
+          // the send failed, while a run that failed for another reason is a different fact the body
+          // names separately. The whole failure count in the subject would overstate what a buyer is
+          // waiting on.
+          title: receiptReminderFailingTitle(counts.failedSends),
+          message,
+          creatorId: adminId,
+          receiverId: adminId,
+          redirect_link: `/dashboard/orders`,
+        },
+      });
+    } catch (notifyError) {
+      // The claim would otherwise silence the next six hours on a write that never landed.
+      try {
+        await redis.del?.(receiptReminderAlertKey());
+      } catch (releaseError) {
+        log.warning(
+          `[order-lifecycle] ${RECEIPT_REMINDER_FAILING_ALERT_TITLE}: the claim could not be released after a failed write (${releaseError}), so the next attempt waits for it to expire.`,
+        );
+      }
+      log.error(`[order-lifecycle] Could not alert the admin about the receipt reminder failures: ${notifyError}`);
+      return false;
+    }
+    log.info(`[order-lifecycle] Told admin ${adminId}: ${RECEIPT_REMINDER_FAILING_ALERT_TITLE}.`);
+    return true;
+  } catch (error) {
+    log.error(`[order-lifecycle] Could not alert the admin about the receipt reminder failures: ${error}`);
+    return false;
+  }
+};

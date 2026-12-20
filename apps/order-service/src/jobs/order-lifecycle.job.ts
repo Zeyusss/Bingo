@@ -1,4 +1,4 @@
-import { reportUnresolvedIntents, reportUndeliveredCardOrders, alertCouponReconcileStopped, alertStockReconcileStopped } from './lifecycle-alerts';
+import { reportUnresolvedIntents, reportUndeliveredCardOrders, alertCouponReconcileStopped, alertStockReconcileStopped, alertReceiptReminderFailures } from './lifecycle-alerts';
 import { scheduleJob } from '@packages/libs/lifecycle';
 import prisma from '@packages/libs/prisma';
 import { unsubscribeUrlFor } from '@packages/utils/unsubscribe-token';
@@ -6,6 +6,7 @@ import { sendEmail } from '@packages/mail';
 import { createLogger } from '@packages/libs/logs/structured-logger';
 import { stripe } from '../controllers/order/shared';
 import { releaseReservation, RESERVATION_MS } from '../utils/stock-reservation';
+import redis from '@packages/libs/redis';
 import { acquireCronLock } from '@packages/libs/cron-lock';
 import { recordJobRun } from '@packages/libs/job-runs';
 import { refreshRatingsForOrder } from '@packages/libs/ratings/standing-reviews';
@@ -1005,6 +1006,13 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
     let confirmed = 0;
     let reminded = 0;
     let failed = 0;
+    // Of `failed`, the ones where the reminder itself did not go out. Kept apart from the count
+    // above because a page can fail for a reason that is not the send - a claim that threw, a
+    // write that refused - and the notice written at the end says which one happened.
+    let failedSends = 0;
+    // The ids, because the notice at the end is the only place a person hears about them, and an
+    // alert that says "some orders" sends the reader to the whole order list to find them.
+    const stranded: string[] = [];
     // Orders confirmed with an attempt on record and no reminder ever sent. The confirm arm
     // requires the sent stamp, so this can only be non-zero if that gate stops reading it -
     // it is the tripwire for exactly the regression this cut closed, and it rides the run's
@@ -1074,6 +1082,8 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
               data: { deliveryConfirmReminderAttemptedAt: new Date() },
             });
             failed += 1;
+            failedSends += 1;
+            stranded.push(order.id);
             logger.error(
               `[order-lifecycle] Receipt reminder for COD order ${order.id} failed; nothing was stamped, so the next run sends it again: ${notifyError}`,
             );
@@ -1101,14 +1111,17 @@ export const confirmDeliveredReceiptsJob = scheduleJob('order-confirm-delivered'
         }
       } catch (orderError) {
         failed += 1;
+        stranded.push(order.id);
         logger.error(`[order-lifecycle] Failed to process receipt confirmation for order ${order.id}: ${orderError}`);
       }
     }
     // The counts go out with the run, and `failed` is what decides its status: a sweep
     // that threw on every order now records Failed with the reason, instead of Success
-    // with an empty body.
+    // with an empty body. That badge is also the whole of the trace unless someone is
+    // looking at the cron page, which is what the notice below is for.
+    await alertReceiptReminderFailures(prisma, logger, redis, { failed, failedSends, confirmedUnasked, stranded });
     return {
-      details: { scanned: candidates.length, confirmed, confirmedUnasked, reminded, failed },
+      details: { scanned: candidates.length, confirmed, confirmedUnasked, reminded, failed, failedSends },
       failed,
     };
   } catch (error) {
