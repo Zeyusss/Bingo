@@ -244,6 +244,11 @@ router.patch(
   isAdmin,
   adminCsrf,
   adminWriteLimiter,
+  // The multiplier every future payout is computed from, changed in one call: a password-only
+  // session is refused by the guards above and a session that proved a factor once is not
+  // enough either, because a twelve-hour session is not the person at the keyboard now. This
+  // is the same rule the other money routes carry - a code entered in the last fifteen minutes.
+  requireRecentAdminMfa,
   updatePlatformFeeRate,
 );
 // Admin Notification routes
