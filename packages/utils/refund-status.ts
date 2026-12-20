@@ -48,6 +48,7 @@ import {
   type RefundState,
   PART_REFUND_STATE_SENTENCE,
   PART_REFUND_HAND_STATE_SENTENCE,
+  PARTIAL_REFUND_UNCONFIRMED_LINE,
 } from "@packages/utils/refund-copy";
 import { refundSweepStopNamed } from "@packages/utils/refund-sweep";
 
@@ -778,6 +779,29 @@ export const refundViewOf = (
           caveat: failureCaveat(order, status),
         };
       }
+    }
+    // A settled part under an unread provider: the fold knows part of the money came back, the
+    // column says nobody could ask the provider about the rest. The retry sentence is false on
+    // that row twice over - there is no retry to promise the remainder, and the figure it would
+    // sit above says part of the refund already happened - so the row says the one fact it has
+    // about the remainder and lets the fold print the settled sentence and the window under it
+    // (order-state.ts, the partly_refunded arm, which takes the same column as `refundUnconfirmed`).
+    //
+    // Below the three stop arms on purpose: those sentences say why the check stopped, which is a
+    // narrower fact than this one, and their rows are pinned by their own cases.
+    //
+    // Scoped to the fold's own `partly_refunded`: a row with no log and a settled figure in its
+    // column is a different presentation, cut and pinned elsewhere (order-page-outstanding-figure),
+    // and it prints the remainder under its own label. This arm is about the row the fold already
+    // describes as part-refunded.
+    if (status === "unverified" && order.state?.moneyState === "partly_refunded") {
+      return {
+        kind: "status",
+        status,
+        label: partialRefundLabel,
+        line: PARTIAL_REFUND_UNCONFIRMED_LINE,
+        caveat: failureCaveat(order, status),
+      };
     }
     // A hand payout queued on an order whose log still reads `refund_pending`. The fold has one
     // money state for both windows - a refund the provider is completing and a refund the queue

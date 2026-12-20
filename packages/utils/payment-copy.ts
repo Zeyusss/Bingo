@@ -593,12 +593,21 @@ export const paymentFiguresOf = ({
     Boolean(state) &&
     (state?.moneyState === "partly_refunded" || state?.moneyState === "refunded") &&
     settledBack === 0;
+  // The settled part with a remainder nobody could read. `total - settled` is a figure a buyer
+  // can only read as money still due, and on this row nothing says any more is due - the status
+  // line above says the remainder is unconfirmed. The "Not confirmed back" label is not
+  // borrowed for it either: that label belongs to a figure the row's own column names, and this
+  // one is the order-total difference.
+  const refundRemainderUnconfirmed =
+    Boolean(state) &&
+    state?.moneyState === "partly_refunded" &&
+    String(refundStatus ?? "") === "unverified";
   const outstandingMinor =
     moneyOutcome?.kind === "taken_back_by_bank"
       ? typeof chargebackLostMinor === "number" && chargebackLostMinor > 0
         ? Math.round(chargebackLostMinor)
         : null
-      : refundAmountUnknown || totalMinor === null
+      : refundAmountUnknown || refundRemainderUnconfirmed || totalMinor === null
         ? null
         : totalMinor - settledBack;
   // A case open on the order moves the part-refunded word from "Remaining" to "Still with the

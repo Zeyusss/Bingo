@@ -130,6 +130,10 @@ export function orderHeadlineForScreen(
     // The same fact the refund reader above takes, so the sentence and the money line under it
     // answer the same window.
     refundHandPaid: record.refundHandPaid === true,
+    // The provider could not be read and the log still calls the refund partial. Passed in for the
+    // same reason as the line above: the fold cannot see the column, and the arm that prints the
+    // settled figure is the one that has to stop at it.
+    refundUnconfirmed: refundStatus === "unverified",
     // The row's own column, passed for the one thing the fold cannot do: veto the before-delivery
     // sentence when the column says the parcel was delivered. It never chooses the step.
     deliveryStatusColumn: record.deliveryStatus ?? null,
