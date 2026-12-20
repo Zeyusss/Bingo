@@ -29,6 +29,12 @@
  * ci.yml runs this under `set -o pipefail` with no continue-on-error - so neither is a way past
  * the gate.
  *
+ * When git is what failed, the message carries git's own error text rather than the command the
+ * wrapper ran, because "fatal: could not read from remote repository" is what tells a reader which
+ * thing went wrong. A git that fails with nothing on stderr is the one case where there is no such
+ * text, and the line says so - "git said nothing; the wrapper reported" - rather than putting the
+ * wrapper's "Command failed: git ..." under git's name.
+ *
  * A run at a tip evaluates the tip's own code. ci.yml checks out the commit that was pushed, so
  * the script a run executes is the one in that commit - which means a change to this file is
  * judged by the changed file, including on the landing that carries the change. That is worth
@@ -120,21 +126,31 @@ function gitWithInput(args, input) {
 // answer: "fatal: could not read from remote repository" is the line that tells a reader whether
 // the ref is missing, the network is down or the credential expired. A gate that says only
 // "Command failed: git fetch" sends its reader to the step to find out what this file already knew.
+//
+// A git that fails with nothing on stderr leaves only the wrapper's sentence, which is not git
+// speaking - so `fromStderr` travels with the text and the printers below label the two cases
+// differently. Without it the fallback was printed under "git said:", which told a reader that git
+// had said something git never said.
 function gitFailure(error) {
   const stderr = String((error && error.stderr) || "").trim();
-  const text = stderr || String((error && error.message) || error);
-  return text
+  const source = stderr || String((error && error.message) || error);
+  const text = source
     .split("\n")
     .map((line) => line.replace(/\s+$/, ""))
     .filter(Boolean)
     .join("\n");
+  return { text, fromStderr: Boolean(stderr) };
 }
 
-// The same text on lines of its own, under the sentence that says what could not be read. Inline,
-// a multi-line failure ran into the rest of the message and read as the gate's own opinion rather
-// than as git's report.
-function printFailure(detail, write = console.error) {
-  for (const line of String(detail).split("\n")) write(`  ${line}`);
+// The failure on lines of its own, under the sentence that says what could not be read. Inline, a
+// multi-line failure ran into the rest of the message and read as the gate's own opinion rather
+// than as git's report. The label names who is speaking: git when the text came from git's stderr,
+// and the wrapper - by name - when git failed without saying anything.
+function printFailure(failure, subject = "git", write = console.error) {
+  const label = failure.fromStderr ? `${subject} said` : "git said nothing; the wrapper reported";
+  const [first, ...rest] = failure.text.split("\n");
+  write(`  ${label}: ${first}`);
+  for (const line of rest) write(`    ${line}`);
 }
 
 // The ref this push moved, out of the event payload. Empty when there is no payload to read,
@@ -218,7 +234,7 @@ function pullsThatExist(numbers) {
     }
     return { found };
   } catch (error) {
-    return { error: "cannot read the pull refs from origin", detail: gitFailure(error) };
+    return { error: "cannot read the pull refs from origin", failure: gitFailure(error) };
   }
 }
 
@@ -275,7 +291,7 @@ function containsByPatchId(sha, head) {
     }
     return { contains: patchIdOfDiff(base, head) === landed };
   } catch (error) {
-    return { error: "the gate could not compare this commit with the pull's own diff", detail: gitFailure(error) };
+    return { error: "the gate could not compare this commit with the pull's own diff", failure: gitFailure(error) };
   }
 }
 
@@ -291,7 +307,7 @@ function pullsThatContain(numbers, commits) {
       });
       heads.set(number, git(["rev-parse", "--verify", `${local}^{commit}`]));
     } catch (error) {
-      return { error: `refs/pull/${number}/head could not be fetched`, detail: gitFailure(error) };
+      return { error: `refs/pull/${number}/head could not be fetched`, failure: gitFailure(error) };
     }
   }
   const outside = new Map();
@@ -315,7 +331,7 @@ function pullsThatContain(numbers, commits) {
           if (rewritten.error) {
             return {
               error: `the gate could not compare ${commit.sha.slice(0, 8)} with pull #${number}'s own diff`,
-              detail: rewritten.detail || rewritten.error,
+              failure: rewritten.failure,
             };
           }
           if (rewritten.contains) continue;
@@ -325,7 +341,7 @@ function pullsThatContain(numbers, commits) {
         } else {
           return {
             error: `the gate could not read whether ${commit.sha.slice(0, 8)} is in pull #${number}`,
-            detail: gitFailure(error),
+            failure: gitFailure(error),
           };
         }
       }
@@ -445,7 +461,7 @@ if (baseRef) {
     console.error(
       `check-commit-identity: ${baseRef} cannot be resolved${failure ? " and could not be fetched" : ""}, so the range ${range} would measure nothing. Fetch the base, pass an explicit range, or pass --no-fetch if the ref exists but the network does not.`,
     );
-    if (failure) printFailure(`git said: ${failure}`);
+    if (failure) printFailure(failure);
     process.exit(2);
   }
   const where = `${after.slice(0, 8)} (${describeRef(baseRef, after)})`;
@@ -453,7 +469,7 @@ if (baseRef) {
     console.log(
       `check-commit-identity: could not fetch ${baseRef}; counting against ${baseRef} at ${where}, which may be stale - the count is only as good as that commit`,
     );
-    printFailure(`git said: ${failure}`, console.log);
+    printFailure(failure, "git", console.log);
   } else if (noFetch) {
     console.log(`check-commit-identity: counting against ${baseRef} at ${where}, as it stands - not fetched (--no-fetch)`);
   } else if (before && before !== after) {
@@ -616,7 +632,7 @@ if (referenced.length > 0) {
         "is not a gate that passed: it exits 2. Run it where origin is reachable and carries refs/pull/<n>/head " +
         "(git ls-remote origin refs/pull/<n>/head), or pass --pull <n> for the pull this range belongs to.",
     );
-    printFailure(`origin said: ${existence.detail || existence.error}`);
+    printFailure(existence.failure, "origin");
     process.exit(2);
   }
   existing = existence.found;
@@ -633,7 +649,7 @@ if (!expected && existing && existing.size > 0) {
       `check-commit-identity: ${membership.error}, so it cannot tell membership from a number that merely ` +
         "exists. A gate that could not check is not a gate that passed: it exits 2.",
     );
-    if (membership.detail) printFailure(`git said: ${membership.detail}`);
+    if (membership.failure) printFailure(membership.failure);
     process.exit(2);
   }
   containing = membership.outside;

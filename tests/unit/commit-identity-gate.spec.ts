@@ -178,6 +178,18 @@ function gitThatCannotAnswer(): string {
   return dir;
 }
 
+// The same shim with nothing on stderr: git failing without saying why. No repository state makes
+// that happen - a git that cannot answer prints something - so the case about the wrapper's
+// sentence needs a git that exits with a status and an empty stderr.
+function gitThatFailsSilently(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "commit-identity-quiet-git-"));
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  const shim = path.join(dir, "git");
+  fs.writeFileSync(shim, `#!/bin/sh\ncase "$*" in *merge-base*) exit 128;; esac\nexec "${real}" "$@"\n`);
+  fs.chmodSync(shim, 0o755);
+  return dir;
+}
+
 function check(
   dir: string,
   args: string[],
@@ -511,6 +523,26 @@ describe("a number that names a pull is not a commit that belongs to it", () => 
     // The two answers must not be confusable: a membership refusal here would be the gate
     // blaming the commit for git's failure.
     expect(run.stderr).not.toContain("is not one of its commits");
+  });
+
+  it("does not put the wrapper's sentence under git's name when git said nothing", () => {
+    // git failing with an empty stderr leaves execFileSync's own "Command failed: git ..." as the
+    // only text there is. Printed under "git said:" that is a claim git never made, and the one
+    // thing this message exists for is telling a reader who said what. So the fallback is labelled
+    // as the wrapper's, and the wrapper is named.
+    const dir = repo();
+    const base = commit(dir, "The base (#1)");
+    commit(dir, "A cut that borrowed a number (#7)");
+    git(dir, "push", "--quiet", "--force", "origin", `${base}:refs/pull/7/head`);
+    const shim = gitThatFailsSilently();
+    const run = check(dir, [`${base}..HEAD`], { PATH: `${shim}:${process.env.PATH || ""}` }, undefined, {
+      publish: false,
+    });
+
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("could not read whether");
+    expect(run.stderr).toContain("git said nothing; the wrapper reported: Command failed: git merge-base");
+    expect(run.stderr).not.toContain("git said: Command failed");
   });
 
   it("prints the count with the base it was counted against on the same line", () => {
