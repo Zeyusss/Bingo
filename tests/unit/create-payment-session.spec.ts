@@ -235,6 +235,28 @@ describe("createPaymentSession", () => {
     expect(res.json).toHaveBeenCalledWith({ sessionId: expect.any(String) });
   });
 
+  it("writes the minted session id on every order it creates, in the shape the replay treats as the product's", async () => {
+    // `utils/order-events-replay.ts` decides which rows are the product's by INCLUSION: only a row
+    // whose `sessionId` is a bare UUID is compared, and every other shape is left out as a fixture.
+    // That rule is safe only while this checkout writes the id it minted - and the case that holds
+    // the create site to the mint reads the SOURCE, so what it cannot see is the row: a route that
+    // mints and then writes something else, or a second writer inside the same request. This drives
+    // the route and reads the rows it asked for.
+    const { res } = await call();
+
+    const rows = db.orders.create.mock.calls.map((c: any) => c[0].data);
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.sessionId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+    }
+    // One checkout, one session: a mint per shop would split the reservation's key from the rows'
+    // and leave the replay comparing one shop's order while calling the other a fixture.
+    expect(new Set(rows.map((row: any) => row.sessionId)).size).toBe(1);
+    // And it is the id the buyer is handed back, so the session that was stored, the reservation
+    // keyed by it and these rows all name the same checkout.
+    expect(res.json).toHaveBeenCalledWith({ sessionId: rows[0].sessionId });
+  });
+
   it("holds the coupon use when the session is created", async () => {
     // The use is taken here, not when the money arrives: the per-user limit
     // checked at payment alone let several sessions pass together.

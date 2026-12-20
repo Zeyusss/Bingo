@@ -1460,7 +1460,9 @@ export const createPaymentSession = async (
             // real orders out of the nightly comparison. The fix is a field on the row
             // that says which it is; this comment and the spec below are the guard that
             // keeps the current rule safe until then, not the fix.
-            // order-session-id-create-site.spec.ts holds this line to that.
+            // order-session-id-create-site.spec.ts holds this line to that in the source, and
+            // create-payment-session.spec.ts reads the rows this call writes, so a route that mints
+            // and then writes something else reds there.
             let placed: any;
             try {
               placed = await tx.orders.create({
