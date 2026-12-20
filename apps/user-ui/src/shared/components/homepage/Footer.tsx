@@ -2,10 +2,14 @@
 import { Facebook, Instagram, Youtube, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { CHECKOUT_PAYMENT_METHODS } from "@packages/utils/payment-method";
+import { checkoutPaymentMethods } from "@packages/utils/payment-method";
 import axiosInstance from "../../../utils/axiosInstance";
 
-const Footer = () => {
+// Row 325: the deploy's cash switch, handed down from the route's server component. A client
+// component cannot read ENABLE_COD itself - Next inlines only NEXT_PUBLIC_ values into a client
+// bundle - so the footer lists what the server said this deploy takes, not what it could take.
+const Footer = ({ cashEnabled }: { cashEnabled: boolean }) => {
+  const paymentMethods = checkoutPaymentMethods(cashEnabled);
   const [categories, setCategories] = useState<string[]>([]);
   const hasCategories = categories.length > 0;
 
@@ -161,7 +165,7 @@ const Footer = () => {
           <div className="flex items-center gap-4">
             <span className="text-xs text-gray-500">Payment methods:</span>
             <ul className="flex items-center gap-3 text-xs text-gray-400">
-              {CHECKOUT_PAYMENT_METHODS.map((method) => (
+              {paymentMethods.map((method) => (
                 <li key={method.id}>{method.label}</li>
               ))}
             </ul>

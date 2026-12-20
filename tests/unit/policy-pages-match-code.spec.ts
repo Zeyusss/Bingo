@@ -7,11 +7,15 @@ import { join } from "node:path";
 
 import { CASE_WINDOW_DAYS, DECISION_OUTCOMES } from "../../apps/order-service/src/utils/case-rules";
 import { REFUND_LIMIT_DAYS } from "../../packages/utils/return-window";
-import { CHECKOUT_PAYMENT_METHODS } from "../../packages/utils/payment-method";
+import { checkoutPaymentMethods } from "../../packages/utils/payment-method";
 
 const dir = join(__dirname, "../../apps/user-ui/src/app/(routes)/policies");
 const page = (name: string) => readFileSync(join(dir, name, "page.tsx"), "utf8");
-const buyer = page("buyer-policy");
+// Row 325: the buyer policy route is a server wrapper now (it reads the deploy's cash switch), so
+// the prose this file asserts against lives in the client body beside it. The subject of these
+// cases is what the page states to a buyer, not which file holds the default export, so the read
+// follows the statement rather than the route file.
+const buyer = readFileSync(join(dir, "buyer-policy", "BuyerPolicyClient.tsx"), "utf8");
 const cases = page("cases");
 const sellers = page("seller-policy");
 
@@ -56,8 +60,10 @@ describe("policy pages match what the code does", () => {
   });
 
   it("lists the payment methods checkout takes, from the same list the cart panel reads", () => {
-    expect(CHECKOUT_PAYMENT_METHODS.map((method) => method.id)).toEqual(["card", "cash"]);
-    expect(buyer).toContain("CHECKOUT_PAYMENT_METHODS");
+    expect(checkoutPaymentMethods(true).map((method) => method.id)).toEqual(["card", "cash"]);
+    // The page names the list the deploy builds, not a constant: with cash off the sentence names
+    // the card alone, which is what the same list gives the panel and the footer.
+    expect(buyer).toContain("checkoutPaymentMethods(cashEnabled)");
     for (const gone of ["PayPal", "Apple Pay", "Google Pay", "Vodafone", "bank transfer", "authorize a payment with"]) {
       expect(buyer).not.toContain(gone);
     }

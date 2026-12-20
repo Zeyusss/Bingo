@@ -12,7 +12,7 @@ import { join } from "path";
 
 const USER_APP = join(__dirname, "../../apps/user-ui/src/app");
 import { renderToStaticMarkup } from "react-dom/server";
-import { CHECKOUT_PAYMENT_METHODS } from "@packages/utils/payment-method";
+import { checkoutPaymentMethods } from "@packages/utils/payment-method";
 
 jest.mock("../../apps/user-ui/src/utils/axiosInstance", () => ({
   __esModule: true,
@@ -22,10 +22,13 @@ jest.mock("../../apps/user-ui/src/utils/axiosInstance", () => ({
 import axiosInstance from "../../apps/user-ui/src/utils/axiosInstance";
 import Footer from "../../apps/user-ui/src/shared/components/homepage/Footer";
 
-const html = renderToStaticMarkup(React.createElement(Footer));
+// Row 325: the footer draws what the route's server component told it this deploy takes. The
+// fixture here is the flag on, which is the shape every existing case was written against; the
+// off case has its own assertion below.
+const html = renderToStaticMarkup(React.createElement(Footer, { cashEnabled: true }));
 
 it("lists every method checkout offers", () => {
-  for (const method of CHECKOUT_PAYMENT_METHODS) {
+  for (const method of checkoutPaymentMethods(true)) {
     expect(html).toContain(method.label);
   }
 });
@@ -46,7 +49,7 @@ const getCategories = jest.mocked(axiosInstance.get);
 
 it("does not show a category heading when the request returns no categories", async () => {
   getCategories.mockResolvedValueOnce({ data: { categories: [] } });
-  await act(async () => { render(<Footer />); });
+  await act(async () => { render(<Footer cashEnabled={true} />); });
   expect(getCategories).toHaveBeenCalledWith("/product/api/categories-with-count");
   expect(screen.queryByRole("heading", { name: "Shop Categories" })).toBeNull();
 });
@@ -56,7 +59,7 @@ it("links to real categories when the request returns them", async () => {
     { name: "Home & Living", count: 3 },
     { name: "Garden & Outdoor", count: 2 },
   ] } });
-  render(<Footer />);
+  render(<Footer cashEnabled={true} />);
   const garden = await screen.findByRole("link", { name: "Garden & Outdoor" });
   expect(garden.getAttribute("href")).toBe("/products?categories=Garden%20%26%20Outdoor");
   // A category link is only useful while /products is a page this app serves; the query string
@@ -78,9 +81,17 @@ it("uses the local year when Cairo is already in January and UTC is not", () => 
   try {
     expect(new Date().getUTCFullYear()).toBe(2031);
     expect(new Date().getFullYear()).toBe(2032);
-    expect(renderToStaticMarkup(<Footer />)).toContain("© 2032");
+    expect(renderToStaticMarkup(<Footer cashEnabled={true} />)).toContain("© 2032");
   } finally {
     localYear.mockRestore();
     jest.useRealTimers();
   }
+});
+
+it("lists only the card when the deploy has cash off", () => {
+  // Row 325: the flag reaches this surface. With it off the footer must not name a method the
+  // order service refuses at the last step.
+  const off = renderToStaticMarkup(React.createElement(Footer, { cashEnabled: false }));
+  expect(off).toContain("Card payment (Stripe)");
+  expect(off).not.toContain("Cash on delivery");
 });
