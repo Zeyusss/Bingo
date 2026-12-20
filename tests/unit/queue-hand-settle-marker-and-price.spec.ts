@@ -436,3 +436,98 @@ describe("the base a queue-settled row carries", () => {
     expect(state.row.refundSettledMinor).toBe(30000);
   });
 });
+
+describe("the close on a recorded chargeback loss (row 1298)", () => {
+  // A close that can run twice is a close whose idempotency lives nowhere. The second press rewrote
+  // the same fields and answered 200, which looked harmless and proved the route had no notion of
+  // "already done" - and the row came back to the queue with its button either way.
+  const closedRow = () =>
+    queuedRow({
+      refundStatus: "pending",
+      refundAttempts: 4,
+      refundOwedMinor: 30000,
+      chargebackLostAt: new Date("2026-12-01T00:00:00Z"),
+      chargebackLostMinor: 30000,
+      chargebackLossClosedAt: new Date("2026-12-02T00:00:00Z"),
+    });
+
+  it("refuses a second close on a stamped row, and writes nothing", async () => {
+    db.orders.findUnique.mockResolvedValue({ ...closedRow() });
+
+    const res = makeRes();
+    await settleManualOrderRefund(
+      {
+        params: { orderId: ORDER_ID },
+        user: { id: "admin-1" },
+        body: { chargebackLossMinor: 30000 },
+      } as any,
+      res,
+      jest.fn(),
+    );
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0][0].message).toContain("already closed on the chargeback loss");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("stamps the row on the first close, so a second press has something to read", async () => {
+    const { state, apply } = rowStore(
+      queuedRow({
+        refundStatus: "pending",
+        refundAttempts: 4,
+        refundOwedMinor: 30000,
+        chargebackLostAt: new Date("2026-12-01T00:00:00Z"),
+        chargebackLostMinor: 30000,
+      }),
+    );
+    db.orders.findUnique.mockResolvedValue({ ...state.row });
+    db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
+      if (!matches(where, state.row)) return { count: 0 };
+      apply(data);
+      state.writes.push({ where, data });
+      return { count: 1 };
+    });
+
+    const res = makeRes();
+    await settleManualOrderRefund(
+      {
+        params: { orderId: ORDER_ID },
+        user: { id: "admin-1" },
+        body: { chargebackLossMinor: 30000 },
+      } as any,
+      res,
+      jest.fn(),
+    );
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json.mock.calls[0][0].closedAsChargebackLoss).toBe(true);
+    expect(state.row.chargebackLossClosedAt).toBeInstanceOf(Date);
+    // The order keeps its own status on purpose; the stamp is what says the row is done.
+    expect(state.row.refundStatus).toBe("pending");
+    // The concurrency lives in the where, not in the check above it: two admins pressing at once
+    // both pass the read, and only the first finds the row still unstamped. Without this clause the
+    // second press overwrites the first's record and the suite stays green, which is how a
+    // compare-and-set gets deleted as a tidy-up.
+    const closeWrite = state.writes[state.writes.length - 1];
+    expect(closeWrite.where.chargebackLossClosedAt).toBeNull();
+  });
+
+  it("claims nothing on the arms that are not a close", async () => {
+    // The other half of the clause: a payout does not touch the close stamp, so its filter must not
+    // carry the claim - a where that always requires the field would refuse every ordinary settle.
+    const { state, apply } = rowStore(queuedRow());
+    db.orders.findUnique.mockResolvedValue({ ...state.row });
+    db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
+      if (!matches(where, state.row)) return { count: 0 };
+      apply(data);
+      state.writes.push({ where, data });
+      return { count: 1 };
+    });
+
+    const res = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const payoutWrite = state.writes[state.writes.length - 1];
+    expect(payoutWrite.where).not.toHaveProperty("chargebackLossClosedAt");
+  });
+});

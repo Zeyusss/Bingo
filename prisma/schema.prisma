@@ -844,6 +844,12 @@ model orders {
   // Nullable: every order that is not a lost chargeback leaves both unset.
   chargebackLostMinor         Int?
   chargebackLostAt            DateTime?
+  // When a person closed this row on the recorded loss, with nothing sent from here. The close
+  // leaves `refundStatus` pending on purpose (a refunded row is priced at the whole order by
+  // netRevenueOf, and the chargeback debit already carries what the bank took), so without this
+  // stamp the only trace of the close was the absence of a figure - and an absence cannot say
+  // "this is done" to a second press or to the queue's selection.
+  chargebackLossClosedAt      DateTime?
   chargebackDisputeId         String?
   // Which disputes' losses the two columns above are the sum of. The columns are the roll-up every
   // reader and the hand-payout guard read; this list is the identity of what makes it up, so a

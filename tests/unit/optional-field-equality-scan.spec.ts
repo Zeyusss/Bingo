@@ -143,6 +143,20 @@ const EXEMPT: { file: string; line: number; field: string; text: string; reason:
     reason:
       "the stale-session sweep's `sessionId: { not: sessionId }` never matches a pending order with no sessionId. Adding the absent arm changes which orders the sweep abandons - an order with no session yet may be one being created right now - so it is a decision about the sweep's intent, not a clause shape. Filed as its own row.",
   },
+  {
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    // The stuck-refund queue's filter, not the close arm's compare-and-set. Two different
+    // questions: this is a read that decides which rows a person sees, and the close's write is
+    // what decides whether a press wins. The equality is `not: null` and not `isSet` because the
+    // clear shapes in this tree write an explicit null - an equality on null is the set that must
+    // stay listed, and absence is not a state this column has. It would be wrong if a clear wrote
+    // nothing rather than null, or if this filter were the thing that closes a row.
+    line: 7004,
+    field: "orders.chargebackLossClosedAt",
+    text: "chargebackLossClosedAt: null",
+    reason:
+      "the stuck-refund queue's filter inside getRefundsNeedingAttention. A row a person already closed on its recorded loss must stay out of the queue, and the close writes an explicit null rather than clearing the field, so an equality on null is the set that has to stay listed - `isSet: true, equals: null` would miss those rows and put a closed row back in front of a person with its button. It would be wrong if a clear wrote nothing rather than null, or if this filter were the thing that closes a row; the close's own compare-and-set is declared separately in scripts/optional-column-filters.allow.json, and the two reasons are deliberately not the same argument.",
+  },
 ];
 
 describe("the tree", () => {

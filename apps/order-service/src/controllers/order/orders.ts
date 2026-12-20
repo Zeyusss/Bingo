@@ -7011,6 +7011,11 @@ export const getRefundsNeedingAttention = async (
         {
           refundStatus: "pending",
           refundAttempts: { gte: REFUND_QUEUE_STUCK_ATTEMPTS },
+          // A row a person already closed on its recorded loss is done: the close stamps this and
+          // leaves the status pending on purpose, so without the clause the row came straight back
+          // with its button and invited a second press. `not: null` and not `isSet`: the clear
+          // shapes in this tree write an explicit null, and the arm would then keep listing them.
+          chargebackLossClosedAt: null,
           // The same exclusion as the arm above, because the same defect sits here: a
           // refund the provider may still be sending that a case then refused is not
           // work for a person either, and this arm reads the order's status alone just
@@ -7123,6 +7128,9 @@ export const getRefundsNeedingAttention = async (
           reconciliationKind: true,
           chargebackLostAt: true,
           chargebackLostMinor: true,
+          // Read by the selection below: a row closed on its loss is done, and nothing else on the
+          // row says so.
+          chargebackLossClosedAt: true,
           createdAt: true,
           updatedAt: true,
           user: { select: { id: true, name: true, email: true } },
@@ -7188,12 +7196,18 @@ export const getRefundsNeedingAttention = async (
         // here"), so a queue that offers the control on that row offers one whose only outcome is
         // a 409. The row stays listed - the bank has taken money back and the row says so - with
         // no button, and the message under it says what is missing.
+        // Three facts, and the third is the one the close writes: a row already closed on its
+        // loss is not work, and without the stamp the row came back with its button and the person
+        // was invited to close it again. The figure is part of the question too - the close route
+        // refuses a lost chargeback that records no figure, so offering the control there offers
+        // one whose only outcome is a 409.
         const listedAfterLoss =
           disputeBlock.blocked &&
           disputeBlock.lost &&
           order.refundStatus === "pending" &&
           Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS &&
-          Math.max(0, Math.round(Number((order as { chargebackLostMinor?: number | null }).chargebackLostMinor ?? 0))) > 0;
+          Math.max(0, Math.round(Number((order as { chargebackLostMinor?: number | null }).chargebackLostMinor ?? 0))) > 0 &&
+          !(order as { chargebackLossClosedAt?: Date | null }).chargebackLossClosedAt;
         // Money moved that this order cannot account for. Read once, because the row has to
         // answer two questions with it: whether it may be settled from here, and what it says.
         const needsProviderCheck = Boolean(
@@ -7545,6 +7559,8 @@ export const settleManualOrderRefund = async (
         reconciliationKind: true,
         chargebackLostAt: true,
         chargebackLostMinor: true,
+        // Whether this row has already been closed on its loss. The close is the only writer.
+        chargebackLossClosedAt: true,
         // Whether the payment carries a refund no order could account for. Without it this route
         // prices a payout on a row the queue refuses to offer a button for, and the comment above
         // canSettle would be a promise the route does not keep.
@@ -7644,6 +7660,16 @@ export const settleManualOrderRefund = async (
           res,
           409,
           `This order's payment was taken back through a chargeback: the bank returned ${formatEgp(recordedLossMinor / 100)} to the buyer, so no refund is sent from here and nothing is owed on this row. To close it, confirm the loss by sending chargebackLossMinor as ${recordedLossMinor} - the figure recorded on the order. Nothing was written.`
+        );
+      }
+      // A close that can run twice is a close whose idempotency lives nowhere: the second press
+      // rewrote the same fields and answered 200, which looked harmless and proved the route had no
+      // notion of "already done". The stamp is the claim, and a stamped row is refused here.
+      if ((order as { chargebackLossClosedAt?: Date | null }).chargebackLossClosedAt) {
+        return sendApiError(
+          res,
+          409,
+          "This row was already closed on the chargeback loss. Nothing was written, and there is nothing left to send or record on it."
         );
       }
       chargebackLossMinorAcknowledged = recordedLossMinor;
@@ -7948,7 +7974,14 @@ export const settleManualOrderRefund = async (
           // job settled meanwhile) is left alone - and the three figures the payout
           // was priced from, so a settlement that lands without moving the status
           // cannot be paid at a price taken before it.
-          where: { id: orderId, refundStatus: order.refundStatus as string, AND: pricedAsRead },
+          where: {
+            id: orderId,
+            refundStatus: order.refundStatus as string,
+            AND: pricedAsRead,
+            // The claim on the close arm, in the write's own filter: two admins pressing at once
+            // both pass the read above, and only the first finds the row still unstamped.
+            ...(closesAsChargebackLoss ? { chargebackLossClosedAt: null } : {}),
+          },
           data: {
             // Row 1298: a row closed because the bank already returned the money keeps the refund
             // state it had. "refunded" would price it as a full refund on the seller's side -
@@ -7976,6 +8009,8 @@ export const settleManualOrderRefund = async (
             refundNote: closesAsChargebackLoss
               ? chargebackLossClosedNote(chargebackLossMinorAcknowledged)
               : null,
+            // The stamp, written by the only route that closes a row on its loss.
+            ...(closesAsChargebackLoss ? { chargebackLossClosedAt: new Date() } : {}),
             // The money moved by hand, so the marker that says how much has moved records
             // it here, in the write that moves the status: raised by what this payout sent,
             // never assigned to the decision's figure, so a provider partial that landed
