@@ -76,6 +76,15 @@ describe("database URLs a workflow carries", () => {
       .flatMap((entry: string) => databaseUrlsIn(fs.readFileSync(path.join(dir, entry), "utf8")));
     expect(urls.length).toBeGreaterThan(0);
     expect(urls.filter(refused)).toEqual([]);
-    expect(urls.map(databaseNameOf).sort()).toEqual(["bingo_integration_test", "bingo_test", "bingo_test"]);
+    // The e2e job's backfill step runs its spec twice in its own database, because that spec counts
+    // rows in the whole collection and the suite's leftovers would break the first run before the
+    // cleanup was exercised. Its name is carried here so the census sees every database a workflow
+    // names, and the `_test` suffix is what the refusal rule above requires of all of them.
+    expect(urls.map(databaseNameOf).sort()).toEqual([
+      "bingo_backfill_twice_test",
+      "bingo_integration_test",
+      "bingo_test",
+      "bingo_test",
+    ]);
   });
 });
