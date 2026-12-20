@@ -71,6 +71,74 @@ const install = (initial: Record<string, any>) => {
 const orderWrites = (double: any) =>
   double.calls.filter((call: any) => call.model === "orders" && call.op === "updateMany");
 
+describe("two refunds of one amount, each named by the provider", () => {
+  // The shape the drift clear now records: one payment, two refunds of the same amount, and each
+  // movement carrying its own provider id instead of an amount alone. This is what the clear could
+  // not produce before `payment_drifts.refundIds` existed, and it is the case the amount arm cannot
+  // decide - two entries, one figure, and only the id says which one died.
+  const twoNamed = () =>
+    row({
+      refundedMinor: 20_000,
+      refundSettledMinor: 20_000,
+      refundSettledIds: ["re_1", "re_2"],
+      refundSettledMovements: [
+        { refundId: "re_1", amountMinor: 10_000, landedMinor: 10_000, paymentIntentId: "pi_1" },
+        { refundId: "re_2", amountMinor: 10_000, landedMinor: 20_000, paymentIntentId: "pi_1" },
+      ],
+    });
+
+  it("releases the refund the failure names and leaves the other one counted", async () => {
+    const { state, tx } = install(twoNamed());
+
+    const outcome = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_1",
+      amountMinor: 10_000,
+      paymentIntentId: "pi_1",
+    });
+
+    expect(outcome).toEqual({ ok: true, settledMinor: 10_000 });
+    // The dead refund's entry and its name are both gone; the live one keeps its own.
+    expect(state.row.refundSettledMovements).toEqual([
+      { refundId: "re_2", amountMinor: 10_000, landedMinor: 20_000, paymentIntentId: "pi_1" },
+    ]);
+    expect(state.row.refundSettledIds).toEqual(["re_2"]);
+    expect(state.row.refundFailedIds).toEqual(["re_1"]);
+  });
+
+  it("then refuses a raise that names the dead refund, which is the tombstone doing its job", async () => {
+    // The row's own close condition asks that "the raise path still accepts the id the failure
+    // named". It does not, and it must not: a refund the provider reported failed never moved money
+    // under that id, and a retry of it reaches the provider as a new refund with a new id. The
+    // property that matters is the other one - releasing one movement does not poison the live one -
+    // and that is the second half of this case.
+    const { state, tx } = install(twoNamed());
+    await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_1",
+      amountMinor: 10_000,
+      paymentIntentId: "pi_1",
+    });
+
+    const dead = await raiseRefundedMinorToTotal({
+      tx,
+      orderId: state.row.id,
+      totalMinor: 30_000,
+      refundIds: ["re_1"],
+      paymentIntentId: "pi_1",
+    });
+    expect(dead).toEqual({ ok: false, reason: "already_failed" });
+
+    // And the live refund's own money is still where the release left it: the marker, the entry and
+    // the name all stand, so nothing about this order has to be reconstructed by hand.
+    expect(state.row.refundSettledMinor).toBe(10_000);
+    expect(state.row.refundSettledIds).toEqual(["re_2"]);
+    expect(state.row.refundFailedIds).toEqual(["re_1"]);
+  });
+});
+
 describe("two movements standing on one order, and which one a failure releases", () => {
   // The case the design turns on. Two movements counted from figures - no provider id on either -
   // and the earlier one fails. A release keyed on a name recomputed from the marker can only ever
