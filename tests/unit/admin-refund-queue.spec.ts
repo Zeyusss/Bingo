@@ -76,7 +76,13 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 }));
 jest.mock("../../apps/order-service/src/utils/processRefund", () => {
   const refundStateAtProvider = jest.fn();
+  // The sentences the queue prints for a refused or unread row live in the module this file
+  // replaces, and the route imports them by name: a factory that lists only the fns hands the route
+  // `undefined` and the row goes silent, which is the defect these cases exist to catch. So the real
+  // module is loaded and only the calls are replaced.
+  const actual = jest.requireActual("../../apps/order-service/src/utils/processRefund");
   return {
+    ...actual,
     processRefund: jest.fn(),
     refundAlreadyIssued: jest.fn(),
     refundStateAtProvider,
@@ -95,6 +101,10 @@ import prisma from "@packages/libs/prisma";
 import { netRevenueOf, refundStillOwedMinor } from "@packages/utils/order-status";
 import { refundAlreadyIssued, refundStateAtProvider } from "../../apps/order-service/src/utils/processRefund";
 import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../apps/order-service/src/utils/case-decision";
+import {
+  REFUND_PROVIDER_REFUSED_NOTE,
+  REFUND_PROVIDER_UNREAD_NOTE,
+} from "../../apps/order-service/src/utils/processRefund";
 import {
   getRefundsNeedingAttention,
   settleManualOrderRefund,
@@ -1301,6 +1311,68 @@ describe("which queue rows a person can settle", () => {
     expect(body(res).orders[0].canSettle).toBe(true);
     // Nothing to explain, so the row keeps the sentence its state already gives it.
     expect(body(res).orders[0].providerCheckNote).toBeNull();
+  });
+
+  it("warns on a provider-refused row, in the refusal's own words, and keeps the button", async () => {
+    db.orders.findMany.mockResolvedValue([
+      queueRow({
+        refundStatus: "manual",
+        refundOwedMinor: 50000,
+        refundedMinor: 50000,
+        refundProviderRefusedAt: new Date("2026-12-19T09:00:00Z"),
+      }),
+    ]);
+    db.orders.count.mockResolvedValue(1);
+
+    const res = await call();
+    const row = body(res).orders[0];
+
+    expect(row.needsProviderCheck).toBe(true);
+    expect(row.providerCheckNote).toBe(REFUND_PROVIDER_REFUSED_NOTE);
+    expect(row.canSettle).toBe(true);
+    expect(refundReason(row as any)).toBe(REFUND_PROVIDER_REFUSED_NOTE);
+  });
+
+  it("warns on a row nobody could read, in words that do not claim the provider refused", async () => {
+    db.orders.findMany.mockResolvedValue([
+      queueRow({
+        refundStatus: "unverified",
+        paymentIntentId: "pi_readable",
+        refundOwedMinor: 50000,
+        refundedMinor: 50000,
+      }),
+    ]);
+    db.orders.count.mockResolvedValue(1);
+
+    const res = await call();
+    const row = body(res).orders[0];
+
+    expect(row.needsProviderCheck).toBe(true);
+    expect(row.providerCheckNote).toBe(REFUND_PROVIDER_UNREAD_NOTE);
+    expect(row.providerCheckNote).not.toBe(REFUND_PROVIDER_REFUSED_NOTE);
+  });
+
+  it("says both sentences when a row carries two of the three facts, action first", async () => {
+    db.orders.findMany.mockResolvedValue([
+      queueRow({
+        refundStatus: "manual",
+        refundOwedMinor: 50000,
+        refundedMinor: 50000,
+        refundUnattributedAt: new Date("2026-12-13T09:00:00Z"),
+        refundProviderRefusedAt: new Date("2026-12-19T09:00:00Z"),
+      }),
+    ]);
+    db.orders.count.mockResolvedValue(1);
+
+    const row = body(await call()).orders[0];
+
+    expect(row.needsProviderCheck).toBe(true);
+    expect(row.providerCheckNote).toBe(
+      `${REFUND_PROVIDER_REFUSED_NOTE} ${ORDER_REFUND_UNATTRIBUTED_MESSAGE}`,
+    );
+    expect(refundReason(row as any)).toBe(
+      `${REFUND_PROVIDER_REFUSED_NOTE} ${ORDER_REFUND_UNATTRIBUTED_MESSAGE}`,
+    );
   });
 
   it("says yes to a hand refund, and to a pending one the job has stopped retrying", async () => {

@@ -157,6 +157,19 @@ export const REFUND_MANUAL_REASONS: readonly RefundManualReason[] = [
  * Anything that counts attempts or escalates a person on a clock has to ask this
  * rather than read `manual`.
  */
+// The words a person needs before they touch a refund the provider refused or could not be read
+// for. Exported because the queue is the screen where the money is actually sent, and a sentence
+// that exists only in this file's return value never reaches it: the row carried false/null for
+// both marks and invited a hand payout over money the provider may already have refunded.
+export const REFUND_PROVIDER_REFUSED_NOTE =
+  "The payment provider refused the refund-state check (a permanent failure, not an outage), so nobody can say whether a refund already exists for this order. Check the provider's dashboard before sending anything: if a refund is already there, paying by hand pays the buyer twice.";
+
+// The same risk, from the other side: the read failed rather than answering no. The instruction to
+// the person differs - nothing here says the provider refused anything - but the thing they must do
+// before recording anything is the same.
+export const REFUND_PROVIDER_UNREAD_NOTE =
+  "The payment provider could not be read for this order's refund, so nobody can say whether one already exists. Check the provider's dashboard before recording anything here: if a refund is already there, paying by hand pays the buyer twice.";
+
 export const mayBeAskedAgain = (reason: RefundManualReason | undefined | null): boolean =>
   reason === "provider-unreadable";
 
@@ -395,7 +408,7 @@ export const processRefund = async (
               : "provider-unattributable",
         message:
           already === "provider-refused"
-            ? "The payment provider refused the refund-state check (a permanent failure, not an outage), so nobody can say whether a refund already exists for this order. Check the provider's dashboard before sending anything: if a refund is already there, paying by hand pays the buyer twice."
+            ? REFUND_PROVIDER_REFUSED_NOTE
             : already === "partial"
               ? "The provider already holds part of this order's money as a refund, so a person has to settle the rest."
               : "The provider holds a live refund on this payment that cannot be attributed to this order, so a person has to settle it.",
