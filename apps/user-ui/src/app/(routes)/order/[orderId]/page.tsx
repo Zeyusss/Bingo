@@ -9,7 +9,7 @@ import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { refundOnRecordRefusesCancel, refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
-import { refundInFlight, refundStateUnconfirmed as refundStateUnconfirmedOf, stateOf } from "@packages/utils/refund-in-flight";
+import { stateOf } from "@packages/utils/refund-in-flight";
 import {
   caseHandPayoutAnswer,
   refundCaveatOf,
@@ -23,9 +23,7 @@ import {
   type MoneyFactState,
 } from "@packages/utils/order-state";
 import {
-  HAND_PAYOUT_SENTENCES,
   REFUSAL_FOLLOW_UP_HREF,
-  isHandPayoutStatus,
   REFUSAL_FOLLOW_UP_LEAD,
   REFUSAL_FOLLOW_UP_LINK,
   caseCashRefundLineFor,
@@ -822,24 +820,6 @@ const page = () => {
     !statusSentenceIsTheBlocks
       ? statusView.sentence
       : null;
-  // What the buyer's payload actually carries, and the only figure this sentence may use: the
-  // money that has SETTLED. `refundedMinor` is withheld from the buyer on purpose
-  // (orders.ts ORDER_BUYER_REFUND_VIEW) because it counts a commitment from the moment a decision
-  // is made, and a commitment is not money. This line used to subtract that withheld figure from
-  // the settled one, so it depended on a field the payload never sends and could not print at all
-  // in production, while every case that pinned it set the field by hand and passed.
-  //
-  // The sentence therefore says what the record shows - how much has been sent back - and says
-  // nothing about what remains, because this payload does not know. The old wording promised the
-  // rest ("X of the Y is still to be paid"), which is the overstatement direction: a buyer would
-  // read money as returned on a decision alone. Saying less is the honest trade, and the buyer
-  // still learns that money came back and how much.
-  //
-  // The hand-payout arms keep their own sentence and this line stands down on them: there the money
-  // did NOT come back through the payment method, so "has been refunded to your payment method"
-  // would be false on exactly the rows that say a person pays it. Membership in the module's own
-  // set rather than a word match, which is what that set exists for.
-  const refundSettledSoFarMinor = Math.round(Number(order?.refundSettledMinor ?? 0));
   // Two ways a refund is a person's job rather than the payment method's: the row's own state says
   // so, or the sentence the refund view chose is one of the module's hand-payout sentences. Either
   // one means the money does not travel back through the payment method, so the sentence below
@@ -848,35 +828,20 @@ const page = () => {
   // reading `.line` off the union is a compile error on that member, and an empty string is the
   // honest answer rather than a narrowing written to keep the read.
   const refundViewLine = refundView.kind === "silent" ? "" : String(refundView.line ?? "");
-  // Both guards read the CASE as well as the order, because `refundInFlight` does. On a cash order
-  // the case is the only place a hand payout lives - the page fetches it for cash orders alone - so
-  // a guard that read only the order let the sentence print on a COD order whose case said the
-  // payout was still owed, naming a payment method that order never had. Both are consts in this
-  // component and nothing else reads them, so widening them here widens nothing else.
-  const refundGoesBackByHand =
-    HAND_PAYOUT_SENTENCES.includes(refundViewLine) ||
-    isHandPayoutStatus(orderRefundStatus) ||
-    isHandPayoutStatus(caseRefundStatus);
-  // A state that has not confirmed the money - `pending`, `unverified` - is a caution, and this line
-  // may not replace it. Suppressing a duplicate FIGURE sentence is the goal; suppressing the state's
-  // own SENTENCE is a different edit, and it printed a completion claim beside a block that still
-  // read "Not confirmed back 300.00 EGP": two surfaces disagreeing about one payment inside one
-  // block. The line speaks only where the state has nothing true to say about the money.
-  const refundStateUnconfirmed = refundStateUnconfirmedOf({
-    refundStatus: orderRefundStatus,
-    caseRefundStatus,
-  });
-  const refundFinishLine =
-    order &&
-    refundSettledSoFarMinor > 0 &&
-    !refundGoesBackByHand &&
-    !refundStateUnconfirmed &&
-    refundInFlight({
-      refundStatus: orderRefundStatus,
-      caseRefundStatus,
-    })
-      ? `${formatEgp(refundSettledSoFarMinor / 100)} of this order has been refunded to your payment method.`
-      : null;
+  // There was a completion line here: "X of this order has been refunded to your payment method",
+  // gated on `!refundGoesBackByHand && !refundStateUnconfirmed && refundInFlight(...)`. It could
+  // never print. `refundInFlight` accepts exactly manual_pending, pending, manual and unverified;
+  // the hand family covers the first two and `refundStateUnconfirmed` the other two, so every state
+  // the line needed was caught by one of its own guards, and the three `!refundFinishLine`
+  // conditions below were permanently true.
+  //
+  // It is removed rather than given a state to print on, because the gate it sat behind is the
+  // in-flight gate and "has been refunded to your payment method" describes a completed refund.
+  // In flight is exactly when the money has not gone back, so the sentence was on the wrong arm
+  // rather than missing a state. A completion sentence for a partial settlement belongs on a
+  // settled arm; if one is wanted there it is a new line written for that arm.
+  //
+  // Neither #2210 nor #2215 caused this - the line was unreachable before both.
   const partialRefundLine = refundView.kind === "partial"
     ? refundView.line ?? partialRefundSentence(formatEgp(refundView.amount), formatEgp(order.total))
     : null;
@@ -1477,7 +1442,7 @@ const page = () => {
             one money sentence, in the place the design puts it. These blocks stay for
             the orders that have no log yet, which is the only case where the order's
             own columns are the whole truth. */}
-        {cardCaseRefundLine && !refundFinishLine && !stateCarriesMoneyFact(order?.state) &&
+        {cardCaseRefundLine && !stateCarriesMoneyFact(order?.state) &&
         cardCaseRefundLine !== refundViewLine &&
         // The view's own money sentence wins wherever it exists. The case sentences are written for a
         // row where nothing has moved - "nothing has come back on your payment method yet", "being
@@ -1491,9 +1456,9 @@ const page = () => {
         // fact lives in two.
         refundView.kind !== "settled" && refundView.kind !== "partial" &&
         refundView.kind !== "failed" && (
-          // The one sentence this buyer gets about the money, and the completion claim cannot sit
-          // beside it: the guards stand that line down on an unconfirmed case, so the two are
-          // mutually exclusive by construction rather than by this check.
+          // The one sentence this buyer gets about the money. It used to have a neighbour that
+          // claimed the refund was complete; that line could never print and has been removed, so
+          // there is nothing here for this sentence to sit beside.
           //
           // Compared with the view's own line, the way every neighbour in this block is. The detail
           // route derives `refundMethod` from the ledger row, so the same row that sets
@@ -1511,14 +1476,14 @@ const page = () => {
             <span className="font-medium">{cardCaseRefundLine}</span>
           </p>
         )}
-        {!refundFinishLine && !replacesRefusal && !stateCarriesMoneyFact(order?.state) && cashRefundLine ? (
+        {!replacesRefusal && !stateCarriesMoneyFact(order?.state) && cashRefundLine ? (
           // A cash order: the case row is the only place its refund is described,
           // and the sentence is the copy module's, not a second one written here.
           <p>
             <span className="font-semibold">Refund:</span>{" "}
             <span className="font-medium">{cashRefundLine}</span>
           </p>
-        ) : !refundFinishLine && !stateCarriesMoneyFact(order?.state) && refundView.kind === "status" &&
+        ) : !stateCarriesMoneyFact(order?.state) && refundView.kind === "status" &&
           (refundView.line !== orderHeadline.sentence || refundView.status === "manual") ? (
           <p>
             {refundView.line !== orderHeadline.sentence && <span className="font-semibold">Refund: </span>}
@@ -1535,13 +1500,13 @@ const page = () => {
               )}
             </span>
           </p>
-        ) : !refundFinishLine && (replacesRefusal || !stateCarriesMoneyFact(order?.state)) && refundView.kind === "settled" && refundView.line !== orderHeadline.sentence ? (
+        ) : (replacesRefusal || !stateCarriesMoneyFact(order?.state)) && refundView.kind === "settled" && refundView.line !== orderHeadline.sentence ? (
           // A confirmed whole refund can replace the case refusal or fill a gap in the log.
           <p>
             <span className="font-semibold">Refund:</span>{" "}
             <span className="font-medium">{refundView.line}</span>
           </p>
-        ) : !refundFinishLine && (replacesRefusal || !stateCarriesMoneyFact(order?.state)) && refundView.kind === "partial" ? (
+        ) : (replacesRefusal || !stateCarriesMoneyFact(order?.state)) && refundView.kind === "partial" ? (
           // The gap the states leave: a partial refund, which reads as a paid order.
           // The sentence carries both figures so the buyer does not have to subtract,
           // and says nothing about the order's fate - the rest of it still stands.
@@ -1560,14 +1525,6 @@ const page = () => {
               <p className="text-xs text-gray-500">{refundView.note}</p>
             ) : null}
           </>
-        ) : null}
-        {refundFinishLine ? (
-          // A div rather than a p: the money block is a run of <p> figures, and the readers that
-          // enumerate that block (order-page-outstanding-figure, money-block-enumeration) take
-          // every paragraph in it. This line is a sentence beside the block, not a figure in it.
-          <div data-testid="refund-finishing" className="mt-1 text-sm text-gray-700">
-            {refundFinishLine}
-          </div>
         ) : null}
         {!stateAlreadySaysTheFailure && refundCaveat && (
           <p>
