@@ -71,6 +71,14 @@ const order = (extra: any = {}) => ({
   ...extra,
 });
 
+// The admin page prints the fold, not the column, so an admin fixture without one reads `Unknown`
+// and the status-line lookups below would miss. This file is about the money line's wording, so
+// the fold is given the word the case means the row to have - it is not asserting the fold here.
+const adminOrder = (extra: any = {}) => {
+  const row = order(extra);
+  return { ...row, state: { status: row.status }, stateKnown: true };
+};
+
 describe("seller order page", () => {
   it("calls the line the order total while the cash has not been collected", async () => {
     // A cash on delivery order reads Pending until the cash is in hand. The
@@ -129,7 +137,7 @@ describe("seller order page", () => {
 
 describe("admin order page", () => {
   it("calls the line the order total while the cash has not been collected", async () => {
-    adminGetMock.mockResolvedValue({ data: { order: order() } });
+    adminGetMock.mockResolvedValue({ data: { order: adminOrder() } });
 
     render(<AdminOrderPage />);
 
@@ -141,7 +149,7 @@ describe("admin order page", () => {
 
   it("calls it the total paid once the order is paid", async () => {
     adminGetMock.mockResolvedValue({
-      data: { order: order({ status: "Paid", paymentMethod: "Credit Card" }) },
+      data: { order: adminOrder({ status: "Paid", paymentMethod: "Credit Card" }) },
     });
 
     render(<AdminOrderPage />);
@@ -154,7 +162,7 @@ describe("admin order page", () => {
   it("does not call it paid when the money has been refunded", async () => {
     adminGetMock.mockResolvedValue({
       data: {
-        order: order({ status: "Paid", paymentMethod: "Credit Card", refundStatus: "refunded" }),
+        order: adminOrder({ status: "Paid", paymentMethod: "Credit Card", refundStatus: "refunded" }),
       },
     });
 

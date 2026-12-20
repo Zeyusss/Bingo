@@ -73,6 +73,17 @@ it("prints the fold's word when the column and the fold disagree", async () => {
   expect(statusRow()).not.toContain("Paid");
 });
 
+it("prints the fold's word when the column is the stale one", async () => {
+  // The same disagreement the other way round: the column still says the order was cancelled and
+  // the order's own log has since moved it on. Two cases in one direction would pass together if
+  // the row ever fell back to "whichever of the two is not the first one", so the pair is here to
+  // make a swap visible rather than a single agreement.
+  await renderPage(orderWith({ status: "Cancelled", state: { status: "Paid" }, stateKnown: true }));
+
+  await waitFor(() => expect(statusRow()).toContain("Paid"));
+  expect(statusRow()).not.toContain("Cancelled");
+});
+
 it("prints Unknown when the fold could not be read, and never the column", async () => {
   // An order with no rows in its log yet: `state` is null and `stateKnown` says so. The column is
   // the one thing this row may not print, because printing it would hide the rows this reads
