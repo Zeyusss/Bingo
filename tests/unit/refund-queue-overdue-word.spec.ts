@@ -8,7 +8,7 @@
 import { refundReason } from "../../apps/admin-ui/src/utils/refund-queue";
 
 const OVERDUE =
-  "This case was decided over a day ago and no payout has been recorded. Open the case to record it, or reopen it if the money cannot be settled there.";
+  "This case was decided over a day ago and its payout is not fully recorded. Open the case to record it, or reopen it if the money cannot be settled there.";
 
 const base = {
   id: "66f1a2b3c4d5e6f708091234",
@@ -41,6 +41,23 @@ describe("a row the sweep has stamped overdue", () => {
     });
     expect(reason).toBe(dispute);
     expect(reason).not.toBe(OVERDUE);
+  });
+
+  it("says the payout is not FULLY recorded on a row where part of it was", () => {
+    // The state the old words were false in: a hand payout was recorded for part of the case, the
+    // stamp stands because the rest is not, and the sentence must not claim that nothing was
+    // recorded. The arm above this one refuses on the settled figure, so this row reaches here.
+    const reason = refundReason({
+      ...base,
+      handPayoutOverdueAt: "2026-12-19T06:00:00.000Z",
+      refundedMinor: 50000,
+      refundSettledMinor: 20000,
+    });
+    // Deliberately NOT pinned to the exact sentence: this case's job is the claim, not the
+    // wording, so it stays green through a reword that keeps the claim true and reds only if the
+    // sentence starts asserting that nothing was recorded.
+    expect(reason).not.toMatch(/no payout has been recorded/i);
+    expect(reason).toMatch(/not fully recorded/i);
   });
 
   it("says nothing about a clock on a row inside its day", () => {

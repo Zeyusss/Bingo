@@ -293,8 +293,17 @@ export function refundReason(order: RefundQueueRow): string {
   // The exit is named, because a mark with no exit hands someone a problem with nowhere to
   // go: the settle control is on this row, and if the reservation is gone the case has to
   // be reopened first.
+  // "not fully recorded", not "no payout has been recorded": the stamp stands on a part-paid
+  // case too, where a payout WAS recorded for part of it, so the old words were false in the one
+  // state the badge exists to flag. Nothing above this arm reads the settled figure - the two
+  // refusals above are `handPayoutBlocked` and `providerCheckNote`, and no other line in this
+  // function touches refundedMinor or refundSettledMinor - so a part-paid row reaches here like
+  // any other stamped one and this sentence has to be true on both. The refusal that does read
+  // the settled figure is in order-service (cases.ts, the reopen path), not here. The
+  // order-service sentence for the same mark says "its payout is not fully recorded"; this now
+  // says the same thing in the same words.
   if (order.handPayoutOverdueAt) {
-    return "This case was decided over a day ago and no payout has been recorded. Open the case to record it, or reopen it if the money cannot be settled there.";
+    return "This case was decided over a day ago and its payout is not fully recorded. Open the case to record it, or reopen it if the money cannot be settled there.";
   }
   if (order.refundPriceMissing) {
     return order.canConfirmProvider
