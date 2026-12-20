@@ -3373,17 +3373,37 @@ describe("a person-priced owed figure with no status", () => {
     expect(row.canSettle).toBe(true);
     expect(row.settleKind).toBe("settle_person_priced");
     expect(refundReason(row)).toContain("a figure someone entered");
-    // The row must not tell an admin to send money before the provider has been asked: the
-    // provider check happens inside the settle route, before it saves, so the instruction is to
-    // record only a payout already made - and it says plainly that there is no separate check
-    // control on this row, because there is not one.
-    expect(refundReason(row)).toContain("record it only if you have already paid the buyer by hand");
-    expect(refundReason(row)).toContain("no separate provider check");
+    // The row must not tell an admin to send money before the provider has been asked. This row
+    // HAS a payment intent to ask about, so the table renders "Check provider refund" beside the
+    // settle control, and the sentence names that control rather than denying it exists. The
+    // safeguard is the same either way: record only a payout already made by hand.
+    expect(refundReason(row)).toContain('Use "Check provider refund" first');
+    expect(refundReason(row)).toContain("record here only a payout you have already made by hand");
     expect(refundReason(row)).not.toContain("Pay it by hand");
+    expect(refundReason(row)).not.toContain("no provider refund to check");
     expect(settleActionLabel(row.settleKind)).toBe("Record the hand payout");
     // The provider question stays available beside the payout: a row a person priced can still be
     // one where the provider already sent something, and asking is the safe move before sending.
     expect(row.canConfirmProvider).toBe(true);
+  });
+
+  it("tells the truth on a person-priced row that has no provider to ask", async () => {
+    // The other variant: no payment intent, so the table renders no "Check provider refund" and
+    // the sentence must not promise one. Saying "use the check control" on a row that has none is
+    // the same class of lie as denying one that is there.
+    const base = queueRow({ refundOwedSource: "person" });
+    db.orders.findMany.mockResolvedValue([{ ...base, paymentIntentId: null, paymentMethod: null }]);
+    db.orders.count.mockResolvedValue(1);
+
+    const res = await call();
+    const row = body(res).orders[0];
+
+    expect(row.canConfirmProvider).toBe(false);
+    expect(row.settleKind).toBe("settle_person_priced");
+    expect(refundReason(row)).toContain("There is no provider refund to check on this row");
+    expect(refundReason(row)).not.toContain('Use "Check provider refund"');
+    // The safeguard does not vary with the control.
+    expect(refundReason(row)).toContain("Record it only if you have already paid the buyer by hand");
   });
 
   it("leaves a case-owned hand refund in the lane it already had", async () => {
