@@ -33,7 +33,11 @@ const db = prisma as any;
 const SECRET = "test-access-token-secret";
 process.env.ACCESS_TOKEN_SECRET = SECRET;
 
-const live = (id: string, role: string) => jwt.sign({ id, role }, SECRET);
+// An admin token carries the methods its session proved (docs/security/admin-2fa.md): the
+// socket refuses an admin token with no second factor, so a case about the admin fallback
+// has to send the shape an admin session actually has.
+const live = (id: string, role: string) =>
+  jwt.sign(role === "admin" ? { id, role, amr: ["pwd", "totp"] } : { id, role }, SECRET);
 // Signed by the same secret and already past its expiry, which is what a
 // session cookie from a site the reader logged out of - or never logged out of -
 // looks like in the browser.

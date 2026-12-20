@@ -14,6 +14,7 @@
 //
 // Run by .github/workflows/ui-e2e.yml against the local stack, like ui.mjs.
 import { createRequire } from "module";
+import { adminSignIn } from "../e2e/admin-factor.mjs";
 import fs from "fs";
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
@@ -57,25 +58,6 @@ const NAMES = { 60: "S".repeat(60), 81: "B".repeat(81), 200: "Q".repeat(200) };
 // every other row a stack already carries, and the check would then measure somebody
 // else's rows - or none.
 const SEEDED_STAMP = new Date("2000-01-01T00:00:00Z");
-
-async function loginViaApi(ctx, path, email) {
-  const res = await fetch(`${GATEWAY}${path}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-forwarded-for": freshIp() },
-    body: JSON.stringify({ email, password: PASSWORD }),
-  });
-  if (!res.ok) throw new Error(`login ${path} answered ${res.status}: ${(await res.text()).slice(0, 150)}`);
-  const lines = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
-  const cookies = lines
-    .map((line) => {
-      const [pair] = line.split(";");
-      const at = pair.indexOf("=");
-      return { name: pair.slice(0, at).trim(), value: pair.slice(at + 1).trim(), domain: "localhost", path: "/" };
-    })
-    .filter((cookie) => cookie.name && cookie.value);
-  if (!cookies.length) throw new Error(`login ${path} set no cookies`);
-  await ctx.addCookies(cookies);
-}
 
 const seeded = { users: [], sellers: [], shops: [], orders: [] };
 
@@ -218,7 +200,15 @@ async function main() {
     const adminEmail = await seed();
     browser = await chromium.launch();
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
-    await loginViaApi(ctx, "/api/login-admin", adminEmail);
+    // Two steps: the password leaves a challenge, and this fresh admin enrols before a session
+    // exists. The helper does both and hands the cookies over.
+    const adminSession = await adminSignIn({
+      gateway: GATEWAY,
+      email: adminEmail,
+      password: PASSWORD,
+      ip: freshIp(),
+    });
+    await ctx.addCookies(adminSession.cookies);
     const page = await ctx.newPage();
 
     // A 429 from the queue's own read limiter (20 reads a minute per admin account, and this

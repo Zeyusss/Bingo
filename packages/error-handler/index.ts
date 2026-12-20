@@ -55,10 +55,13 @@ export class AuthError extends AppError {
 }
 
 export class ForbiddenError extends AppError {  
+    // `code` is the refusal a client can act on. Without one a 403 is only a sentence:
+    // the admin guard's MFA_REQUIRED is what tells the admin app to ask for a code.
     constructor(
-        message = 'Access forbidden'
+        message = 'Access forbidden',
+        code?: string
     ) {
-        super(message, 403);
+        super(message, 403, undefined, undefined, code);
     }
 }
 

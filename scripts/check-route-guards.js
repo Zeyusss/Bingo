@@ -118,6 +118,13 @@ const NON_GUARD_NAMES = new Set([
   // when the marker cannot be read), so a route carrying it without a session guard
   // is still a route with no session guard, which the mount and path rules catch.
   "requireRecentReauth",
+  // The admin half of that check (packages/middleware/requireRecentAdminMfa.ts), on the six
+  // admin routes that move money. Same reasoning: the session is established by
+  // isAuthenticated and isAdmin, and this decides only whether that session entered an
+  // authenticator code recently enough. It refuses on its own (403 REAUTH_REQUIRED, 503
+  // REAUTH_UNAVAILABLE), so a route carrying it with no session guard is still a route with
+  // no session guard, and the mount and path rules catch that.
+  "requireRecentAdminMfa",
 ]);
 
 // A rate limiter, by name. Anchored at the end of the identifier, unlike the
@@ -421,6 +428,12 @@ const NO_SESSION_ROUTES = new Set([
   "POST /api/verify-seller",
   "POST /api/login-seller",
   "POST /api/login-admin",
+  // The admin second factor's four pre-session routes: they run on the challenge cookie
+  // the password step leaves behind, and a session by definition does not exist yet.
+  "POST /api/admin-mfa/verify",
+  "POST /api/admin-mfa/recovery",
+  "POST /api/admin-mfa/enrol/start",
+  "POST /api/admin-mfa/enrol/confirm",
   "POST /api/forget-password-user",
   "POST /api/verify-password-user",
   "POST /api/reset-password-user",
@@ -669,6 +682,13 @@ const ALLOWED = [
   { method: "POST", path: "/api/verify-seller", basis: "no-session", reason: "sign-up OTP; no session exists until it passes" },
   { method: "POST", path: "/api/login-seller", basis: "no-session", reason: "sign-in" },
   { method: "POST", path: "/api/login-admin", basis: "no-session", reason: "sign-in" },
+  // The admin second factor (docs/security/admin-2fa.md). None of these four has a session
+  // to guard: they run on the single-use challenge cookie the password step leaves behind,
+  // which is a JWT in Redis that only these routes read. A session is what they mint.
+  { method: "POST", path: "/api/admin-mfa/verify", basis: "no-session", reason: "the code step of the admin sign-in; proved by the challenge cookie, and the session is what it mints" },
+  { method: "POST", path: "/api/admin-mfa/recovery", basis: "no-session", reason: "the recovery-code step of the admin sign-in; proved by the challenge cookie plus one unused code" },
+  { method: "POST", path: "/api/admin-mfa/enrol/start", basis: "no-session", reason: "shows a pending key to the operator who just proved the password; it opens nothing until a code confirms it" },
+  { method: "POST", path: "/api/admin-mfa/enrol/confirm", basis: "no-session", reason: "a code from the pending key turns it into the account's factor and starts the session" },
   // Password recovery: proved by the OTP in the request, not by a session.
   { method: "POST", path: "/api/forget-password-user", basis: "no-session", reason: "reset request; no session by definition" },
   { method: "POST", path: "/api/verify-password-user", basis: "no-session", reason: "reset OTP check" },
@@ -813,6 +833,7 @@ const LIMITER_BASELINE = [
   // service sees it - one service-wide bucket, not a ceiling chosen for the route
   // and nothing at all to a caller already inside the network. The point of the
   // rule is that a new read cannot join this list without a line here.
+  { method: "GET", path: "/api/admin-mfa/status", basis: "edge-limiter", reason: "reads the operator's own second-factor state: one indexed count of their unused recovery codes plus one Redis read of their session's step-up marker. The isAdmin role does the work and the api mount's 200 a minute per address bounds the rate" },
   { method: "GET", path: "/admin/api/get-all-products", basis: "edge-limiter", reason: "reads the admin product list one page at a time, capped at 100 rows; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
   { method: "GET", path: "/admin/api/reviews/reported", basis: "edge-limiter", reason: "reads the reported-review queue one page at a time, capped at 100; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },
   { method: "GET", path: "/admin/api/chats", basis: "edge-limiter", reason: "reads the admin chat list one page at a time, capped at 50, with the search text trimmed to 100 characters; the isAdmin role does the work and the api-admin mount's 200 a minute per address bounds the rate" },

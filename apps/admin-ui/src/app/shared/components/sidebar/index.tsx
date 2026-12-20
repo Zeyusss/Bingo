@@ -405,6 +405,27 @@ const SidebarWrapper = () => {
             </Link>
           </nav>
         </div>
+
+        {/* The operator's own account: the authenticator and the recovery codes that let
+            them sign in (docs/security/admin-2fa.md). */}
+        <div className="mb-6">
+          <h3 className="px-4 mb-3 text-xs font-semibold text-gray-500 uppercase tracking-wider font-Roboto">
+            Account
+          </h3>
+          <nav className="space-y-1">
+            <Link
+              href="/dashboard/security"
+              className={`flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-200 group ${
+                activeSidebar === "/dashboard/security"
+                  ? "bg-red-50 text-red-600 shadow-sm"
+                  : "text-gray-700 hover:bg-gray-50 hover:text-gray-900"
+              }`}
+            >
+              <ShieldCheck size={20} color={activeSidebar === "/dashboard/security" ? "#dc2626" : "#6b7280"} />
+              <span className="font-medium font-Roboto">Security</span>
+            </Link>
+          </nav>
+        </div>
       </div>
 
       {/* Footer Section - Logout */}

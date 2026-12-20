@@ -12,6 +12,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { clampPage } from "@packages/utils/list-page";
 import { AlertTriangle, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import { useAdminStepUp, withStepUp } from "../../../utils/adminStepUp";
 import RefundsTable from "./RefundsTable";
 import {
   recordOwedNeedsAFigure,
@@ -24,6 +25,7 @@ import { refundOwedMinorFromEgp } from "../../../utils/record-owed";
 const PAGE_SIZE = 20;
 
 const RefundsNeedingAttentionPage = () => {
+  const stepUp = useAdminStepUp();
   const [rows, setRows] = useState<RefundQueueRow[]>([]);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
@@ -157,7 +159,10 @@ const RefundsNeedingAttentionPage = () => {
     setSettleError("");
     setNotice("");
     try {
-      const res = await axiosInstance.post(
+      // Recording a hand payout needs a code entered in the last fifteen minutes, so a
+      // refusal is answered with the prompt and the same request once more.
+      const res = await withStepUp(stepUp.ensure, () =>
+        axiosInstance.post(
         `/order/api/admin-settle-refund/${id}`,
         providerOnly
           ? { providerOnly: true }
@@ -170,6 +175,7 @@ const RefundsNeedingAttentionPage = () => {
               ...(pendingSettle?.refundStatus === "unverified" ? { acknowledgeUnverified: true } : {}),
             },
         { requestOptions: { quiet: true } }
+        ),
       );
       setPendingSettle(null);
       setReference("");

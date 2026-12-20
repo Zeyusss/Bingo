@@ -389,6 +389,13 @@ const strictAuthPaths = new Set([
   "/login-user",
   "/login-seller",
   "/login-admin",
+  // The admin second factor's pre-session routes: each one is a guess at a six-digit code
+  // or a ten-character recovery code, so they belong on the strict bucket with the
+  // sign-ins rather than the ordinary API allowance.
+  "/admin-mfa/verify",
+  "/admin-mfa/recovery",
+  "/admin-mfa/enrol/start",
+  "/admin-mfa/enrol/confirm",
   "/user-registration",
   "/seller-registration",
   "/verify-user",

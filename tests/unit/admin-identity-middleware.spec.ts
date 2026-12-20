@@ -35,7 +35,10 @@ const SECRET = "test-access-token-secret";
 
 process.env.ACCESS_TOKEN_SECRET = SECRET;
 
-const token = (id: string, role: string) => jwt.sign({ id, role, tv: 0 }, SECRET);
+// An admin token carries the methods its session proved; isAdmin refuses an admin identity
+// without a second factor (docs/security/admin-2fa.md). A buyer token carries none.
+const token = (id: string, role: string) =>
+  jwt.sign(role === "admin" ? { id, role, tv: 0, amr: ["pwd", "totp"] } : { id, role, tv: 0 }, SECRET);
 
 const adminRow = { id: "admin-1", role: "admin", tokenVersion: 0 };
 const buyerRow = { id: "buyer-1", role: "user", tokenVersion: 0 };

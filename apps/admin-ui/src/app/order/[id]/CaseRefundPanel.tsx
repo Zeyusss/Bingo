@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import Image from "next/image";
 import { CheckCircle2, Loader2 } from "lucide-react";
 import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
+import { stepUpPrompt, withStepUp } from '../../../utils/adminStepUp';
 import { formatEgp } from "@/utils/format-currency";
 import { toMinorUnits } from "@packages/utils/currency";
 import { noRefundConfirmation, REOPEN_SENTENCE, REPLACEMENT_SENTENCE } from "../../../utils/case-close-copy";
@@ -289,12 +290,18 @@ const CASE_REASONS = [
  * write anywhere else in the file is a red case in the spec.
  */
 const caseWrite = (row: Pick<CaseRow, "id">, action: string, body: any = {}, options?: any) =>
-  // The third argument only when there is one: `post(url, body, undefined)` is a different call
-  // from `post(url, body)` to every `toHaveBeenCalledWith` in the panel's specs, and those
-  // assertions are correct statements about the request rather than things to loosen here.
-  options === undefined
-    ? axiosInstance.post(`/order/api/cases/${row.id}/${action}`, body)
-    : axiosInstance.post(`/order/api/cases/${row.id}/${action}`, body, options);
+  // A decision, a reopen and a settlement release money, so the server asks for a code
+  // entered in the last fifteen minutes; the other actions here never do. withStepUp sends
+  // the request as it is and only reacts to that one refusal, so wrapping the single place a
+  // case action leaves the panel costs nothing on the actions that do not move money.
+  withStepUp(stepUpPrompt, () =>
+    // The third argument only when there is one: `post(url, body, undefined)` is a different
+    // call from `post(url, body)` to every `toHaveBeenCalledWith` in the panel's specs, and
+    // those assertions are correct statements about the request rather than things to loosen.
+    options === undefined
+      ? axiosInstance.post(`/order/api/cases/${row.id}/${action}`, body)
+      : axiosInstance.post(`/order/api/cases/${row.id}/${action}`, body, options),
+  );
 
 export default function CaseRefundPanel({
   orderId,

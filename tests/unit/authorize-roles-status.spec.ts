@@ -78,7 +78,12 @@ describe("the role rewrites still happen, and a matching role still passes", () 
   });
 
   it("isAdmin makes the operator the acting user, as before", () => {
-    const req: any = { role: "user", user: { id: "u1" }, admin: { id: "a1" } };
+    // The session proved a code: the guard refuses an admin session that has not, which is the
+    // separate refusal asserted in tests/unit/admin-mfa-guard.spec.ts.
+    const req: any = {
+      role: "user", user: { id: "u1" }, admin: { id: "a1" },
+      authMethods: { a1: ["pwd", "totp"] },
+    };
     const { err } = run(isAdmin, req);
     expect(err).toBeUndefined();
     expect(req.role).toBe("admin");

@@ -5,6 +5,7 @@ import { readStateIsStale, readStateOf } from "@packages/utils/query-read-state"
 import { toast } from "react-hot-toast";
 import { CheckCircle2, ChevronRight, Clock3, Send, XCircle } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
+import { useAdminStepUp, withStepUp } from "../../../utils/adminStepUp";
 import ShopsWithoutALiveDestination from "./ShopsWithoutALiveDestination";
 import { CONFIRM_UNKNOWN_MESSAGE } from "../../../utils/write-outcome";
 import { formatEgp } from "@packages/utils/currency";
@@ -239,6 +240,7 @@ const ACTIONS: Record<
 };
 
 const WithdrawalsQueuePage = () => {
+  const stepUp = useAdminStepUp();
   const queryClient = useQueryClient();
   const [open, setOpen] = useState<{ row: QueueRow; action: Action } | null>(null);
   // The server's refusal, kept where the admin can read it. A toast is gone in seconds while the
@@ -323,9 +325,11 @@ const WithdrawalsQueuePage = () => {
         // quietly.
         if (isRetiredDestination(open?.row.methodType) && note.trim()) body.note = note.trim();
       }
-      const res = await axiosInstance.post(
-        `/order/api/admin/seller-withdrawals/${input.id}/decide`,
-        body,
+      // The decision releases money, so the server wants a code entered in the last fifteen
+      // minutes. withStepUp asks for one on the first refusal and then sends this exact body
+      // again - once.
+      const res = await withStepUp(stepUp.ensure, () =>
+        axiosInstance.post(`/order/api/admin/seller-withdrawals/${input.id}/decide`, body),
       );
       return res.data;
     },

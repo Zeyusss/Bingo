@@ -42,6 +42,9 @@ const bearerCaseRequest = () => ({
   user: { id: "buyer-1", role: "user" },
   admin: { id: "admin-1", role: "admin" },
   tokenVersions: { "buyer-1": 0, "admin-1": 0 },
+  // The methods each session proved. isAdmin refuses an admin identity without a second
+  // factor (docs/security/admin-2fa.md), so a request shaped like a real one carries them.
+  authMethods: { "buyer-1": ["pwd"], "admin-1": ["pwd", "totp"] },
   params: { notificationId: "64b7f0f0f0f0f0f0f0f0f0f0" },
 });
 

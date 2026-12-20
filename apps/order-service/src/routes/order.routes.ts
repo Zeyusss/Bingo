@@ -66,6 +66,7 @@ import {
   decideReconciliationWorkItem,
 } from "../controllers/order";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
+import { requireRecentAdminMfa } from "@packages/middleware/requireRecentAdminMfa";
 import { requireRecentReauth } from "@packages/middleware/requireRecentReauth";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
@@ -361,22 +362,26 @@ router.post(
 router.post("/cases/:id/admin-request", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, requestSellerAnswer);
 // A decision and a settlement both reach a payment provider, so they carry the
 // strictest bucket of the set.
-router.post("/cases/:id/decision", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, decide);
-router.post("/cases/:id/reopen", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, reopenCase);
+// The six routes below move someone's money, so the session's second factor is not enough
+// on its own: the operator re-enters a code within fifteen minutes
+// (packages/middleware/requireRecentAdminMfa.ts). Reassigning a case, asking a seller a
+// question and repairing a row do not move money and are left to the session alone.
+router.post("/cases/:id/decision", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, requireRecentAdminMfa, decide);
+router.post("/cases/:id/reopen", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, requireRecentAdminMfa, reopenCase);
 // Handing a case to another admin. Ownership is accountability: it changes who
 // follows the case and nothing about its money.
 router.post("/cases/:id/reassign", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, reassignCase);
 // A cash payout is confirmed by a person, and that is what writes its ledger row.
-router.post("/cases/:id/settle-refund", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, settleRefund);
+router.post("/cases/:id/settle-refund", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, requireRecentAdminMfa, settleRefund);
 // An unattributed refund blocks every case on the payment until a person says
 // where the money went, so the action that unblocks them is the admin's too.
-router.post("/cases/:id/clear-unattributed", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, clearUnattributedRefund);
+router.post("/cases/:id/clear-unattributed", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, requireRecentAdminMfa, clearUnattributedRefund);
 // The same figure, withdrawn. It is its own route rather than a null through the
 // route above, because "no figure recorded" and "a figure of zero" are different
 // statements about the money and the record path's amount field can only say the
 // second. It refuses while the figure is load-bearing, which is why it can be an
 // admin's route with no payout behind it.
-router.post("/cases/:id/clear-refund-owed", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, clearRefundOwed);
+router.post("/cases/:id/clear-refund-owed", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, requireRecentAdminMfa, clearRefundOwed);
 
 router.post("/create-payment-intent", isAuthenticatedFresh, hasUserAccount, userCsrf, paymentRoutesRateLimiter, createPaymentIntent);
 router.post("/create-payment-session", isAuthenticatedFresh, hasUserAccount, userCsrf, paymentRoutesRateLimiter, createPaymentSession);
@@ -700,6 +705,7 @@ router.post(
   isAdmin,
   adminCsrf,
   adminWithdrawalDecideLimiter,
+  requireRecentAdminMfa,
   adminDecideWithdrawal
 );
 // Recording that the account a payout is going to was checked against the seller's reviewed
@@ -1275,12 +1281,15 @@ router.post(
   reconciliationWorkItemDecideRateLimiter,
   decideReconciliationWorkItem
 );
-// A person paid the buyer; this records it so the row leaves the queue.
+// A person paid the buyer; this records it so the row leaves the queue. The hand payout is
+// one of the three actions that need a code entered in the last fifteen minutes: it is a
+// person asserting that money left an account, and the ledger row it writes is what the
+// reconciliation job trusts.
 router.post(
   "/admin-settle-refund/:orderId",
   isAuthenticatedFresh,
   isAdmin, adminCsrf,
-  refundQueueAdminRateLimiter, settleManualOrderRefund
+  refundQueueAdminRateLimiter, requireRecentAdminMfa, settleManualOrderRefund
 );
 // The one action that clears a reconciliation stamp (row 206/215). It re-checks
 // the units at the moment of clearing, because clearing puts the order back in

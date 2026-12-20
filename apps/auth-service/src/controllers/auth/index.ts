@@ -22,6 +22,17 @@ export { getSeller } from "./seller";
 export { logoutSeller } from "./seller";
 export { loginAdmin } from "./admin";
 export { getLoggedInAdmin } from "./admin";
+export {
+  adminMfaStatus,
+  adminStepUp,
+  confirmAdminTotpEnrolment,
+  confirmAdminTotpReplacement,
+  regenerateAdminRecoveryCodes,
+  startAdminTotpEnrolment,
+  startAdminTotpReplacement,
+  verifyAdminRecoveryCode,
+  verifyAdminTotp,
+} from "./admin-mfa";
 export { addUserAddress } from "./addresses";
 export { editUserAddress } from "./addresses";
 export { deleteUserAddress } from "./addresses";

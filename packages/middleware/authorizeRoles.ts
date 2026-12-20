@@ -8,6 +8,7 @@
 import { NextFunction, Response } from "express";
 import { REFRESH_COOKIE_BY_ROLE } from "../libs/auth/cookie-options";
 import { AuthError, ForbiddenError } from "../error-handler";
+import { MFA_REQUIRED_CODE, adminMfaSatisfied } from "../libs/auth/admin-mfa";
 
 // The refusal a role guard returns. 403 by default: the caller is authenticated
 // and lacks the role, which no retry can change.
@@ -134,6 +135,26 @@ export const isAdmin = (req: any, res: Response, next: NextFunction) => {
   }
   if (req.role !== "admin") {
     return next(denyRole(req, "admin", "Access Denied ! You are not an admin."));
+  }
+  // The admin second factor, and the one place it is enforced.
+  //
+  // This guard is on every admin route in every service (scripts/check-route-guards.js
+  // fails a registration that lacks it), so a session that has not proved a factor - one
+  // minted before enrolment, or a password-only session a refresh carried forward - can
+  // reach no admin surface at all: not a read, not a write, not the money routes.
+  //
+  // 403 with its own code, not 401: the session is valid and the caller is an admin, so
+  // the client's answer is the sign-in screen rather than a refresh-and-retry, which
+  // would mint the same password-only token again and loop.
+  const adminId = req.admin?.id ?? req.user?.id;
+  const methods = req.authMethods?.[adminId];
+  if (!adminMfaSatisfied(methods)) {
+    return next(
+      new ForbiddenError(
+        "Confirm a code from your authenticator app. Sign in again to enter one.",
+        MFA_REQUIRED_CODE,
+      ),
+    );
   }
   next();
 };

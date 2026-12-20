@@ -44,7 +44,13 @@ describe("role guards with several sessions in one browser", () => {
   });
 
   it("isAdmin switches to the admin session and exposes it as req.user", () => {
-    const req: any = { role: "seller", seller: { id: "s1" }, admin: { id: "a1", role: "admin" } };
+    // The session proved a code: isAdmin refuses an admin session that has not, and that
+    // refusal is asserted in tests/unit/admin-mfa-guard.spec.ts. What this case is about is the
+    // switch, so the session here is an ordinary one.
+    const req: any = {
+      role: "seller", seller: { id: "s1" }, admin: { id: "a1", role: "admin" },
+      authMethods: { a1: ["pwd", "totp"] },
+    };
     const next = run(isAdmin, req);
     expect(next).toHaveBeenCalledWith();
     expect(req.role).toBe("admin");

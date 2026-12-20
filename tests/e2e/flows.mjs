@@ -20,6 +20,7 @@ import { chargeRefundGateChecks } from "./charge-refund-gate.mjs";
 import { couponClaimRaceChecks } from "./coupon-claim-races.mjs";
 import { reconcileJobChecks } from "./jobs.mjs";
 import { canonicalJobId } from "./job-id.mjs";
+import { totp } from "./totp.mjs";
 const { summaryLines } = require("./results-summary.js");
 const { waitUntil, NOTIFY_MARKER_DEADLINE_MS, MAIL_DEADLINE_MS } = require("./wait-until.js");
 
@@ -667,10 +668,43 @@ await check("seller signup with OTP and login", async () => {
   expect(!JSON.stringify(me.json).includes("$2"), "logged-in-seller returned the password hash");
 });
 
+// The admin account has a second factor, so the password step answers with a challenge cookie
+// and no session. This completes it the way a person's app does: a fresh admin enrols on the
+// first sign-in (the server shows the key once, and this is the only place the harness sees it),
+// and later sign-ins enter a code. No seam, no test-only bypass: the routes are the ones a
+// browser calls.
+const adminSecrets = new Map();
+const signInAdmin = async (jar, email, password = PASSWORD) => {
+  const login = await call("POST", "/api/login-admin", { jar, body: { email, password } });
+  expectStatus(login, [200], "login-admin");
+  if (login.json?.mfaEnrolmentRequired) {
+    const start = await call("POST", "/api/admin-mfa/enrol/start", { jar, body: {} });
+    expectStatus(start, [200], "admin-mfa enrol start");
+    const secret = start.json?.secret;
+    expect(typeof secret === "string" && secret.length >= 16, `enrol/start returned no key: ${start.text}`);
+    adminSecrets.set(email, secret);
+    const confirm = await call("POST", "/api/admin-mfa/enrol/confirm", { jar, body: { code: totp(secret) } });
+    expectStatus(confirm, [200], "admin-mfa enrol confirm");
+  } else if (login.json?.mfaRequired) {
+    const secret = adminSecrets.get(email);
+    expect(secret, `the harness has no authenticator key for ${email}`);
+    const verify = await call("POST", "/api/admin-mfa/verify", { jar, body: { code: totp(secret) } });
+    expectStatus(verify, [200], "admin-mfa verify");
+  }
+};
+
+// A code inside the fifteen-minute window, which the money routes need before they will act.
+// It is the same code a person types into the dialog, and it is entered through the same route.
+const stepUpAdmin = async (jar, email) => {
+  const secret = adminSecrets.get(email);
+  expect(secret, `the harness has no authenticator key for ${email}`);
+  const stepped = await call("POST", "/api/admin-mfa/step-up", { jar, body: { code: totp(secret) } });
+  expectStatus(stepped, [200], "admin-mfa step-up");
+};
+
 const adminJar = new Jar();
 await check("admin login", async () => {
-  const r = await call("POST", "/api/login-admin", { jar: adminJar, body: { email: adminEmail, password: PASSWORD } });
-  expectStatus(r, [200], "login-admin");
+  await signInAdmin(adminJar, adminEmail);
   expect(adminJar.c.admin_access_token && adminJar.c.admin_refresh_token, "admin cookies missing");
   // Row 299: this read is what hands the admin browser its CSRF cookie, exactly as
   // the admin UI's first page load does. Without it every admin write in this suite
@@ -678,6 +712,9 @@ await check("admin login", async () => {
   const me = await call("GET", "/api/logged-in-admin", { jar: adminJar });
   expectStatus(me, [200, 201], "logged-in-admin");
   expect(adminJar.c.admin_csrf_token, "the admin CSRF cookie was not issued");
+  // One code for the whole run: the money routes accept a code entered in the last fifteen
+  // minutes, and a suite that re-entered one before every call would be testing the dialog.
+  await stepUpAdmin(adminJar, adminEmail);
 });
 
 await check("seed: shop, product, blog", async () => {
@@ -1618,6 +1655,10 @@ await check("the refund queue lists the refunds a person must settle, with their
   // without one: the ledger row and the case row carry it as the only tie to the
   // transfer that moved the money. This is the row's own subject and it had no e2e
   // coverage - which is why a stale caller surfaced instead of this guard.
+  // The settle route is one of the money routes, so it needs a code entered in the last
+  // fifteen minutes. The sign-in entered one; this enters another here so a long run cannot
+  // drift past the window between the sign-in and the first settle.
+  await stepUpAdmin(adminJar, adminEmail);
   const unreferenced = await call("POST", `/order/api/admin-settle-refund/${manual.id}`, { jar: adminJar });
   expect(
     unreferenced.status === 400 &&
@@ -2546,8 +2587,7 @@ await check("a demoted admin loses admin access right away", async () => {
   const email = `demoted-${run}@bingo.test`;
   const u = await prisma.users.create({ data: { name: "Demoted", email, phone: "201000000002", password: await bcrypt.hash(PASSWORD, 10), role: "admin" } });
   const jar = new Jar();
-  const l = await call("POST", "/api/login-admin", { jar, body: { email, password: PASSWORD } });
-  expectStatus(l, [200], "login-admin");
+  await signInAdmin(jar, email);
   const before = await call("GET", "/admin/api/get-all-users", { jar });
   expectStatus(before, [200], "admin route as admin");
   await prisma.users.update({ where: { id: u.id }, data: { role: "user" } });
