@@ -337,9 +337,17 @@ export const REFUND_UNREADABLE_HAND_REFUND_SENTENCE =
 export const REFUND_UNVERIFIED_SENTENCE =
   "We could not reach your payment provider to check this refund. We will try again, and this page will show the answer once we have it.";
 
-/** The bank is pulling the money back, so nothing here may promise a refund. */
+/**
+ * A dispute touched this payment, and nothing here may promise a refund.
+ *
+ * The token this arm answers means only that: `chargeback-order-writes.ts` writes "disputed" when
+ * the dispute OPENS and again when it is LOST, so the payload behind this sentence proves a dispute
+ * and nothing more. It used to say the bank "is taking this payment back", which is a claim about
+ * what the bank is doing that the payload cannot support. The completed sentence is
+ * CHARGEBACK_LOST_LINE, printed only where the loss itself is known.
+ */
 export const REFUND_DISPUTED_SENTENCE =
-  "There is no refund from us to wait for while your bank is taking this payment back through a chargeback.";
+  "There is no refund from us to wait for while a chargeback on this payment is still with your bank.";
 
 export const refundLineFor = (
   state: RefundState,
@@ -460,6 +468,16 @@ export const refundLineFor = (
  */
 export const CHARGEBACK_LOST_LINE =
   "There is no refund from us to wait for, because your bank has taken this payment back through a chargeback.";
+
+/**
+ * The buyer's word for a chargeback the bank has already decided against the order.
+ *
+ * The buyer's order list and order page print this label, and both read the money outcome the
+ * payload already carries. `refundLabelFor("disputed")` stays the word for every other audience and
+ * for the open row: the seller and the admin read the loss from the columns they are given, and
+ * their vocabulary is theirs.
+ */
+export const BUYER_CHARGEBACK_LOST_LABEL = "Payment reversed";
 
 // The sentences for a refund the sweep will not ask again.
 //
