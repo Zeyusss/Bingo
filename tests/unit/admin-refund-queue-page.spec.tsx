@@ -16,7 +16,7 @@
 // no layout, so "the header stacks below md" and "the frame keeps the column shrinkable" have no
 // rendered surface to assert on.
 import React from "react";
-import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, cleanup, fireEvent, within } from "@testing-library/react";
 
 const get = jest.fn();
 const post = jest.fn();
@@ -167,9 +167,11 @@ it("says what the row says about the provider check, on a row with no provider t
   })]);
 
   fireEvent.click(screen.getByRole("button", { name: "Record the hand payout" }));
-  const panel = await screen.findByText(/No provider check is available on this row\. Record it only if you have already paid the buyer by hand, with the reference that transfer carries; recording it marks the order refunded and takes the row off the queue\./);
-  expect(panel).toBeTruthy();
-  // The row and the panel say it in the same words - one on the row, one in the dialog it opened.
+  // Scoped to the panel itself, not to the document: a document-wide match cannot tell the panel's
+  // sentence from the row's, and the row is what the panel is supposed to agree with.
+  const panel = within(await screen.findByTestId("refund-settle-panel"));
+  expect(panel.getByText(/No provider check is available on this row\. Record it only if you have already paid the buyer by hand, with the reference that transfer carries; recording it marks the order refunded and takes the row off the queue\./)).toBeTruthy();
+  // The row says it too, in the same words - one on the row, one in the panel it opened.
   expect(screen.getAllByText(/No provider check is available on this row/).length).toBe(2);
   // And nothing on this screen claims a guard the route does not run on this row.
   expect(screen.queryByText(/checks for a provider refund before it saves anything/)).toBeNull();
@@ -190,9 +192,35 @@ it("keeps the provider-check sentence on a person-priced card row, where the rou
   })]);
 
   fireEvent.click(screen.getByRole("button", { name: "Record the hand payout" }));
-  const panel = await screen.findByText(/Use "Check provider refund" first: it asks the provider and sends no money from here\. Then record here only a payout you have already made by hand, with the reference that transfer carries; recording it marks the order refunded and takes the row off the queue\./);
-  expect(panel).toBeTruthy();
-  expect(screen.queryByText(/No provider check is available on this row/)).toBeNull();
+  const panel = within(await screen.findByTestId("refund-settle-panel"));
+  expect(panel.getByText(/Use "Check provider refund" first: it asks the provider and sends no money from here\. Then record here only a payout you have already made by hand, with the reference that transfer carries; recording it marks the order refunded and takes the row off the queue\./)).toBeTruthy();
+  expect(panel.queryByText(/No provider check is available on this row/)).toBeNull();
+});
+
+// Property: the flag the panel cannot read falls to the side that costs less.
+//
+// `canConfirmProvider` is `boolean | null` on the row, so null is a real answer - and the two
+// directions are not symmetric. Reading null as "no provider check" tells an admin there is nothing
+// to ask on a row that has a provider, and the next thing they do is pay by hand on top of a refund
+// already on its way; reading it as "there is a check" costs a read that finds nothing. Drive: make
+// the arm `canConfirmProvider === true` and this case fails while the false-flag case above still
+// passes, which is why both are here.
+it("keeps the provider-check sentence when the row's flag could not be read", async () => {
+  await mount([row({
+    id: "person-unknown-1",
+    orderNumber: "ORD-1044",
+    paymentMethod: "Credit Card",
+    refundStatus: "manual",
+    refundOwedMinor: 5000,
+    settleKind: "settle_person_priced",
+    canSettle: true,
+    canConfirmProvider: null,
+  })]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Record the hand payout" }));
+  const panel = within(await screen.findByTestId("refund-settle-panel"));
+  expect(panel.getByText(/Use "Check provider refund" first: it asks the provider and sends no money from here\./)).toBeTruthy();
+  expect(panel.queryByText(/No provider check is available on this row/)).toBeNull();
 });
 
 // The shape between the two cases around it, and the one my gate broke: a card row that carries a
