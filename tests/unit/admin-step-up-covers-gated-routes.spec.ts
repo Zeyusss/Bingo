@@ -34,6 +34,7 @@ const VIA_CASE_PANEL = new Set([
   "/cases/:id/reopen",
   "/cases/:id/settle-refund",
   "/cases/:id/clear-refund-owed",
+  "/cases/:id/payout-not-recorded",
 ]);
 
 const gatedRoutes = (): string[] => {
