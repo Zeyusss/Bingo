@@ -301,12 +301,18 @@ it("prints no outstanding figure on a cash order", async () => {
   ]);
 });
 
-it("says an unverified refund is not confirmed back, and never says it returned", async () => {
-  // The row that was open on a maybe: a card order, paid, no log, with a settled figure below
-  // the total and a refund the provider could not be read for. The question was whether the
-  // page tells the buyer their money came back when the code has not established that it did.
-  // It does not: the figure is "Not confirmed back", the payment line speaks the refund's own
-  // word ("Checking your refund"), and no sentence here claims a refund landed.
+it("prints the settled figure the row records, and never the arithmetic difference as a refund", async () => {
+  // This case used to assert the opposite, and the reason it changed is a fact about the writers
+  // rather than a change of taste. The row is a card order, no log, with a settled figure below the
+  // total and a refund the provider could not be read for. What it printed was "Not confirmed back
+  // 300 EGP" - total minus settled, a figure no column records, labelled as though a refund of that
+  // size existed and was unconfirmed - while the money the row does record went unprinted.
+  //
+  // `refundSettledMinor` is the settled marker, and `settledMarkerFor` moves it by the amount a
+  // provider answer or a recorded payout says moved (order-refund-service, order-refund-record.ts);
+  // the commitment column beside it is `refundedMinor`. So the marker is evidence money was sent,
+  // and it may be named as returned. What is not evidence of anything is the difference between it
+  // and the order total.
   route(
     order({
       status: "Paid",
@@ -318,22 +324,27 @@ it("says an unverified refund is not confirmed back, and never says it returned"
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Total Paid")).toBeTruthy());
-  expect(blockLines("Total Paid")).toEqual([
+  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  expect(blockLines("Order total")).toEqual([
     // The claim about the money, in the refund's own words rather than the column's "Paid".
     "Payment Status Checking your refund",
     "Payment method Credit Card",
-    "Total Paid 500 EGP",
-    // No "Refunded" line on this state: the row has a settled figure and an unread provider,
-    // and printing the settled amount as money returned is the claim the state exists to
-    // refuse. The arithmetic still shows in the outstanding figure.
-    "Not confirmed back 300 EGP",
+    "Order total 500 EGP",
+    // The figure the row records, named as returned. It is the same figure the with-log row prints
+    // in its refund sentence, read off the same column.
+    "Refunded 200 EGP",
+    // The retry sentence is kept: the sweep selects Cancelled rows in "pending" and "unverified"
+    // every half hour, so on this row it is true unless one of the three guards stopped it - and
+    // the stop-specific sentences are chosen from the guard the row carries.
     `Refund: ${refundLineFor("unverified")}`,
     dateLine,
   ]);
-  // And nothing on the row says the money went back: no landed sentence, no refund date.
+  // Nothing here prices a refund the row did not record: no arithmetic remainder under any label.
+  expect(screen.queryByText(/Not confirmed back/)).toBeNull();
+  expect(screen.queryByText(/Remaining/)).toBeNull();
+  // And the window is not printed on this row: the provider could not be read, so there is no
+  // landed refund to give a statement window for.
   expect(screen.queryByText(/5 to 10 business days/)).toBeNull();
-  expect(screen.queryByText(/has been refunded|Refunded in full/i)).toBeNull();
 });
 
 it("reads the row's own settled figure when the order has no log", async () => {
@@ -356,7 +367,9 @@ it("reads the row's own settled figure when the order has no log", async () => {
   expect(blockLines("Order total")).toEqual([
     "Payment method Credit Card",
     "Order total 500 EGP",
-    "Not confirmed back 300 EGP",
+    // The row's own settled figure, which is what this case exists to bind: it has to reach the
+    // module from the row. It is printed as returned, for the reason the case above records.
+    "Refunded 200 EGP",
     `Refund: ${refundLineFor("unverified")}`,
     dateLine,
   ]);
