@@ -248,9 +248,13 @@ jest.mock("@packages/libs/prisma", () => {
   return { __esModule: true, default: prisma };
 });
 
-jest.mock("../../apps/order-service/src/utils/payment-provider", () => ({
-  resolveProvider: jest.fn(),
-}));
+jest.mock("../../apps/order-service/src/utils/payment-provider", () => {
+  // Only the provider lookup is faked. Every other member is the shipped one, so a test cannot
+  // pass against a rule the tree no longer has - which is what a hand-written factory did here
+  // until a production import (handPayableWithoutRead) landed on a hole in it.
+  const actual = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+  return { ...actual, resolveProvider: jest.fn() };
+});
 
 jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
   releaseReservation: jest.fn(),

@@ -193,8 +193,20 @@ jest.mock("@packages/libs/prisma", () => {
   return { __esModule: true, default: prisma };
 });
 
-jest.mock("../../apps/order-service/src/utils/payment-provider", () => ({
-  resolveProvider: jest.fn(),
+jest.mock("../../apps/order-service/src/utils/payment-provider", () => {
+  // Only the provider lookup is faked. Every other member is the shipped one, so a test cannot
+  // pass against a rule the tree no longer has - which is what a hand-written factory did here
+  // until a production import (handPayableWithoutRead) landed on a hole in it.
+  const actual = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+  return { ...actual, resolveProvider: jest.fn() };
+});
+
+// The settle route reads the provider before it records a hand payout. This fixture's order is a
+// card order carrying a payment intent, so the read runs; it answers "no refund" here, which is the
+// ordinary path these cases are about.
+const mockRefundAtProvider = jest.fn();
+jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
+  refundAtProvider: (...args: any[]) => mockRefundAtProvider(...args),
 }));
 
 jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
@@ -243,6 +255,7 @@ const makeRes = () => {
 };
 
 beforeEach(() => {
+  mockRefundAtProvider.mockResolvedValue({ state: "none", refundIds: [] });
   jest.clearAllMocks();
   for (const name of Object.keys(store)) store[name].length = 0;
 
