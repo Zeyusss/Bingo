@@ -211,9 +211,9 @@ const ALLOW = [
     file: "apps/order-service/src/controllers/order/orders.ts",
     fn: "createOrder",
     stmt:
-      "const marked = await tx.orders.updateMany({ where: { id: order.id, AND: [{ OR: [ { refundStatus: { notIn: [\"refunded\", \"disputed\"] } }, { refundStatus: { isSet: false } }, ], }], }, data: { refundStatus: \"refunded\", // The queue now prices a pending row, so a refund that lands here // after it was priced would keep an amount to send on a row that // owes nothing. Cleared the way the settle route and the case path // clear it. refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null, updatedAt: new Date(), }, });",
+      "const marked = await tx.orders.updateMany({ where: { id: order.id, AND: [{ OR: [ { refundStatus: { notIn: REFUND_SETTLED_ELSEWHERE } }, { refundStatus: { isSet: false } }, ], }], }, data: { refundStatus: \"refunded\", // The queue now prices a pending row, so a refund that lands here // after it was priced would keep an amount to send on a row that // owes nothing. Cleared the way the settle route and the case path // clear it. refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null, updatedAt: new Date(), }, });",
     reason:
-      "A provider refund that landed marks the order refunded and clears the owed amount, base and note in the same write, so a row the queue priced before the refund landed cannot keep an amount to send; the where refuses a row already refunded or disputed.",
+      "A provider refund that landed marks the order refunded and clears the owed amount, base and note in the same write, so a row the queue priced before the refund landed cannot keep an amount to send. The where refuses a row already refunded or disputed AND a row a case holds: it now names REFUND_SETTLED_ELSEWHERE, the same three states the recorder in order-refund-record.ts refuses to overwrite, because `manual_pending` is a case's own money - the case recorded the amount a person is about to pay and its route is what settles it. Before this, a provider refund that settled in full on such a row cleared the case's reservation and its note from a webhook that never read the case.",
   },
   {
     rule: "RS1",
