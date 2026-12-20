@@ -193,6 +193,8 @@ export const settleConfirmText = (
   // read nobody made.
   refundStatus === "unverified"
     ? "Nobody has been able to read this refund at the payment provider. Check it there first - this route asks again, and refuses if it still cannot read it - then record the payout here: this marks the order refunded and takes it off the queue."
+    : settleKind === "settle_person_priced"
+    ? "A person recorded this amount as what the order still owes; the provider has not sent it. Record this only if you have already paid the buyer by hand - it records your payout and takes the row off the queue. This is not the step that asks the provider: the route checks the provider itself before it records anything, and refuses if a refund is already on its way."
     : settleKind === "pay_by_hand"
     ? "Have you already refunded the buyer by hand? This marks the order refunded and takes it off the queue."
     : settleKind === "close_chargeback_loss"

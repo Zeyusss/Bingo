@@ -7114,7 +7114,13 @@ export const getRefundsNeedingAttention = async (
         // that refused the refund leaves nothing owed, and a loss the bank already took back is
         // not owed either.
         {
-          refundStatus: null,
+          // The writer that puts a person's figure on an order writes no `refundStatus` at all,
+          // so the column is ABSENT on the row this arm is for - and measured on the adapter,
+          // `{ refundStatus: null }` matches an explicit null and NOT an absent column, while
+          // `{ isSet: false }` matches the absent column alone. `unset()` is the wrong helper
+          // here for that reason: its two-arm OR admits an explicit null too, and this arm is
+          // for the rows the legacy writer leaves, not for rows something else nulled.
+          refundStatus: { isSet: false },
           refundOwedSource: "person",
           refundOwedMinor: { gt: 0 },
           ...(refusedOrderIds.length ? { id: { notIn: refusedOrderIds } } : {}),
@@ -8096,14 +8102,34 @@ export const settleManualOrderRefund = async (
           // cannot be paid at a price taken before it.
           where: {
             id: orderId,
-            refundStatus: order.refundStatus as string,
-            // The claim on the close arm, in the write's own filter: two admins pressing at once
-            // both pass the read above, and only the first finds the row still unstamped. `unset`
-            // for the same reason as the queue's clause: a bare null never matches a row that has
-            // not carried the column, which is every row this close is for.
-            ...(closesAsChargebackLoss
-              ? { AND: [...pricedAsRead, unset("chargebackLossClosedAt")] }
-              : { AND: pricedAsRead }),
+            // The status guard is the row's own status, except on a person-priced row, which has
+            // none: the writer that put the figure there writes no `refundStatus`, so the guard
+            // is the column's ABSENCE plus the source the figure came from. Measured on the
+            // adapter: `{ refundStatus: null }` matches an explicit null and not an absent
+            // column - so the status clause this write used would have matched nothing on the
+            // row the queue now offers, and the payout would have answered 409 with no record.
+            // `{ isSet: false }` is the missing-state predicate; `unset()` would admit an
+            // explicit null as well and let this write close a row something else nulled.
+            ...(personPriced
+              ? {
+                  refundOwedSource: "person",
+                  AND: [
+                    { refundStatus: { isSet: false } },
+                    ...pricedAsRead,
+                    ...(closesAsChargebackLoss ? [unset("chargebackLossClosedAt")] : []),
+                  ],
+                }
+              : {
+                  refundStatus: order.refundStatus as string,
+                  // The claim on the close arm, in the write's own filter: two admins pressing at
+                  // once both pass the read above, and only the first finds the row still
+                  // unstamped. `unset` for the same reason as the queue's clause: a bare null
+                  // never matches a row that has not carried the column, which is every row this
+                  // close is for.
+                  AND: closesAsChargebackLoss
+                    ? [...pricedAsRead, unset("chargebackLossClosedAt")]
+                    : pricedAsRead,
+                }),
           },
           data: {
             // Row 1298: a row closed because the bank already returned the money keeps the refund

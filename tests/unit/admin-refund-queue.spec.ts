@@ -384,12 +384,16 @@ describe("getRefundsNeedingAttention", () => {
     // Five entries, not three: the fifth arm (a person-priced figure with no status) carries the
     // same loss clause, so its two fields are asked a second time. The rule above is what matters
     // and it is unchanged - `isSet: true` with no `not: null` beside it appears nowhere.
+    // `refundStatus` joins them on the fifth arm, and it asks `isSet: false` - the absence side,
+    // because the person-priced writer leaves the column unwritten. It is the honest half of the
+    // pair: `isSet: true` is what lies, and it appears nowhere in this filter.
     expect(isSetFieldsIn(where).sort()).toEqual([
       "chargebackLossClosedAt",
       "chargebackLostAt",
       "chargebackLostAt",
       "chargebackLostMinor",
       "chargebackLostMinor",
+      "refundStatus",
     ]);
     // The owed-refund statuses, minus the orders the bank already took the money
     // back on: a lost chargeback is recorded on the order and carried in the ledger,
@@ -3352,11 +3356,15 @@ describe("a person-priced owed figure with no status", () => {
     const where = db.orders.findMany.mock.calls[0][0].where;
     const arm = (where.OR as Record<string, any>[]).find((clause) => "refundOwedSource" in clause);
     expect(arm).toBeDefined();
+    // The absence of the column, not an explicit null: the person-priced writer leaves
+    // `refundStatus` unwritten, and on the adapter `{ refundStatus: null }` matches an explicit
+    // null while `{ isSet: false }` matches the unwritten column - the two are different rows.
     expect(arm).toMatchObject({
-      refundStatus: null,
+      refundStatus: { isSet: false },
       refundOwedSource: "person",
       refundOwedMinor: { gt: 0 },
     });
+    expect(JSON.stringify(arm)).not.toContain("\"refundStatus\":null");
     expect(JSON.stringify(arm)).not.toContain("manual_pending");
     expect(JSON.stringify(arm)).toContain("chargebackLost");
 
@@ -3383,7 +3391,10 @@ describe("a person-priced owed figure with no status", () => {
     const arm = (db.orders.findMany.mock.calls[0][0].where.OR as Record<string, any>[]).find(
       (clause) => "refundOwedSource" in clause,
     );
-    expect(arm).toMatchObject({ refundStatus: null });
+    // The arm asks for the column's ABSENCE, not an explicit null: the legacy writer writes no
+    // status at all, and measured on the adapter `{ refundStatus: null }` matches an explicit
+    // null and not an absent column - so the old spelling selected a different population.
+    expect(arm).toMatchObject({ refundStatus: { isSet: false } });
     expect(body(res).orders[0].settleKind).not.toBe("settle_person_priced");
   });
 
@@ -3407,7 +3418,14 @@ describe("a person-priced owed figure with no status", () => {
       c[0]?.data && "refundOwedMinor" in c[0].data,
     );
     expect(write).toBeDefined();
-    expect(write![0].where).toMatchObject({ id: "o1", refundStatus: null });
+    // The guard on this row is the status column's absence plus the source the figure came
+    // from - the same pair the queue arm selects on. A `refundStatus: null` clause here would
+    // match nothing on the row the queue offers, and the payout would answer 409 with no record.
+    expect(write![0].where).toMatchObject({ id: "o1", refundOwedSource: "person" });
+    expect(write![0].where.refundStatus).toBeUndefined();
+    expect(write![0].where.AND).toContainEqual({ refundStatus: { isSet: false } });
+    // The figures the payout was priced from are still pinned at the write.
+    expect(write![0].where.AND.length).toBeGreaterThan(1);
     expect(write![0].data.refundStatus).toBe("refunded");
   });
 
