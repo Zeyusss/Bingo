@@ -177,32 +177,35 @@ describe("the prisma arm, and the five deferrals", () => {
     expect(out).toContain("stale");
   });
 
-  it("reads the five deferrals in the tree and finds nothing else", () => {
+  it("reads the four deferrals in the tree and finds nothing else", () => {
     // The count is deliberately literal. The census already reads the deferral file, so an
     // assertion derived from that file would only prove the census agrees with itself; a literal
     // forces the next person who retires a deferral to open this case and acknowledge that the
     // count moved, which is the review this case exists to force.
     const run = spawnSync(process.execPath, [SCRIPT], { encoding: "utf8", cwd: ROOT });
     expect(run.status).toBe(0);
-    expect(run.stdout).toContain("5 `prisma: any` sites deferred");
+    expect(run.stdout).toContain("4 `prisma: any` sites deferred");
   });
 
-  it("watches the expiry applier for its own annotation, not by the deferral that used to excuse it", () => {
-    // The deferral entry that excused this file is gone, so nothing else would notice the field
-    // going back to `any`: the census would report one more deferred site and still pass. So the
-    // annotation is asserted on the file itself, and the deferral list is asserted not to name it.
-    const source = fs.readFileSync(
-      path.join(ROOT, "apps", "order-service", "src", "utils", "order-expiry-decision.ts"),
-      "utf8",
-    );
-    expect(source).toContain("(tx: Prisma.TransactionClient)");
+  it.each([
+    ["apps/order-service/src/utils/order-expiry-decision.ts", "(tx: Prisma.TransactionClient)"],
+    [
+      "apps/order-service/src/jobs/order-notifications.job.ts",
+      'prisma: Pick<PrismaClient, "orders" | "notifications" | "products" | "shops" | "users">',
+    ],
+  ])("watches %s for its own annotation, not by the deferral that used to excuse it", (file, annotation) => {
+    // Once a file's deferral entry is gone, the census alone does not hold it: the census accepts a
+    // `prisma: any` field back silently whenever the entry is re-added beside it, and reds only when
+    // the field comes back without the entry. So the annotation is asserted on the file itself, and
+    // the deferral list is asserted not to name it - the spec is what refuses the re-add route.
+    const source = fs.readFileSync(path.join(ROOT, file), "utf8");
+    expect(source).toContain(annotation);
+    expect(source).not.toContain("prisma: any");
     expect(source).not.toContain("(tx: any)");
     const list = JSON.parse(
       fs.readFileSync(path.join(ROOT, "scripts", "transaction-callback-deferrals.json"), "utf8"),
     ) as { deferred: Array<{ file: string }> };
-    expect(list.deferred.map((entry) => entry.file)).not.toContain(
-      "apps/order-service/src/utils/order-expiry-decision.ts",
-    );
+    expect(list.deferred.map((entry) => entry.file)).not.toContain(file);
   });
 });
 
