@@ -8,9 +8,26 @@
 // back empty. That is the failure the mobile drawer shipped with before its own guard existed.
 //
 // The copies are gone and the readers point at the shared list. This file is the guard the shops side
-// never had: it pins that the copies stay gone, that the readers import the shared module, and - the
-// part that scales - that no file anywhere carries a second copy of the labels, which is what a new
-// list looks like on the day someone writes it.
+// never had.
+//
+// WHAT THIS FILE PINS, in four parts, because a reader who takes the scan for the whole of it would
+// not know the other three are held: the two deleted copy paths stay absent; the three readers import
+// the shared module rather than a local list; the sidebar's prop stays typed rather than `any[]`; and
+// no file in `apps/`, `packages/` or `scripts/` carries a second copy of the labels. The scan is the
+// fourth and the one that scales; the other three are the state it was built to keep.
+//
+// WHAT THE SCAN COVERS, stated because the first version of this scan claimed more than it did: every
+// file under `apps/`, `packages/` and `scripts/` whose extension is one a module can be written in -
+// `.ts`, `.tsx`, `.js`, `.jsx`, `.mjs` - and inside those, the canonical labels in ANY quoting
+// context. It matches the label rather than the entry shape, so a copy written with single quotes, a
+// copy written as a bare string array with no `label:` key, and a copy written in a `.js` helper are
+// all seen.
+//
+// WHAT IT CANNOT SEE, all three named rather than discovered: a label assembled at runtime from parts;
+// a label that differs by a word or an apostrophe; and a list SPLIT ACROSS FILES, because the count is
+// per file - three labels in one file and three in another is under the threshold in both and stays
+// green. The threshold is what keeps the noise out of the signal, and it is also the reason a split
+// copy is invisible.
 import fs from "fs";
 import path from "path";
 import { CATEGORY_OPTIONS } from "@packages/libs/validation/categories";
@@ -39,34 +56,85 @@ const maskComments = (source: string): string => {
 
 const LABELS = CATEGORY_OPTIONS.map((option) => option.label);
 
-/** How many of the canonical labels a source carries as a `label: "<label>"` entry. */
-const labelsDeclared = (source: string): number =>
-  LABELS.filter((label) => maskComments(source).includes(`label: "${label}"`)).length;
+/**
+ * How many canonical labels a source carries, in any quoting context.
+ *
+ * The label itself is the signal, not `label: "..."`: the first version of this scan keyed on the
+ * entry shape and was blind to single quotes, to a bare string array, and to a file whose extension
+ * the walk did not take.
+ */
+const labelsCarried = (source: string): number => {
+  const masked = maskComments(source);
+  return LABELS.filter((label) => masked.includes(label)).length;
+};
 
 /** A file holding a handful is a mapping; a file holding most of them is a second list. */
 const SECOND_COPY_THRESHOLD = 5;
+
+/** The extensions a module can be written in - the first version took only `.ts`/`.tsx`. */
+const SCANNED = /\.(ts|tsx|js|jsx|mjs)$/;
+const isScanned = (file: string): boolean =>
+  SCANNED.test(file) && !/\.(spec|test)\.(ts|tsx|js|jsx|mjs)$/.test(file);
 
 const walk = (dir: string, out: string[] = []): string[] => {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) walk(full, out);
-    else if (/\.tsx?$/.test(entry.name) && !/\.(spec|test)\.tsx?$/.test(entry.name)) out.push(full);
+    else if (isScanned(entry.name)) out.push(full);
   }
   return out;
 };
 
+/**
+ * Files that carry several canonical labels and are not a second copy of this list.
+ *
+ * Declared by path with the reason, rather than by widening the threshold: a threshold high enough to
+ * ignore this file would also ignore a real copy of eight entries. The case below counts each one and
+ * expects it to still reach the threshold, so the day the file stops carrying a second list the
+ * exemption reds and someone removes it - the difference between a list that documents a decision and
+ * one that notices when the decision expires.
+ */
+const ALLOWED: { file: string; why: string }[] = [
+  {
+    file: "apps/api-gateway/src/libs/initializeSiteConfig.ts",
+    why: "A site-config seed written before the shared list existed. It carries eight of the twenty-five labels, and its taxonomy has drifted: it says \"Bath & Beauty\" and \"Wedding\" where the shared list says \"Beauty & Personal Care\" and \"Weddings & Parties\", and it lacks most of the rest. That is a fourth, divergent list rather than a copy of this one, so pointing it here is a decision about the seed and not a mechanical swap. It has its own row.",
+  },
+];
+
 describe("the scanner", () => {
-  it("counts a declared list and ignores one named in a comment", () => {
+  it("counts a declared list, and one named in a comment is not a list", () => {
     const list = `export const c = [\n${LABELS.slice(0, 6).map((l) => `  { value: "x", label: "${l}" },`).join("\n")}\n];`;
-    expect(labelsDeclared(list)).toBe(6);
+    expect(labelsCarried(list)).toBe(6);
     const commented = `// ${LABELS.slice(0, 6).map((l) => `{ value: "x", label: "${l}" }`).join(" ")}\nexport const c = [];`;
-    expect(labelsDeclared(commented)).toBe(0);
+    expect(labelsCarried(commented)).toBe(0);
+  });
+
+  it("sees the shapes the first version was blind to", () => {
+    // Single quotes - which is how `create-shop.tsx` is written throughout, so a copy added to that
+    // file in its own style was invisible.
+    const singleQuoted = LABELS.slice(0, 6).map((l) => `{ value: 'x', label: '${l}' }`).join(", ");
+    expect(labelsCarried(`const c = [${singleQuoted}];`)).toBe(6);
+    // A bare string array, no `label:` key at all.
+    const bare = LABELS.slice(0, 6).map((l) => `"${l}"`).join(", ");
+    expect(labelsCarried(`export const c = [${bare}];`)).toBe(6);
+    // Template literals.
+    const templated = LABELS.slice(0, 6).map((l) => `\`${l}\``).join(", ");
+    expect(labelsCarried(`export const c = [${templated}];`)).toBe(6);
   });
 
   it("does not mistake a list of other options for the categories", () => {
     const sort = `[{ value: "relevance", label: "Most Relevant" }, { value: "newest", label: "Newest First" }]`;
-    expect(labelsDeclared(sort)).toBe(0);
+    expect(labelsCarried(sort)).toBe(0);
+  });
+
+  it("takes every extension a module can be written in, and no spec", () => {
+    for (const file of ["a.ts", "a.tsx", "a.js", "a.jsx", "a.mjs", "scripts/a.js"]) {
+      expect(isScanned(file)).toBe(true);
+    }
+    expect(isScanned("a.spec.ts")).toBe(false);
+    expect(isScanned("a.spec.tsx")).toBe(false);
+    expect(isScanned("a.css")).toBe(false);
   });
 });
 
@@ -100,11 +168,28 @@ describe("the category list has one home", () => {
     expect(source).not.toContain("categories: any[]");
   });
 
-  it("finds no second copy anywhere in apps or packages", () => {
-    const files = [...walk(path.join(ROOT, "apps")), ...walk(path.join(ROOT, "packages"))];
+  it("finds no second copy anywhere in apps, packages or scripts", () => {
+    const files = [
+      ...walk(path.join(ROOT, "apps")),
+      ...walk(path.join(ROOT, "packages")),
+      ...walk(path.join(ROOT, "scripts")),
+    ];
+    const allowed = new Set(ALLOWED.map((entry) => entry.file));
     const copies = files
-      .map((file) => ({ file: path.relative(ROOT, file), count: labelsDeclared(fs.readFileSync(file, "utf8")) }))
-      .filter((entry) => entry.file !== SHARED && entry.count >= SECOND_COPY_THRESHOLD);
+      .map((file) => ({ file: path.relative(ROOT, file), count: labelsCarried(fs.readFileSync(file, "utf8")) }))
+      .filter((entry) => entry.file !== SHARED && entry.count >= SECOND_COPY_THRESHOLD)
+      .filter((entry) => !allowed.has(entry.file));
     expect(copies).toEqual([]);
+  });
+
+  it("keeps every exemption necessary", () => {
+    // Not merely "the file exists": an exemption that outlives the list it was written for is the
+    // manifest-entry-naming-a-missing-file shape. This reds the day the seed stops carrying a second
+    // list, which is the signal to remove the entry rather than to widen it.
+    for (const entry of ALLOWED) {
+      const full = path.join(ROOT, entry.file);
+      expect(fs.existsSync(full)).toBe(true);
+      expect(labelsCarried(fs.readFileSync(full, "utf8"))).toBeGreaterThanOrEqual(SECOND_COPY_THRESHOLD);
+    }
   });
 });
