@@ -91,7 +91,7 @@ import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
 import { couponLimitRefusal, giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
 import { redemptionDedupeKey } from "../../utils/coupon-redemption";
-import { logMovementClaim, settledMarkerFor, settledMinorOf, isBenignRaiseMiss } from "../../utils/order-refund-record";
+import { logMovementClaim, settledMarkerFor, settledMinorOf, isBenignRaiseMiss, REFUND_SETTLED_ELSEWHERE } from "../../utils/order-refund-record";
 import { countedMovementClaim } from "@packages/utils/settled-refund-movement";
 import {
   recordReconciliation,
@@ -2926,7 +2926,15 @@ export const createOrder = async (
               select: { refundStatus: true },
             });
             const status: string | null = fresh?.refundStatus ?? null;
-            if (status === "refunded" || status === "disputed") return { count: 0 };
+            // The same three states the recorder next door refuses to overwrite, and for the same
+            // reason: "refunded" and "disputed" are other writers' outcomes, and `manual_pending`
+            // is a case's own money - it has recorded the amount a person is about to pay, and its
+            // route is what settles it. This list used to be the first two, so a provider refund
+            // that settled in full raised the figure, stamped "refunded" and cleared the case's
+            // reservation and its note from a webhook that never read the case.
+            if (status && (REFUND_SETTLED_ELSEWHERE as readonly string[]).includes(status)) {
+              return { count: 0 };
+            }
             const raised = await raiseRefundedMinorToTotal({
               tx,
               orderId: order.id,
@@ -2945,7 +2953,7 @@ export const createOrder = async (
                 id: order.id,
                 AND: [{
                   OR: [
-                    { refundStatus: { notIn: ["refunded", "disputed"] } },
+                    { refundStatus: { notIn: REFUND_SETTLED_ELSEWHERE } },
                     { refundStatus: { isSet: false } },
                   ],
                 }],
