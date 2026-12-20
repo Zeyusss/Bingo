@@ -22,6 +22,7 @@ jest.mock("@packages/error-handler/send-api-error", () => ({
 }));
 
 const { declarePayoutNotRecorded } = require("../../apps/order-service/src/controllers/order/cases");
+const { PAYOUT_NOTE_TOO_SHORT } = require("@packages/utils/case-note");
 
 const res = () => {
   const r: any = { status: jest.fn(() => r), json: jest.fn(() => r) };
@@ -82,5 +83,36 @@ it("404s on a case that does not exist", async () => {
   await declarePayoutNotRecorded(req({ note: "Checked the bank statement" }), r);
 
   expect(r.status).toHaveBeenCalledWith(404);
+  expect(updateMany).not.toHaveBeenCalled();
+});
+
+// The gate the panel pins is the panel's. This is the same claim on the side that matters: the
+// route is what the unattended sweep reads, and a declaration is what tells it not to pay a buyer
+// twice. "ok." is three characters, which is what the client's old gate and this check both
+// accepted - a note that clears a three-character bar is not a sentence, and nothing else on the
+// row records what the person actually checked.
+it("refuses a three-character note, so 'ok.' cannot record a declaration", async () => {
+  const r = res();
+  await declarePayoutNotRecorded(req({ note: "ok." }), r);
+
+  expect(r.status).toHaveBeenCalledWith(400);
+  expect(r.json.mock.calls[0][0].message).toBe(PAYOUT_NOTE_TOO_SHORT);
+  expect(updateMany).not.toHaveBeenCalled();
+});
+
+it("accepts the same declaration once the note is a sentence", async () => {
+  const note = "Stripe shows no payout and the bank has none";
+  const r = res();
+  await declarePayoutNotRecorded(req({ note }), r);
+
+  expect(r.status).toHaveBeenCalledWith(200);
+  expect(updateMany.mock.calls[0][0].data.handPayoutUnrecordedNote).toBe(note);
+});
+
+it("counts the sentence after trimming, so padding around a short note does not pass", async () => {
+  const r = res();
+  await declarePayoutNotRecorded(req({ note: "        ok.        " }), r);
+
+  expect(r.status).toHaveBeenCalledWith(400);
   expect(updateMany).not.toHaveBeenCalled();
 });

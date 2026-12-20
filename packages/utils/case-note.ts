@@ -32,11 +32,16 @@ export const CASE_NOTE_TOO_SHORT_TO_OPEN =
  * on a row whose own label asks what was checked and why, and the next person opening that case read
  * a declaration with nothing in it.
  *
- * The same twenty the note above uses, for the same reason: it is roughly three words in Arabic and
- * four in English, which is enough to name where a person looked and what they found ("no payout on
- * Stripe" is 19, "Stripe shows no payout" is 23), and short enough that an honest one-line answer is
- * not refused for being brief. One number for both ends: the panel counts against it and the route
- * refuses under it, so the sentence the product prints and the check it enforces are one claim.
+ * Twenty, which is the same number the buyer's note uses above and not an alias of it. The reasoning
+ * is the same one - roughly three words in Arabic and four in English, enough to name where a person
+ * looked and what they found ("no payout on Stripe" is 19, "Stripe shows no payout" is 23), and
+ * short enough that an honest one-line answer is not refused for being brief - but a declaration
+ * that a payout never left the account and a buyer's description of a broken parcel are two rules,
+ * and they only happen to agree today. They stay separate so either can move alone: coupling them
+ * would make a change to what a buyer must say silently change what an admin may declare.
+ *
+ * One number for both ends of this rule: the panel counts against it and the route refuses under it,
+ * so the sentence the product prints and the check it enforces are one claim.
  */
 export const PAYOUT_NOTE_MIN_CHARS = 20;
 
