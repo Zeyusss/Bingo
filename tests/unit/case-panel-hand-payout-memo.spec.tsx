@@ -76,6 +76,19 @@ describe("the order's hand-refund memo on the case panel", () => {
     expect(screen.queryByText(/could not be read/)).toBeNull();
   });
 
+  it("treats a state this build does not name as a failed read, not as silence", async () => {
+    // The reviewer's thin place: the union is closed by convention and nothing enforces it, so a
+    // server that grows a fourth state meaning "the read failed" would have rendered as nothing at
+    // all. Silence is the answer to a server that does not send the field; an answer this build
+    // cannot read is a read that did not reach the screen.
+    await open(body({ handPayoutMemo: { state: "some_state_from_a_later_build" } }));
+
+    const line = await screen.findByText(/could not be read\. Reload to try again\./);
+    expect(line).toBeTruthy();
+    // And not the ordinary-row silence: the memo line is absent, the failure sentence is present.
+    expect(screen.queryByText(/A hand refund was recorded on this order/)).toBeNull();
+  });
+
   it("says the record could not be read rather than printing the ordinary row over it", async () => {
     await open(body({ handPayoutMemo: { state: "read_failed" } }));
 
