@@ -51,6 +51,12 @@ const RefundsTable = ({
     settleKind?: RefundQueueRow["settleKind"],
     needsReference?: boolean,
     referenceState?: "required" | "optional" | "unknown",
+    /**
+     * The server's own answer to "does this row have a provider to ask", handed to the panel that
+     * asks the question. The row's sentence already follows it; without it here the panel would
+     * promise a provider check on a row whose route never performs one.
+     */
+    canConfirmProvider?: boolean | null,
   ) => void;
   settling?: string;
   /**
@@ -295,7 +301,7 @@ const RefundsTable = ({
                 <>
                   {row.canSettle && onSettle && (
                     <button
-                      onClick={() => onSettle(row.id, row.refundStatus, row.settleKind, settleNeedsReference(row), settleReferenceState(row))}
+                      onClick={() => onSettle(row.id, row.refundStatus, row.settleKind, settleNeedsReference(row), settleReferenceState(row), row.canConfirmProvider)}
                       disabled={settling === row.id}
                       className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
                     >
