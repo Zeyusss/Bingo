@@ -15,8 +15,18 @@
 // "we could not confirm" alarm for an order that had been placed. The order row
 // carries its own paymentMethod, so nothing here reads a query string at all.
 // decideView answers for every visit, from the rows the server returns.
+//
+// The row's own `status` column is the third thing this page had to stop trusting on
+// its own. The order service folds the log into a stage and sends it beside the column,
+// and the two can disagree: a card order whose column still reads Paid and whose log
+// ends with an admin cancellation arrives as one row carrying both
+// `"status": "Paid"` and `"orderStage": "cancelled"`. This screen read the column, so
+// it printed "Payment Successful - your order has been placed successfully!" with
+// confetti for an order whose own page printed "Cancelled". The fold is the record the
+// other screens already read, so it decides here too - see foldSaysCancelled.
 
 import { isCashOnDelivery } from "@packages/utils/payment-method";
+import type { OrderStage } from "@packages/utils/order-state";
 
 // `unconfirmed` is a read that succeeded and found no placed order: the page knows
 // something. `unknown` is the window ending with no usable answer to the latest
@@ -34,13 +44,43 @@ export const CARD_PAID = new Set(['Paid']);
 // state; Paid is a COD order the buyer has since settled at the door.
 export const COD_PLACED = new Set(['Pending', 'Paid']);
 
-type OrderRow = { id?: string; status?: string | null; paymentMethod?: string | null };
+type OrderRow = {
+  id?: string;
+  status?: string | null;
+  paymentMethod?: string | null;
+  /**
+   * The folded stage the order list sends on every row, from the same log the order's
+   * own page folds (`orderStageOf` in @packages/utils/order-state, which owns the
+   * vocabulary and the precedence). Absent only on a payload older than the field.
+   */
+  orderStage?: OrderStage | null;
+};
+
+/**
+ * Whether the fold says this order was cancelled.
+ *
+ * The column and the fold answer the same question and the list sends both, so they can
+ * disagree - and when they do, the fold is the one that read the log. A cancelled order
+ * is not a placed order even when its column still reads Paid: the column is moved by the
+ * route that takes the money, and a cancellation after that point does not move it back,
+ * so the stale word is the expected shape rather than a rare one.
+ *
+ * The fold can only veto here, never grant. Its three stages say where the order's life
+ * stands, not whether the money landed, and `in_progress` is what a card order looks like
+ * in the second between the webhook and the redirect - so requiring the fold to say
+ * something positive would turn every just-paid order into a refusal. A row the fold does
+ * not call cancelled is judged by its column, which is what keeps a normal paid order a
+ * success and leaves a row with no readable history behaving exactly as it did.
+ */
+export const foldSaysCancelled = (order: OrderRow): boolean => order.orderStage === 'cancelled';
 
 /** Whether this row, judged by its own payment method, is a placed order. */
-export const isPlacedOrder = (order: OrderRow): boolean =>
-  isCashOnDelivery(order.paymentMethod)
+export const isPlacedOrder = (order: OrderRow): boolean => {
+  if (foldSaysCancelled(order)) return false;
+  return isCashOnDelivery(order.paymentMethod)
     ? COD_PLACED.has(order.status ?? '')
     : CARD_PAID.has(order.status ?? '');
+};
 
 /**
  * The row a success screen is about: the first order in the session that actually
@@ -93,14 +133,17 @@ export const successCopy = (order: OrderRow | null): { title: string; text: stri
  * again"; nothing here trusts a query string, so a direct visit to the page gets
  * the same answer as a real return.
  */
-export const decideView = (
-  orders: Array<{ status?: string | null; paymentMethod?: string | null }>,
-): View => {
+export const decideView = (orders: OrderRow[]): View => {
   // No row for this session yet. Nothing here means nothing was placed, and with
   // no row there is no payment method to reason from either, so keep looking.
   if (orders.length === 0) return 'processing';
   if (orders.some((order) => isPlacedOrder(order))) return 'success';
-  if (orders.some((order) => order.status === 'Cancelled')) return 'unconfirmed';
+  // A cancelled order reads the same whether the fold or the column says so, and the
+  // fold is asked first because it is the one that can see a cancellation the column
+  // never recorded. Landing here rather than on `processing` matters for the shape the
+  // column still calls pending_payment: nothing is coming for that order, so the window
+  // would spend its looks learning what the fold already said.
+  if (orders.some((order) => foldSaysCancelled(order) || order.status === 'Cancelled')) return 'unconfirmed';
   // pending_payment: the card step has not been confirmed by the webhook yet.
   if (orders.some((order) => order.status === 'pending_payment')) return 'processing';
   return 'unconfirmed';

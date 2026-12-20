@@ -19,6 +19,8 @@ type Row = {
   sessionId: string;
   status: string;
   paymentMethod?: string;
+  /** The folded stage the order list sends beside the column; see the last case. */
+  orderStage?: string;
 };
 
 const params: { current: Record<string, string> } = { current: {} };
@@ -56,6 +58,8 @@ jest.mock("canvas-confetti", () => ({ __esModule: true, default: jest.fn() }));
 import React from "react";
 import { render, waitFor, cleanup } from "@testing-library/react";
 import PaymentSuccessPage from "../../apps/user-ui/src/app/(routes)/payment-success/page";
+import { useStore } from "apps/user-ui/src/store";
+import confetti from "canvas-confetti";
 
 const SESSION = "cs_test_row223";
 const OTHER = "cs_test_row223_second";
@@ -69,6 +73,10 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   push.mockClear();
+  // The success effect empties the cart and throws confetti, and both mocks outlive a
+  // test, so the case that says neither happened has to start from zero.
+  (useStore.setState as jest.Mock).mockClear();
+  (confetti as unknown as jest.Mock).mockClear();
 });
 
 describe("payment-success: the order decides, not the URL", () => {
@@ -131,6 +139,31 @@ describe("payment-success: the order decides, not the URL", () => {
     ];
     render(<PaymentSuccessPage />);
     await waitFor(() => expect(text()).toContain("We could not confirm this payment"));
+  });
+
+  it("prints no success and throws no confetti for a cancelled order whose column still reads Paid", async () => {
+    // The shape that reached a buyer: `status: "Paid"` and `orderStage: "cancelled"` in the
+    // same row, because the column is moved by the route that takes the money and an admin
+    // cancellation afterwards does not move it back. This page read the column and told the
+    // buyer their order had been placed, with confetti, while the order's own page read the
+    // fold and said it was cancelled.
+    params.current = { sessionId: SESSION };
+    ordersReply.current = [
+      {
+        id: "ord_split",
+        sessionId: SESSION,
+        status: "Paid",
+        paymentMethod: "Credit Card",
+        orderStage: "cancelled",
+      },
+    ];
+    render(<PaymentSuccessPage />);
+    await waitFor(() => expect(text()).toContain("We could not confirm this payment"));
+    expect(text()).not.toContain("Payment Successful");
+    expect(text()).not.toContain("has been placed successfully");
+    // A cancelled order celebrates nothing and keeps the buyer's cart.
+    expect(confetti).not.toHaveBeenCalled();
+    expect(useStore.setState).not.toHaveBeenCalledWith({ cart: [] });
   });
 
   it("does not carry the first session's success into a second checkout in the same tab", async () => {

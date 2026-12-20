@@ -135,3 +135,67 @@ describe("the success sentence", () => {
     expect(placedOrder([])).toBeNull();
   });
 });
+
+describe("the fold, when the column and the log disagree", () => {
+  // The shape that reached a buyer: a card order whose column still reads Paid and whose
+  // log ends with an admin cancellation. One list row carries both facts, and the screen
+  // printed the success sentence from the column while the order's own page printed
+  // "Cancelled" from the fold. The fold decides, because it is the one that read the log.
+  const paidColumnCancelledLog = {
+    id: "ord_split",
+    status: "Paid",
+    paymentMethod: "Credit Card",
+    orderStage: "cancelled" as const,
+  };
+
+  it("does not call a cancelled order a success, whatever its column says", () => {
+    expect(decideView([paidColumnCancelledLog])).toBe("unconfirmed");
+    // And no row qualifies, so the success sentence has nothing to be chosen from and the
+    // cart is not emptied for an order that was cancelled.
+    expect(placedOrder([paidColumnCancelledLog])).toBeNull();
+  });
+
+  it("vetoes the cash arm the same way, since the column is stale there too", () => {
+    expect(decideView([{ status: "Pending", paymentMethod: "Cash on Delivery", orderStage: "cancelled" }])).toBe(
+      "unconfirmed",
+    );
+    expect(decideView([{ status: "Paid", paymentMethod: "Cash on Delivery", orderStage: "cancelled" }])).toBe(
+      "unconfirmed",
+    );
+  });
+
+  it("does not keep checking a cancelled order whose column is still waiting for the webhook", () => {
+    // Nothing is coming for this order, so the settle window would spend its looks
+    // learning what the fold already said.
+    expect(
+      decideView([{ status: "pending_payment", paymentMethod: "Credit Card", orderStage: "cancelled" }]),
+    ).toBe("unconfirmed");
+  });
+
+  it("still reaches success on a normal paid row, because the fold cannot grant a success", () => {
+    // The fold's stages say where the order's life stands, not whether the money landed:
+    // a card order is in_progress from the redirect until it is delivered, so requiring a
+    // positive word from the fold would refuse every just-paid order.
+    expect(decideView([{ status: "Paid", paymentMethod: "Credit Card", orderStage: "in_progress" }])).toBe(
+      "success",
+    );
+    expect(decideView([{ status: "Paid", paymentMethod: "Credit Card", orderStage: "completed" }])).toBe("success");
+  });
+
+  it("behaves exactly as before when the payload carries no stage at all", () => {
+    // A payload older than the field, or a row the fold could not classify: the column is
+    // the only truth an order without a readable history has, so it decides as it did.
+    expect(decideView([{ status: "Paid", paymentMethod: "Credit Card" }])).toBe("success");
+    expect(decideView([{ status: "pending_payment", paymentMethod: "Credit Card" }])).toBe("processing");
+    expect(decideView([{ status: "Paid", paymentMethod: "Credit Card", orderStage: null }])).toBe("success");
+  });
+
+  it("qualifies a genuinely placed sibling rather than the cancelled row beside it", () => {
+    const orders = [
+      { id: "a", status: "Paid", paymentMethod: "Credit Card", orderStage: "cancelled" as const },
+      { id: "b", status: "Paid", paymentMethod: "Credit Card", orderStage: "in_progress" as const },
+    ];
+    expect(decideView(orders)).toBe("success");
+    expect(placedOrder(orders)?.id).toBe("b");
+  });
+});
