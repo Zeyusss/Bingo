@@ -5,7 +5,6 @@
 // said nothing the checkout could check, and the image carries brands checkout
 // does not take. The footer now lists the same CHECKOUT_PAYMENT_METHODS the
 // cart panel and checkout use.
-import React from "react";
 import { act, render, screen } from "@testing-library/react";
 import { hrefIsServed } from "@packages/utils/spec-tree";
 import { join } from "path";
