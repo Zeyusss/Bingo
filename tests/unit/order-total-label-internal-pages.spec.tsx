@@ -76,7 +76,9 @@ const order = (extra: any = {}) => ({
 // the fold is given the word the case means the row to have - it is not asserting the fold here.
 const adminOrder = (extra: any = {}) => {
   const row = order(extra);
-  return { ...row, state: { status: row.status }, stateKnown: true };
+  // The page prints the headline's label, so the fixture carries the word the case means the row
+  // to have. This file is about the money line's wording, not the status vocabulary.
+  return { ...row, state: { status: row.status }, stateKnown: true, orderHeadline: { label: row.status } };
 };
 
 describe("seller order page", () => {

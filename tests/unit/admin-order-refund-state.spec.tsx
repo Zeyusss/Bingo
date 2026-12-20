@@ -53,7 +53,17 @@ const order = (extra: any = {}) => ({
   createdAt: "2026-12-01T10:00:00Z",
   items: [],
   ...extra,
+  // The headline the detail payload carries and the status row prints - the same word the dashboard
+  // badge and the buyer's pages print. Derived from the fixture's own refund state, because the
+  // payload derives it from the order: a refunded order's headline is the refund word, not "Paid",
+  // which is the column the refund never moves.
+  orderHeadline: extra.orderHeadline ?? {
+    label: extra.refundStatus ? refundLabelFor(extra.refundStatus as any) : "Paid",
+  },
 });
+
+const statusRow = () =>
+  screen.getByText("Order status:").parentElement?.textContent ?? "";
 
 const mountWith = async (extra: any = {}) => {
   getMock.mockResolvedValue({ data: { order: order(extra) } });
@@ -75,9 +85,13 @@ describe("the admin order detail prints the refund state", () => {
     const row = refundRow();
     expect(row).not.toBeNull();
     expect(row!.word.textContent).toBe("Refund issued");
-    // The order still reads Paid in the database; the state word is what tells the
-    // admin it was refunded, so the row is not a replacement for the status line.
-    expect(screen.getByText("Paid")).toBeTruthy();
+    // The status line says it too, and this is the cut that changed that. It used to print the
+    // fold's raw status, which a refund never moves - so this row said Paid directly above a
+    // Refund row saying the money went back. It now prints the headline's label, which is the
+    // word the dashboard badge and the buyer's pages print, and for a refunded order that word
+    // is the refund one. Asserted as the word, not as "not Paid": a case that only refuses the
+    // old value would pass on anything else that appeared there.
+    expect(statusRow()).toContain("Refund issued");
   });
 
   it("says a refund is in flight", async () => {

@@ -729,8 +729,11 @@ describe("the order a seller gets", () => {
   it("is the buyer's shape without the buyer's own references, plus the refund figures its page prints", async () => {
     const order = await runDetail("seller");
 
+    // `orderHeadline` is now carried for every audience, not only the buyer: the label is the one
+    // word every screen prints for an order, and the admin's own page was printing the stored
+    // column instead (admin-order-detail-status-is-the-fold.spec.tsx drives the page).
     expect(Object.keys(order).sort()).toEqual(
-      [...STAFF_KEYS, ...SELLER_REFUND_KEYS, ...SELLER_CANCELLATION_KEYS, ...STAFF_CLOSE_COD_KEYS].sort(),
+      [...STAFF_KEYS, ...SELLER_REFUND_KEYS, ...SELLER_CANCELLATION_KEYS, ...STAFF_CLOSE_COD_KEYS, ...HEADLINE_KEY].sort(),
     );
     // The row's own values, not the row: the page must read what the writer
     // recorded, not a projection that happened to include a default.
@@ -833,8 +836,11 @@ describe("the order an admin gets", () => {
     //   nothing here and the header read as untouched while the case panel on the same page
     //   said the refund could not be priced. Admin only: it is the operator's view of a case
     //   that the buyer's own page describes in its own words.
+    // `orderHeadline` is the fifth field the admin detail carries for itself now: the page prints
+    // its label for the status line, because the stored column it used to print disagreed with the
+    // admin dashboard and the orders list about the same order.
     expect(Object.keys(order).sort()).toEqual(
-      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, ...STAFF_CLOSE_COD_KEYS, "couponCodeUsed", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt"].sort(),
+      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, ...STAFF_CLOSE_COD_KEYS, ...HEADLINE_KEY, "couponCodeUsed", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt"].sort(),
     );
     expect(order.items[0]).not.toHaveProperty("personalizationData");
   });

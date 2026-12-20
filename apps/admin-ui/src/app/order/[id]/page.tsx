@@ -17,6 +17,7 @@ import DeliveryProgressCard from "packages/ui/components/delivery-progress";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 import { formatMoment } from "@packages/utils/date";
 import { orderReferenceOf } from "@packages/utils/order-number";
+import { ORDER_HEADLINE_UNAVAILABLE } from "@packages/utils/order-headline";
 
 
 interface OrderItem {
@@ -60,6 +61,14 @@ interface Order {
    */
   state?: { status?: string | null } | null;
   stateKnown?: boolean;
+  /**
+   * The word every other screen prints for this order: the buyer's list, the buyer's page, the
+   * seller's dashboard badge and the admin dashboard's recent orders all read it from the same
+   * reader. `state.status` is the fold's raw status and is not this word - the label carries the
+   * refund and delivery vocabulary ("Partially refunded", "Refund by hand") that the raw status
+   * does not, so a page printing the raw status says `Paid` where the dashboard says `Refunded`.
+   */
+  orderHeadline?: { label?: string | null; sentence?: string | null } | null;
   /**
    * The receipt reminder, for the admin only: a delivered cash order that nobody confirmed
    * is the row an operator looks at when a buyer says they were never asked. The pair
@@ -376,8 +385,14 @@ const Page = () => {
   // when it could be read, and "Unknown" when it could not. Not `order.status` as a fallback - the
   // column is what the disagreement is about, so printing it here would hide the rows this reads
   // differently from the list.
+  // The headline's label, which is the one word the other screens print. `state.status` was the
+  // first cut's read and it is not this word: it carries no refund or delivery vocabulary, so a
+  // refunded order read `Paid` here while the dashboard badge read `Refunded`. The unavailable
+  // pair's label is a sentence, not a word, and a chip-width line prints `Unknown` for it - the
+  // same rule the dashboard badge follows.
+  const headlineLabel = order.orderHeadline?.label ? String(order.orderHeadline.label) : null;
   const foldedStatus =
-    order.stateKnown && order.state?.status ? String(order.state.status) : "Unknown";
+    headlineLabel && headlineLabel !== ORDER_HEADLINE_UNAVAILABLE.label ? headlineLabel : "Unknown";
   const isCancelled =
     order.status === "Cancelled" || deliveryProgress.kind === "cancelled";
   // A stored value outside the vocabulary. The route can still take such an
