@@ -51,6 +51,17 @@
 // and passes it. The count of contextual sites is printed for exactly that reason: it is the size of
 // the surface the annotation rule does not cover.
 //
+// Two more limits, both of which a reader could otherwise take 0 problems to mean more than it does.
+// `PrismaClient` satisfies `Prisma.TransactionClient` - the transaction client is the same client
+// minus four lifecycle members - so a helper typed this way can be handed the top-level client
+// outside any transaction and typecheck clean. The annotation says "a client that cannot open its own
+// transaction", not "you are inside one", and only a review of the call sites can say which.
+// And the walk reads the name `tx`: the same defect under another name is invisible to it, which is
+// not hypothetical - `apps/order-service/src/utils/coupon-usage-reconcile.ts:83` holds
+// `counterIsAbsent(prisma: any, couponId)` while this census reports no other `tx: any` sites in the
+// tree, and 36 more sites across 13 files name the handle `prisma`. Reading every parameter name instead is a different rule with a different false-positive
+// rate, and it is a decision rather than a tidy.
+//
 //   node scripts/check-transaction-callback-annotations.js [--root DIR] [--json]
 //
 // Exit 0 clean, 1 on any finding, 2 when the walk reads no files or no call sites (a scan that read

@@ -563,18 +563,6 @@ const giveBackStock = async (
 };
 
 /**
- * Is this product's `reservedStock` field absent rather than zero?
- *
- * Prisma answers the schema default for an absent field - 0, with the property
- * present - so the row cannot tell the two apart, and a where-clause on
- * `reservedStock: null` is rejected for a required Int. This is the same raw
- * command the reconcile uses for the same question.
- *
- * It is a log line and nothing else: which state the release handled was decided
- * by giveBackStock's filter, and a wrong answer here only mislabels a message. A
- * failed lookup answers "not absent", which logs the plainer line.
- */
-/**
  * The documents a `$runCommandRaw` cursor answered with, as a list.
  *
  * The command's result is `Prisma.JsonValue`, so the cursor and its batches are a union until
@@ -595,6 +583,18 @@ const rawCursorBatch = (result: Prisma.JsonValue): Prisma.JsonArray => {
   return [];
 };
 
+/**
+ * Is this product's `reservedStock` field absent rather than zero?
+ *
+ * Prisma answers the schema default for an absent field - 0, with the property
+ * present - so the row cannot tell the two apart, and a where-clause on
+ * `reservedStock: null` is rejected for a required Int. This is the same raw
+ * command the reconcile uses for the same question.
+ *
+ * It is a log line and nothing else: which state the release handled was decided
+ * by giveBackStock's filter, and a wrong answer here only mislabels a message. A
+ * failed lookup answers "not absent", which logs the plainer line.
+ */
 const counterIsAbsent = async (tx: Prisma.TransactionClient, productId: string): Promise<boolean> => {
   try {
     const res = await tx.$runCommandRaw({
