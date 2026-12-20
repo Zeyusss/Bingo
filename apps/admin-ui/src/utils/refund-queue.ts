@@ -192,7 +192,7 @@ export const settleConfirmText = (
    * run. It is passed in rather than derived here: the row already carries the server's answer, and
    * two places deciding one fact is how the panel and the row came to disagree.
    */
-  canConfirmProvider?: boolean | null,
+  canConfirmProvider: boolean | null,
 ): string =>
   // The kind first: it is the question this dialog asks, and it is the last thing a person
   // reads before the write. A confirm-first row asked "have you already paid the buyer by
@@ -206,7 +206,7 @@ export const settleConfirmText = (
   refundStatus === "unverified"
     ? "Nobody has been able to read this refund at the payment provider. Check it there first - this route asks again, and refuses if it still cannot read it - then record the payout here: this marks the order refunded and takes it off the queue."
     : settleKind === "settle_person_priced"
-    ? canConfirmProvider
+    ? canConfirmProvider !== false
       ? "A person recorded this amount as what the order still owes - a figure someone entered, not one the payment provider reports. Use \"Check provider refund\" first: it asks the provider and sends no money from here. Then record here only a payout you have already made by hand, with the reference that transfer carries; recording it marks the order refunded and takes the row off the queue."
       : "A person recorded this amount as what the order still owes - a figure someone entered, not one the payment provider reports. No provider check is available on this row. Record it only if you have already paid the buyer by hand, with the reference that transfer carries; recording it marks the order refunded and takes the row off the queue."
     : settleKind === "pay_by_hand"

@@ -2430,22 +2430,22 @@ describe("the refund queue page", () => {
     // The last sentence a person reads before the write. A confirm-first row asked "have
     // you already paid the buyer by hand" tells an admin to have done the one thing that
     // is wrong for that row.
-    const hand = settleConfirmText("manual", "pay_by_hand");
-    const confirmFirst = settleConfirmText("manual", "confirm_provider_first");
+    const hand = settleConfirmText("manual", "pay_by_hand", null);
+    const confirmFirst = settleConfirmText("manual", "confirm_provider_first", null);
     expect(hand).not.toBe(confirmFirst);
     expect(confirmFirst).not.toMatch(/paid the buyer by hand/i);
     expect(confirmFirst).toMatch(/Check it at the provider/i);
     expect(hand).toMatch(/by hand/i);
     // A row that arrives without a kind still gets the status switch it always had.
-    expect(settleConfirmText("pending")).toMatch(/may still be sending this refund/i);
+    expect(settleConfirmText("pending", null, null)).toMatch(/may still be sending this refund/i);
   });
 
   it("asks a pending row a different question from a manual one", () => {
     // The copy itself, called the way the page calls it.
-    expect(settleConfirmText("pending")).toMatch(/may still be sending this refund/i);
-    expect(settleConfirmText("pending")).toMatch(/paid the buyer by hand/i);
-    expect(settleConfirmText("manual")).toMatch(/Have you already sent this refund\?/);
-    expect(settleConfirmText(null)).toMatch(/Have you already sent this refund\?/);
+    expect(settleConfirmText("pending", null, null)).toMatch(/may still be sending this refund/i);
+    expect(settleConfirmText("pending", null, null)).toMatch(/paid the buyer by hand/i);
+    expect(settleConfirmText("manual", null, null)).toMatch(/Have you already sent this refund\?/);
+    expect(settleConfirmText(null, null, null)).toMatch(/Have you already sent this refund\?/);
     // The form that replaced the dialog reads the row's own status and kind, which is
     // asserted on the rendered question in admin-refund-queue-page.spec.tsx.
   });

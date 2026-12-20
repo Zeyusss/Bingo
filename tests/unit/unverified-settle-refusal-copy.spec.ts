@@ -29,7 +29,7 @@
 import { UNVERIFIED_REFUND_PROVIDER_UNREADABLE } from "@packages/utils/hand-payout-reference";
 import { settleConfirmText } from "../../apps/admin-ui/src/utils/refund-queue";
 
-const ask = settleConfirmText("unverified", "confirm_provider_first");
+const ask = settleConfirmText("unverified", "confirm_provider_first", null);
 
 it("names the control that reads the provider, not the one the person has just pressed", () => {
   // "Check provider refund" is the queue's own label for the provider-only read, and the only
