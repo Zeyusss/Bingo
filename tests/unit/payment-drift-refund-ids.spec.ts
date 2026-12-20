@@ -189,9 +189,11 @@ describe("the refunds the drift row records", () => {
     );
 
     const write = driftWrites()[0];
-    // The create carries an empty list because the field is required and this is the only place the two
-    // facts can be conflated - there was no earlier list on this row to destroy. The restatement is the
-    // one that must never empty a good list, and it says nothing about ids rather than setting nothing.
+    // The create carries an empty list, which claims nothing and is the same thing the client would have
+    // written on its own. The restatement is the one that must never empty a good list: it says nothing
+    // about ids rather than setting them to nothing, and that omission is where the two facts stay
+    // apart - a document with no `refundIds` reads back as `[]`, so only the write side can tell them
+    // apart.
     expect(write.create.refundIds).toEqual([]);
     expect(write.update).not.toHaveProperty("refundIds");
     // The row is still stamped: an unreadable list is a reason to ask a person, not a reason to skip.

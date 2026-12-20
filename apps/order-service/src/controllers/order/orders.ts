@@ -3373,9 +3373,10 @@ export const createOrder = async (
               reason: driftReason,
               providerMinor: refundedMinor,
               recordedMinor: recordedTotal,
-              // A required list with no default has to be given on create. A create whose list could not
-              // be read carries an empty one and claims nothing: there was no earlier list on this row to
-              // destroy, which is the only place the two facts can be conflated.
+              // Given explicitly rather than left to the client: a create that omits the field writes an
+              // empty list anyway (measured), so this only makes the value visible in the write. An empty
+              // list here claims nothing - see the column's own note for why absent and empty read the
+              // same and where the distinction actually lives.
               refundIds: movedRefundIdsForDrift ?? [],
               stampedAt: new Date(),
             },
