@@ -39,7 +39,7 @@ import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT } from "@packages/utils/case-n
 import { ORDER_HEADLINE_UNAVAILABLE, type OrderHeadlineView } from "@packages/utils/order-headline";
 import { moneyStatementForStatus, orderStatusLabel } from "@packages/utils/order-status";
 import { isTerminalHeadline, orderStatusView } from "@packages/utils/order-state";
-import { PAYMENT_LINE, cashOwedLineFor, paymentFiguresOf, paymentLineKeyOf, paymentLineOf } from "@packages/utils/payment-copy";
+import { PAYMENT_LINE, PAYMENT_METHOD_LABEL, cashOwedLineFor, paymentFiguresOf, paymentLineKeyOf, paymentLineOf, paymentMethodWordOf } from "@packages/utils/payment-copy";
 import { moneyOutcomeOf } from "@packages/utils/money-outcome";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 import { discountReason } from "apps/user-ui/src/shared/order-discount";
@@ -795,6 +795,8 @@ const page = () => {
         },
       )
     : null;
+  // How the buyer paid, from the one helper both branches of the money block call (row B).
+  const paymentMethodWord = paymentMethodWordOf(order?.paymentMethod);
   // One comparison, used twice: it decides whether the block prints its own sentence, and it
   // suppresses the headline's copy of it. Two callers of one comparison cannot disagree.
   const sameSentenceKey =
@@ -1382,14 +1384,28 @@ const page = () => {
           // A matching code with the same words is one statement the headline already prints;
           // a matching code with different words is the block's richer copy, which prints while
           // the headline's is suppressed from the same comparison.
-          paymentLine &&
-          !sameStatement &&
-          (!lateUnshippedHeadline || paymentLine !== PAYMENT_LINE.paidInProgress) ? (
-            <p>
-              <span className="font-semibold">Payment</span>{" "}
-              <span className="font-medium">{paymentLine}</span>
-            </p>
-          ) : null
+          <>
+            {paymentLine &&
+            !sameStatement &&
+            (!lateUnshippedHeadline || paymentLine !== PAYMENT_LINE.paidInProgress) ? (
+              <p>
+                <span className="font-semibold">Payment</span>{" "}
+                <span className="font-medium">{paymentLine}</span>
+              </p>
+            ) : null}
+            {/* Row B: how the buyer paid, on the branch that had no line for it. The sentence above
+                answers "what did the money do"; this answers "how was it paid", which the no-state
+                branch has always printed beside its status line. It is deliberately not behind the
+                sentence comparison: that comparison settles two accounts of the money, and this is a
+                different fact, so standing it down with them would hide it exactly when the block
+                has nothing else to say - a refunded order. */}
+            {paymentMethodWord ? (
+              <p>
+                <span className="font-semibold">{PAYMENT_METHOD_LABEL}</span>{" "}
+                <span className="font-medium">{paymentMethodWord}</span>
+              </p>
+            ) : null}
+          </>
         ) : (
           // Two facts, each on its own line, because an order with no log usually has both
           // and they answer different questions: what the money did, and how it was to be
@@ -1407,12 +1423,10 @@ const page = () => {
                 </span>
               </p>
             ) : null}
-            {order?.paymentMethod ? (
+            {paymentMethodWord ? (
               <p>
-                <span className="font-semibold">Payment method</span>{" "}
-                <span className="font-medium">
-                  {isCashOnDelivery(order.paymentMethod) ? "Cash on Delivery" : order.paymentMethod}
-                </span>
+                <span className="font-semibold">{PAYMENT_METHOD_LABEL}</span>{" "}
+                <span className="font-medium">{paymentMethodWord}</span>
               </p>
             ) : null}
             {/* The cash this buyer still has to hand over, in the order's own figure. */}

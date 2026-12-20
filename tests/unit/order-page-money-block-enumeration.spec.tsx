@@ -110,6 +110,11 @@ const CANCELLED = "This order was cancelled.";
 // `new Date(...).toLocaleDateString()`, which printed 12/1/2026 and reads as 12 January to
 // anyone outside en-US. It is now the shared formatter, and the assertion follows it.
 const DATE_LINE = `Date : ${formatDay(CREATED_AT)}`;
+// How the buyer paid, which every row prints: this fixture's order carries a card method, and the
+// method line is no longer the no-state branch's alone (row B). It leads the block on every state,
+// so the assertion prepends it rather than each row repeating it - the rows below record the money
+// sentences, which are what differ per state, and the method is the same fact on all of them.
+const METHOD_LINE = "Payment method Credit Card";
 
 type Row = {
   moneyState: OrderMoneyState;
@@ -199,6 +204,6 @@ it.each(ROWS)(
 
     await screen.findByTestId("status-block");
     expect(paragraphs("status-block")).toEqual(row.status);
-    expect(paragraphs("money-block")).toEqual([...row.money, DATE_LINE]);
+    expect(paragraphs("money-block")).toEqual([METHOD_LINE, ...row.money, DATE_LINE]);
   },
 );

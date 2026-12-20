@@ -90,6 +90,10 @@ const route = (payload: any) =>
 
 // The money block, reached from the label of its first figure, so the case cannot compare
 // some other part of the page by accident.
+// How the buyer paid: the block prints it on every state now (row B). It leads the list on
+// the rows that did not already print it.
+const METHOD_LINE = "Payment method Credit Card";
+
 const blockLines = (firstLabel: string): string[] => {
   const paragraph = screen.getByText(firstLabel).closest("p");
   const block = paragraph?.parentElement;
@@ -119,7 +123,7 @@ it("prints the arithmetic on a partly refunded order", async () => {
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
-  expect(blockLines("Order total")).toEqual([
+  expect(blockLines("Order total")).toEqual([METHOD_LINE,
     "Order total 500 EGP",
     "Refunded 150 EGP",
     "Remaining 350 EGP",
@@ -160,7 +164,7 @@ it("says the money is still with the shop while a case is open, instead of Remai
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
-  expect(blockLines("Order total")).toEqual([
+  expect(blockLines("Order total")).toEqual([METHOD_LINE,
     "Order total 500 EGP",
     "Refunded 150 EGP",
     "Still with the shop 350 EGP",
@@ -201,7 +205,7 @@ it("keeps the neutral word when the case is in a state the build cannot read", a
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
-  expect(blockLines("Order total")).toEqual([
+  expect(blockLines("Order total")).toEqual([METHOD_LINE,
     "Order total 500 EGP",
     "Refunded 150 EGP",
     "Remaining 350 EGP",
@@ -223,7 +227,7 @@ it("prints how much is not back when the provider could not be read", async () =
   // The state's own sentence still says the confirmation is missing; the figure says how
   // much of the buyer's money is in question, which the block used to leave out.
   await waitFor(() => expect(screen.getByText(refundLineFor("unverified"))).toBeTruthy());
-  expect(blockLines("Total Paid")).toEqual([
+  expect(blockLines("Total Paid")).toEqual([METHOD_LINE,
     "Total Paid 500 EGP",
     "Not confirmed back 500 EGP",
     dateLine,
@@ -241,7 +245,7 @@ it("prints how much is not back when the refund fell to a person", async () => {
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText(refundLineFor("manual"))).toBeTruthy());
-  expect(blockLines("Total Paid")).toEqual([
+  expect(blockLines("Total Paid")).toEqual([METHOD_LINE,
     "Total Paid 500 EGP",
     "Not yet back 500 EGP",
     dateLine,
@@ -260,7 +264,7 @@ it("takes the money already back off the outstanding figure", async () => {
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText("Refunded")).toBeTruthy());
-  expect(blockLines("Order total")).toEqual([
+  expect(blockLines("Order total")).toEqual([METHOD_LINE,
     "Order total 500 EGP",
     "Refunded 200 EGP",
     "Not confirmed back 300 EGP",
@@ -392,7 +396,7 @@ it("does not print Remaining as the whole order when the refund has no amount re
   // And the sentence beside the block says nothing either, for the same reason: no figure records
   // how much came back, so neither the remainder nor the finish line may state one.
   expect(screen.queryByTestId("refund-finishing")).toBeNull();
-  expect(lines).toEqual(["Total Paid 80 EGP", dateLine]);
+  expect(lines).toEqual([METHOD_LINE, "Total Paid 80 EGP", dateLine]);
 });
 
 it("prints the remainder when the refund event carries an amount", async () => {
@@ -414,7 +418,7 @@ it("prints the remainder when the refund event carries an amount", async () => {
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
-  expect(blockLines("Order total")).toEqual([
+  expect(blockLines("Order total")).toEqual([METHOD_LINE,
     "Order total 80 EGP",
     "Refunded 30 EGP",
     "Remaining 50 EGP",
@@ -443,7 +447,7 @@ it("prints the remainder when a later event carries the amount", async () => {
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
-  expect(blockLines("Order total")).toEqual([
+  expect(blockLines("Order total")).toEqual([METHOD_LINE,
     "Order total 80 EGP",
     "Refunded 50 EGP",
     "Remaining 30 EGP",
