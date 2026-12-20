@@ -739,6 +739,32 @@ describe("refundReason", () => {
     expect(refundOutstanding(row)).toBe(0);
   });
 
+  it("does not deny a provider check the flag never answered, on the row's own sentence", () => {
+    // The row's arm is three-valued, and the third state is the one that costs money if it slips:
+    // `canConfirmProvider` is `boolean | null` on the payload, and the check control renders only on
+    // a truthy flag, so a null row shows no button. Saying "No provider check is available" there
+    // denies a check nobody ruled out and sends an admin to pay by hand on top of a refund that may
+    // already be on its way. Drive: widen this arm's `=== false` to `!== true` and this case is the
+    // only one that moves - which is exactly what the panel-only case could not see.
+    const personPriced = (canConfirmProvider: boolean | null) => ({
+      id: "order-1",
+      status: "Paid",
+      total: 500,
+      refundStatus: "manual",
+      refundOwedMinor: 5_000,
+      settleKind: "settle_person_priced" as const,
+      canConfirmProvider,
+    });
+
+    expect(refundReason(personPriced(null))).toContain(
+      "We could not tell whether a provider check applies to this row"
+    );
+    expect(refundReason(personPriced(null))).not.toContain("No provider check is available");
+    // And the two answered states still say what they said.
+    expect(refundReason(personPriced(false))).toContain("No provider check is available on this row");
+    expect(refundReason(personPriced(true))).toContain('Use "Check provider refund" first');
+  });
+
   it("says what has to happen, per state", () => {
     expect(refundReason({ id: "o", refundStatus: "manual" })).toBe(
       "The payment provider could not send this refund, so it has to be sent by hand."
