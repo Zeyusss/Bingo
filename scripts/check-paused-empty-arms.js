@@ -186,7 +186,10 @@ const EXEMPT = new Map([
     },
   ],
   [
-    "apps/user-ui/src/app/(routes)/cart/page.tsx",
+    // Row 325 moved the cart's body out of the server page into this client file, so the arm
+    // moved with it. Same clause, same arm, same reason: the exemption is a line, and the line
+    // lives here now.
+    "apps/user-ui/src/app/(routes)/cart/CartClient.tsx",
     {
       clause: "if (!cart || cart.length === 0) {",
       kind: "unconverted",
