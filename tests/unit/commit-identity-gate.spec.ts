@@ -251,6 +251,25 @@ describe("the identity gate in the pipeline", () => {
     expect(pushBranches(workflow)).toEqual(expect.arrayContaining(["master", "merge/**"]));
   });
 
+  it("says in its own header which exit code is which", () => {
+    // Two codes, two sentences: 1 is a refusal and 2 is "could not check". Both fail the job, so
+    // the number is not a severity - it is what tells a reader of the run whether the commits
+    // were judged or the gate never looked. The header above the job is where that is stated, and
+    // an edit that collapses the two back into one number is the change this pins.
+    const lines = workflow.split("\n");
+    const start = lines.findIndex((line) => line === "  identity:");
+    expect(start).toBeGreaterThan(0);
+    const header: string[] = [];
+    for (let index = start - 1; index >= 0; index -= 1) {
+      if (!/^ {2}#/.test(lines[index])) break;
+      header.unshift(lines[index]);
+    }
+    const text = header.join("\n");
+    expect(text).toMatch(/1 is "checked, and the commits failed"/);
+    expect(text).toMatch(/2 is "could not check"/);
+    expect(text).toContain("prints git's own error text");
+  });
+
   it("reads a job block, so the case above can see the job go", () => {
     // The premise of the cases above, measured: the scanner reads a job block and nothing else,
     // so a deleted job reads as empty rather than as a string still sitting in a comment. What
@@ -355,6 +374,36 @@ describe("the number in a subject is checked against a pull, not only against a 
     const run = check(dir, [`${base}..HEAD`]);
     expect(run.status).toBe(2);
     expect(run.stderr).toContain("cannot read the pull refs from origin");
+  });
+
+  it("prints git's own words when the pull refs cannot be read, not the command it ran", () => {
+    // execFileSync's message opens with "Command failed: git ls-remote ...", so a gate that kept
+    // that message's first line printed the argv and dropped what git said. The line a reader
+    // needs is git's: "does not appear to be a git repository" is the difference between a ref
+    // that is missing, a network that is down and a credential that expired, and the gate knew
+    // it before this printed it.
+    const dir = repo({ origin: false });
+    const base = commit(dir, "The base (#1)");
+    commit(dir, "A cut with a number nobody can check (#2)");
+    const run = check(dir, [`${base}..HEAD`]);
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("does not appear to be a git repository");
+    expect(run.stderr).toContain("Could not read from remote repository");
+    expect(run.stderr).not.toContain("Command failed:");
+  });
+
+  it("prints the fetch's own words when the base cannot be fetched", () => {
+    // The same defect on the fetch the default range refreshes first: the failure was reported as
+    // "Command failed: git fetch --quiet --no-tags origin master", which names the command and not
+    // the reason. The reason is what a lane reads before deciding whether its ref is stale or its
+    // remote is wrong.
+    const dir = repo({ origin: false });
+    commit(dir, "The base (#1)");
+    const run = check(dir, []);
+    expect(run.status).toBe(2);
+    expect(run.stderr).toContain("cannot be resolved and could not be fetched");
+    expect(run.stderr).toContain("Could not read from remote repository");
+    expect(run.stderr).not.toContain("Command failed:");
   });
 });
 
