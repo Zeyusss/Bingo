@@ -444,3 +444,24 @@ export const withdrawalWaitSplitOf = (
   }
   return { awaitingDecisionMinor, awaitingPaymentMinor, countedTowardCapsMinor };
 };
+
+/**
+ * What the admin screen prints beside "Promised to the seller at approval".
+ *
+ * The approve path only ever stores a label `settlementChoicesFor` would accept, and every label
+ * in that list is prose ("Arrives within 3 working days"). A row can still carry something else:
+ * an older build stored the choice's key, and a hand edit can store anything. Printing it raw put
+ * `working_days` where a sentence belongs, on the screen an admin reads before paying a seller
+ * (row 2039).
+ *
+ * So the value is read, not echoed. A stored label has words separated by spaces and no
+ * underscores; anything else is a token, and a token is reported as unreadable rather than shown.
+ * The fallback says the promise could not be read, which is a fact about this screen, and it does
+ * not guess which promise the token meant.
+ */
+export const settlementExpectationLabel = (value: unknown): string | null => {
+  const raw = String(value ?? "").trim();
+  if (raw.length === 0) return null;
+  const looksLikeWords = /\s/.test(raw) && !/_/.test(raw);
+  return looksLikeWords ? raw : "the promise on this row was recorded in a form this screen cannot read";
+};
