@@ -1,4 +1,5 @@
 import {
+  caseCashRefundLine,
   REFUND_PENDING_SENTENCE,
   REFUND_UNREADABLE_HAND_REFUND_SENTENCE,
   REFUND_WAITING_TIME,
@@ -46,7 +47,7 @@ export { REFUND_WAITING_TIME };
 // The states a refund can be in. "skipped" is the job's own outcome for a row
 // another runner already took, so it is not a state a buyer is ever told about.
 export type SettleState = "refunded" | "pending" | "manual" | "skipped";
-export type BuyerRefundState = Exclude<SettleState, "skipped"> | "none";
+export type BuyerRefundState = Exclude<SettleState, "skipped"> | "none" | "unverified";
 
 // The promise a manual refund makes, in each voice, in one place: the buyer's
 // notification, the seller's line and the dispute notice, which goes to both,
@@ -291,6 +292,20 @@ export const buyerRefundCopy: Record<
             `${openingClause(options)}. We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.`,
     };
   },
+
+  // A decision whose provider could not be read: nothing was sent, nobody read the provider, and the
+  // settle route refuses until somebody does. The words are the module's own unverified line rather
+  // than a second sentence saying the same thing, and there is no promise in them - the buyer is
+  // told the refund does not count until the provider confirms it, which is the fact.
+  unverified: (options) => ({
+    // Not the pending arm's "We are still checking your refund": nothing watches a case row in this
+    // state. No sweep selects `order_cases` by `unverified`, and the refund queue's membership is a
+    // query on orders, not on case rows - the way out is to reopen the case and decide it again once
+    // the provider answers. A title that says somebody is checking would put a promise back with no
+    // mechanism behind it, which is the defect this module exists to remove.
+    title: "We could not confirm your refund",
+    message: `${openingClause(options)}. ${caseCashRefundLine.unverified}`,
+  }),
 
   manual: (options) => ({
     // The same flag as the pending arm. Promising the money back here would invite a second payment

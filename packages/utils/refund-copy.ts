@@ -570,7 +570,10 @@ export const ledgerNamesAPayer = (handPayoutRecorded?: boolean): boolean => hand
 
 // A total map over the case row's states: a sixth state fails the build rather than reaching a
 // buyer with no words. Every line is the cash voice, because these states are only read for a cash
-// order - a card order records its own refundStatus on the order and reads refundLine there.
+// order on the page - a card order records its own refundStatus on the order and reads refundLine
+// there. The case door's buyer notice is the second reader, and it reads `unverified` here for a
+// card order too: on that state nothing was sent and nobody read the provider, so the card voice
+// has nothing truer to say.
 export const caseCashRefundLine: Record<CaseRefundState, string> = {
   // Decided and not yet paid: the manual promise, in the hand-over voice the order service's
   // manual arm already uses.
@@ -588,13 +591,18 @@ export const caseCashRefundLine: Record<CaseRefundState, string> = {
   // notifyAdminRefundNeedsManual, and its comment says the buyer's "the team has been told" is only
   // true because of that call. The promise every other owed-refund line carries would be false here.
   //
-  // Reach: no buyer reads this line today, and it is written for the map's totality rather than
+  // Reach: no page reads this line today, and it is written for the map's totality rather than
   // because a page shows it. This map is read only on a cash order (the buyer case page guards it
   // with isCashOnDelivery), and a cash order's provider answers "manual", so it lands on
   // manual_pending and can never reach unverified. The orders that can reach unverified are card
-  // orders, and for those the page reads the ORDER's refundStatus, which the failure path never
-  // writes - so a card buyer whose refund could not be confirmed sees no sentence about the money at
-  // all. Wiring that is a page change with its own copy, not a value in this map.
+  // orders, and for those the PAGE reads the ORDER's refundStatus, which the failure path never
+  // writes - so on the page a card buyer whose refund could not be confirmed sees no sentence about
+  // the money at all. That is still true of the page, and wiring it there is a page change with its
+  // own copy.
+  //
+  // It is no longer true of the tree: the case door's buyer notice reads this line through
+  // `buyerRefundCopy.unverified`, because a case row in that state sends a notification whether or
+  // not any page has a sentence for it.
   unverified:
     "We could not confirm the last refund attempt, and nothing counts as refunded until the provider confirms it.",
 };

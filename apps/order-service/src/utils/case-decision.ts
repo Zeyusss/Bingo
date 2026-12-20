@@ -151,8 +151,20 @@ const tellBuyerAboutTheDecision = async (
     // decision and nothing tells the buyer when it confirms, so the wording
     // promises neither.
     const lead = `A refund of ${amount} EGP was agreed for this order`;
+    // `unverified` is its own arm, not a fall-through to "refunded": nothing was sent, nobody read
+    // the provider, and the settle route refuses the row. The buyer used to be told the refund was
+    // being processed and would arrive inside the window the copy module names, which is the
+    // opposite of the state and stops them chasing money nobody has sent. The window itself is not
+    // retyped here: `refund-waiting-time-single-source.spec.ts` counts that literal across every
+    // source file, and a comment is not a place the words may live.
     const copy = buyerRefundCopy[
-      refundStatus === "manual_pending" ? "manual" : refundStatus === "pending" ? "pending" : "refunded"
+      refundStatus === "manual_pending"
+        ? "manual"
+        : refundStatus === "pending"
+          ? "pending"
+          : refundStatus === "unverified"
+            ? "unverified"
+            : "refunded"
     ]({
       lead,
       followUp: "none",

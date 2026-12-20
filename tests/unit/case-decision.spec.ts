@@ -501,6 +501,41 @@ describe("a provider that could not be read leaves the decision unpayable by han
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
   });
 
+  it("tells the buyer nothing was confirmed, not that the refund is on its way", async () => {
+    // The half the row, the route and the panel did not cover. On this arm the buyer was told the
+    // refund "is being refunded" and would show in their bank in 5 to 10 business days, while
+    // nothing had been sent and nobody had read the provider - which stops the one person who
+    // would chase it from chasing it.
+    const { processRefund } = require("../../apps/order-service/src/utils/processRefund");
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_case_unreadable",
+    });
+    provider((args: any) =>
+      processRefund(args.order, { amountMinor: args.amountMinor, idempotencyKey: args.idempotencyKey }),
+    );
+    mockStripeRefundList.mockRejectedValue(
+      Object.assign(new Error("rate limited"), { type: "StripeRateLimitError" }),
+    );
+
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    // The whole sentence: a fragment would let the composition defect this case exists for back in.
+    expect(prisma.notifications.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        title: "We could not confirm your refund",
+        message:
+          "A refund of 80.00 EGP was agreed for this order. We could not confirm the last refund attempt, and nothing counts as refunded until the provider confirms it.",
+      }),
+    });
+    const told = prisma.notifications.create.mock.calls
+      .map(([args]: any[]) => String(args?.data?.message ?? ""))
+      .join(" ");
+    expect(told).not.toMatch(/being refunded/i);
+    expect(told).not.toMatch(/business days/i);
+  });
+
   it("records a refused read as unverified too, because a refund may already exist", async () => {
     // The other manual answer nobody read: the pre-send check was answered with a permanent
     // failure rather than an outage, so a refund may already be there and paying by hand could
@@ -544,6 +579,52 @@ describe("a provider that could not be read leaves the decision unpayable by han
       where: expect.objectContaining({ id: "case-1" }),
       data: expect.objectContaining({ refundStatus: "manual_pending" }),
     });
+  });
+});
+
+describe("the buyer's words for every arm the case door can produce", () => {
+  // The class the unverified copy defect belongs to: every case above pins the row, the route or the
+  // panel, and none read what the buyer is told. The arms are derived from the map rather than
+  // listed, so a sixth arm arrives covered - listing them is how this one went unnoticed, because
+  // the list and the map were written by the same person on the same day.
+  const { buyerRefundCopy } = require("../../apps/order-service/src/utils/buyer-refund-copy");
+  // The arms allowed to claim the money moved or is moving. Exempting an arm is this line, with a
+  // reason: `refunded` paid the buyer, and `pending` is a refund a provider accepted and something
+  // is watching.
+  const MAY_CLAIM_MONEY = ["refunded", "pending"];
+  const quietArms = Object.keys(buyerRefundCopy).filter((state) => !MAY_CLAIM_MONEY.includes(state));
+
+  it("derives its arms from the map, so a new one cannot arrive uncovered", () => {
+    expect(quietArms.length).toBeGreaterThan(0);
+    // The allow-list itself is pinned: adding a name here to quiet an arm is then a two-place edit
+    // that shows in the diff, rather than a one-word change in a setup line nothing costs.
+    expect(MAY_CLAIM_MONEY).toEqual(["refunded", "pending"]);
+    // And no allow-list name without an arm behind it.
+    expect([...Object.keys(buyerRefundCopy)].sort()).toEqual([...MAY_CLAIM_MONEY, ...quietArms].sort());
+  });
+
+  const options = {
+    lead: "A refund of 80.00 EGP was agreed for this order",
+    followUp: "none" as const,
+    scope: "agreed" as const,
+    method: "card" as const,
+    moneyBack: false,
+  };
+
+  it.each(quietArms)("does not tell the buyer money moved on the %s arm", (state) => {
+    const copy = buyerRefundCopy[state](options);
+    const told = `${copy.title}. ${copy.message}`;
+    expect(told).not.toMatch(/being refunded/i);
+    expect(told).not.toMatch(/was refunded/i);
+    expect(told).not.toMatch(/business days/i);
+    expect(told).not.toMatch(/has been refunded/i);
+  });
+
+  it("still tells the buyer the money moved on the refunded arm", () => {
+    // The claim, not a word: this arm says the money went back and the agreed amount is complete.
+    const copy = buyerRefundCopy.refunded({ ...options, moneyBack: true });
+    expect(`${copy.title}. ${copy.message}`).toMatch(/gone back/i);
+    expect(`${copy.title}. ${copy.message}`).toMatch(/complete/i);
   });
 });
 
