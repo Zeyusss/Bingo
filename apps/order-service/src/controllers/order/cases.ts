@@ -1564,6 +1564,11 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     // The non-admin arm prices nothing it should not see, because the panel is not shown.
     let refundSettledMinor: number | null = null;
     let refundSettledBaseMinor: number | null = null;
+    // The figure the order records as committed, `refundedMinor`. It is on this read because the
+    // page's header prints it and the panel re-reads after every write: without it here the header
+    // could only come from the page's read at load, which a decision never refreshes, so the header
+    // kept saying "None recorded on the order" over a panel that had just recorded the refund.
+    let orderRefundedMinor: number | null = null;
     // When the money last moved. A row written before the base existed can only be
     // priced from this against the case's decidedAt, so the panel has to be given it:
     // without it the screen cannot tell a legacy row that is fully owed from one whose
@@ -1602,6 +1607,7 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
           refundSettledMinor: true,
           refundSettledBaseMinor: true,
           refundSettledAt: true,
+          refundedMinor: true,
           refundStatus: true,
           refundOwedMinor: true,
         },
@@ -1640,6 +1646,7 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       };
       handPayoutRecorded = await handPayoutRecordedForCase(orderCase.id);
       refundSettledMinor = order?.refundSettledMinor ?? null;
+      orderRefundedMinor = order?.refundedMinor ?? null;
       refundSettledBaseMinor = order?.refundSettledBaseMinor ?? null;
       refundSettledAt = order?.refundSettledAt ?? null;
       orderRefundStatus = order?.refundStatus ?? null;
@@ -1719,6 +1726,12 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       // would let a markerless refunded row price the whole decision as owed, which is the
       // double pay that function exists to stop.
       refundSettledMinor: refundSettledMinor ?? 0,
+      // The same read's committed figure, for the header above the panel - and admin-only, like the
+      // order read that produces it. A buyer's or a seller's copy answers no order figures at all, so
+      // a 0 here would be a claim about an order they were never shown: "nothing committed" on a row
+      // that committed 50.00. Absent is the honest shape for a role the read never ran for, which is
+      // the same rule `handPayoutRecorded` follows a few lines below.
+      ...(isAdmin ? { orderRefundedMinor: orderRefundedMinor ?? 0 } : {}),
       refundSettledBaseMinor,
       refundSettledAt,
       orderRefundStatus,
