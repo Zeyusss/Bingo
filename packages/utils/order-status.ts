@@ -14,6 +14,8 @@
 // abandoned        the checkout was given up on and the hold released; the
 //                  lifecycle job soft-deletes these, so they only appear while
 //                  that sweep has not run yet
+import { stateOf } from "@packages/utils/refund-in-flight";
+
 export const ORDER_STATUSES = [
   "pending_payment",
   "Pending",
@@ -536,7 +538,12 @@ export const refundOwedReading = (order: {
   refundSettledMinor?: number | null;
   refundSettledBaseMinor?: number | null;
 }): RefundOwedReading => {
-  const status = String(order.refundStatus ?? "");
+  // The column read through the same accessor the page's other reader uses. `stateOf` trims, and
+  // the two lines below are membership tests against literals: a value stored with a trailing space
+  // was no state at all here, so an `unverified` row missed `:546`, fell through to the cap arm and
+  // answered "priced" - the card offering to settle by hand a row whose provider was never read,
+  // which the comment above says nothing may do.
+  const status = stateOf(order.refundStatus);
   // Verification outranks price. `unverified` means the provider could not be read, and
   // `settle-pending-refund.ts:738-747` says nothing may be settled by hand until it can:
   // the money may already have gone back. So a capped unverified row is not a payable
