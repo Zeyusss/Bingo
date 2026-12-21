@@ -1,3 +1,4 @@
+import { paymentMethodWordOf } from "@packages/utils/payment-copy";
 import type { PrismaClient } from "@prisma/client";
 import { formatDay } from "@packages/utils/date";
 import { scheduleJob } from '@packages/libs/lifecycle';
@@ -154,7 +155,9 @@ const buildEmail = async (
       // and frozen for every recipient, and toLocaleDateString() with no argument answers
       // "12/14/2026" on this stack, which half the world reads as 12 April.
       orderDate: formatDay(new Date()),
-      paymentMethod: first.paymentMethod ?? '',
+      // The word, not the stored value: the template prints this verbatim, and the writers store a
+      // channel now - a buyer would have read "Payment Method: cod".
+      paymentMethod: paymentMethodWordOf(first.paymentMethod) ?? '',
       shippingAddress,
       couponCode: first.couponCode || null,
       subtotal,

@@ -1,4 +1,5 @@
 jest.mock('@packages/libs/prisma', () => ({ __esModule: true, default: {} }));
+import { CARD_METHOD_LABELS } from "@packages/utils/payment-method";
 import { reportUndeliveredCardOrders } from '../../apps/order-service/src/jobs/lifecycle-alerts';
 import { undeliveredCardWhere, unresolvedIntentAgeWhere } from '../../apps/order-service/src/jobs/lifecycle-alert-filters';
 import { unset } from '@packages/libs/mongo/unset';
@@ -56,7 +57,7 @@ describe('age filter shapes, not Mongo integration', () => {
     expect(Object.keys(unresolvedIntentAgeWhere(now))).not.toContain('isDeleted');
   });
   it('includes absent or null delivery status and excludes delivered orders', () => {
-    expect(undeliveredCardWhere(now)).toEqual({ status: 'Paid', paymentMethod: 'Credit Card', isDeleted: false,
+    expect(undeliveredCardWhere(now)).toEqual({ status: 'Paid', paymentMethod: { in: [...CARD_METHOD_LABELS] }, isDeleted: false,
       createdAt: { lte: new Date(now - 5 * DAY) },
       AND: [{ OR: [unset('deliveryStatus'), { deliveryStatus: { not: 'Delivered' } }] }],
     });

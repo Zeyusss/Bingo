@@ -1,4 +1,5 @@
 import { unset } from '@packages/libs/mongo/unset';
+import { CARD_METHOD_LABELS } from '@packages/utils/payment-method';
 
 // One definition of an active admin, shared with the recipient rule in the notify
 // package. Re-exported so this module's importers keep their import; the
@@ -41,7 +42,7 @@ export const unresolvedIntentAgeWhere = (now: number) => ({
 // unresolved-intent digest names without a marker (see reportUnresolvedIntents
 // in ./lifecycle-alerts.ts).
 export const undeliveredCardWhere = (now: number, days = 5) => ({
-  status: 'Paid', paymentMethod: 'Credit Card', isDeleted: false,
+  status: 'Paid', paymentMethod: { in: [...CARD_METHOD_LABELS] }, isDeleted: false,
   createdAt: { lte: new Date(now - days * DAY_MS) },
   AND: [{ OR: [unset('deliveryStatus'), { deliveryStatus: { not: 'Delivered' } }] }],
 });
@@ -54,7 +55,7 @@ export const undeliveredCardWhere = (now: number, days = 5) => ({
 export const REMINDER_WAITING_STATUSES = ['Ordered', 'Packed'];
 export const REMINDER_CAP = 3;
 export const awaitingShipmentCardWhere = (now: number, days = 5) => ({
-  status: 'Paid', paymentMethod: 'Credit Card', isDeleted: false,
+  status: 'Paid', paymentMethod: { in: [...CARD_METHOD_LABELS] }, isDeleted: false,
   createdAt: { lte: new Date(now - days * DAY_MS) },
   AND: [{ OR: [unset('deliveryStatus'), { deliveryStatus: { in: REMINDER_WAITING_STATUSES } }] }],
 });

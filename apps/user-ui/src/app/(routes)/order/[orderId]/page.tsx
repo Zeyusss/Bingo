@@ -321,8 +321,10 @@ const page = () => {
     };
   }, [orderId, reloadKey, cashOrder, order]);
 
-  const isPendingCod =
-    order?.status === "Pending" && /cash on delivery/i.test(order?.paymentMethod || "");
+  // Through the shared test, not a regex over the stored value: the writers store `cod` now, and a
+  // page that matched "cash on delivery" stopped offering the cancel button on every COD order
+  // placed after that change, with nothing red because every fixture carries the old literal.
+  const isPendingCod = order?.status === "Pending" && isCashOnDelivery(order?.paymentMethod);
   // One trimmed read of each refund state, and every question on this page asked of it. The
   // in-flight gate trims through `stateOf`; the view builder, the cash and card-case lines, the
   // hand family and the unconfirmed check each compared the raw string, so a padded status passed
@@ -497,8 +499,7 @@ const page = () => {
       // The stamp's route refuses anything that is not a pending cash-on-delivery
       // order (orders.ts:3285), and auto-receive only exists for those, so on a
       // card order there is no stamp to write and nothing to claim about one.
-      const stampApplies =
-        order?.status === "Pending" && /cash on delivery/i.test(order?.paymentMethod || "");
+      const stampApplies = order?.status === "Pending" && isCashOnDelivery(order?.paymentMethod);
       let stamped = false;
       try {
         if (!stampApplies) throw new Error("no stamp on this order");

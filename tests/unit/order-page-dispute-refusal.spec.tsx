@@ -48,7 +48,9 @@ const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
 const deliveredCodOrder = () => ({
   id: ORDER_ID,
   status: "Pending",
-  paymentMethod: "Cash on Delivery",
+  // The channel the writers store now: the page reads it through the shared test, so this is the
+  // value a real cash order carries.
+  paymentMethod: "cod",
   deliveryStatus: "Delivered",
   total: 80,
   orderSupport: { action: "report" },

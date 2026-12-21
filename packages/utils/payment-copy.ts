@@ -143,11 +143,10 @@ export const PAYMENT_METHOD_LABEL = "Payment method";
 
 export const paymentMethodWordOf = (paymentMethod: string | null | undefined): string | null => {
   if (!paymentMethod) return null;
-  // Through the channel, not the raw label. The readers accept both spellings; the writers still store
-  // "Credit Card" and "Cash on Delivery", and they keep those until the four predicates that match
-  // them by exact literal move. A page that printed the stored value would show a row's spelling
-  // rather than the words the buyer met at checkout - and would have to be found and changed again on
-  // the day the writers do change.
+  // Through the channel, not the raw label. The writers store `card` and `cod` now, and every row
+  // written before that carries the legacy literal - so this is the one place a stored value becomes
+  // a sentence, for both, and a page that printed the column would show "cod" where the buyer met
+  // "Cash on Delivery".
   const channel = channelOf({ paymentMethod });
   if (channel === CHANNELS.COD) return "Cash on Delivery";
   if (channel === CHANNELS.CARD) return "Credit Card";

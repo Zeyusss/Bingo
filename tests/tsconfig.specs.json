@@ -39,5 +39,13 @@
  // tests/helpers is included as well as compared: a helper no spec imports is otherwise never
  // compiled by this config, so adding it to the check's scopes alone would cover only the
  // helpers a spec happens to pull in - the gap the scopes change is meant to close.
- "include": ["unit/**/*.ts", "unit/**/*.tsx", "integration/**/*.ts", "helpers/**/*.ts"]
+ "include": ["unit/**/*.ts", "unit/**/*.tsx", "integration/**/*.ts", "helpers/**/*.ts"],
+ // The app projects get their request-config flags from an ambient module augmentation
+ // that sits inside their own `include`. A spec that imports an app module compiles it
+ // here instead, without that file in the program, so a declared flag reads as an unknown
+ // property on the call site - `quiet` on the order page was the first one. Naming the
+ // file here is the smallest fix: it adds the declaration and nothing else to what the
+ // specs program checks. The alternatives all hide the gap for the next flag: a cast at
+ // the call, a suppression comment, or deleting a flag that the shared instance reads.
+ "files": ["../apps/user-ui/src/utils/axios-request-flags.d.ts"]
 }

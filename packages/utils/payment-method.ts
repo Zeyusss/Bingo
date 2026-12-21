@@ -51,6 +51,16 @@ export const channelOf = (order: { paymentMethod?: string | null }): Channel | n
  */
 export const isCod = (channel: Channel | null): boolean => channel === CHANNELS.COD;
 
+// Every spelling a query may have to match, beside the value a writer stores.
+//
+// A predicate that matched only the canonical value would go dark on every row written before the
+// writers moved; one that matched only the legacy literal goes dark on every row written after. The
+// four queries that filter on this column take their spellings from here so the two cannot drift -
+// and so a writer and the query that reads it move in the same commit, which is the only order that
+// leaves neither of them dark.
+export const CARD_METHOD_LABELS = [CHANNELS.CARD, "Credit Card"] as const;
+export const COD_METHOD_LABELS = [CHANNELS.COD, "Cash on Delivery"] as const;
+
 // What checkout can actually take: a card through Stripe, or cash on delivery
 // (see the checkout page's two paths). The cart panel advertises these, so the
 // list lives beside the cash test rather than in the copy of one screen - a

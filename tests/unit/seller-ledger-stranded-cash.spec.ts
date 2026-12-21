@@ -27,12 +27,17 @@ jest.mock("@packages/libs/prisma", () => {
           // The stranded arm is the only one that asks for a payment method and a status; the
           // other order arm (card deliveries) asks by fundsHeldBy. Answering by shape keeps the
           // fake honest about which arm it is feeding.
-          if (where.paymentMethod === "Cash on Delivery" && where.status === "Pending") {
+          if (asksForCash(where) && where.status === "Pending") {
             // Honour take and the cursor the way the database would: a fake that returns the whole
             // backlog on every page makes the pass loop forever, which is a hang rather than a
             // failing assertion.
             const after = where.id?.gt ? String(where.id.gt) : null;
+            // The payment clause is applied here rather than assumed: the pass trusts what the
+            // query returns, so a fake that answered every row would keep the suite green while the
+            // arm stopped filtering - and a card row seeded beside the cash one would be named.
+            const asked = where.paymentMethod?.in;
             const rows = state.stranded
+              .filter((order: any) => (Array.isArray(asked) ? asked.includes(order.paymentMethod) : true))
               .filter((order: any) => (after === null ? true : String(order.id) > after))
               .sort((a: any, b: any) => String(a.id).localeCompare(String(b.id)));
             return rows.slice(0, args?.take ?? rows.length);
@@ -62,8 +67,13 @@ const logger = jest.requireMock("@packages/libs/logs/structured-logger").createL
 const NOW = new Date("2026-12-12T10:00:00.000Z");
 const SEVEN_DAYS_EARLIER = "2026-12-05T10:00:00.000Z";
 
+// The arm asks for both spellings now, from the one vocabulary: a row written before the writers
+// moved carries the literal and a row written after carries the channel.
+const asksForCash = (where: any) =>
+  Array.isArray(where?.paymentMethod?.in) && where.paymentMethod.in.includes("cod");
+
 const strandedWhere = () =>
-  state.orderWheres.find((w: any) => w?.paymentMethod === "Cash on Delivery" && w?.status === "Pending");
+  state.orderWheres.find((w: any) => asksForCash(w) && w?.status === "Pending");
 
 beforeEach(() => {
   jest.useFakeTimers({ now: NOW });
@@ -95,7 +105,17 @@ describe("the stranded-cash arm", () => {
   });
 
   it("counts a stranded order and names it in one warning", async () => {
-    state.stranded = [{ id: "64b7f0000000000000000aaa", deliveredAt: new Date("2026-12-02T10:00:00.000Z") }];
+    // A card row sits in the store beside the cash one. The fake answers this arm only when the
+    // query asks for cash, so a fake that answered every query - the shape that stayed green while
+    // the arm stopped filtering - would name both and red here.
+    state.stranded = [
+      { id: "64b7f0000000000000000aaa", paymentMethod: "cod", deliveredAt: new Date("2026-12-02T10:00:00.000Z") },
+      {
+        id: "64b7f0000000000000000bbb",
+        paymentMethod: "card",
+        deliveredAt: new Date("2026-12-02T10:00:00.000Z"),
+      },
+    ];
     const result = await repairSellerLedger();
     expect(result.strandedCashOrders).toBe(1);
     const warnings = logger.warning.mock.calls.map((call: any[]) => String(call[0])).filter((text: string) =>
@@ -104,6 +124,7 @@ describe("the stranded-cash arm", () => {
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("64b7f0000000000000000aaa (10d)");
     expect(warnings[0]).toContain("no cash recorded");
+    expect(warnings[0]).not.toContain("64b7f0000000000000000bbb");
   });
 
   it("warns once for a backlog rather than once per order, and puts the whole list on the detail line", async () => {
@@ -111,6 +132,7 @@ describe("the stranded-cash arm", () => {
     // hundreds of lines an hour and nobody reads any of them, which is the same as no warning.
     state.stranded = Array.from({ length: 12 }, (_, index) => ({
       id: `64b7f0000000000000000${String(index).padStart(3, "0")}`,
+      paymentMethod: "cod",
       deliveredAt: new Date("2026-12-02T10:00:00.000Z"),
     }));
     const result = await repairSellerLedger();
@@ -138,6 +160,7 @@ describe("the stranded-cash arm", () => {
     // case green.
     state.stranded = Array.from({ length: 250 }, (_, index) => ({
       id: `64b7f0000000000000${String(index).padStart(4, "0")}`,
+      paymentMethod: "cod",
       deliveredAt: new Date("2026-12-02T10:00:00.000Z"),
     }));
     const result = await repairSellerLedger();

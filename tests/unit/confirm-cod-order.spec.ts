@@ -370,7 +370,8 @@ describe("confirmCashOnDelivery", () => {
           { OR: [{ needsReconciliationAt: null }, { needsReconciliationAt: { isSet: false } }] },
         ],
       },
-      data: { status: "Pending", paymentMethod: "Cash on Delivery",
+      // The channel the four predicates that filter this column match.
+      data: { status: "Pending", paymentMethod: "cod",
         stateProjection: expect.anything(),
         lastEventAt: expect.any(Date),
       },
