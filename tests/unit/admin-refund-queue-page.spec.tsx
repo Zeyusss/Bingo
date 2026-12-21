@@ -222,7 +222,13 @@ it("gives a flag it could not read its own sentence, naming no control", async (
 
   fireEvent.click(screen.getByRole("button", { name: "Record the hand payout" }));
   const panel = within(await screen.findByTestId("refund-settle-panel"));
-  expect(panel.getByText(/We could not tell whether a provider check applies to this row, so check the provider's dashboard before recording anything here\./)).toBeTruthy();
+  // The instruction that used to follow this sentence sent the reader to the provider's dashboard,
+  // which an admin created through `addNewAdmin` cannot open. The sentence keeps the uncertainty
+  // the arm is named for, says this screen cannot ask, and names where the answer lives - it does
+  // not say the refund is with the provider, because that is the thing a check would establish.
+  expect(panel.getByText(/We could not tell whether a provider check applies to this row\. This screen offers no way to ask; the provider's own records are where that question is answered\./)).toBeTruthy();
+  expect(panel.queryByText(/check the provider's dashboard/)).toBeNull();
+  expect(panel.queryByText(/The refund is with the provider/)).toBeNull();
   expect(panel.queryByText(/Use "Check provider refund" first/)).toBeNull();
   expect(panel.queryByText(/No provider check is available on this row/)).toBeNull();
 });

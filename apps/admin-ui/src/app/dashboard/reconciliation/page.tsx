@@ -1168,9 +1168,15 @@ const ReconciliationQueuePage = () => {
                 <dd className="text-sm font-semibold text-gray-900">
                   {chargeback.row.shop?.name ?? "No shop recorded"}
                 </dd>
-                <dd className="mt-0.5 text-[11px] leading-snug text-gray-500">
-                  The order charged {money(chargeback.row.total)}.
-                </dd>
+                {/* Only when there is a figure to name. `money(null)` is the dash, so a row with
+                    no total printed "The order charged —." - a sentence about a charge the row does
+                    not record (row 1106). A row with no total is refused on submit by the
+                    unpriceable-total sentence, which says the total cannot be read. */}
+                {chargeback.row.total === null || chargeback.row.total === undefined ? null : (
+                  <dd className="mt-0.5 text-[11px] leading-snug text-gray-500">
+                    The order charged {money(chargeback.row.total)}.
+                  </dd>
+                )}
               </div>
             </dl>
 
