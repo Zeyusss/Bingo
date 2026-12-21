@@ -28,6 +28,19 @@ export type BuyerOrderSupport = Readonly<{
    * wider disclosure than the case screen they can already open.
    */
   caseState: BuyerCaseState | null;
+  /**
+   * The refund state the buyer's case carries, when the case has one.
+   *
+   * The order's own column is closed out as `refunded` the moment a case takes the money over, so on
+   * that row the case is the only record that says a person still has to send it. It is the same
+   * state the case screen behind the link shows the buyer - their own case, on a screen they can
+   * already open - so this is not a wider disclosure than `caseState` beside it.
+   *
+   * Optional on purpose, like `reasonSentence`: the page and the service deploy separately, and a
+   * page that required it would break against a build that does not send it. Absent reads as "the
+   * case says nothing about the money", which is what the page did before the field existed.
+   */
+  caseRefundStatus?: string | null;
   reportedAt: string | null;
   /**
    * The refusal the case-open route would answer, in its words, when one applies.
@@ -47,7 +60,7 @@ export type BuyerOrderSupport = Readonly<{
 
 export const EMPTY_BUYER_SUPPORT = {
   closesAt: null, refundLimitAt: null, sellerNotifiedAt: null, caseUnlockedAt: null,
-  caseState: null, reportedAt: null,
+  caseState: null, caseRefundStatus: null, reportedAt: null,
   // Absent rather than null: a build that predates the field and a build that has no refusal
   // both read as "nothing to say", and only the second one is a fact this payload knows.
 } as const;

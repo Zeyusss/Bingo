@@ -864,6 +864,46 @@ it("does not claim it when the order says refunded and the case says the payout 
   expect(whole).not.toContain("has been refunded to your payment method");
 });
 
+it("prints the hand sentence and no recorded figure on a card row the case has taken over", async () => {
+  // The row the fourth input exists for, driven through the page rather than through the module: the
+  // order's own column was closed out as refunded when the case took the money over, the case says a
+  // person still owes it, and the recorded figure is a settlement of the order rather than of the
+  // buyer's money. The block must print the case's sentence and **no** "Refunded" figure - the figure
+  // beside that sentence is the contradiction this whole family of rows is about.
+  //
+  // It also pins the fetch: before the gate was widened, the page did not ask for the case on a card
+  // order that carried a status, so `caseRefundStatus` was null on exactly this row and the rule
+  // downstream never saw it. This case reds if that gate goes back to asking the wrong question.
+  route({
+    ...order({ refundStatus: "refunded", refundSettledMinor: 50000, rowRefundedMinor: 50000 }),
+    orderSupport: {
+      action: "view_case",
+      caseState: "open",
+      caseRefundStatus: "manual_pending",
+      closesAt: null,
+      refundLimitAt: null,
+      sellerNotifiedAt: null,
+      caseUnlockedAt: null,
+      reportedAt: null,
+    },
+  });
+
+  getMock.mockClear();
+  render(<OrderPage />);
+  await caseRowApplied();
+
+  // The proof it came through the payload: the page never asked the case route for anything, because
+  // the support read already carried the state. A second request here would be a case document behind
+  // a rate limiter on every refunded card order, for one field of it.
+  expect(getMock.mock.calls.some(([url]: any) => String(url).includes("/cases/"))).toBe(false);
+
+  const whole = (screen.getByTestId("money-block").textContent ?? "").replace(/\s+/g, " ");
+  expect(whole).not.toContain("Refunded 500");
+  expect(whole).not.toContain("Refund owed");
+  expect(whole).not.toContain("The refund is complete");
+  expect(whole).toContain(COST_LINE());
+});
+
 it("does not claim it when the case says the provider could not be read", async () => {
   routeWithCase(CASH_SETTLED_200(), "unverified");
 

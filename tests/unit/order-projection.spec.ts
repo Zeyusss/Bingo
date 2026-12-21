@@ -162,7 +162,10 @@ const makeRes = () => {
 // that answered rows regardless would pass for a read that never looked. This answers the
 // pipeline it is handed: rows only when the order id given here is one of the values the
 // match asks for, in either form, and only when the status asked for is the row's own.
-const mockOrderCase = (orderId: string, row: { status: string; openedAt: Date } | null) => {
+const mockOrderCase = (
+  orderId: string,
+  row: { status: string; openedAt: Date; refundStatus?: string } | null,
+) => {
   db.order_cases.aggregateRaw.mockImplementation(async (args: any) => {
     const match = args?.pipeline?.[0]?.$match ?? {};
     const asked: unknown[] = Array.isArray(match.orderId?.$in) ? match.orderId.$in : [];
@@ -178,7 +181,17 @@ const mockOrderCase = (orderId: string, row: { status: string; openedAt: Date } 
     const statuses: unknown[] | null = Array.isArray(match.status?.$in) ? match.status.$in : null;
     if (!wanted || !row) return null;
     if (statuses && !statuses.includes(row.status)) return null;
-    return [{ status: row.status, openedAt: { $date: row.openedAt.toISOString() } }];
+    // The refund state only when the read asked for it, the way Mongo answers a $project: a read
+    // that dropped the key gets a row without it, which is what makes the case below red rather
+    // than pass on a double that hands out every field regardless of what was asked.
+    const askedForRefundState = Boolean(
+      (args?.pipeline ?? []).some((stage: any) => stage?.$project?.refundStatus),
+    );
+    return [{
+      status: row.status,
+      openedAt: { $date: row.openedAt.toISOString() },
+      ...(askedForRefundState && row.refundStatus !== undefined ? { refundStatus: row.refundStatus } : {}),
+    }];
   });
 };
 
@@ -1856,11 +1869,28 @@ describe("the buyer order support summary", () => {
       caseOpenedAt: new Date("2026-01-05T10:00:00Z"), sellerNotifiedAt: new Date("2026-01-01T10:00:05Z"),
     });
     // The state and the day the buyer reported it, so the card can say what is happening
-    // instead of only naming a link they already knew about.
+    // instead of only naming a link they already knew about - and the case's refund state, which
+    // is null here because this fixture's case row carries none. The field is on the payload
+    // unconditionally: a case with no refund state and a case whose state is missing must read the
+    // same to the page, and an absent key would make the page's fallback untestable.
     expect((await runDetail("user")).orderSupport).toEqual({
       action: "view_case", closesAt: null, refundLimitAt: null, sellerNotifiedAt: null,
-      caseUnlockedAt: null, caseState: "open", reportedAt: "2026-01-01T10:00:00.000Z",
+      caseUnlockedAt: null, caseState: "open", caseRefundStatus: null,
+      reportedAt: "2026-01-01T10:00:00.000Z",
     });
+    // The same read carries the case's own refund state, which the money block needs on the card
+    // order whose column was closed out as refunded when the case took the money over. One pipeline,
+    // one row: this field and `caseState` above come from the same `$sort`/`$limit 1`.
+    mockOrderCase(ORDER_ID, {
+      status: "open", openedAt: new Date("2026-01-05T10:00:00Z"), refundStatus: "manual_pending",
+    });
+    expect((await runDetail("user")).orderSupport).toMatchObject({
+      action: "view_case", caseState: "open", caseRefundStatus: "manual_pending",
+    });
+    // No case row, which is what this test's other arms read: they assert what the request link
+    // says, and a case row left standing answers for them instead.
+    mockOrderCase(ORDER_ID, null);
+
     // And the same request without a case is the request link, with the seller's notice
     // and the unlock date the help route would answer with.
     db.help_requests.findFirst.mockResolvedValue({

@@ -490,7 +490,7 @@ const settledInFull = (order: OrderRefund): boolean =>
   settledReachesTotal(order.refundSettledMinor, order.total);
 
 /** The statuses whose sentence says the money is back. */
-const MONEY_BACK_STATES: readonly RefundStatus[] = ["refunded", "manual_settled"];
+export const MONEY_BACK_STATES: readonly RefundStatus[] = ["refunded", "manual_settled"];
 
 /**
  * The states whose sentence says the money has not come back. A settled figure at
