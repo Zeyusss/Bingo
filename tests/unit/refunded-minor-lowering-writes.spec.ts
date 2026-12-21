@@ -630,8 +630,13 @@ describe("every lowering write of refundedMinor this scan can see compares the s
     // their own row.
     const unfollowed = unfollowedWrites().map((site) => `${site.judgement.expr}`);
     expect(unfollowed.sort()).toEqual([
-      "orderTotalMinor(order.total)",
-      "orderTotalMinor(order.total)",
+      // The two `orderTotalMinor(order.total)` writes in orders.ts are gone from this list as of
+      // the committed-figure cut: each arm names its figure once and writes that name. The two
+      // names themselves are here, because a name declared outside the walk is exactly what this
+      // list is for - the figure is still the total's minor value, and the arms that read it are
+      // pinned by their own cases.
+      'cash && price.kind === "cap" && Number.isFinite(orderTotalMinor(order.total))\n        ? orderTotalMinor(order.total)\n        : null',
+      'price.kind === "cap" && isSendableRefundMinor(totalMinor) ? totalMinor : null',
       "unset ? committedMinor : { increment: committedMinor }",
     ]);
   });

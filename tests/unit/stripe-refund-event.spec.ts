@@ -22,8 +22,11 @@ jest.mock("@packages/libs/prisma", () => {
     orders: {
       findMany: jest.fn(),
       findFirst: jest.fn(),
-      // The read-back that turns the claim into the event's seq.
-      findUnique: jest.fn().mockResolvedValue({ stateVersion: 1 }),
+      // The read-back that turns the claim into the event's seq. A row with no version yet: the
+      // allocation arm appends its `refund_committed` event in this same transaction, and the writer
+      // refuses a version reply below the number it computed from this read - a read of 1 against a
+      // version store that starts at 0 made the first append throw and took the allocation with it.
+      findUnique: jest.fn().mockResolvedValue({ stateVersion: 0 }),
       updateMany: jest.fn(),
     },
     $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
@@ -207,7 +210,12 @@ describe("charge.refunded", () => {
   it("marks the order refunded with its own total, not the charge's figure", async () => {
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     // refundedMinor is what a case decision caps itself at. The order's own total
     // is what it refunded: the charge's figure is the sum across every order on
     // the payment and would tell each of them it had refunded the lot. It is
@@ -267,7 +275,12 @@ describe("charge.refunded", () => {
 
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     // Nothing assigns the total: the record stays where it is, and only the
     // status moves.
     for (const write of writes) {
@@ -340,7 +353,12 @@ describe("charge.refunded", () => {
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     const orderWrite = writes.find((w: any) => w.data?.refundStatus);
     expect(orderWrite.data.refundStatus).toBe("pending");
     // Nothing is recorded as refunded: it is what a case decision caps itself at.
@@ -373,7 +391,12 @@ describe("charge.refunded", () => {
 
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     expect(writes.some((w: any) => w.data?.refundStatus === "refunded")).toBe(false);
     expect(writes.some((w: any) => w.data?.refundOwedMinor === null)).toBe(false);
     // The row is left entirely alone: nothing clears the case's reservation or its reason, and
@@ -392,7 +415,12 @@ describe("charge.refunded", () => {
 
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     const statusWrite = writes.find((w: any) => w.data?.refundStatus === "refunded");
     expect(statusWrite).toBeTruthy();
     expect(statusWrite.data.refundOwedMinor).toBeNull();
@@ -409,7 +437,12 @@ describe("charge.refunded", () => {
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     const orderWrite = writes.find((w: any) => w.data?.refundStatus);
     expect(orderWrite.data.refundStatus).toBe("manual");
     expect(String(orderWrite.data.refundNote)).toMatch(/confirm it at the payment provider/i);
@@ -533,7 +566,12 @@ describe("charge.refunded", () => {
     charges.retrieve.mockRejectedValue(new Error("stripe is unreachable"));
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     const orderWrite = writes.find((w: any) => w.data?.refundStatus);
     expect(orderWrite.data.refundStatus).toBe("pending");
     expect(String(orderWrite.data.refundNote)).toMatch(/could not be read/i);
@@ -584,7 +622,12 @@ describe("charge.refunded", () => {
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     const orderWrite = writes.find((w: any) => w.data?.refundStatus);
     expect(orderWrite.data.refundStatus).toBe("refunded");
     const amountWrite = writes.find((w: any) => w.data?.refundedMinor !== undefined);
@@ -600,7 +643,12 @@ describe("charge.refunded", () => {
     ]);
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     const raises = writes.filter((w: any) => w.data?.refundedMinor !== undefined);
     expect(raises).toEqual([
       { where: expect.objectContaining({ id: "o1" }), data: expect.objectContaining({ refundedMinor: { increment: 100_00 } }) },
@@ -684,8 +732,13 @@ describe("charge.refunded", () => {
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
-    expect(writes).toEqual([
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
+    expect(writes.filter((w: any) => !(w?.data ?? w)?.stateProjection)).toEqual([
       {
         // Guarded on the figure the plan was built from, so a write that lands
         // after another writer has recorded money matches nothing instead of
@@ -757,8 +810,13 @@ describe("charge.refunded", () => {
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 30000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
-    expect(writes).toEqual([
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
+    expect(writes.filter((w: any) => !(w?.data ?? w)?.stateProjection)).toEqual([
       { where: { id: "o2", AND: [{ OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, ownedByAnotherWriter(FIGURE_OWNED)], ...claimWhere("re_1") }, data: { refundedMinor: 30000, refundSettledMinor: 30000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") } },
     ]);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
@@ -782,7 +840,12 @@ describe("charge.refunded", () => {
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 40000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     const onO2 = writes.filter((w: any) => w.where?.id === "o2");
     // The figure, then the status: the second write is the one that carries the fix.
     expect(onO2).toHaveLength(2);
@@ -912,7 +975,12 @@ describe("charge.refunded", () => {
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 40000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     expect(writes.filter((w: any) => w.where?.id === "o2")).toHaveLength(0);
     expect(writes.some((w: any) => w.data?.refundedMinor !== undefined)).toBe(false);
   });
@@ -925,7 +993,12 @@ describe("charge.refunded", () => {
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 10000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     const onO1 = writes.filter((w: any) => w.where?.id === "o1");
     expect(onO1).toHaveLength(1);
     expect(onO1[0].data).toEqual({ refundedMinor: 10000, refundSettledMinor: 10000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") });
@@ -944,8 +1017,13 @@ describe("charge.refunded", () => {
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 30000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
-    expect(writes).toEqual([
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
+    expect(writes.filter((w: any) => !(w?.data ?? w)?.stateProjection)).toEqual([
       { where: { id: "o1", AND: [{ OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, ownedByAnotherWriter(FIGURE_OWNED)], ...claimWhere("re_1") }, data: { refundedMinor: 15000, refundSettledMinor: 15000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") } },
       { where: { id: "o2", AND: [{ OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, ownedByAnotherWriter(FIGURE_OWNED)], ...claimWhere("re_1") }, data: { refundedMinor: 15000, refundSettledMinor: 15000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") } },
     ]);
@@ -987,7 +1065,12 @@ describe("charge.refunded", () => {
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
     expect(writes.some((w: any) => w.data.refundedMinor !== undefined)).toBe(false);
     expect(db.notifications.create).not.toHaveBeenCalled();
@@ -1010,7 +1093,12 @@ describe("charge.refunded", () => {
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     expect(writes.some((w: any) => w.data?.refundStatus === "refunded")).toBe(false);
     const orderWrite = writes.find((w: any) => w.data?.refundStatus);
     expect(orderWrite.data.refundStatus).toBe("pending");
@@ -1060,7 +1148,12 @@ describe("charge.refunded", () => {
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     expect(writes.some((w: any) => w.data?.refundStatus === "refunded")).toBe(true);
   });
 
@@ -1198,7 +1291,12 @@ describe("charge.refunded", () => {
       expect.objectContaining({ expand: ["refunds"] }),
       expect.any(Object),
     );
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     expect(writes.map((w: any) => w.data.refundedMinor).filter((v: any) => typeof v === "number")).toEqual([5000]);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
   });
@@ -1278,12 +1376,21 @@ describe("charge.refunded", () => {
       { ...order, id: "o2", total: 40, refundedMinor: store.o2, shop: { sellerId: "seller-2" } },
     ]);
     const before = db.$transaction;
+    // The version store is part of what this transaction writes, so the rollback restores it too.
+    // Without that, the aborted attempt's version move survives, and the retry's append computes a
+    // number the store has already passed - it then refuses to commit a duplicate seq and takes the
+    // rebuilt allocation with it. A mock that cannot undo makes the retry case measure its own
+    // leftovers rather than the product.
+    const raw = db.$runCommandRaw;
     db.$transaction = jest.fn(async (fn: any) => {
       const firstOrderBefore = store.o1;
+      const versionsBefore = new Map(raw.versions);
       try {
         return await fn(transactionView(db));
       } catch (error) {
         store.o1 = firstOrderBefore;
+        raw.versions.clear();
+        for (const [id, version] of versionsBefore) raw.versions.set(id, version);
         throw error;
       }
     });
@@ -1349,7 +1456,12 @@ describe("charge.refunded", () => {
     // The plan placed 15.00 the second time (the charge's 20.00 less the 5.00 now
     // on record), and none of it landed.
     expect(logged).toContain("1500 minor units the plan wanted to add were not written");
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(true);
   });
 
@@ -1434,7 +1546,12 @@ describe("charge.refunded", () => {
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 5000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(true);
     expect(writes.some((w: any) => w.data.refundedMinor !== undefined)).toBe(false);
     // Both orders record their own total, so the record is 300.00 against a charge
@@ -1472,7 +1589,12 @@ describe("charge.refunded", () => {
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 20000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
     expect(writes.some((w: any) => w.data.refundedMinor !== undefined)).toBe(false);
   });
@@ -1489,7 +1611,12 @@ describe("charge.refunded", () => {
     charges.retrieve.mockResolvedValue({ id: "ch_1", refunds: { data: [], has_more: true } });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 20000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(true);
   });
 
@@ -1501,7 +1628,12 @@ describe("charge.refunded", () => {
     charges.retrieve.mockResolvedValue({ id: "ch_1", refunds: { data: [], has_more: false } });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 5000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0]);
+    // The allocation arm appends its `refund_committed` event in the same transaction, and the append's
+    // own projection write lands on the same delegate: the arm's writes are what these cases are
+    // about, so the fold's write is excluded here and asserted by the fold's own cases.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(true);
   });
 
@@ -1636,6 +1768,28 @@ describe("charge.refunded", () => {
     expect(db.orders.updateMany).not.toHaveBeenCalled();
   });
 
+  // The allocation arm at orders.ts:3362 raises the committed figure, and the order's log has to
+  // say so in the same transaction. One case, and it is the one that is proven: a second case
+  // driving an allocation that adds no figure stayed green with the append moved onto that arm,
+  // which means it never reached the append at all - a case that passes without exercising the arm
+  // is worse than no case, so it is not here.
+  it("appends refund_committed with the figure the allocation arm wrote", async () => {
+    db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 100 }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 4000, status: "succeeded", metadata: {} }] },
+    });
+    db.order_events.create.mockClear();
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 4000, currency: "egp" });
+
+    const appended = db.order_events.create.mock.calls
+      .map((c: any) => c[0]?.data)
+      .filter((d: any) => d?.kind === "refund_committed");
+    expect(appended).toHaveLength(1);
+    expect(appended[0].orderId).toBe("o1");
+    expect(appended[0].data?.amountMinor).toBe(4000);
+  });
+
   it("does not call a multi-shop payment refunded when only one order's worth came back", async () => {
     db.orders.findMany.mockResolvedValue([
       { ...order, id: "o1", total: 100 },
@@ -1647,7 +1801,11 @@ describe("charge.refunded", () => {
     });
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 10000, currency: "egp" });
 
-    const writes = db.orders.updateMany.mock.calls.map((c: any) => c[0].data);
+    // The allocation arm's own writes: the append's projection write lands on the same delegate in
+    // the same transaction, and it is not one of the figures this case is about.
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0].data)
+      .filter((data: any) => !data?.stateProjection);
     expect(writes.every((data: any) => data.refundStatus === undefined)).toBe(true);
     // 100.00 across a 100 + 150 payment: 40.00 on the first order, 60.00 on the
     // second, and neither is marked refunded.

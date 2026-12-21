@@ -32,8 +32,20 @@ const dbWith = (updateCount = 1) => ({
   ),
 });
 
+/**
+ * The sweep's hand-off now writes the row and appends its `refund_committed` event in one
+ * transaction, so the double has to be able to open one: the handle it hands the callback is
+ * marked the way Prisma marks an interactive transaction, and it reads through to the same
+ * fixture so every assertion below still sees the calls it made.
+ */
+const txPrisma = (db: any) => ({
+  ...db,
+  $transaction: (fn: any) =>
+    fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle({ ...db })),
+});
+
 const deps = (db: any, overrides: any = {}) => ({
-  prisma: db,
+  prisma: txPrisma(db),
   processRefund: jest.fn(async () => ({ kind: "issued", refundId: "re_1", settled: true })),
   refundAlreadyIssued: jest.fn(async () => "not-issued"),
   providerState: jest.fn(async () => ({ state: "none", refundIds: [] })),
