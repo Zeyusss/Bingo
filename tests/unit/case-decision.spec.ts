@@ -1301,12 +1301,18 @@ describe("a cash refund holds its amount from the decision", () => {
       refundStatus: "manual_pending",
       reopenedAt: null,
     });
-    prisma.__tx.orders.findUnique.mockResolvedValue({
+    // This settle appends twice in one transaction - the release for the 40.00 the provider already
+    // settled, then the `refund_settled` for the 60.00 this payout moves - so the row's version has
+    // to be the one the last append landed on. It is read from the append count, which is the same
+    // number the shared double answers, and the store is reset so the two start together.
+    require("../helpers/raw-command").resetRawCommandDoubles();
+    prisma.__tx.orders.findUnique.mockImplementation(async () => ({
       refundedMinor: 140_00,
       refundSettledMinor: 40_00,
       refundSettledBaseMinor: 0,
       shopId: "shop-1",
-    });
+      stateVersion: prisma.__tx.order_events.create.mock.calls.length,
+    }));
 
     const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
 
