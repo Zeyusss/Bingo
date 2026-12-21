@@ -13,7 +13,7 @@ jest.mock("@packages/libs/redis", () => ({
 }));
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
-    orders: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
+    orders: { findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
   };
   client.$transaction = jest.fn((fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(client)));
   return { __esModule: true, default: client };
@@ -67,6 +67,67 @@ beforeEach(() => {
 });
 
 describe("the reconciliation queue", () => {
+  // The queue was one typed `findMany` over the page, and `orders.total` is a non-nullable Float
+  // that the collection can hold empty: Prisma converts the answer rather than the row, so one
+  // such row answered every admin a 409 with zero rows. The figure is read raw now, and a row the
+  // collection cannot price keeps its place and carries `null` - not a zero, which would be a
+  // figure that looks like an answer.
+  it("keeps a row the collection cannot price, and carries null rather than a zero", async () => {
+    db.orders.findMany.mockResolvedValue([
+      stamped("o1", "2026-12-06T08:00:00Z"),
+      { ...stamped("o2", "2026-12-06T09:00:00Z"), total: undefined },
+    ]);
+    db.orders.count.mockResolvedValue(2);
+    db.orders.aggregateRaw.mockResolvedValue([
+      { _id: { $oid: "o1" }, total: 300 },
+      { _id: { $oid: "o2" } },
+    ]);
+
+    const res = await call();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const body = res.json.mock.calls[0][0];
+    expect(body.orders.map((order: any) => [order.id, order.total])).toEqual([
+      ["o1", 300],
+      ["o2", null],
+    ]);
+    // And the typed read does not name the column whose absence refused the page.
+    const select = db.orders.findMany.mock.calls[0][0].select;
+    expect(select.total).toBeUndefined();
+    // The raw read asks for the page's own rows, in both id forms.
+    expect(db.orders.aggregateRaw).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pipeline: expect.arrayContaining([expect.objectContaining({ $project: { total: 1 } })]),
+      }),
+    );
+    // And the match names the ids themselves. This is the assertion that was missing: the first
+    // cut built `$in` out of the per-id helper's own `{ $in: [...] }` objects, so the pipeline
+    // matched nothing and every figure came back null - the queue would have said "the total
+    // could not be read" about every row, silently, while this case stayed green.
+    // These fixture ids are not 24-character hex, so the bulk helper emits the string arm alone -
+    // a `$oid` for them could never match and the pipeline rejects a malformed ObjectId outright.
+    const pipeline = db.orders.aggregateRaw.mock.calls[0][0].pipeline;
+    const match = pipeline.find((stage: any) => stage.$match);
+    expect(match.$match._id.$in).toEqual(["o1", "o2"]);
+  });
+
+  it("asks for a hex id in both of the types the column holds", async () => {
+    // The collection stores `orderId` as an ObjectId on some rows and as a string on others, so a
+    // read that names one type silently misses the other half. A 24-hex id gets both arms; the
+    // case above proves the string arm alone for an id that cannot be an ObjectId.
+    const hex = "6a1c0e1f2b3c4d5e6f708192";
+    db.orders.findMany.mockResolvedValue([stamped(hex, "2026-12-06T08:00:00Z")]);
+    db.orders.count.mockResolvedValue(1);
+    db.orders.aggregateRaw.mockResolvedValue([{ _id: { $oid: hex }, total: 500 }]);
+
+    const res = await call();
+
+    const pipeline = db.orders.aggregateRaw.mock.calls[0][0].pipeline;
+    const match = pipeline.find((stage: any) => stage.$match);
+    expect(match.$match._id.$in).toEqual([{ $oid: hex }, hex]);
+    expect(res.json.mock.calls[0][0].orders[0].total).toBe(500);
+  });
+
   it("reads only stamped, live orders", async () => {
     await call();
 
@@ -162,7 +223,9 @@ describe("the reconciliation queue", () => {
       "refundedMinor",
       "shop",
       "status",
-      "total",
+      // Not `total`: a non-nullable Float the collection can hold empty, so the typed read that
+      // carried it took the whole queue down on one row. The figures are read raw instead, and
+      // the case below pins what a row without one does.
       "user",
     ]);
   });

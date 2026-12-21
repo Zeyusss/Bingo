@@ -21,7 +21,9 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    orders: { findMany: jest.fn(async () => []), count: jest.fn(async () => 0) },
+    // `aggregateRaw` is the page's figure read: the route calls it for the ids it listed, and a
+    // double without it throws where the real client answers, which reads as a route failure.
+    orders: { findMany: jest.fn(async () => []), count: jest.fn(async () => 0), aggregateRaw: jest.fn(async () => []) },
   },
 }));
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({

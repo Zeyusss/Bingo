@@ -159,6 +159,7 @@ import {
 } from "../../utils/chargeback-reinstated-notice";
 import { LEDGER_DIRECTION, earningKeyOf, refundEventIdOf } from "@packages/utils/seller-ledger";
 import { deliveryStepEventKind, recordOrderEvent, recordOrderEventIn, withOrderEvent, type OrderEventInput } from "../../utils/order-events";
+import { orderIdsEitherType, parseMongoValue } from "@packages/utils/order-case-rows";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { bumpWalletLock } from "../../utils/wallet-lock";
 import { driftStampFor, unclearedDriftWhere } from "@packages/utils/payment-drift";
@@ -6864,7 +6865,11 @@ export const getReconciliationQueue = async (
           // who then has to name it to somebody, and until this column was here the only name the
           // screen had was six characters of the id - the same order the buyer sees as ORD-1042.
           orderNumber: true,
-          total: true,
+          // `total` is deliberately NOT here. It is a non-nullable Float in the schema and the
+          // collection can hold a row without one, and Prisma converts the whole answer rather
+          // than the row: one such row took this queue down for every admin, with a 409 and zero
+          // rows, because the read is one `findMany` over the page. The figures are read raw
+          // below, where an absent value arrives as absence instead of as a conversion failure.
           paymentMethod: true,
           // The money, so the screen can stop offering a completion that the
           // clear route would refuse anyway.
@@ -6901,6 +6906,29 @@ export const getReconciliationQueue = async (
       prisma.orders.count({ where }),
     ]);
 
+    // The page's figures, read the way the collection actually stores them. `total` was in the
+    // select above until a row without one answered every admin a 409: a typed read converts the
+    // page, so a single unreadable cell refused the queue rather than the cell. Raw, an absent or
+    // null figure arrives as `null` and the row keeps its place; the screen prints that the figure
+    // could not be read, which is the difference between one unreadable row and no queue at all.
+    const pageIds = orders.map((order: any) => String(order.id));
+    const totalById = new Map<string, number | null>();
+    if (pageIds.length > 0) {
+      const rawTotals: any = await prisma.orders.aggregateRaw({
+        pipeline: [
+          { $match: { _id: orderIdsEitherType(pageIds) } },
+          { $project: { total: 1 } },
+        ],
+      });
+      for (const raw of Array.isArray(rawTotals) ? rawTotals : []) {
+        const parsed = parseMongoValue(raw) as Record<string, any>;
+        const id = String(parsed?._id ?? "");
+        if (!id) continue;
+        const figure = parsed?.total;
+        totalById.set(id, typeof figure === "number" && Number.isFinite(figure) ? figure : null);
+      }
+    }
+
     // A row whose buyer row is absent cannot be worked from this screen - there is nobody to pay -
     // and it used to fail the whole page instead: the relation was declared required, Prisma threw
     // on the row, and every page answered 500. The declaration is optional now, so the row arrives
@@ -6926,6 +6954,9 @@ export const getReconciliationQueue = async (
     // one fact, so the queue and the clear cannot disagree about the same row (row 2233).
     const withRefusals = renderable.map((order: any) => ({
       ...order,
+      // `null` when the collection holds no readable figure for this row, so the screen can say
+      // so rather than print a zero nobody recorded.
+      total: totalById.get(String(order.id)) ?? null,
       recordRefusal: recordRefusalForQueue(order),
     }));
 

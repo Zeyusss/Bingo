@@ -25,7 +25,7 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    orders: { findMany: jest.fn(async () => []), count: jest.fn(async () => 0) },
+    orders: { findMany: jest.fn(async () => []), count: jest.fn(async () => 0), aggregateRaw: jest.fn(async () => []) },
   },
 }));
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
