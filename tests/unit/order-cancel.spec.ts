@@ -10,6 +10,23 @@ jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {
 
 import { cancelOrderClaim } from "../../apps/order-service/src/utils/order-cancel";
 import { rawCommandDouble } from "../helpers/raw-command";
+import prisma from "@packages/libs/prisma";
+import { guardSharedDouble } from "../helpers/shared-double-guard";
+
+// The one shared double in this file is the module mock at the top - `order_cases.aggregateRaw`,
+// `order_cases.findMany` and `ledger_entries.findFirst`, created once and never re-installed.
+//
+// The file has two other blocks that look like factories and neither is shared: `fakeTx` and
+// `liveRow` each build their own transaction handle on every call (`asTransactionClient(
+// asTransactionHandle({ ... }))`), so no member of theirs outlives the case that made it and none
+// of them can leak. That is why they are not watched - not because they are fixtures, but because
+// each call builds its own handle.
+guardSharedDouble("order-cancel", prisma as any, [
+  "order_cases.aggregateRaw",
+  "order_cases.findMany",
+  "ledger_entries.findFirst",
+]);
+
 
 type Call = { model: string; op: string; args: any };
 

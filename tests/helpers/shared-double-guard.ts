@@ -9,9 +9,24 @@
 //
 // So this is the instrument rather than the convention: the watched members are snapshotted after
 // the file's own `beforeEach` has run, and a later case that starts on anything but that baseline
-// fails, naming the member and the answer it inherited. Re-installing a member in a `beforeEach` is
-// fine - the snapshot is taken after those hooks - and that is why only the members a file never
-// re-installs are watched.
+// fails, naming the member and the answer it inherited.
+//
+// WHAT DECIDES WHETHER A MEMBER CAN LEAK, and it is not "where it is written": the object has to
+// outlive the case AND nothing may re-install it. The snapshot is taken after the file's hooks and
+// compared by identity per case, so a module-scope double the file re-installs cannot leak and
+// watching it only reds on a fresh identity; while a per-case handle assigned to a module-scope
+// variable does leak and looks built per case. "Created once and never re-installed" is the rule;
+// "installed at module load" is a coincidence in most files and the dangerous direction when it is
+// not.
+//
+// THE RULE FOR A MEMBER YOU ALSO RESET: reset wins, and a member a file resets is never watched.
+// A queued `...Once` answer has two possible resets - the file's `beforeEach`, which needs nobody
+// to remember, and a `mockReset()` in the case that arms it, which needs that case to remember.
+// This rule chooses the first: the beforeEach reset is the only one that does not depend on each
+// case, and it re-installs the member every case - so watching it reds every case after the first
+// on a fresh function identity, and the temptation then is to widen the watched set until it is
+// quiet, which is how a guard stops guarding. One instrument per member, and the reset is the
+// stronger of the two.
 //
 // WHAT IT DOES NOT SEE, measured rather than assumed: `mockResolvedValueOnce` and its siblings
 // QUEUE an answer beside the base implementation instead of replacing it, and this guard compares
@@ -99,7 +114,7 @@ export const guardSharedDouble = (
       .join("\n");
     throw new Error(
       `${label}: a case started on an answer installed by an earlier case, because the file never re-installs this member.\n` +
-        `Install these in the file's beforeEach, or reset them with mockReset() in the case that sets them:\n${detail}`,
+        `Put it back in the file's beforeEach - the reset that needs nobody to remember - or, if it is armed with ...Once, mockReset() it in the case that arms it:\n${detail}`,
     );
   });
 };
