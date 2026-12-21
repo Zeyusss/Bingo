@@ -1,3 +1,4 @@
+import { caseRowsAggregateRaw } from "./helpers/order-case-rows-double";
 // The reviewer's measured scenario, kept as a test: one paid session, three
 // orders, two of them held by two different open cases. Deciding case-1 must close
 // and queue the order no case holds, leave case-2's order exactly as it was, and
@@ -76,10 +77,13 @@ it("closes only the order no case holds, and leaves the obligation for the other
     // row, and so does a decided one that kept the money. A closed case owns nothing, which is
     // what row 726 is about.
     order_cases: {
-      findMany: jest.fn(async ({ where }: any) => {
-        const ids: string[] = where?.orderId?.in ?? [];
-        return ids.filter((id) => caseRows[id]).map((orderId) => ({ orderId, status: "open", decisionOutcome: null }));
-      }),
+      // The both-types reader answers whole rows, so the store is the row list: one open case on
+      // each order this case set says holds one.
+      aggregateRaw: caseRowsAggregateRaw(
+        Object.keys(caseRows)
+          .filter((orderId) => caseRows[orderId])
+          .map((orderId) => ({ id: `case-${orderId}`, orderId, status: "open", decisionOutcome: null })),
+      ),
     },
     // The close appends one event per order it closes, in this same transaction.
     $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
@@ -168,11 +172,12 @@ it("closes an order whose only case was closed without a decision (row 726)", as
       }),
     },
     order_cases: {
-      findMany: jest.fn(async ({ where }: any) => {
-        const ids: string[] = where?.orderId?.in ?? [];
-        // A closed case with no decision: nobody holds this order any more.
-        return ids.map((orderId) => ({ orderId, status: "closed", decisionOutcome: null }));
-      }),
+      // A closed case with no decision: nobody holds this order any more. The row still exists,
+      // which is the point - the drain has to read it and see that it owns nothing.
+      aggregateRaw: caseRowsAggregateRaw([
+        { id: "case-o1", orderId: "o1", status: "closed", decisionOutcome: null },
+        { id: "case-o2", orderId: "o2", status: "closed", decisionOutcome: null },
+      ]),
     },
     $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
@@ -232,10 +237,10 @@ it("leaves an order whose case decided to keep the money (row 726)", async () =>
       }),
     },
     order_cases: {
-      findMany: jest.fn(async ({ where }: any) => {
-        const ids: string[] = where?.orderId?.in ?? [];
-        return ids.map((orderId) => ({ orderId, status: "decided", decisionOutcome: "no_refund" }));
-      }),
+      aggregateRaw: caseRowsAggregateRaw([
+        { id: "case-o1", orderId: "o1", status: "decided", decisionOutcome: "no_refund" },
+        { id: "case-o2", orderId: "o2", status: "decided", decisionOutcome: "no_refund" },
+      ]),
     },
     $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
@@ -333,11 +338,11 @@ it("holds a session whose only case is in a status nobody has classified (row 72
       }),
     },
     order_cases: {
-      findMany: jest.fn(async ({ where }: any) => {
-        const ids: string[] = where?.orderId?.in ?? [];
-        // Decided, but in a status this code does not classify. Nothing can say what it means.
-        return ids.map((orderId) => ({ orderId, status: "archived", decisionOutcome: "full_refund" }));
-      }),
+      // Decided, but in a status this code does not classify. Nothing can say what it means.
+      aggregateRaw: caseRowsAggregateRaw([
+        { id: "case-o1", orderId: "o1", status: "archived", decisionOutcome: "full_refund" },
+        { id: "case-o2", orderId: "o2", status: "archived", decisionOutcome: "full_refund" },
+      ]),
     },
     $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {

@@ -998,7 +998,9 @@ const validatingObligationClient = (rows: any[]) => {
     return true;
   };
   db.orders = { findMany: async () => [{ id: "order-1", sessionId: "s1" }] };
-  db.order_cases = { findMany: async () => [] };
+  // The re-open reads the session's cases through the both-types reader, and no case on this
+  // order stands on it: an empty reply is the whole store this case needs.
+  db.order_cases = { aggregateRaw: async () => [], findMany: async () => [] };
   db.refund_obligations = {
     updateMany: async ({ where, data }: any) => {
       validate(where);

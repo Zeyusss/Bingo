@@ -1,4 +1,5 @@
 import type { Prisma } from "@prisma/client";
+import { readOrderCasesForOrders } from "@packages/utils/order-case-rows";
 // Row 693, the release half: the money an order's cases were holding is released
 // once, when the last open case closes.
 //
@@ -512,15 +513,22 @@ export const releaseClosedCaseOrders = async (input: {
   // against, so it is read once for the whole batch rather than per order.
   const newestByOrder = new Map<string, string>();
   if (orders.length) {
-    const newest = await db.order_cases.findMany({
-      where: { orderId: { in: orders }, status: "decided" },
-      orderBy: { decidedAt: "desc" },
-      select: { id: true, orderId: true },
-    });
-    for (const row of newest ?? []) {
+    // Both types of `orderId`, then the newest per order in memory: a decided case the typed
+    // read cannot see left the order out of this map, and the sweep then skipped it as
+    // `no_decided_case` - the withhold direction of the same defect.
+    const newest = (await readOrderCasesForOrders(db, orders)).filter(
+      (row: any) => String(row.status) === "decided",
+    );
+    newest.sort(
+      (a: any, b: any) =>
+        (b.decidedAt instanceof Date ? b.decidedAt.getTime() : 0) -
+        (a.decidedAt instanceof Date ? a.decidedAt.getTime() : 0),
+    );
+    for (const row of newest) {
       if (!row?.orderId || !row?.id) continue;
-      if (newestByOrder.has(row.orderId)) continue;
-      newestByOrder.set(row.orderId, row.id);
+      const orderId = String(row.orderId);
+      if (newestByOrder.has(orderId)) continue;
+      newestByOrder.set(orderId, String(row.id));
     }
   }
 

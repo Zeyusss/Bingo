@@ -313,6 +313,13 @@ describe("the release sweep", () => {
   it("asks about the oldest unreleased orders, newest case each, and skips the rest", async () => {
     const db = {
       order_cases: {
+        // The newest decided case per order comes through the both-types reader, so the rows
+        // arrive here with the status and the decision stamp the sweep sorts on.
+        aggregateRaw: caseRowsAggregateRaw([
+          { id: "case-b2", orderId: "order-b", status: "decided", decidedAt: "2026-12-03T09:00:00.000Z" },
+          { id: "case-b1", orderId: "order-b", status: "decided", decidedAt: "2026-12-02T09:00:00.000Z" },
+          { id: "case-c1", orderId: "order-c", status: "decided", decidedAt: "2026-12-01T09:00:00.000Z" },
+        ]),
         findMany: jest.fn(async (args: any) =>
           args?.where?.orderId
             ? [
@@ -379,6 +386,9 @@ describe("the release sweep", () => {
     }));
     const db = {
       order_cases: {
+        aggregateRaw: caseRowsAggregateRaw([
+          { id: "case-z1", orderId: "order-z", status: "decided", decidedAt: "2026-12-03T09:00:00.000Z" },
+        ]),
         findMany: jest.fn(async (args: any) => {
           if (args?.where?.orderId) return [{ id: "case-z1", orderId: "order-z" }];
           if (args?.cursor) return [{ id: "case-z1", orderId: "order-z" }];
@@ -405,6 +415,37 @@ describe("the release sweep", () => {
     expect(db.order_cases.findMany.mock.calls[1][0].cursor).toEqual({ id: "case-a199" });
   });
 });
+
+  it("finds the decided case on an order whose case row holds a plain string orderId", async () => {
+    const { releaseClosedCaseOrders } = require("../../apps/order-service/src/utils/case-release");
+    // The withhold direction of the row this cut is about: the typed read cannot match this row
+    // (Prisma casts the filter to an ObjectId, the column holds a plain string), so the order
+    // fell out of `newestByOrder` and the sweep skipped it as `no_decided_case` - a seller never
+    // paid, with nothing thrown and the run reporting success.
+    const db = {
+      order_cases: {
+        aggregateRaw: caseRowsAggregateRaw([
+          { id: "case-s1", orderId: "order-s", status: "decided", decidedAt: "2026-12-02T09:00:00.000Z" },
+        ]),
+        // The typed read, modelled: the page query sees the row, the id-filtered one does not.
+        findMany: jest.fn(async (args: any) =>
+          args?.where?.orderId ? [] : [{ id: "case-s1", orderId: "order-s" }],
+        ),
+      },
+      orders: { findMany: jest.fn(async () => [{ id: "order-s" }]) },
+    };
+    const asked: Array<{ orderId: string; caseId: string }> = [];
+    const attempt = jest.fn(async (input: any) => {
+      asked.push({ orderId: input.orderId, caseId: input.caseId });
+      return { released: true, amountMinor: 90_00, reason: "released" };
+    });
+
+    const result = await releaseClosedCaseOrders({ db, now: NOW, start: new Date(0), attempt });
+
+    expect(asked).toEqual([{ orderId: "order-s", caseId: "case-s1" }]);
+    expect(result.released).toEqual([{ orderId: "order-s", amountMinor: 90_00 }]);
+    expect(result.skipped).toEqual([]);
+  });
 
 describe("the release sweep's start bound", () => {
   const { releaseClosedCaseOrders } = require("../../apps/order-service/src/utils/case-release");
@@ -452,7 +493,12 @@ describe("the release sweep's start bound", () => {
     const start = new Date("2026-12-01T00:00:00Z");
     const attempt = jest.fn(async () => ({ released: true, amountMinor: 90_00, reason: "released" }));
     const db = {
-      order_cases: { findMany: jest.fn(async (args?: any) => [{ id: "case-1", orderId: "order-1" }]) },
+      order_cases: {
+        aggregateRaw: caseRowsAggregateRaw([
+          { id: "case-1", orderId: "order-1", status: "decided", decidedAt: "2026-12-02T09:00:00.000Z" },
+        ]),
+        findMany: jest.fn(async (args?: any) => [{ id: "case-1", orderId: "order-1" }]),
+      },
       orders: { findMany: jest.fn(async (args?: any) => [{ id: "order-1" }]) },
     };
 
@@ -468,7 +514,12 @@ describe("the release sweep with no attempt injected", () => {
 
   it("runs the real attempt, in a transaction it opens itself", async () => {
     const db = {
-      order_cases: { findMany: jest.fn(async () => [{ id: "case-1", orderId: "order-1" }]) },
+      order_cases: {
+        aggregateRaw: caseRowsAggregateRaw([
+          { id: "case-1", orderId: "order-1", status: "decided", decidedAt: "2026-12-02T09:00:00.000Z" },
+        ]),
+        findMany: jest.fn(async () => [{ id: "case-1", orderId: "order-1" }]),
+      },
       orders: { findMany: jest.fn(async () => [{ id: "order-1" }]) },
     };
     const transaction = jest.fn(async (work: any) => work(txFor({ openCases: 0, writeCount: 1 })));
