@@ -165,7 +165,11 @@ describe("the refund-status check", () => {
     // now writes the same record in the same vocabulary (rule 3060). They are two entries because
     // this census keys on the statement and the two arms are two statements - one writer in a
     // second arm of the same door, not a new writer.
-    expect(declared).toBe(27);
+    // The twenty-eighth is the sweep's attempt claim, and it is a new writer rather than a re-key:
+    // it used to write no status at all, so it was not in this census, and it now names `pending`
+    // in its data when it takes an owed-and-unread row into the machine. The number moves because
+    // the write genuinely writes one, not because the rule was widened.
+    expect(declared).toBe(28);
     const doubled = ALLOW.filter((entry: any) => entry.count);
     expect(doubled).toHaveLength(1);
     expect(doubled[0].fn).toBe("closeLostChargeback");

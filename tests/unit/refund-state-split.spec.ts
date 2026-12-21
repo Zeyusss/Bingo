@@ -367,7 +367,18 @@ describe("settlePendingRefund only closes the order on money that is back", () =
         // matched what the provider said.
         where: {
           id: orderId,
-          refundStatus: { in: ["pending", "unverified"] },
+          // The two origins this write may move: a row already in the machine, and the
+          // owed-and-unread row the sweep now selects - a cap with no status. The pair sits in an
+          // AND because the marker pin below answers an absent marker with its own OR, and a second
+          // top-level OR key is replaced by it rather than merged.
+          AND: [
+            {
+              OR: [
+                { refundStatus: { in: ["pending", "unverified"] } },
+                { AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }] },
+              ],
+            },
+          ],
           // No list condition here: the sweep records which refund it counted, and refuses one
           // the row already counts or already reported failed in code, from the row it loaded.
           // A where clause cannot say it - Prisma's "does not contain" filter excludes a
@@ -443,8 +454,12 @@ describe("settlePendingRefund only closes the order on money that is back", () =
 
     expect(deps.processRefund).toHaveBeenCalledTimes(1);
     // Nothing written, nobody told: the row keeps the status it had, and the next pass asks again.
+    // The one entry is the attempt claim, which now names the status it takes rather than writing
+    // the attempt counter alone - `pending` on a row that is already pending, so the row this case
+    // is about still keeps exactly the status it had. What must not appear is a decision: no
+    // `manual`, no `refunded`, nothing that moves the row on the strength of a figure nobody priced.
     expect(result.state).toBe("pending");
-    expect(statusWrites(deps)).toEqual([]);
+    expect(statusWrites(deps).map((write: any) => write.data.refundStatus)).toEqual(["pending"]);
     expect(deps.prisma.notifications.create).not.toHaveBeenCalled();
   });
 
