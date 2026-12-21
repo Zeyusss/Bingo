@@ -101,7 +101,7 @@ beforeEach(async () => {
     },
   });
   await prisma.shops.create({
-    data: { id: shopId, name: "Shop", slug: "shop", address: "Cairo", sellerId, category: [] },
+    data: { id: shopId, name: "Shop", slug: "shop", address: "Cairo", sellerId, category: [], isDeleted: false },
   });
   await prisma.conversationGroup.create({
     data: { id: conversationId, creatorId: buyerId, participantIds: [buyerId, sellerId] },

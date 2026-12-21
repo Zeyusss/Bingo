@@ -116,6 +116,9 @@ const seed = async (orderCount: number): Promise<Seeded> => {
       address: "Cairo",
       socialLinks: [],
       sellerId,
+      // The guard refuses a create that leaves the column to the schema default, and this
+      // fixture is one of the sites it caught: name it the way the app's own writers do.
+      isDeleted: false,
     } as any,
   });
   // One buyer per order. Two completions for the same buyer share the allowance and
@@ -151,6 +154,8 @@ const seed = async (orderCount: number): Promise<Seeded> => {
         custom_properties: {},
         discount_codes: [],
         totalSales: 0,
+        // Same as the shop above: the guard refuses the omission, so the fixture names it.
+        isDeleted: false,
       } as any,
     });
   }
