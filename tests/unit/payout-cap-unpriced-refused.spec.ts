@@ -80,7 +80,20 @@ it("sends nothing for a row with no recorded amount, and leaves it queued with a
     .filter((call: any) => call?.data?.refundStatus === "manual");
   expect(queued).toHaveLength(1);
   const write = queued[0];
-  expect(write.where).toEqual({ id: "order-1", refundStatus: { in: ["pending", "unverified"] } });
+  // Two origins: the machine's own statuses, and the owed-and-unread row the sweep selects - a cap
+  // with no status. In an AND because `unset` answers an OR of its own, and a second top-level OR key
+  // is replaced by the marker pin beside it rather than merged.
+  expect(write.where).toEqual({
+    id: "order-1",
+    AND: [
+      {
+        OR: [
+          { refundStatus: { in: ["pending", "unverified"] } },
+          { AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }] },
+        ],
+      },
+    ],
+  });
   expect(write.data.refundStatus).toBe("manual");
   expect(write.data.refundNote).toContain("no amount was ever recorded");
   expect(write.data.refundNote).toContain("refund queue");
