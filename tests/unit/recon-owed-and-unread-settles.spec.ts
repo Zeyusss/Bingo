@@ -132,6 +132,33 @@ describe("the reconciliation queue and the owed-and-unread row", () => {
     expect(second.selected).toEqual([]);
   });
 
+  it("asks the provider about a day-old row with no status instead of handing it to a person", async () => {
+    // The reviewer's drive, as a case: the same row this file builds, three days old, and the
+    // provider answering "nothing issued". The hand-over's clock is `updatedAt`, which on an
+    // owed-and-unread row was set by the cancellation, not by an attempt - so an arm that took that
+    // origin would move the row to `manual` and record the whole cap as a hand payout on a pass where
+    // the provider had never been asked.
+    //
+    // The assertion is not "nothing was written": the pass should ask the provider and settle what it
+    // finds, so the row entering the machine at `pending` and leaving at `refunded` is the correct
+    // outcome. What must not happen is a hand-over - no `manual` write, and the provider asked first.
+    const world = makeWorld(owedAndUnreadRow({ updatedAt: new Date(Date.now() - 3 * 24 * HOUR) }));
+
+    const pass = await runSweep(world, new Date(Date.now() - 5 * MINUTE));
+
+    expect(pass.selected).toEqual(["order-1"]);
+    expect(world.deps.refundAlreadyIssued).toHaveBeenCalledTimes(1);
+    expect(theRow(world.db).refundStatus).not.toBe("manual");
+    expect(pass.states).toEqual(["refunded"]);
+    // The journal records the call, not the landing, so the assertion is on the where the hand-over
+    // wrote with: it may only take a row that is already `pending`. That is what makes the arm miss
+    // here rather than move the row, and the row's own status below is the landing it did not get.
+    const handedOver = world.db.entries.filter(
+      (entry: any) => entry.args?.data && (entry.args.data as any).refundStatus === "manual",
+    );
+    expect(handedOver.map((entry: any) => entry.args.where)).toEqual([{ id: "order-1", refundStatus: "pending" }]);
+  });
+
   it("settles a row the provider already refunded without sending it through pending", async () => {
     const world = makeWorld(owedAndUnreadRow(), {
       refundAlreadyIssued: jest.fn().mockResolvedValue("issued"),

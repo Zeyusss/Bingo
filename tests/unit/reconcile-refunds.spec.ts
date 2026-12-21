@@ -767,7 +767,10 @@ describe("settlePendingRefund", () => {
         // read. Accepting it here would turn "we could not ask" into "pay this by
         // hand" after a day, on money that may already be back. Unverified has its
         // own escalation and keeps being retried.
-        where: { id: "order-1", AND: [{ OR: [{ refundStatus: { in: ["pending"] } }, { AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }] }] }] },
+        // Keyed on "pending" alone. It was widened to the owed-and-unread row and narrowed back:
+        // this arm's clock is `updatedAt`, which on that row was set by the cancellation rather than
+        // by an attempt, so it handed a day-old row to a person with the provider never asked.
+        where: { id: "order-1", refundStatus: "pending" },
         data: {
           refundStatus: "manual",
           refundedMinor: 100_00,
