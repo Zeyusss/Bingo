@@ -1,4 +1,5 @@
 import { unset } from "@packages/libs/mongo/unset";
+import { COD_METHOD_LABELS } from "@packages/utils/payment-method";
 
 // The COD receipt sweep's page.
 //
@@ -20,7 +21,7 @@ export const RECEIPT_SWEEP_PAGE = 100;
 
 /** The orders the receipt sweep looks at: COD, still unpaid, delivered, undisputed. */
 export const receiptSweepWhere = () => ({
-  paymentMethod: "Cash on Delivery",
+  paymentMethod: { in: [...COD_METHOD_LABELS] },
   status: "Pending",
   deliveryStatus: "Delivered",
   deliveredAt: { not: null },

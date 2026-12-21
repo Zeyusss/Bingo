@@ -170,7 +170,7 @@ describe("payment_intent.succeeded webhook", () => {
       },
       // The method is written here too: checkout leaves it empty and this is
       // the first place that knows how the buyer paid.
-      data: { status: "Paid", paymentIntentId: "pi_1", paymentMethod: "Credit Card",
+      data: { status: "Paid", paymentIntentId: "pi_1", paymentMethod: "card",
         lastEventAt: expect.any(Date),
         // The fold's snapshot lands in the same write that moves the column, stamped with
         // the version it will be read at. Without it a paid order has no snapshot and every

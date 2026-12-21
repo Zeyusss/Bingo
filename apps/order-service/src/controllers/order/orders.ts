@@ -1,3 +1,4 @@
+import { paymentMethodWordOf } from "@packages/utils/payment-copy";
 import { NextFunction, Request, Response } from "express";
 import Stripe from "stripe";
 import type { Prisma } from "@prisma/client";
@@ -2008,9 +2009,7 @@ export const createOrder = async (
               // refund path only reached Stripe by falling through its default
               // branch. Same label the cash path writes ("Cash on Delivery"),
               // and the one the confirmation email uses.
-              // The legacy spelling, for the same reason as checkout's: the literal predicates that
-              // match this column have not moved yet.
-              paymentMethod: "Credit Card",
+              paymentMethod: CHANNELS.CARD,
             },
             stampedOrderStatuses(),
           );
@@ -8938,7 +8937,7 @@ const alertAdminsRefundNeedsManual = async (
     await prisma.notifications.create({
       data: {
         title: "Cancelled order refund needs manual settling",
-        message: `Order ${orderReferenceOf(order)} (${totalWords(order)}, ${order.paymentMethod ?? "payment method not recorded"}) was cancelled and its refund has to be settled by hand. ${reason ? `${reason} ` : ""}The buyer has been told the refund is still owed and that our team will review it.`,
+        message: `Order ${orderReferenceOf(order)} (${totalWords(order)}, ${paymentMethodWordOf(order.paymentMethod) ?? "payment method not recorded"}) was cancelled and its refund has to be settled by hand. ${reason ? `${reason} ` : ""}The buyer has been told the refund is still owed and that our team will review it.`,
         creatorId: adminUser.id,
         receiverId: adminUser.id,
         redirect_link: `/dashboard/orders`,
@@ -8978,7 +8977,7 @@ const alertAdminsRefundNotRecorded = async (
     await prisma.notifications.create({
       data: {
         title: "Order refund could not be recorded",
-        message: `Order ${orderReferenceOf(order)} (${totalWords(order)}, ${order.paymentMethod ?? "payment method not recorded"}) has ${words}, but the order could not be updated to say so. Until it is, the order reads as though nothing was refunded and a case on it can decide a refund of its own. Record it from Orders.`,
+        message: `Order ${orderReferenceOf(order)} (${totalWords(order)}, ${paymentMethodWordOf(order.paymentMethod) ?? "payment method not recorded"}) has ${words}, but the order could not be updated to say so. Until it is, the order reads as though nothing was refunded and a case on it can decide a refund of its own. Record it from Orders.`,
         creatorId: adminUser.id,
         receiverId: adminUser.id,
         redirect_link: `/dashboard/orders`,

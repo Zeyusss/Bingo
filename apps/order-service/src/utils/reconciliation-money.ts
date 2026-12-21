@@ -30,6 +30,7 @@
 // the one an operator was looking at, and the live-partial shape - where the provider
 // holds this order's money in an amount - was flattened before the sentence was chosen.
 // The reading carries the cause, and the amount when there is one.
+import { paymentMethodWordOf } from "@packages/utils/payment-copy";
 import { REFUND_DECIDED_STATES, owedAgainstRecordedCapMinor } from "@packages/utils/order-status";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { formatEgp } from "@packages/utils/currency";
@@ -419,7 +420,8 @@ export const refundOutcome = (
 
     case "unaskable": {
       if (recordOutcome) return recordOutcome;
-      const rail = order.paymentMethod ? String(order.paymentMethod) : "this payment rail";
+      // The word a person reads, not the stored channel.
+      const rail = paymentMethodWordOf(order.paymentMethod) ?? "this payment rail";
       return {
         kind: "refused",
         reason: "unaskable",

@@ -17,6 +17,7 @@
 // The arm-two population fell from 60 to 44 with the negated form, and a partial refund
 // that had been repaired at 82cc1083 stopped being repaired.
 import { unset } from "@packages/libs/mongo/unset";
+import { COD_METHOD_LABELS } from "@packages/utils/payment-method";
 import { LEDGER_DIRECTION, RESERVATION_REFUND_STATES, SELLER_ENTRY } from "@packages/utils/seller-ledger";
 
 
@@ -208,7 +209,7 @@ export const sellerLedgerCardEarningWhere = (
  * a population the hold does not create, or misses one it does.
  */
 export const sellerLedgerStrandedCashWhere = (now: Date = new Date()) => ({
-  paymentMethod: "Cash on Delivery",
+  paymentMethod: { in: [...COD_METHOD_LABELS] },
   status: "Pending",
   deliveryStatus: "Delivered",
   deliveredAt: { lte: new Date(now.getTime() - STRANDED_CASH_AFTER_DAYS * 24 * 60 * 60 * 1000) },

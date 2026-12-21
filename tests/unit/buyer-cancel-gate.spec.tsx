@@ -16,6 +16,8 @@
 // or one the card must not offer. A state or a kind added later fails these on its own
 // instead of waiting for a buyer to press a button and get a 409.
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 const mockOrderId = "64b7f0f0f0f0f0f0f0f0f0f0";
 jest.mock("next/navigation", () => ({
@@ -98,6 +100,27 @@ const button = () => screen.queryByText(/Cancel Order/);
 afterEach(() => {
   cleanup();
   getMock.mockReset();
+});
+
+it("offers the cancel on a pending cash order stored as the channel the writers write", async () => {
+  // The page tested the raw column with /cash on delivery/i in two places. The writers store `cod`
+  // now, so that test answered false on every cash order placed after the change: the buyer lost
+  // the cancel button, and the dispute POST threw before the order was held from auto-receive. It
+  // stayed green here because every fixture in this file said "Credit Card" or "Cash on Delivery".
+  route(row({ status: "Pending", paymentMethod: "cod" }));
+  render(<OrderPage />);
+  await waitFor(() => expect(button()).toBeTruthy());
+});
+
+it("reads the payment method through the shared test, not a regex over the stored value", () => {
+  // The dispute site is behind a form this harness does not open, so it is pinned at the source:
+  // a regex over the column here would answer false for every row the writers now write.
+  const source = readFileSync(
+    join(__dirname, "../../apps/user-ui/src/app/(routes)/order/[orderId]/page.tsx"),
+    "utf8",
+  );
+  expect(source).not.toMatch(/\/cash on delivery\/i/);
+  expect(source.match(/isCashOnDelivery\(order\?\.paymentMethod\)/g) ?? []).toHaveLength(2);
 });
 
 it("offers the button on a paid order with no refund state", async () => {

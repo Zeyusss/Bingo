@@ -18,6 +18,7 @@ jest.mock('../../apps/order-service/src/utils/case-decision', () => ({
   setFundsFrozen: jest.fn(),
 }));
 
+import { COD_METHOD_LABELS } from "@packages/utils/payment-method";
 import { undeliveredCardWhere } from '../../apps/order-service/src/jobs/lifecycle-alert-filters';
 import { receiptSweepQuery, receiptSweepWhere } from '../../apps/order-service/src/utils/receipt-reminder-filters';
 // A filter on an optional column that uses a plain null matches nothing on
@@ -422,7 +423,9 @@ describe("the COD receipt sweep's page", () => {
 
   it('keeps the COD conditions and both arms of the dispute clause', () => {
     const where = receiptSweepWhere();
-    expect(where.paymentMethod).toBe('Cash on Delivery');
+    // Both spellings, from the one vocabulary: a row written before the writers moved carries the
+    // literal, and a row written after carries the channel.
+    expect(where.paymentMethod).toEqual({ in: [...COD_METHOD_LABELS] });
     expect(where.status).toBe('Pending');
     expect(where.deliveryStatus).toBe('Delivered');
     expect(where.deliveredAt).toEqual({ not: null });

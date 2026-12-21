@@ -110,6 +110,21 @@ describe("the delivery email's promise", () => {
     return { prisma, sendEmail, logger };
   };
 
+  it("names the method in words for a row stored as the channel the writers write", async () => {
+    // The template prints this value verbatim. The writers store `cod` now, and without the shared
+    // mapping a buyer would read "Payment Method: cod" in their confirmation.
+    const { runOrderNotifications } = require("../../apps/order-service/src/jobs/order-notifications.job");
+    const d = deps();
+    d.prisma.orders.findMany = jest
+      .fn()
+      .mockResolvedValueOnce([{ id: order.id, sessionId: order.sessionId }])
+      .mockResolvedValue([{ ...order, paymentMethod: "cod" }]);
+    await runOrderNotifications(d as any);
+
+    const data = d.sendEmail.mock.calls[0][3];
+    expect(data.paymentMethod).toBe("Cash on Delivery");
+  });
+
   it("carries the Cairo day for an instant that crosses midnight there", async () => {
     const { runOrderNotifications } = require("../../apps/order-service/src/jobs/order-notifications.job");
     const d = deps();

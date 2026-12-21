@@ -125,13 +125,31 @@ const touchedPaths = ({ base, files, git: run = git }) => {
   return [...new Set([...committed, ...working, ...untracked])].sort();
 };
 
+/**
+ * The root files `tests/tsconfig.specs.json` names outside the tests tree.
+ *
+ * `files` and `include` are overridden, not merged, by the config below: it sets both so the
+ * program holds the changed specs and nothing else. That is what makes the run narrow, and it
+ * also drops every root file the pinned config names - which is how a declaration the pinned
+ * config had to add for the app projects went missing here. `apps/user-ui/src/utils/
+ * axios-request-flags.d.ts` augments axios with the request flags the shared instance reads
+ * (`quiet`), so without it a spec that imports a caller reports a declared flag as an unknown
+ * property - a config gap, read as a defect in the caller. Carrying the pinned config's `files`
+ * forward is the narrow fix: the same declarations the whole-tree check has, and no other file.
+ */
+const pinnedFiles = (() => {
+  const raw = fs.readFileSync(path.join(ROOT, CONFIG), "utf8").replace(/^\s*\/\/.*$/gm, "");
+  const parsed = JSON.parse(raw);
+  return (parsed.files || []).map((file) => path.relative(path.dirname(path.join(ROOT, TEMP_CONFIG)), path.resolve(path.dirname(path.join(ROOT, CONFIG)), file)).split(path.sep).join("/"));
+})();
+
 const writeTempConfig = (files) => {
   const target = path.join(ROOT, TEMP_CONFIG);
   const relative = files.map((file) => path.relative(path.dirname(target), path.join(ROOT, file)).split(path.sep).join("/"));
   const body = {
     extends: "./tsconfig.specs.json",
     include: [],
-    files: relative,
+    files: [...relative, ...pinnedFiles],
   };
   try {
     fs.writeFileSync(target, `${JSON.stringify(body, null, 2)}\n`, "utf8");
