@@ -42,7 +42,6 @@ import { isTerminalHeadline, orderStatusView } from "@packages/utils/order-state
 import { PAYMENT_LINE, PAYMENT_METHOD_LABEL, cashOwedLineFor, paymentFiguresOf, paymentLineKeyOf, paymentLineOf, paymentMethodWordOf } from "@packages/utils/payment-copy";
 import { moneyOutcomeOf } from "@packages/utils/money-outcome";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
-import { discountReason } from "apps/user-ui/src/shared/order-discount";
 // The zone the buyer lives in, named once for the whole app rather than here.
 import { BUSINESS_TIME_ZONE, businessDayWindow } from "@packages/utils/day-window";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
@@ -412,9 +411,6 @@ const page = () => {
   // on status === "Paid" rather than on pending_payment, so a status added later
   // cannot start claiming it was paid.
   const paid = order?.status === "Paid";
-  // One figure and the reason it can be smaller than the coupon's face value.
-  // The applied amount is printed with the currency; this is the note beside it.
-  const discountNote = order ? discountReason(order.discountAmount, order.couponCode) : null;
   const canReportProblem = supportAction === "report";
   // Whether the buyer has the goods to describe. Read from the same field the button
   // reads, so the reason list and the button cannot disagree about the state.
@@ -1573,16 +1569,24 @@ const page = () => {
             <span className="font-semibold">Discount Applied :</span>{" "}
             <span className="text-green-700">
               -{formatEgp(order.discountAmount)}
-              {discountNote ? ` (${discountNote})` : ""}
             </span>
           </p>
         )}
-        {order.couponCode && (
+        {/* Row 1357: the code the order stores, and the amount it stores. Nothing here reads the
+            coupon row's current terms - a code edited after this order would state today's
+            percentage beside what yesterday's percentage actually took, which is a false
+            statement about this sale. "Terms not recorded" and "no coupon" are different
+            sentences, and an order with no code prints nothing at all. */}
+        {order.couponCodeUsed && (
           <p>
             <span className="font-semibold">Coupon :</span>{" "}
-            <span className="text-blue-700">
-              {order.couponCode.public_name}
-            </span>
+            <span className="text-blue-700">{order.couponCodeUsed}</span>
+          </p>
+        )}
+        {order.couponCodeUsed && (
+          <p className="text-xs text-gray-500">
+            This coupon&apos;s terms are not recorded for this order, so its face value is not
+            shown - only what it took off.
           </p>
         )}
         <p>

@@ -99,11 +99,15 @@ describe("the admin order detail's coupon", () => {
     expect(db.discount_codes.findUnique.mock.calls[0][0].select).not.toHaveProperty("createdAt");
   });
 
-  it("gives the buyer and the seller neither the code string nor createdAt", async () => {
+  it("gives the buyer and the seller the code string, and createdAt to nobody but the admin", async () => {
+    // Row 1357: the buyer's page now names the code the order stored, so the string travels to the
+    // buyer and the seller - it is the one coupon fact that is true of the sale. `createdAt` stays
+    // the admin's, because it is what that screen uses to tell a code re-made after the order and
+    // no other screen reads it.
     for (const role of ["user", "seller"]) {
       const { res } = await run(role);
       const order = res.json.mock.calls[0][0].order;
-      expect(order).not.toHaveProperty("couponCodeUsed");
+      expect(order.couponCodeUsed).toBe("SAVE10");
       expect(order.couponCode).not.toHaveProperty("createdAt");
     }
   });
