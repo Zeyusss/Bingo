@@ -11,6 +11,7 @@ import { formatEgp } from "@packages/utils/currency";
 import { lineKeyOf } from "../../../utils/variant-key";
 import { cartSubtotal, cartUnitPrice } from "../../../utils/cart-price";
 import { LAYER } from "@packages/utils/layers";
+import { lockBodyScroll } from "@packages/utils/body-scroll-lock";
 
 interface SideCartProps {
   isOpen: boolean;
@@ -35,15 +36,13 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
   useEffect(() => {
     if (isOpen) {
       setIsAnimating(true);
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = 'unset';
-      setTimeout(() => setIsAnimating(false), 300);
+      // The lock restores whatever was there when it is released, rather than clearing the page to
+      // a value nobody set. Two overlays can be open together, so it is counted.
+      const release = lockBodyScroll();
+      return () => release();
     }
-    
-    return () => {
-      document.body.style.overflow = 'unset';
-    };
+    setTimeout(() => setIsAnimating(false), 300);
+    return undefined;
   }, [isOpen]);
 
   if (!mounted) return null;

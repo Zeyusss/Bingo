@@ -2,6 +2,7 @@
 
 import React, { useState, useRef, useEffect } from "react";
 import { Filter, X, Search, ChevronDown, ChevronUp } from "lucide-react";
+import { lockBodyScroll } from "@packages/utils/body-scroll-lock";
 
 interface CategoryFilterButtonProps {
   categories: string[];
@@ -42,16 +43,14 @@ const CategoryFilterButton: React.FC<CategoryFilterButtonProps> = ({
       }
     };
 
-    if (isOpen) {
-      document.addEventListener("mousedown", handleClickOutside);
-      document.body.style.overflow = "hidden";
-    } else {
-      document.body.style.overflow = "unset";
-    }
+    if (!isOpen) return;
+
+    document.addEventListener("mousedown", handleClickOutside);
+    const release = lockBodyScroll();
 
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
-      document.body.style.overflow = "unset";
+      release();
     };
   }, [isOpen]);
 
