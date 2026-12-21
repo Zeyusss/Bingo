@@ -1492,6 +1492,9 @@ export const createPaymentSession = async (
                 shippingAddressId: selectedAddressId || null,
                 shippingAddressSnapshot,
                 couponCode: shopDiscount > 0 ? validatedCoupon!.code : null,
+                // Row 1357: the terms as they were, beside the code and the amount. Without it a
+                // screen can only read the coupon row, which is the code's terms today.
+                couponSnapshot: shopDiscount > 0 && validatedCoupon ? (validatedCoupon.terms as any) : null,
                 discountAmount: shopDiscount,
                 items: {
                   create: shopItems.map((item) => ({

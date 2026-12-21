@@ -1,5 +1,6 @@
 "use client";
 import { EMPTY_BUYER_SUPPORT, type BuyerCaseState, type BuyerOrderSupport } from "@packages/utils/order-support";
+import { couponTermsNote } from "apps/user-ui/src/shared/order-coupon-terms";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import { Loader2, XCircle } from "lucide-react";
 import Link from "next/link";
@@ -411,6 +412,10 @@ const page = () => {
   // on status === "Paid" rather than on pending_payment, so a status added later
   // cannot start claiming it was paid.
   const paid = order?.status === "Paid";
+  // Row 1357: the note comes from the terms the order recorded, and from nothing else. Null on an
+  // order placed before the snapshot existed - which is "not recorded", not a reason to read the
+  // coupon row, whose terms are today's.
+  const couponNote = order ? couponTermsNote(order.discountAmount, order.couponTerms) : null;
   const canReportProblem = supportAction === "report";
   // Whether the buyer has the goods to describe. Read from the same field the button
   // reads, so the reason list and the button cannot disagree about the state.
@@ -1588,6 +1593,7 @@ const page = () => {
             <span className="font-semibold">Discount Applied :</span>{" "}
             <span className="text-green-700">
               -{formatEgp(order.discountAmount)}
+              {couponNote ? ` (${couponNote})` : ""}
             </span>
           </p>
         )}
@@ -1602,7 +1608,7 @@ const page = () => {
             <span className="text-blue-700">{order.couponCodeUsed}</span>
           </p>
         )}
-        {order.couponCodeUsed && (
+        {order.couponCodeUsed && !order.couponTerms && (
           <p className="text-xs text-gray-500">
             This coupon&apos;s terms are not recorded for this order, so its face value is not
             shown - only what it took off.

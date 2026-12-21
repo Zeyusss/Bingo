@@ -137,7 +137,10 @@ const EXEMPT: { file: string; line: number; field: string; text: string; reason:
     // above that statement and one field inside it, seven lines, nothing else - and the clause was
     // re-read at its new line rather than bumped blind: it is still the sweep's
     // `sessionId: { not: sessionId }` on `orders.sessionId`.
-    line: 1774,
+    // Moved by three when that same create began recording the coupon's terms - a two-line comment
+    // and one field, three lines, nothing else - and the clause was re-read at 1777 rather than
+    // bumped blind: still the sweep's `sessionId: { not: sessionId }` on `orders.sessionId`.
+    line: 1777,
     field: "orders.sessionId",
     text: "sessionId: { not: sessionId }",
     reason:

@@ -4357,6 +4357,10 @@ const ORDER_INTERNAL_FIELDS = {
   shippingAddressId: true,
   couponCode: true,
   shippingAddressSnapshot: true,
+  // Row 1357: the coupon's terms as they were when the order was placed. Internal like the
+  // address snapshot beside it - the response carries the shaped `couponTerms`, so a surface reads
+  // one field and never has to know this one's name.
+  couponSnapshot: true,
   // Row 1184. Read to decide one sentence on the buyer's page and never sent: the buyer's
   // response carries `underReview` instead. The stamp's name and its reason are operator
   // vocabulary - the reason names a case decision and the timestamp names an internal
@@ -5060,6 +5064,10 @@ export const getOrderDetails = async (
         // because it is the only coupon fact that is true of the sale - the row's terms are the
         // code's terms today, which is not the same thing once a seller edits them.
         couponCodeUsed: order.couponCode ?? null,
+        // Row 1357: the terms as they were, for the surfaces that state them. Null on every order
+        // placed before the snapshot existed, and null means "not recorded" - never a reason to
+        // read `couponCode`, which is the code's terms TODAY and travels to every audience.
+        couponTerms: (order as any).couponSnapshot ?? null,
         // Beside the three refund states rather than a fourth: `refundStatusOf`
         // maps an unknown status to null, so a new value there would render
         // nothing - the bug this row is about. The method says how the money went

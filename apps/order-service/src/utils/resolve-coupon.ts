@@ -11,6 +11,17 @@ import {
   sweepExpiredCouponClaimsForCoupon,
 } from "./coupon-claim";
 
+/** What the coupon's row said when it was applied. Written onto the order as `couponSnapshot`. */
+export interface CouponTermsSnapshot {
+  couponId: string;
+  code: string;
+  publicName: string;
+  discountType: string;
+  discountValue: number;
+  maxUses: number | null;
+  expiresAt: string | null;
+}
+
 export interface ValidatedCoupon {
   code: string;
   discount: number;
@@ -22,6 +33,8 @@ export interface ValidatedCoupon {
   discountedProductIds: string[];
   /** Percentage value when discountType is "percentage"; otherwise 0 */
   discountPercent: number;
+  /** The row as it stood at this moment, for the order to keep. */
+  terms: CouponTermsSnapshot;
 }
 
 /**
@@ -231,5 +244,14 @@ export async function resolveCouponFromDb(
     discountedProductIds: matchingLines.map((item) => item.id),
     discountPercent:
       discount.discountType === "percentage" ? discount.discountValue : 0,
+    terms: {
+      couponId: discount.id,
+      code: discount.discountCode,
+      publicName: discount.public_name,
+      discountType: discount.discountType,
+      discountValue: discount.discountValue,
+      maxUses: discount.maxUses ?? null,
+      expiresAt: discount.expiresAt ? discount.expiresAt.toISOString() : null,
+    },
   };
 }

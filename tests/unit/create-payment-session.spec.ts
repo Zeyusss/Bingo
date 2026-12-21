@@ -225,6 +225,9 @@ describe("createPaymentSession", () => {
     expect(db.$transaction).toHaveBeenCalledTimes(1);
     // Both shops get their own pending order, on one session.
     expect(db.orders.create).toHaveBeenCalledTimes(2);
+    // No coupon, no terms: the field is written as null rather than left off, so a reader can tell
+    // "no coupon" from "a coupon whose terms were not recorded".
+    expect(db.orders.create.mock.calls[0][0].data.couponSnapshot).toBeNull();
     const shopIds = db.orders.create.mock.calls.map((c: any) => c[0].data.shopId);
     expect(shopIds.sort()).toEqual(["shop-a", "shop-b"]);
     // The reservation row for each line is written before the orders.
@@ -246,6 +249,15 @@ describe("createPaymentSession", () => {
       discountedProductId: "product-a",
       discountedProductIds: ["product-a"],
       discountPercent: 0,
+      terms: {
+        couponId: "code-1",
+        code: "SAVE10",
+        publicName: "Ten off",
+        discountType: "fixed",
+        discountValue: 10,
+        maxUses: 10,
+        expiresAt: null,
+      },
     });
     (db as any).discount_codes = {
       findUnique: jest.fn().mockResolvedValue({ id: "code-1", perUserLimit: 1, maxUses: 10, usedCount: 3 }),
@@ -282,6 +294,19 @@ describe("createPaymentSession", () => {
     expect((db as any).coupon_user_usage.updateMany).toHaveBeenCalledWith({
       where: { couponId: "code-1", userId: "user-1", count: { lt: 1 } },
       data: { count: { increment: 1 } },
+    });
+    // Row 1357: the terms as they stood at the sale go onto the order beside the code and the
+    // amount, so a screen never has to read the coupon row - which is the code's terms today.
+    const created = db.orders.create.mock.calls[0][0].data;
+    expect(created.couponCode).toBe("SAVE10");
+    expect(created.couponSnapshot).toEqual({
+      couponId: "code-1",
+      code: "SAVE10",
+      publicName: "Ten off",
+      discountType: "fixed",
+      discountValue: 10,
+      maxUses: 10,
+      expiresAt: null,
     });
     delete (db as any).discount_codes;
     delete (db as any).coupon_claims;
