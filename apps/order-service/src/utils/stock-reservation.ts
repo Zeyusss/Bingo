@@ -596,10 +596,14 @@ const counterIsAbsent = async (tx: Prisma.TransactionClient, productId: string):
 const releasePartOfRow = async (
   row: { id: string; productId: string; quantity: number },
   units: number,
+  // An open transaction the caller's own work must share. Passed, the release runs on it and opens
+  // none of its own: a nested transaction would be a second connection, and the units would move
+  // outside the transaction that decided to move them.
+  outer?: Prisma.TransactionClient,
 ): Promise<ReleaseOutcome> => {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      const outcome = await prisma.$transaction(async (tx) => {
+      const body = async (tx: Prisma.TransactionClient) => {
         const claimed = await tx.stock_reservations.updateMany({
           where: { id: row.id, state: "held", quantity: { gte: units } },
           data: { quantity: { decrement: units } },
@@ -626,7 +630,8 @@ const releasePartOfRow = async (
         return (await counterIsAbsent(tx, row.productId))
           ? ("released-absent-counter" as const)
           : ("released" as const);
-      });
+      };
+      const outcome = outer ? await body(outer) : await prisma.$transaction(body);
       if (outcome === "changed") {
         return {
           outcome: "failed",
@@ -640,7 +645,9 @@ const releasePartOfRow = async (
       if (error instanceof CounterMiss) {
         return { outcome: "counter-short" };
       }
-      if (isWriteConflict(error) && attempt < RELEASE_ATTEMPTS) {
+      // A write conflict inside the caller's transaction cannot be retried here: the retry has to
+      // abort that transaction, and the caller's own attempt is what re-runs it.
+      if (isWriteConflict(error) && !outer && attempt < RELEASE_ATTEMPTS) {
         await new Promise((resolve) => setTimeout(resolve, 20 * attempt));
         logger.warning(
           `Partial release of reservation row ${row.id} for product ${row.productId} lost a write race (attempt ${attempt} of ${RELEASE_ATTEMPTS}); retrying it rather than reporting the counter as short.`,
@@ -656,7 +663,7 @@ const releaseHeldRow = async (row: {
   id: string;
   productId: string;
   quantity: number;
-}): Promise<ReleaseOutcome> => {
+}, outer?: Prisma.TransactionClient): Promise<ReleaseOutcome> => {
   for (let attempt = 1; ; attempt += 1) {
     try {
       // The row's transition and the give-back are one transaction. Claiming the
@@ -666,7 +673,7 @@ const releaseHeldRow = async (row: {
       // give-back inside this transaction also keeps it inside the retry below,
       // so a write conflict on the product is retried rather than reported as a
       // counter that cannot cover the row.
-      const outcome = await prisma.$transaction(async (tx) => {
+      const body = async (tx: Prisma.TransactionClient) => {
         // Whoever wins this transition owns the release; a second release for
         // the same session finds nothing to claim and touches no stock.
         const claimed = await tx.stock_reservations.updateMany({
@@ -700,7 +707,8 @@ const releaseHeldRow = async (row: {
         return (await counterIsAbsent(tx, row.productId))
           ? ("released-absent-counter" as const)
           : ("released" as const);
-      });
+      };
+      const outcome = outer ? await body(outer) : await prisma.$transaction(body);
       return { outcome } as ReleaseOutcome;
     } catch (error) {
       if (error instanceof CounterMiss) {
@@ -709,7 +717,9 @@ const releaseHeldRow = async (row: {
         // bare-await the release, so nothing may reject out of it.
         return { outcome: "counter-short" };
       }
-      if (isWriteConflict(error) && attempt < RELEASE_ATTEMPTS) {
+      // A conflict inside the caller's transaction cannot be retried here: the retry has to abort
+      // that transaction, and the caller's own attempt is what re-runs it.
+      if (isWriteConflict(error) && !outer && attempt < RELEASE_ATTEMPTS) {
         // A short backoff: three immediate attempts can collide with the same
         // in-flight writer and lose every one of them - a measured 120ms write
         // lock burned three immediate attempts in about 14ms of wall time. The
@@ -806,6 +816,15 @@ export async function releaseReservation(details: {
   sessionId?: string | null;
   items: Array<{ productId: string; quantity: number }>;
   reason: string;
+  /**
+   * An open transaction to release in, when the caller's own decision owns the units.
+   *
+   * Absent, the release opens the transaction each row needs, which is what every caller that is not
+   * deciding inside one already relies on. Passed, the row work joins that transaction: a failure
+   * rolls the caller's decision back with the release instead of leaving units returned under a
+   * decision that did not land.
+   */
+  tx?: Prisma.TransactionClient;
 }): Promise<{ released: number; stuck: number }> {
   const { sessionId, items, reason } = details;
   // `stuck` counts rows whose counter could not cover them and which stayed
@@ -866,8 +885,8 @@ export async function releaseReservation(details: {
         // three of four holds is far better than one that gives back none.
         const result =
           take === row.quantity
-            ? await releaseHeldRow(row)
-            : await releasePartOfRow(row, take);
+            ? await releaseHeldRow(row, details.tx)
+            : await releasePartOfRow(row, take, details.tx);
         if (result.outcome === "released") {
           releasedRows += 1;
           if (wanted !== null) wanted.set(row.productId, asked - take);

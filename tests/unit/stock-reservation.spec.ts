@@ -414,6 +414,33 @@ describe("releaseReservation", () => {
     expect(rawUpdates()[1][0].updates[0].q._id).toEqual({ $oid: "product-2" });
   });
 
+  it("hands a write conflict to the caller's transaction instead of retrying it", async () => {
+    // Inside a caller's transaction a conflict cannot be retried here: the retry has to abort that
+    // transaction, and the caller's own attempt is what re-runs it. So the row is reported stuck and
+    // no second attempt is made on a transaction that is already gone.
+    db.stock_reservations.count.mockResolvedValue(1);
+    db.stock_reservations.findMany.mockResolvedValue([
+      { id: "row-1", productId: "product-1", quantity: 2 },
+    ]);
+    const timeout = jest.spyOn(global, "setTimeout");
+    const outer = tx();
+    (outer.stock_reservations.updateMany as jest.Mock).mockRejectedValue(
+      Object.assign(new Error("Write conflict during plan execution"), { code: "P2034" }),
+    );
+
+    const out = await releaseReservation({
+      sessionId: "session-1",
+      items: [{ productId: "product-1", quantity: 2 }],
+      reason: "test release",
+      tx: outer,
+    });
+
+    expect(out).toEqual({ released: 0, stuck: 1 });
+    // No transaction of its own was opened, and no retry was waited out.
+    expect(db.$transaction).not.toHaveBeenCalled();
+    expect(timeout).not.toHaveBeenCalledWith(expect.any(Function), 20);
+  });
+
   it("retries a release that loses a write race instead of calling the counter short", async () => {
     db.stock_reservations.count.mockResolvedValue(1);
     db.stock_reservations.findMany.mockResolvedValue([
