@@ -46,7 +46,7 @@ const readAnswer = { cursor: { firstBatch: [] }, ok: 1 };
  * `store` is the map the double answers from, exposed so a suite can assert what it was asked to do
  * without re-deriving it from the writer's return value.
  */
-const stores: Array<{ versions: Map<string, number>; seed: Record<string, number> }> = [];
+const stores: Array<{ versions: Map<string, number>; seed: Record<string, number>; ledgerKeys: Set<string> }> = [];
 
 /**
  * Put every store this helper has handed out back where its suite said the row is.
@@ -67,6 +67,7 @@ const stores: Array<{ versions: Map<string, number>; seed: Record<string, number
 export const resetRawCommandDoubles = () => {
   for (const store of stores) {
     store.versions.clear();
+    store.ledgerKeys.clear();
     for (const [orderId, version] of Object.entries(store.seed)) store.versions.set(orderId, version);
   }
 };
@@ -96,7 +97,12 @@ export const versionlessRawCommandDouble = () => {
 
 export const rawCommandDouble = (seed: Record<string, number> = {}) => {
   const versions = new Map<string, number>(Object.entries(seed));
-  stores.push({ versions, seed: { ...seed } });
+  // The seller ledger writer inserts with `findAndModify` on `ledger_entries`, upserting on the
+  // idempotency key, and reads `lastErrorObject.updatedExisting` to tell "I wrote it" from "it was
+  // already there". A suite whose subject is not the ledger still has to be answered honestly on
+  // both arms, or every duplicate in it reads as a fresh write.
+  const ledgerKeys = new Set<string>();
+  stores.push({ versions, seed: { ...seed }, ledgerKeys });
   const orderIdOf = (command: any): string | null => {
     const id = command?.query?._id;
     if (typeof id === "string") return id;
@@ -104,6 +110,20 @@ export const rawCommandDouble = (seed: Record<string, number> = {}) => {
     return null;
   };
   const double: any = jest.fn(async (command: any) => {
+    if (command?.findAndModify === "ledger_entries") {
+      const key = command?.query?.idempotencyKey;
+      if (typeof key !== "string" || !key) {
+        throw new Error("ledger_entries.findAndModify was called without a query on idempotencyKey");
+      }
+      const seen = ledgerKeys.has(key);
+      if (!seen) ledgerKeys.add(key);
+      const set = command?.update?.$setOnInsert ?? {};
+      return {
+        value: seen ? { idempotencyKey: key } : { ...set, idempotencyKey: key },
+        lastErrorObject: { updatedExisting: seen, n: 1, ...(seen ? {} : { upserted: `le_${ledgerKeys.size}` }) },
+        ok: 1,
+      };
+    }
     if (command?.findAndModify) {
       const orderId = orderIdOf(command);
       const pre = (orderId !== null ? versions.get(orderId) : undefined) ?? 0;

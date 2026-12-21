@@ -132,15 +132,38 @@ const writePlanned = async (
   // totals read an exact "debit", so a third value would be money the seller can
   // withdraw to one reader and money never reversed to the other.
   //
-  // It sits outside the try on purpose. The catch below turns a duplicate key into
-  // "already written", and a refusal raised inside it would have to be told apart from
-  // that: a caller reading "already" would believe a row exists when nothing was written.
+  // It is raised before the write and not inside a catch, because there is no catch left to
+  // confuse it with: the write below is an upsert that cannot raise a duplicate key. A refusal
+  // that arrived as "already written" would tell a caller a row exists when nothing was written.
   const direction = ledgerDirectionOf(plan.direction);
-  try {
-    await client.ledger_entries.create({
-      data: {
-        orderId,
-        shopId,
+  // The insert is `findAndModify` with `upsert`, not a create. A create that loses a race raises a
+  // duplicate key, and this function catching it does not save the caller: inside a MongoDB
+  // transaction the server aborts the transaction on that error, so the caller's NEXT statement
+  // fails with P2028 "Transaction ... has been aborted" - measured through the settle path in
+  // tests/integration/settle-refund-duplicate-key-live.spec.ts, where the failure lands on the
+  // re-read after the caught duplicate and the settlement is lost with its case event unwritten.
+  //
+  // `upsert` alone would remove that error and take the answer with it: a Prisma upsert returns the
+  // row and does not say whether this call inserted it or matched one another writer stored. That
+  // answer is load-bearing. The reversal loop breaks on "written" (a racer's row under the same key
+  // with a different amount is a different movement, and treating it as this one's drops the
+  // movement owed - seller-ledger-race's two racers are exactly that case), and the chargeback claim
+  // keeps or releases its hold on it, where both directions are wrong. So the write has to report
+  // which arm it took.
+  //
+  // `findAndModify` reports it: `lastErrorObject.updatedExisting` is false when this call inserted
+  // the row and true when it matched an existing one. That is the fact itself rather than an
+  // inference from the row's contents. The shape - a raw command on the client it was handed, a
+  // reply checked for a row, and an error that states the double convention - is copied from
+  // order-events.ts:355-378, which is the one other place in this service that talks to
+  // `$runCommandRaw` inside a transaction.
+  const answer: any = await client.$runCommandRaw({
+    findAndModify: "ledger_entries",
+    query: { idempotencyKey: plan.idempotencyKey },
+    update: {
+      $setOnInsert: {
+        orderId: { $oid: orderId },
+        shopId: { $oid: shopId },
         account: SELLER_LEDGER_ACCOUNT,
         entryType: plan.entryType,
         amountMinor: plan.amountMinor,
@@ -149,12 +172,19 @@ const writePlanned = async (
         memo: plan.memo,
         idempotencyKey: plan.idempotencyKey,
       },
-    });
-    return "written";
-  } catch (error: any) {
-    if (isDuplicateKey(error)) return "already";
-    throw error;
+    },
+    upsert: true,
+    new: true,
+  });
+  if (!answer || typeof answer.value !== "object" || answer.value === null) {
+    throw new Error(
+      `order ${orderId}: the ledger write for ${plan.idempotencyKey} answered without a row (${JSON.stringify(answer)}) - a ` +
+        `test double has to answer findAndModify with { value: <the row>, lastErrorObject: { updatedExisting: <bool> } }`,
+    );
   }
+  // false: this call inserted the row. true: a row was already there, so this movement is recorded
+  // and this call did not record it. Read from the reply, never inferred from the row's fields.
+  return answer.lastErrorObject?.updatedExisting ? "already" : "written";
 };
 
 /** The seller's release delay for a shop, or the platform default. */
