@@ -770,9 +770,10 @@ const CASE_PHOTOS_MAX = 5;
  * Best effort by design: the refusal (or the failure) is what the buyer needs, so a delete
  * that fails is logged rather than turned into a 500. What it leaves behind is a private
  * object with no row pointing at it. Unreachable is not gone: the object is private with
- * no expiry, so it sits in the provider until something removes it, and nothing does -
- * there is no /case_photos sweep (see CASE_PHOTO_RETENTION_DAYS for the two purge scripts
- * it would follow). Until there is one, this log line is the whole plan for those files.
+ * no expiry, so it sits in the provider until something removes it. What removes it is
+ * `scripts/purge-case-photos.mjs`, which collects the objects in /case_photos that no case
+ * row references and, separately, deletes the photos of a case decided or closed past
+ * CASE_PHOTO_RETENTION_DAYS. This log line is what a person reads to know one is out there.
  */
 const discardStoredPhotos = async (photos: StoredCasePhoto[], context: string) => {
   for (const photo of photos) {

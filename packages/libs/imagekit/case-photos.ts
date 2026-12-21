@@ -56,10 +56,12 @@ export const CASE_PHOTO_URL_TTL_SECONDS = 10 * 60;
  * ask a question about it and nothing after that. The signed URL's ten minutes is far
  * shorter, so an expired link never outlives the evidence.
  *
- * When the sweep is built it belongs beside the decision rather than inside it: a decision
- * that failed to delete would leave the photo readable, and a sweep that runs late leaves
- * it readable a few days longer - both are the safe direction, and neither blocks a
- * decision.
+ * The sweep is a script rather than a step inside the decision, on purpose: a decision that
+ * failed to delete would leave the photo readable, and a sweep that runs late leaves it
+ * readable a few days longer - both are the safe direction, and neither blocks a decision.
+ * One reader outlives the window: a chargeback is opened against the order's payment, not the
+ * case, so it can arrive after `decidedAt + 120d`. The sweep reads `chargeback_disputes` and
+ * holds a case while one is open.
  */
 export const CASE_PHOTO_RETENTION_DAYS = 120;
 
