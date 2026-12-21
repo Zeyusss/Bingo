@@ -17,7 +17,12 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     orders: { findMany: jest.fn(), findUnique: jest.fn() },
     order_events: { findMany: jest.fn(async () => []) },
-    order_cases: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
+    // The list and the detail both read cases through the both-types aggregation now.
+    order_cases: {
+      findMany: jest.fn(async () => []),
+      findFirst: jest.fn(async () => null),
+      aggregateRaw: jest.fn(async () => []),
+    },
     ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
     products: { findMany: jest.fn(async () => []) },
     shops: { findUnique: jest.fn(async () => ({ id: "shop-1", sellerId: "seller-1", name: "Shop" })) },
@@ -101,6 +106,7 @@ const listOnce = async (row: any, events: any[] = [placedEvent]) => {
   db.orders.findMany.mockResolvedValue([row]);
   db.order_events.findMany.mockResolvedValue(events);
   db.order_cases.findMany.mockResolvedValue([]);
+  db.order_cases.aggregateRaw.mockResolvedValue([]);
   db.ledger_entries.findMany.mockResolvedValue([]);
   const res = makeRes();
   await getUserOrders(req(), res, jest.fn());
@@ -114,6 +120,7 @@ const detailOnce = async (row: any, events: any[] = [placedEvent], role = "user"
   db.orders.findUnique.mockResolvedValue(row);
   db.order_events.findMany.mockResolvedValue(events);
   db.order_cases.findFirst.mockResolvedValue(null);
+  db.order_cases.aggregateRaw.mockResolvedValue([]);
   db.ledger_entries.findFirst.mockResolvedValue(null);
   const res = makeRes();
   const next = jest.fn();
