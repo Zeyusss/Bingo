@@ -156,7 +156,15 @@ describe("the reconciliation queue and the owed-and-unread row", () => {
     const handedOver = world.db.entries.filter(
       (entry: any) => entry.args?.data && (entry.args.data as any).refundStatus === "manual",
     );
-    expect(handedOver.map((entry: any) => entry.args.where)).toEqual([{ id: "order-1", refundStatus: "pending" }]);
+    // The claim now pins the figure the movement is measured from, so a writer that raised
+    // `refundedMinor` between the read and this write makes the write miss instead of overwriting
+    // it with the absolute total.
+    expect(handedOver.map((entry: any) => entry.args.where)).toEqual([
+      {
+        id: "order-1",
+        AND: [{ refundStatus: "pending" }, { refundedMinor: 0 }],
+      },
+    ]);
   });
 
   it("settles a row the provider already refunded without sending it through pending", async () => {
