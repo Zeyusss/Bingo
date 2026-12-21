@@ -148,7 +148,21 @@ const OrderIdLine = ({ order }: { order: any }) => {
  * them in the card voice; this list is what keeps an unknown value from reaching `refundLineFor`
  * and rendering words the copy module never wrote for it.
  */
-const CARD_CASE_REFUND_STATES = ["refunded", "manual_pending", "manual_settled", "failed", "unverified"] as const;
+const CARD_CASE_REFUND_STATES = [
+  "refunded",
+  "manual_pending",
+  "manual_settled",
+  "failed",
+  "unverified",
+  // Both were missing, and both have a card-voice sentence in the copy module: a case the sweep is
+  // watching (`pending`) and one the buyer's bank is pulling back (`disputed`). A card buyer whose
+  // case sat in either state heard nothing about the money on this page - not a wrong sentence, no
+  // sentence - which is the same silence the rest of this list was added to end. `disputed` is not
+  // withheld: its sentence is written to claim no refund, because the bank decides whether that
+  // money moves, and it is printed where the dispute is known to be open.
+  "pending",
+  "disputed",
+] as const;
 type CardCaseRefundState = (typeof CARD_CASE_REFUND_STATES)[number];
 
 const page = () => {
