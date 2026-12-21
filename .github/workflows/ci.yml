@@ -512,6 +512,14 @@ jobs:
       - name: Class assertions do not pass on a class they do not name
         run: node scripts/check-class-contains.js --fail-on-hazard
 
+      # #2452 renamed scripts/purge-case-photos.mjs and a spec that read the old name as text
+      # stopped the suite from loading - in CI, at the merge, with nothing pointing at the spec.
+      # The affected-set selector cannot see it: its closure runs over apps/ and packages/ and
+      # follows import specifiers, so a path held in a string is not an edge. This reads the
+      # literals instead, and a rename reds here naming the spec and the line.
+      - name: A spec's literal repo path names a file that exists
+        run: node scripts/check-test-repo-paths.js
+
       # A money-screen refusal written by hand in a handler keeps every case green, because the
       # case that covers the module compares the module to itself. The module said so in its own
       # header; the surface outside it was measured at 102 sentences across apps/ and packages/,
