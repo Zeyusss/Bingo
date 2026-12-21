@@ -97,6 +97,21 @@ describe("the completion asks the provider what became of the payment", () => {
     });
   });
 
+  it("refuses an order that carries no intent, in words that do not claim the provider answered", async () => {
+    // Row 1301. The same state used to be "not-captured", and the case event said the provider
+    // "does not report its intent as succeeded" - about an order that has no intent and was never
+    // asked. The refusal is the same decision (no sale), on a true premise.
+    capture.mockResolvedValue("no-intent");
+    await run();
+
+    expect(completeOrders).not.toHaveBeenCalled();
+    expect(db.case_events.create).toHaveBeenCalledTimes(1);
+    expect(db.case_events.create.mock.calls[0][0].data.kind).toBe("completion_refused");
+    const sentence = refusals()[0];
+    expect(sentence).toContain("no payment intent");
+    expect(sentence).not.toContain("does not report its intent as succeeded");
+  });
+
   it("refuses when the provider could not be read, rather than completing on a guess", async () => {
     capture.mockResolvedValue("unknown");
     await run();
@@ -164,6 +179,17 @@ describe("the provider question itself", () => {
       stripe().paymentIntents.retrieve.mockResolvedValue({ status });
       expect(await real({ paymentMethod: "Credit Card", paymentIntentId: "pi_1" })).toBe(expected);
     }
+  });
+
+  it("answers no-intent for a card order that carries no intent, without asking the provider", async () => {
+    // Row 1301: this answered "not-captured", and every refusal built on it then reported what the
+    // provider said about an intent this order does not have. The state is its own and the provider
+    // is not called at all.
+    const { captureStateAtProvider: real } =
+      jest.requireActual("../../apps/order-service/src/utils/payment-capture");
+    stripe().paymentIntents.retrieve.mockClear();
+    expect(await real({ paymentMethod: "Credit Card", paymentIntentId: null })).toBe("no-intent");
+    expect(stripe().paymentIntents.retrieve).not.toHaveBeenCalled();
   });
 
   it("answers unknown when the provider throws, so the caller refuses", async () => {

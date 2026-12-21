@@ -217,6 +217,19 @@ describe("clearing a row whose completion was refused", () => {
     expect(completeOrders).not.toHaveBeenCalled();
   });
 
+  it("refuses an order with no intent, without saying the provider answered about one", async () => {
+    // Row 1301: the clear route answered this row with the "never taken" sentence, which reports
+    // what the provider said about an intent. This order has none, so it was never asked.
+    captureStateAtProvider.mockResolvedValue("no-intent");
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(messageOf(res)).toContain("no payment intent");
+    expect(messageOf(res)).not.toContain("does not report its intent as succeeded");
+    expect(completeOrders).not.toHaveBeenCalled();
+  });
+
   it("refuses on a rail with no capture check by naming the rail, not an outage", async () => {
     captureStateAtProvider.mockResolvedValue("not-supported");
 

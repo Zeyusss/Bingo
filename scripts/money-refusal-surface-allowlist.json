@@ -57,8 +57,8 @@
       "reason": "seller and admin row text built from the order's own facts; the reader is a seller or an operator"
     },
     "apps/order-service/src/controllers/order/reconciliation.ts::clearReconciliation::phrase": {
-      "count": 11,
-      "reason": "admin decision and reconciliation sentences; the reader is an operator"
+      "count": 12,
+      "reason": "Count 11 -> 12 on 21 Dec for the no-intent arm (row 1301): an order that carries no payment intent is refused in its own sentence rather than with the never-taken one, which reported what a provider was never asked. The eleven that were here are unchanged. admin decision and reconciliation sentences; the reader is an operator"
     },
     "apps/order-service/src/controllers/order/reconciliation.ts::closeLostChargeback::phrase": {
       "count": 8,
@@ -77,8 +77,8 @@
       "reason": "deferred to cut B"
     },
     "apps/order-service/src/utils/order-expiry-decision.ts::money::phrase": {
-      "count": 3,
-      "reason": "admin decision and reconciliation sentences; the reader is an operator"
+      "count": 4,
+      "reason": "admin decision and reconciliation sentences; the reader is an operator. Count 3 -> 4 on 21 Dec for NO_PAYMENT_INTENT_SENTENCE (row 1301): an order with no payment intent gets its own refusal instead of the 'never taken' sentence, which reported what a provider was never asked. It is a fourth operator sentence in this module, not a reworded one - the three that were here are unchanged."
     },
     "apps/product-service/src/controllers/cart.ts::userId::phrase": {
       "count": 1,

@@ -127,9 +127,11 @@ export type ExpiryRefusalReason =
   | "coupon_refused"
   | "row_missing"
   | "row_already_decided"
-  // The three the capture read answers with. A payment_taken decision asserts a sale, and a sale is
-  // not recorded on a question the provider left open.
+  // The four the capture read answers with. A payment_taken decision asserts a sale, and a sale is
+  // not recorded on a question the provider left open - nor on a row it was never asked about,
+  // which is `payment_no_intent`: the order carries no intent, so there is no answer to rest on.
   | "payment_not_captured"
+  | "payment_no_intent"
   | "capture_unknown"
   | "capture_unsupported";
 
@@ -172,6 +174,12 @@ export const ROW_MISSING_SENTENCE =
 // things about the same provider state.
 export const PAYMENT_NOT_CAPTURED_SENTENCE =
   "The order's payment was never taken: the provider does not report its intent as succeeded, so there is no sale to stand and nothing was taken that could have been refunded. Nothing was changed and the reconciliation stamp is still on it.";
+
+// The order never had an intent, so nothing was asked and nothing was answered. It must not borrow
+// the sentence above: "the provider does not report its intent as succeeded" is a claim about a
+// read that never happened.
+export const NO_PAYMENT_INTENT_SENTENCE =
+  "This order has no payment intent on it, so no provider was asked and there is no answer about its money. A sale is not recorded without one. Nothing was changed and the reconciliation stamp is still on it.";
 
 export const CAPTURE_UNKNOWN_SENTENCE =
   "The provider could not be read, so whether this order's money was taken is unknown. A sale is not recorded without an answer. Nothing was changed and the reconciliation stamp is still on it.";
@@ -1031,6 +1039,9 @@ export const applyExpiryDecision = async (
     });
     if (capture === "not-captured") {
       return refused("payment_not_captured", PAYMENT_NOT_CAPTURED_SENTENCE, input.decision, order);
+    }
+    if (capture === "no-intent") {
+      return refused("payment_no_intent", NO_PAYMENT_INTENT_SENTENCE, input.decision, order);
     }
     if (capture === "unknown") {
       return refused("capture_unknown", CAPTURE_UNKNOWN_SENTENCE, input.decision, order);

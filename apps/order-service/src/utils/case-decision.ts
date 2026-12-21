@@ -1773,6 +1773,15 @@ export const completeTheOrderTheCaseKept = async (input: {
         fresh.status,
       );
     }
+    if (capture === "no-intent") {
+      // Not the sentence below it: that one says the provider did not report its intent as
+      // succeeded, and an order with no intent was never asked (row 1301). A money decision on a
+      // false premise about the read it rests on is the thing this arm exists to stop.
+      return record(
+        "the order carries no payment intent, so no provider was asked whether its money was taken and there is no sale to stand",
+        fresh.status,
+      );
+    }
     if (capture === "not-captured") {
       return record(
         "the order's payment was never taken: the provider does not report its intent as succeeded, so there is no sale to stand",

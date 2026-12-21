@@ -24,6 +24,7 @@ import {
   CAPTURE_UNKNOWN_SENTENCE,
   CAPTURE_UNSUPPORTED_SENTENCE,
   ORDER_MISSING_SENTENCE,
+  NO_PAYMENT_INTENT_SENTENCE,
   PAYMENT_NOT_CAPTURED_SENTENCE,
   ROW_DECIDED_SENTENCE,
   applyExpiryDecision,
@@ -1024,6 +1025,27 @@ describe("payment_taken asks the provider before it records a sale", () => {
     // Nothing was changed: no completion, no order write, no row write, so the row is still work.
     expect(completeOrder).not.toHaveBeenCalled();
     expect(calls.filter((call) => call.model === "orders" && call.op !== "findUnique")).toHaveLength(0);
+    expect(writes(calls, "reconciliation_work_items")).toHaveLength(0);
+  });
+
+  it("refuses an order that carries no intent, with a sentence that does not claim the provider answered", async () => {
+    // Row 1301: a card order with no paymentIntentId answered "not-captured", and the refusal said
+    // "the provider does not report its intent as succeeded" - a claim about a read that never
+    // happened, on an order that has no intent to report. The state is its own now.
+    const { client, calls } = fakeClient({ order: CARD });
+    const completeOrder = jest.fn(async () => ({ completed: true }));
+    const readCaptureState = answer("no-intent");
+
+    const result = await applyExpiryDecision(
+      deps(client, completeOrder, readCaptureState),
+      { ...INPUT, decision: "payment_taken" },
+    );
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("payment_no_intent");
+    expect(result.sentence).toBe(NO_PAYMENT_INTENT_SENTENCE);
+    expect(result.sentence).not.toMatch(/does not report its intent as succeeded/);
+    expect(completeOrder).not.toHaveBeenCalled();
     expect(writes(calls, "reconciliation_work_items")).toHaveLength(0);
   });
 
