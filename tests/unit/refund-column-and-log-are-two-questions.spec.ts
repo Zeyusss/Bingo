@@ -2,7 +2,7 @@
 //
 // `orders.refundedMinor` is money COMMITTED: it rises with a decision's reservation and falls when
 // the reservation comes back off. The fold answers both questions separately: its `refundedMinor`
-// is money that MOVED (only `refund_settled` adds to it, order-state.ts:678), and its
+// is money that MOVED (only `refund_settled` adds to it, the `refund_settled` arm in `order-state.ts`), and its
 // `committedMinor` is the sum of `refund_committed` movements less every `refund_released`
 // movement. So the column and the fold's `committedMinor` answer the same question and must agree,
 // and the fold's `refundedMinor` answers a different one.
