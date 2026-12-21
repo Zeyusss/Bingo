@@ -31,15 +31,57 @@ const base = mergeBase.stdout.trim();
 const run = spawnSync(
   process.execPath,
   ["--max-old-space-size=2048", "scripts/typecheck-changed-specs.js", "--base", base],
-  { stdio: "inherit" },
+  { encoding: "utf8" },
 );
 
-if (run.status === 0) process.exit(0);
+// The gate's own line says which of the two greens this is: it printed NOTHING TO CHECK when no
+// spec file changed, and a clean run otherwise. Both exit 0, so the hook reads the line rather than
+// the code - a hook that cannot tell "checked and found nothing" from "did not look" is the same
+// green this cut exists to separate.
+const specOut = `${run.stdout ?? ""}${run.stderr ?? ""}`;
+process.stdout.write(specOut);
+const specLooked = !/NOTHING TO CHECK/i.test(specOut);
 if (run.status === 1) {
   say("the specs this branch changes do not type-check, and a push is the wrong place to find that out.");
   say("Each NEW_ERROR above is named with its file and code; TS6133 is an import nothing uses, so delete it or use it.");
   say("Nothing was pushed. `git push --no-verify` skips this once, and the typecheck job will refuse it there instead.");
   process.exit(1);
 }
-say(`the spec type-check did not run (exit ${run.status ?? "none"}), so this push is going out unchecked by it`);
+if (run.status !== 0) {
+  say(`the spec type-check did not run (exit ${run.status ?? "none"}), so this push is going out unchecked by it`);
+  process.exit(0);
+}
+
+// The apps, not only the specs. An unused import in a spec is caught above; the same import in the
+// page that spec drives was not caught by anything before CI, and it cost two review cycles on
+// 21 December (`dashboard/refunds/page.tsx`, `RefundsTable.tsx`). `typecheck-changed-apps.js` is the
+// gate that compiles the projects a branch touches, and it was documented as a command to run rather
+// than wired anywhere - the same shape this hook was written to close for the specs.
+const apps = spawnSync(
+  process.execPath,
+  ["--max-old-space-size=2048", "scripts/typecheck-changed-apps.js", "--base", base],
+  { encoding: "utf8" },
+);
+
+const appOut = `${apps.stdout ?? ""}${apps.stderr ?? ""}`;
+process.stdout.write(appOut);
+const appsLooked = !/nothing to check/i.test(appOut);
+if (apps.status === 1) {
+  say("the app files this branch changes do not type-check, and a push is the wrong place to find that out.");
+  say("Each NEW_ERROR above is named with its file and code; TS6133 is an import nothing uses, so delete it or use it.");
+  say("Nothing was pushed. `git push --no-verify` skips this once, and the typecheck job will refuse it there instead.");
+  process.exit(1);
+}
+if (apps.status !== 0) {
+  // An environment that cannot compile - no generated client, no heap - must not block a push. The
+  // check says which; CI still runs the full typecheck and will refuse it there.
+  say(`the app type-check did not run (exit ${apps.status ?? "none"}), so this push is going out unchecked by it`);
+}
+// One line per arm, and it names which arms actually looked. "Nothing to check" and "checked and
+// found nothing" both exit 0 and both used to print nothing from here, so a push that changed no
+// spec file read exactly like a push whose specs compiled.
+say(
+  `pre-push type-check against ${base}: specs ${specLooked ? "checked, no error" : "nothing to check (no spec file changed)"}; ` +
+    `apps ${appsLooked ? "checked, no error" : "nothing to check (no changed path under apps/ or packages/)"}.`,
+);
 process.exit(0);
