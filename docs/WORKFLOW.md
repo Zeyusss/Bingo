@@ -220,3 +220,8 @@ The queue lives on the `queue` branch, in `docs/QUEUE.md`: what is open grouped 
     git show origin/queue:docs/QUEUE.md
 
 Update it there as things move. It is not on `master`, so nothing in the build depends on it.
+
+A branch with no checks has no PR yet: `ci.yml` pushes on `master` and `merge/**` only, and
+`e2e.yml` and `ui-e2e.yml` are `pull_request`-triggered, so a push to a lane branch runs nothing
+until a PR exists. When a branch shows no checks, read whether a PR exists before reading the
+checks - "not started" and "still running" are the same empty page.
