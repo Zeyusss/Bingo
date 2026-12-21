@@ -56,6 +56,7 @@ import {
 import { tokenVersionGuard } from "../../apps/auth-service/src/utils/token-version-guard";
 import { sellerDeliveryWhere, stampedOrderWhere } from "../../apps/order-service/src/utils/order-list-filters";
 import { claimableOrderWhere, receiptConfirmClaimWhere } from "../../apps/order-service/src/utils/order-claim-filters";
+import { cancelledAfterPaymentStampWhere } from "../../apps/order-service/src/utils/cancelled-after-payment";
 import { refundDecidedAtAll } from "../../apps/order-service/src/utils/refund-obligations";
 import {
   autoDecideWhere,
@@ -294,6 +295,32 @@ describe("the admin resend's filter", () => {
     // isDeleted is required on orders, so a plain false is the right test, and
     // it closes the window between the route's read and its write.
     expect(resendableWhere("o1", now).isDeleted).toBe(false);
+  });
+});
+
+describe("the stamp a cancelled order carries when its money is still with us", () => {
+  // This builder is the row's own fix: a cancelled order whose card was taken and which was never
+  // refunded is not "nothing to claim for". Both of its optional-column clauses are ORs of an
+  // absent arm and a null one, and the figure clause carries a third arm - `lte: 0` - because a
+  // negation does not match an absent field on this schema and ANDing an absence arm beside it
+  // leaves the absent row dropped. Asserting the arms exactly is what makes the case bite: delete
+  // either absence arm and the row it was written for stops matching.
+  it("asks for an absent refund state and for an absent figure, as arms of the same OR", () => {
+    const where = cancelledAfterPaymentStampWhere(["o1", "o2"]);
+
+    expect(where.status).toBe("Cancelled");
+    expect(where.id).toEqual({ in: ["o1", "o2"] });
+    expect(where.OR).toEqual(unset("refundStatus").OR);
+    expect(where.AND).toEqual([
+      {
+        OR: [
+          { refundedMinor: null },
+          { refundedMinor: { isSet: false } },
+          { refundedMinor: { lte: 0 } },
+        ],
+      },
+    ]);
+    expect(bareNullArms(where)).toEqual([]);
   });
 });
 
