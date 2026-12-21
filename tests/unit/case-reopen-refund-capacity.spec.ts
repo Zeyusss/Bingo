@@ -608,10 +608,10 @@ describe("the commitment reaches the money axis", () => {
   // chain broken between them. So the decision runs, the log it wrote is folded with the real fold,
   // and the fold's own moneyState is carried into the money outcome.
   //
-  // The buyer's sentence is asserted on the label this state maps to rather than through
-  // `paymentFiguresOf`: that function needs the resolved `refundView` as well as the state, and a
-  // figure array built from a half-filled input would prove the input rather than the chain. The
-  // figure that carries `notYetBack` is the copy spec's to pin.
+  // The buyer's sentence is asserted on the label this state maps to rather than through the money
+  // block's builder: that builder needs the resolved `refundView` as well as the row, and a figure
+  // array built from a half-filled input would prove the input rather than the chain. The figure
+  // that carries `notYetBack` is the block spec's to pin.
   const foldAfterDecision = async () => {
     const decided = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(decided).toMatchObject({ ok: true, refundStatus: "manual_pending" });

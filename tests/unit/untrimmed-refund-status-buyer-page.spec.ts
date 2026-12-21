@@ -2,14 +2,17 @@
 //
 // `orders.refundStatus` is read through `stateOf` (packages/utils/refund-in-flight.ts) wherever it
 // decides a sentence or a figure. Three reads were raw equalities: `money-outcome.ts:81` for an open
-// dispute, and `payment-copy.ts:507` and `:628` for a settled marker and a part-refunded remainder
-// nobody could read. A padded column missed all three, and what it produced was a wrong sentence
-// about the buyer's money rather than a missing one.
+// dispute, and two arms of the figure builder that is now `buyerMoneyBlockOf` - a settled marker and
+// a part-refunded remainder nobody could read. A padded column missed all three, and what it produced
+// was a wrong sentence about the buyer's money rather than a missing one.
 import { moneyOutcomeOf } from "@packages/utils/money-outcome";
-import { paymentFiguresOf } from "@packages/utils/payment-copy";
+import { buyerMoneyBlockOf, type BuyerMoneyBlock, type BuyerMoneyRow } from "@packages/utils/buyer-money-block";
+import { PARTIAL_REFUND_UNCONFIRMED_LINE, REFUND_UNVERIFIED_SENTENCE } from "@packages/utils/refund-copy";
+import { refundViewOf } from "@packages/utils/refund-status";
 
-const figures = (rows: { label: string; value: string }[]) =>
-  rows.map((row) => `${row.label}: ${row.value}`);
+/** The block as the buyer reads it: each line's label and figure, in the order they print. */
+const figures = (block: BuyerMoneyBlock) =>
+  block.lines.map((line) => (line.kind === "cash" ? line.sentence : `${line.label} ${line.value}`));
 
 describe("the buyer's money block reads the status through the one normaliser", () => {
   it("names an open dispute on a padded status, rather than falling through to the money state", () => {
@@ -23,33 +26,46 @@ describe("the buyer's money block reads the status through the one normaliser", 
     }
   });
 
-  it("relabels the cost and prints what moved on a padded unverified row with a settled figure", () => {
-    // The row says a refund settled and the column says nobody could confirm it. Raw, the label stays
-    // "Total Paid: 5,000.00 EGP" with no figure for the money that moved, so the block reads as an
-    // order paid in full with nothing back; read through the normaliser the cost becomes the order
-    // total and the settled figure is named.
-    const rows = paymentFiguresOf({
-      state: null,
-      refundStatus: "unverified ",
-      settledMinor: 10000,
-      totalMajor: 5000,
-      moneyArrived: true,
-    });
+  it("prints what moved on a padded unverified row with a settled figure", () => {
+    // The row says a refund settled and the column says nobody could confirm it. Raw, the settled
+    // marker is missed and the block reads as an order paid in full with nothing back; read through
+    // the normaliser the settled figure is named beside the sentence that says it is unconfirmed.
+    const row: BuyerMoneyRow = { total: 5000, refundStatus: "unverified ", refundSettledMinor: 10000, paid: true };
+    const view = refundViewOf({ refundStatus: row.refundStatus, refundSettledMinor: row.refundSettledMinor, total: row.total });
+    const block = buyerMoneyBlockOf(row, view);
 
-    expect(figures(rows)).toEqual(["Order total: 5,000.00 EGP", "Refunded: 100.00 EGP"]);
+    // The status is the half the padding breaks: read raw, "unverified " is no status at all, the
+    // reader falls through to the partial arm and the buyer is told part of the order came back when
+    // what the row records is that nobody could reach the provider. The figures survive either read,
+    // which is why the sentence is asserted here beside them.
+    expect(view).toMatchObject({ kind: "status", status: "unverified" });
+    expect(block.sentence).toBe(REFUND_UNVERIFIED_SENTENCE);
+    expect(figures(block)).toEqual(["Total Paid: 5,000.00 EGP", "Refunded 100.00 EGP"]);
   });
 
   it("prints no outstanding figure on a padded unverified part-refund", () => {
     // `total - settled` is a figure a buyer can only read as money still due, and on this row the
-    // status says the remainder cannot be read. Raw, the outstanding row prints 4,850.00 EGP beside a
-    // sentence saying nobody knows; read through the normaliser, the figure is withheld.
-    const rows = paymentFiguresOf({
-      state: { moneyState: "partly_refunded", refundedMinor: 15000 },
+    // status says the remainder cannot be read. Raw, the outstanding line prints 4,850.00 EGP beside
+    // a sentence saying nobody knows; read through the normaliser, the figure is withheld.
+    const row: BuyerMoneyRow = {
+      total: 5000,
       refundStatus: "unverified ",
-      totalMajor: 5000,
-      moneyArrived: true,
+      refundedMinor: 15000,
+      refundSettledMinor: 15000,
+      moneyState: "partly_refunded",
+      paid: true,
+    };
+    const view = refundViewOf({
+      refundStatus: row.refundStatus,
+      refundSettledMinor: row.refundSettledMinor,
+      total: row.total,
+      state: { moneyState: row.moneyState },
     });
+    const block = buyerMoneyBlockOf(row, view);
 
-    expect(figures(rows)).toEqual(["Order total: 5,000.00 EGP", "Refunded: 150.00 EGP"]);
+    expect(view).toMatchObject({ kind: "status", status: "unverified" });
+    expect(block.sentence).toBe(PARTIAL_REFUND_UNCONFIRMED_LINE);
+    expect(figures(block)).toEqual(["Total Paid: 5,000.00 EGP", "Refunded 150.00 EGP"]);
+    expect(block.lines.some((line) => line.kind === "remaining" || line.kind === "owed")).toBe(false);
   });
 });

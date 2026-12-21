@@ -55,7 +55,7 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 }));
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
-import { PAYMENT_FIGURE_LABEL, paymentFiguresOf } from "../../packages/utils/payment-copy";
+import { PAYMENT_FIGURE_LABEL } from "../../packages/utils/payment-copy";
 
 const row = (over: Record<string, any> = {}, state: Record<string, any> = {}) => ({
   id: mockOrderId,
@@ -150,26 +150,6 @@ it("keeps the settled word where the settled column holds the money that moved",
 
   expect(money()).toContain(`${PAYMENT_FIGURE_LABEL.refunded} 80.00 EGP`);
   expect(money().some((line) => line.startsWith(`${PAYMENT_FIGURE_LABEL.notConfirmedBack} `))).toBe(false);
-});
-
-it("does not take the fold's figure for the row's commitment", () => {
-  // The path this cut first broke. `paymentFiguresOf` is documented to take a fold state with no row
-  // column, and there `state.refundedMinor` is money that MOVED - `order-refund-record.ts:21-25` says
-  // so, and the parameter docs call the row's column the money that actually came back and the fold's
-  // figure its fallback. Reading that figure as a commitment told the buyer "Refund owed" or "Not
-  // confirmed back" about money the fold records as already back, which is the same defect as
-  // "Refunded" over "still owed", mirrored. Both new arms are gated on the row's own column; these two
-  // calls have no such column and keep the settled word.
-  const figures = (rows: { label: string; value: string }[]) =>
-    rows.map((row) => `${row.label}: ${row.value}`);
-
-  expect(
-    figures(paymentFiguresOf({ state: { moneyState: "refund_pending", refundedMinor: 15000 }, totalMajor: 5000, moneyArrived: true })),
-  ).toEqual(["Order total: 5,000.00 EGP", "Refunded: 150.00 EGP", "Not yet back: 4,850.00 EGP"]);
-
-  expect(
-    figures(paymentFiguresOf({ state: { moneyState: "refund_manual", refundedMinor: 15000 }, totalMajor: 5000, moneyArrived: true })),
-  ).toEqual(["Order total: 5,000.00 EGP", "Refunded: 150.00 EGP", "Not yet back: 4,850.00 EGP"]);
 });
 
 it("agrees with its sentence on every arm where both halves read the same fact", async () => {
