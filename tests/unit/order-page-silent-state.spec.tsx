@@ -122,13 +122,14 @@ it("prints no payment line on a paid delivered order", async () => {
   // The page rendered this order: the status sentence is the delivered one.
   await waitFor(() => expect(screen.getByText("It arrived.")).toBeTruthy());
 
-  // What the block says, in full: how the buyer paid, the figure the log labels, and the date.
-  // The method line is the block's own fact and prints on every state (row B); what this case is
-  // about is the money sentence, and there is still none here - no label without a sentence, no
-  // sentence without a label, which the vocabulary check below reads directly.
-  expect(blockLines("Total Paid")).toEqual([
-    "Payment method Credit Card",
-    `Total Paid ${formatEgp(TOTAL)}`,
+  // What the block says, in full: the figure the log labels with the method beside it, and the
+  // date. What this case is about is the money sentence, and there is still none here - no label
+  // without a sentence, no sentence without a label, which the vocabulary check below reads
+  // directly.
+  // The method rides on the cost line, and the label is the shared rule's spelling - with the
+  // colon `orderTotalLabel` returns, which is the same label the admin and seller consoles print.
+  expect(blockLines("Total Paid:")).toEqual([
+    `Total Paid: ${formatEgp(TOTAL)} (Credit Card)`,
     dateLine,
   ]);
 
@@ -168,10 +169,9 @@ it("does print the payment line on the state that has one", async () => {
   );
   expect(screen.getByText("Payment", { exact: true })).toBeTruthy();
   expect(screen.getByText(PAYMENT_LINE.nothingCharged)).toBeTruthy();
-  expect(blockLines("Order total")).toEqual([
+  expect(blockLines("Order total:")).toEqual([
     `Payment ${PAYMENT_LINE.nothingCharged}`,
-    "Payment method Credit Card",
-    `Order total ${formatEgp(TOTAL)}`,
+    `Order total: ${formatEgp(TOTAL)} (Credit Card)`,
     dateLine,
   ]);
 });

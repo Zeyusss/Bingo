@@ -119,15 +119,19 @@ describe("the buyer reads the state's own refund sentence", () => {
   }
 
   it("prints the settled sentence once the refund has gone back", async () => {
-    // No status on the column and settled money on the row: the view answers with the settled
-    // sentence and the figure, which is the one arm where the page may say the money came back.
+    // No status on the column and settled money on the row: the view answers with the partial
+    // state and the figure, which is the one arm where the page may say the money came back.
     routeWithStatus(null as any);
     render(<OrderPage />);
     await waitFor(() => expect(screen.getByText("Order Items")).toBeTruthy());
     await new Promise((resolve) => setTimeout(resolve, 40));
 
     const page = pageText();
-    expect(page).toContain("150.00 EGP of 500.00 EGP has been refunded");
+    // The figures are the block's lines now, and the sentence is the state form: the two numbers
+    // this used to read inside one sentence are printed once each, under the labels that name
+    // them, and the sentence under them says which state the refund is in.
+    expect(page).toContain("Refunded 150.00 EGP");
+    expect(page).toContain("Part of this order has been refunded.");
     // And the removed completion claim is still nowhere: it said the money went back "to your
     // payment method", which is a different and stronger sentence than the settled one above.
     expect(page).not.toContain(COMPLETION_CLAIM);

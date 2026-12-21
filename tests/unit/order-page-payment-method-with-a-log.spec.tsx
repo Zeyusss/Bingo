@@ -37,7 +37,6 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 }));
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
-import { PAYMENT_METHOD_LABEL } from "../../packages/utils/payment-copy";
 
 const baseState = {
   status: "Placed",
@@ -88,8 +87,9 @@ it("says how the buyer paid on an order served with a log", async () => {
   render(<OrderPage />);
   await screen.findByTestId("money-block");
 
-  // The branch prints its own money sentence as well; the method is an added line, not a replacement.
-  expect(money()).toContain(`${PAYMENT_METHOD_LABEL} Credit Card`);
+  // The method rides on the cost line now, on every branch, which is what the row this file was
+  // filed for needed: the settled refund whose money sentence has nothing left to say.
+  expect(money().join(" ")).toContain("(Credit Card)");
 });
 
 it("still says it on a settled refund, where the money sentence has nothing left to say", async () => {
@@ -106,7 +106,7 @@ it("still says it on a settled refund, where the money sentence has nothing left
   // missing. Asserting the sentence is absent keeps the case honest about which state it is in -
   // if the money line ever comes back here, this case stops being the one the row described.
   expect(money()).not.toContain("Payment The shop has your payment and is getting the order ready.");
-  expect(money()).toContain(`${PAYMENT_METHOD_LABEL} Credit Card`);
+  expect(money().join(" ")).toContain("(Credit Card)");
 });
 
 it("keeps the cash word on the same branch", async () => {
@@ -117,7 +117,7 @@ it("keeps the cash word on the same branch", async () => {
   render(<OrderPage />);
   await screen.findByTestId("money-block");
 
-  expect(money()).toContain(`${PAYMENT_METHOD_LABEL} Cash on Delivery`);
+  expect(money().join(" ")).toContain("(Cash on Delivery)");
 });
 
 it("still says how the buyer paid on an order served without a log", async () => {
@@ -125,5 +125,5 @@ it("still says how the buyer paid on an order served without a log", async () =>
   render(<OrderPage />);
   await screen.findByTestId("money-block");
 
-  expect(money()).toContain(`${PAYMENT_METHOD_LABEL} Credit Card`);
+  expect(money().join(" ")).toContain("(Credit Card)");
 });

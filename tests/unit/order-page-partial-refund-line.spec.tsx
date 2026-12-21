@@ -41,6 +41,7 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
 import { partialRefundLabel, refundWordsFor } from "../../apps/user-ui/src/shared/refund-status";
+import { PART_REFUND_STATE_SENTENCE } from "../../packages/utils/refund-copy";
 
 // Paid, online, 500 EGP, with 150 EGP of it already back: the shape a partial refund
 // leaves on the order row.
@@ -81,7 +82,11 @@ it("tells the buyer how much of a paid order came back, and how much they paid",
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText(PARTIAL)).toBeTruthy());
+  // The sentence is the view's state form now, and the figures it used to name in words are the
+  // block's own lines: "Refunded 150 EGP" beside the total.
+  await waitFor(() => expect(screen.getByText(PART_REFUND_STATE_SENTENCE)).toBeTruthy());
+  expect(within(screen.getByTestId("money-block")).getByText("Refunded")).toBeTruthy();
+  expect(within(screen.getByTestId("money-block")).getByText("150 EGP")).toBeTruthy();
   // The line under it, in the same words: the settled figure is the provider's
   // settlement, and a card refund takes days to show in an account.
   expect(screen.getByText(NOTE)).toBeTruthy();
@@ -91,7 +96,7 @@ it("tells the buyer how much of a paid order came back, and how much they paid",
   expect(screen.queryByText(/is back in your account/i)).toBeNull();
   // The total is what they paid, not what is left: the two figures together are the
   // answer, and rewriting the total would hide the payment.
-  expect(screen.getByText("Total Paid")).toBeTruthy();
+  expect(screen.getByText("Total Paid:")).toBeTruthy();
   expect(screen.getByText("500 EGP")).toBeTruthy();
   // It does not claim the order ended: the rest of it still stands.
   expect(screen.queryByText(/cancelled/i)).toBeNull();
@@ -110,10 +115,11 @@ it("says nothing when the settled figure is the whole order", async () => {
   render(<OrderPage />);
 
   // The "X of Y has been refunded" sentence is what this row does not get: the whole order is
-  // not part of itself. The label moved from "Total Paid" to "Order total" on 12 Dec, because
-  // the refund line under it already says the money came back - the block cannot print a
-  // receipt for it on the same screen. The figure is unchanged.
-  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  // not part of itself. The label is "Total Paid:" and not "Order total:", which reverses the
+  // 12 Dec reading: the label answers "did this order ever take money", the answer is yes, and
+  // the line under it says what came back. That rule is `orderTotalLabel`'s, and this block reads
+  // it rather than keeping a second one.
+  await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
   expect(screen.getByText("Refunded")).toBeTruthy();
   expect(screen.queryByText(/has been refunded/)).toBeNull();
 });
@@ -140,7 +146,8 @@ it("says how much came back when the status says refunded over a part", async ()
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
-  expect(screen.getByText(PARTIAL)).toBeTruthy();
+  expect(screen.getByText(PART_REFUND_STATE_SENTENCE)).toBeTruthy();
+  expect(within(screen.getByTestId("money-block")).getByText("Refunded")).toBeTruthy();
 });
 
 it("says nothing when no money has moved", async () => {
@@ -148,7 +155,7 @@ it("says nothing when no money has moved", async () => {
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Total Paid")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
   expect(screen.queryByText(/Refund:/)).toBeNull();
 });
 
@@ -160,7 +167,7 @@ it("says nothing when the order has no total to quote", async () => {
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Total Paid")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
   expect(screen.queryByText(/has been refunded/)).toBeNull();
 });
 
@@ -169,12 +176,12 @@ it("says nothing about a cash order, whose money never went online", async () =>
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Total Paid")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
   expect(screen.queryByText(PARTIAL)).toBeNull();
 });
 
 it.each([
-  [15000, PARTIAL],
+  [15000, PART_REFUND_STATE_SENTENCE],
   [50000, "500 EGP has been refunded."],
 ])("gives a refused case one money line when %i minor units settled", async (refundSettledMinor, sentence) => {
   route(
@@ -228,11 +235,11 @@ it("does not print the fold's refund line beside the confirmed amount that repla
     const money = within(screen.getByTestId("money-block"));
     const status = within(screen.getByTestId("status-block"));
     expect({
-      amount: money.queryByText(PARTIAL)?.textContent ?? null,
+      amount: money.queryByText(PART_REFUND_STATE_SENTENCE)?.textContent ?? null,
       headings: money.queryAllByText(/^(Refund|Case decision):$/).map((el) => el.textContent),
       staleFoldAmount: status.queryByText(/100 EGP of 500 EGP/i),
       waitingNote: screen.queryByText(/business days/i),
-    }).toEqual({ amount: PARTIAL, headings: ["Refund:"], staleFoldAmount: null, waitingNote: null });
+    }).toEqual({ amount: PART_REFUND_STATE_SENTENCE, headings: ["Refund:"], staleFoldAmount: null, waitingNote: null });
   });
 });
 
