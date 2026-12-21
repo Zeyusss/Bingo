@@ -75,15 +75,19 @@ beforeEach(() => {
 });
 
 // A case the typed read cannot see, answered the way the database answers it: the pipeline
-// matches a plain-string orderId, and the typed reads by orderId match nothing.
+// matches a plain-string orderId, and the typed reads by orderId match nothing. The row comes
+// back whole from that one read - the function no longer reads the ids and then the rows, because
+// a row whose own `_id` is a string was found by the id read and dropped by the typed one.
 const stringRowCase = (status: string, extra: Record<string, any> = {}) => {
-  prisma.order_cases.aggregateRaw.mockResolvedValue([{ _id: { $oid: `case-${status}` } }]);
-  prisma.order_cases.findMany.mockImplementation(async ({ where }: any) => {
-    const statuses: string[] = where?.status?.in ?? [];
-    return statuses.includes(status)
-      ? [{ id: `case-${status}`, status, openedAt: at(DAY), decidedAt: status === "decided" ? at(2 * DAY) : null, ...extra }]
-      : [];
-  });
+  prisma.order_cases.aggregateRaw.mockResolvedValue([
+    {
+      _id: { $oid: `case-${status}` },
+      status,
+      openedAt: { $date: at(DAY).toISOString() },
+      decidedAt: status === "decided" ? { $date: at(2 * DAY).toISOString() } : null,
+      ...extra,
+    },
+  ]);
 };
 
 it("refuses a second case once the order's case has been decided", async () => {

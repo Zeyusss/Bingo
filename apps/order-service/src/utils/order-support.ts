@@ -5,7 +5,7 @@ import { EMPTY_BUYER_SUPPORT, type BuyerCaseState, type BuyerOrderSupport } from
 import type { DerivedOrderState } from "@packages/utils/order-state";
 import { refundStatusOf } from "@packages/utils/refund-status";
 import { BUYER_REASON_SENTENCES, CASE_STATUSES, caseEligibility, caseWindowClosesAtForOrder, refundLimitAtForOrder, type CaseStatus } from "./case-rules";
-import { orderIdEitherType } from "./order-case-rows";
+import { orderIdEitherType, readOrderCases } from "./order-case-rows";
 // Row 221. The delivered clock counts from the product's own return window, and the order
 // does not carry it: it lives on the products the order's items point at, so the caller
 // resolves it and the rule stays pure. On a multi-item order the widest window wins,
@@ -194,13 +194,24 @@ export const findOrderCaseIds = async (orderId: string): Promise<string[]> => {
     .filter((id): id is string => id !== null);
 };
 
-// The cases on an order whose status is one of these, read by id after the both-types id
-// question. The gates that decide whether a buyer may open a case filter `order_cases` by a
-// typed `orderId`, so a row holding a plain string is invisible to them and a buyer with a
-// live case can open a second one - the partial unique index treats a string key and an
-// ObjectId key as different entries, so it does not stop that either. This is the fallback
-// those gates take when the typed read answers nothing, so a case that is there and typed
-// costs no extra query and the six string rows are still found.
+// The cases on an order whose status is one of these, whichever type the row's own `_id` holds.
+//
+// The gates that decide whether a buyer may open a case filter `order_cases` by a typed
+// `orderId`, so a row holding a plain string is invisible to them and a buyer with a live case
+// can open a second one - the partial unique index treats a string key and an ObjectId key as
+// different entries, so it does not stop that either. This is the fallback those gates take
+// when the typed read answers nothing.
+//
+// It used to answer the ids with one both-types read and then read the rows back by
+// `id: { in: ids }`, on the strength of a comment saying `id` is an ObjectId in every row. That
+// stopped being true when `order_cases._id` came under `check-objectid-columns`: a row whose own
+// `_id` is a string is found by the id read and then dropped by the typed one, so a case that
+// exists reads as absent - found by the scan, lost by the read. One read now, through the
+// shared both-types accessor, and the status is a filter over the rows it returns.
+//
+// A row whose `_id` is a string is a row, not a refusal: the callers cannot tell which read
+// answered, `getHelpRequest` sends the case straight to the client and the case page draws that
+// object as the card. Refusing it would hide a live case behind a 500 instead of showing it.
 //
 // It reads through the module's client, not a transaction client, so it must not be called
 // from inside a transaction: a caller that decided on a snapshot and then read outside it is
@@ -211,20 +222,12 @@ export const findOrderCasesWithStatus = async (
   orderId: string,
   statuses: readonly string[],
 ): Promise<OrderCaseRow[]> => {
-  const ids = await findOrderCaseIds(orderId);
-  if (ids.length === 0) return [];
-  const client = prisma as unknown as {
-    order_cases: { findMany: (args: unknown) => Promise<unknown[]> };
-  };
-  // No `select`: the rows come back whole, exactly as the typed `findFirst` above them answers,
-  // because a caller cannot tell which read answered and must not have to. getHelpRequest sends
-  // the case it finds straight to the client and the case page draws that object as the card,
-  // so a narrowed row would draw a card with no reason, no log and no refund state - the six
-  // string rows would have got that instead of the case they actually have.
-  const rows = await client.order_cases.findMany({
-    where: { id: { in: ids }, status: { in: [...statuses] } },
-  });
-  return (rows ?? []) as OrderCaseRow[];
+  // No `$project`: the rows come back whole, exactly as the typed `findFirst` above them
+  // answers, because a caller cannot tell which read answered and must not have to. A narrowed
+  // row would draw a card with no reason, no log and no refund state.
+  const rows = await readOrderCases(prisma, orderId);
+  const wanted = new Set(statuses);
+  return rows.filter((row) => wanted.has(String(row.status))) as OrderCaseRow[];
 };
 
 const readAnyOrderCase = async (
