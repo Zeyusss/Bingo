@@ -6160,8 +6160,9 @@ export const resolveDeliveryDispute = async (
                         // The reason, recorded in the same write that says a person
                         // is needed: a queue row without it is a blank line where the
                         // one thing the person needs to know should be.
-                        refundNote:
-                          isCashOnDeliveryOrder(order.paymentMethod)
+                        refundNote: !Number.isFinite(orderTotalMinor(order.total))
+                          ? "The order's total could not be read, so the amount to hand back has to be priced by a person."
+                          : isCashOnDeliveryOrder(order.paymentMethod)
                             ? "Cash on delivery: the cash is with the seller, so the refund has to be sent by hand."
                             : "The refund was sent to the payment provider and has not settled yet.",
                         // What still has to be sent. refundedMinor is written as
@@ -6170,11 +6171,19 @@ export const resolveDeliveryDispute = async (
                         // holds.
                         // Priced by this route from the row, not chosen by a person, and written
                         // beside the figure so a cap and its provenance are one statement.
-                        refundOwedMinor: Math.max(
-                          0,
-                          orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))
-                        ),
-                        refundOwedSource: "cap",
+                        // `Math.max(0, NaN)` is NaN, and NaN in this column reads as "nothing
+                        // owed" to every consumer (`Number(x ?? 0) > 0` is false), so an order
+                        // whose total could not be priced silently claimed no refund was owed.
+                        // Priced, the figure and the source that proves it are written together;
+                        // unpriceable, the figure is left empty and the note above says a person
+                        // prices it. No source is stamped without a figure to prove, which is the
+                        // invariant refund-owed-source-writes.spec.ts counts.
+                        ...(Number.isFinite(orderTotalMinor(order.total))
+                          ? {
+                              refundOwedMinor: Math.max(0, orderTotalMinor(order.total) - Math.round(Number(order.refundedMinor ?? 0))),
+                              refundOwedSource: "cap",
+                            }
+                          : {}),
                         // The marker this cap is measured from, from the same row the
                         // cap came from, so both figures are from one instant (row 1300).
                         refundSettledBaseMinor: Math.max(0, Math.round(Number((order as any).refundSettledMinor ?? 0))),

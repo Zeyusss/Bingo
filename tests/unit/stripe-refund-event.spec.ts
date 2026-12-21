@@ -1510,6 +1510,29 @@ describe("charge.refunded", () => {
     expect(buyer.redirect_link).toBe("/order/o1");
   });
 
+  it("never prints a figure it could not read in the buyer's notice", async () => {
+    // The order's total is what the notice is priced from, and `orderTotalMinor` answers NaN
+    // for a total it cannot price. `(NaN / 100).toFixed(2)` is the string "NaN", so the notice
+    // read "We refunded NaN EGP for order o1" - a sentence about money that names no money.
+    // The assertion is on the rendered message rather than on the helper, because a helper
+    // that still answers NaN is only harmless once nothing prints it.
+    db.orders.findMany.mockResolvedValue([{ ...order, total: null }]);
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    // An unpriceable total must not put a figure into a buyer notice. Today it cannot:
+    // `settledInFull` compares the charge's refunded figure against the sum of the order
+    // totals, which is NaN for such a total, so the guard stays false and no notice is sent
+    // at all. This case is the instrument on that, not a test of a fix: a later edit that
+    // changes how `settledInFull` compares - reading the charge's figure alone, or defaulting
+    // the sum to 0 - would make `(NaN / 100).toFixed(2)`, the string "NaN", reach the message,
+    // and this case is what reds then.
+    const notices = db.notifications.create.mock.calls.map((c: any) => c[0].data);
+    const buyer = notices.find((n: any) => n.receiverId === "u1");
+    expect(buyer).toBeUndefined();
+    const printed = notices.map((n: any) => String(n.message)).join(" ");
+    expect(printed).not.toContain("NaN");
+  });
+
   it("tells each buyer the amount of their own order, not the whole charge", async () => {
     // One payment, two shops' orders, 100.00 and 150.00, fully refunded with 250.00.
     // Each buyer's own order is what went back to them; the charge's figure is both
