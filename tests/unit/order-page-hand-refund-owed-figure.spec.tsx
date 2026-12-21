@@ -136,8 +136,8 @@ it("states the owed figure once in the block, and the state's own hand sentence 
 it("keeps the pending caution, and lets the block state the figure rather than prose", async () => {
   // The other half of the rule: a pending refund with no hand payout has no "Refund owed" row, and
   // the state has something true to say about the money - that it is not confirmed. That sentence
-  // stays. The figure is the block's ("Not yet back"), so prose stating it again would be the
-  // second vocabulary this family of rows exists to remove.
+  // stays, and it is the only statement about the refund: the block prints no outstanding figure
+  // on a provider row, which is the design's line 3 scoped to the hand window.
   route({
     ...row,
     refundStatus: "pending",
@@ -152,7 +152,12 @@ it("keeps the pending caution, and lets the block state the figure rather than p
   const money = paragraphs("money-block");
   expect(money.some((line) => line.startsWith("Refund owed "))).toBe(false);
 
-  expect(money).toContain("Not yet back 80.00 EGP");
+  // "Not yet back" is gone with the rest of the outstanding-label family: the five lines print
+  // what came back and what a person owes, and an order-total difference under a third label was
+  // one number wearing three words. The pending sentence above the block is the whole statement
+  // about this row's refund, and the cost line is the only figure the block prints.
+  expect(money.some((line) => line.startsWith("Not yet back "))).toBe(false);
+  expect(money).toContain("Total Paid: 80.00 EGP (Credit Card)");
 
   const page = (document.body.textContent ?? "").replace(/\s+/g, " ");
   // The caution is the state's own sentence and it prints: a settled figure does not make it false.
