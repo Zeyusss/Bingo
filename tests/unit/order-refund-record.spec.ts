@@ -15,12 +15,15 @@ import {
 import { asTransactionClient } from "../helpers/interactive-transaction-fixture";
 
 describe("orderTotalMinor", () => {
+  // An absent total is not a total of zero: `Number(null)` is 0, so this used to price a row that
+  // carried no figure as "this order charged nothing" - a claim about money made from a read that
+  // carried none. It answers NaN now, and so does the screen's helper (row 3446).
   it.each([
     [120, 120_00],
     [80.5, 80_50],
     [0.29, 29],
-    [null, 0],
-    [undefined, 0],
+    [null, Number.NaN],
+    [undefined, Number.NaN],
   ])("reads %p as %p minor units", (total, expected) => {
     expect(orderTotalMinor(total as any)).toBe(expected);
   });

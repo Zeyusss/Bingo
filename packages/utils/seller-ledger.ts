@@ -26,6 +26,7 @@
 // - net revenue after refunds, less the fee the order recorded - and this file
 // converts that answer to piastres so a float cannot round a wallet.
 import { orderMoneyOf } from "./order-money";
+import { orderTotalMinorOf } from "./order-total-minor";
 import { isCashOnDelivery } from "./payment-method";
 
 /** Days a delivery is held before its money can be withdrawn, when the seller has no override. */
@@ -493,7 +494,12 @@ export const chargebackShareMinorOf = (input: {
     return recordedMinor > 0 ? recordedMinor : null;
   }
   const tookMinor = Math.max(0, Math.round(reported));
-  const orderTotalMinor = Math.max(0, Math.round(Number(input.orderTotal ?? 0) * 100));
+  // The shared helper, so an absent total is not a total of zero. It answers NaN for a total it
+  // cannot price, and the arm below reads that as the same "cannot apportion" it already gave a
+  // zero: the loss is then charged to this order alone, which is the branch the comment above
+  // calls the one that cannot be checked against a sibling. What changes is the code saying so
+  // rather than a `Math.max(0, ...)` turning the absence into a figure.
+  const orderTotalMinor = orderTotalMinorOf(input.orderTotal);
   const orderId = String(input.orderId ?? "");
 
   const shares = (input.paymentOrders ?? [])
@@ -506,7 +512,7 @@ export const chargebackShareMinorOf = (input: {
   const paymentTotalMinor = shares.reduce((sum, row) => sum + row.totalMinor, 0);
   const mine = shares.find((row) => row.id === orderId);
 
-  if (!mine || paymentTotalMinor <= 0 || orderTotalMinor <= 0) {
+  if (!mine || paymentTotalMinor <= 0 || !(orderTotalMinor > 0)) {
     return Math.min(tookMinor, orderTotalMinor > 0 ? orderTotalMinor : tookMinor);
   }
 
@@ -523,7 +529,10 @@ export const chargebackShareMinorOf = (input: {
     row.base += 1;
     unallocated -= 1;
   }
-  return allocated.find((row) => row.id === orderId)?.base ?? Math.min(tookMinor, orderTotalMinor);
+  return (
+    allocated.find((row) => row.id === orderId)?.base ??
+    Math.min(tookMinor, orderTotalMinor > 0 ? orderTotalMinor : tookMinor)
+  );
 };
 
 /**

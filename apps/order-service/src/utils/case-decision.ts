@@ -63,12 +63,12 @@ import {
 import { syncSellerLedgerInTransaction, syncSellerLedgerQuietly } from "./seller-ledger-write";
 import { notifyBuyerHandPayoutRecorded } from "./refund-notifications";
 import { orderReferenceOf } from "@packages/utils/order-number";
+import { orderTotalMinorOf } from "@packages/utils/order-total-minor";
 import { sellerClosedWithoutRefundMessage } from "./seller-chargeback-close-notice";
 import {
   isDuplicateKey,
   refundRecordWhere,
   sameNumberAsRead,
-  orderTotalMinor as orderTotalMinorOf,
   recordRefundedMinor,
   refundedMinorRefusal,
   refundStatusPromotion,
