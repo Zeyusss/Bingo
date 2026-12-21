@@ -144,7 +144,7 @@ it("says the full cash came back instead of telling the buyer to pay on arrival"
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText(/Order total/)).toBeTruthy());
+  await waitFor(() => expect(screen.getByText(/Total Paid:/)).toBeTruthy());
   // The block answers with the figure that came back, and the fold's instruction is gone.
   expect(
     screen.getByText(/Nothing left to pay: the full 80 EGP came back to you in cash\./),
@@ -181,7 +181,7 @@ it("does not refill the cash instruction when the headline arrives with no sente
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText(/Order total/)).toBeTruthy());
+  await waitFor(() => expect(screen.getByText(/Total Paid:/)).toBeTruthy());
   expect(
     screen.getByText(/Nothing left to pay: the full 80 EGP came back to you in cash\./),
   ).toBeTruthy();

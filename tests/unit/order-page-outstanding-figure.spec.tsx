@@ -122,7 +122,7 @@ it("prints the arithmetic on a partly refunded order", async () => {
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Order total:")).toBeTruthy());
   expect(blockLines("Order total")).toEqual([METHOD_LINE,
     "Order total 500 EGP",
     "Refunded 150 EGP",
@@ -163,7 +163,7 @@ it("says the money is still with the shop while a case is open, instead of Remai
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Order total:")).toBeTruthy());
   expect(blockLines("Order total")).toEqual([METHOD_LINE,
     "Order total 500 EGP",
     "Refunded 150 EGP",
@@ -204,7 +204,7 @@ it("keeps the neutral word when the case is in a state the build cannot read", a
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Order total:")).toBeTruthy());
   expect(blockLines("Order total")).toEqual([METHOD_LINE,
     "Order total 500 EGP",
     "Refunded 150 EGP",
@@ -288,7 +288,7 @@ it("prints no outstanding figure on a cash order", async () => {
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Order total:")).toBeTruthy());
   // The cash voice and the cash refund line are on this row by design; what must not be
   // here is a figure claiming the platform owes the buyer money it never took.
   expect(blockLines("Order total")).toEqual([
@@ -324,7 +324,7 @@ it("prints the settled figure the row records, and never the arithmetic differen
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Order total:")).toBeTruthy());
   expect(blockLines("Order total")).toEqual([
     // The claim about the money, in the refund's own words rather than the column's "Paid".
     "Payment Status Checking your refund",
@@ -363,7 +363,7 @@ it("reads the row's own settled figure when the order has no log", async () => {
 
   // Nothing arrived in the column's reading of this cancelled row, so the total keeps the
   // neutral label - the figure the case is about is the one under it.
-  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Order total:")).toBeTruthy());
   expect(blockLines("Order total")).toEqual([
     "Payment method Credit Card",
     "Order total 500 EGP",
@@ -401,7 +401,7 @@ it("does not print Remaining as the whole order when the refund has no amount re
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Total Paid")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
   // The pair, in one assertion: the sentence says money came back, and no figure on the block
   // contradicts it. "Remaining is absent" alone would have passed on the broken build.
   const lines = blockLines("Total Paid");
@@ -430,7 +430,7 @@ it("prints the remainder when the refund event carries an amount", async () => {
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Order total:")).toBeTruthy());
   expect(blockLines("Order total")).toEqual([METHOD_LINE,
     "Order total 80 EGP",
     "Refunded 30 EGP",
@@ -459,7 +459,7 @@ it("prints the remainder when a later event carries the amount", async () => {
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Order total:")).toBeTruthy());
   expect(blockLines("Order total")).toEqual([METHOD_LINE,
     "Order total 80 EGP",
     "Refunded 50 EGP",
