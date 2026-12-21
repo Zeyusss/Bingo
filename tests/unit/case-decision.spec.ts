@@ -1325,6 +1325,16 @@ describe("a cash refund holds its amount from the decision", () => {
     expect(clear.data.refundedMinor).toBe(100_00);
     // The marker moves by the payout alone: 40.00 already moved, 60.00 moves now.
     expect(clear.data.refundSettledMinor).toEqual({ increment: 60_00 });
+
+    // And the 40.00 that came off the reservation is a fact on the order's log before the settle
+    // says what moved: without it the fold goes on counting the provider's settlement twice - once
+    // as money that moved and once as money still reserved - which is the defect in the other
+    // direction from a release the log never heard about.
+    const movements = prisma.__tx.order_events.create.mock.calls.map(([arg]: any) => arg.data);
+    const released = movements.filter((row: any) => row.kind === "refund_released");
+    expect(released).toHaveLength(1);
+    expect(released[0]).toMatchObject({ data: { amountMinor: 40_00 }, actorType: "admin", actorId: "admin-1" });
+    expect(String(released[0].idempotencyKey)).toContain(":released:settled");
   });
 
   it("floors the correction at the marker, so a marker-only row is not taken under money that moved", async () => {
