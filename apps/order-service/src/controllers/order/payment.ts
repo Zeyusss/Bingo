@@ -6,7 +6,7 @@ import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import { ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
-import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
+import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 
 import { PriceChangedError, PersonalizationRequiredAtConfirmError, revalidateSessionTotal, resolveCartFromDb, serializeCartForSessionCompare, sessionTotalFromSubtotal } from "../../utils/resolve-cart-pricing";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";

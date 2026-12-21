@@ -93,7 +93,7 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-import { MONEY_REFUSALS } from "../../apps/order-service/src/utils/money-refusal-copy";
+import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 import { cancelOrder, closeUncollectedCodOrder } from "../../apps/order-service/src/controllers/order";
 import { uncollectedCodCloseAnswer } from "../../apps/order-service/src/utils/uncollected-cod-close";
 

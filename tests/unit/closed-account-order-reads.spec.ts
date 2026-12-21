@@ -54,7 +54,7 @@ import {
   getOrderDetails,
   getUserOrders,
 } from "../../apps/order-service/src/controllers/order/orders";
-import { MONEY_REFUSALS } from "../../apps/order-service/src/utils/money-refusal-copy";
+import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 
 process.env.ACCESS_TOKEN_SECRET = "test-secret";
 

@@ -16,7 +16,7 @@
 // The list comes from the module the handlers send from, so a sentence added there is covered
 // by these cases the moment it is written, and a site added to the table below without a
 // sentence in the module (or the other way round) fails.
-import { MONEY_REFUSALS, MONEY_REFUSAL_SENTENCES } from "../../apps/order-service/src/utils/money-refusal-copy";
+import { MONEY_REFUSALS, MONEY_REFUSAL_SENTENCES } from "@packages/utils/money-refusal-copy";
 import { EDGE_REFUSALS } from "../../apps/api-gateway/src/utils/edge-refusal-copy";
 
 /**

@@ -7,7 +7,7 @@ import {
   netRevenueOf,
   netSaleOrderWhere,
 } from "@packages/utils/order-status";
-import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
+import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 
 // ─── Seller abandonment analytics ────────────────────────────────────────────
 // The abandoned read below deliberately does not filter on isDeleted.

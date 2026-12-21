@@ -4,7 +4,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { CHECKOUT_UNCONFIRMED } from "../../apps/user-ui/src/utils/checkout-unconfirmed-copy";
-import { MONEY_REFUSALS } from "../../apps/order-service/src/utils/money-refusal-copy";
+import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 
 const PAGE = path.join(__dirname, "../../apps/user-ui/src/app/(routes)/checkout/CheckoutClient.tsx");
 

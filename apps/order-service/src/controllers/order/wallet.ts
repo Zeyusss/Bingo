@@ -18,7 +18,7 @@ import {
 import { readShopLedgerWithGaps } from "../../utils/seller-ledger-gap";
 import { MALFORMED_ROW_SAMPLE } from "../../utils/seller-ledger-malformed";
 import { logger } from "./shared";
-import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
+import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 
 // The seller's wallet: what the platform is holding for them, and why.
 //

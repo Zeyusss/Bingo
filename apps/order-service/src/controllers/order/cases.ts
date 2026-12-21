@@ -13,7 +13,7 @@ import { Prisma } from "@prisma/client";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { caseUnreadableMessage } from "@packages/error-handler/unreadable-record";
 import { conversionFieldOf, conversionValueOf } from "../../utils/conversion-failure";
-import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
+import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 import { HAND_PAYOUT_SECOND_CASE_MESSAGE } from "../../utils/case-refusal-messages";
 import { handPayoutMemoForOrder, handPayoutRecordedForCase, handPayoutRecordedForOrder, type HandPayoutMemo } from "../../utils/case-hand-payout";
 import {

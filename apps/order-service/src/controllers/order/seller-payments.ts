@@ -11,7 +11,7 @@ import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargebac
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { sellerPaymentWordOf } from "@packages/utils/refund-status";
 import { releaseDelayDaysForShop } from "../../utils/seller-ledger-write";
-import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
+import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 
 // The seller's payments page: the orders the platform has collected money for,
 // with the totals the page reports.

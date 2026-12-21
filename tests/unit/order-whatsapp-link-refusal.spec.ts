@@ -41,7 +41,7 @@ jest.mock("../../apps/order-service/src/controllers/order/payment", () => ({
 }));
 
 import { getOrderWhatsAppLink } from "../../apps/order-service/src/controllers/order/checkout";
-import { MONEY_REFUSALS } from "../../apps/order-service/src/utils/money-refusal-copy";
+import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 
 const ask = async (req: any) => {
   const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };

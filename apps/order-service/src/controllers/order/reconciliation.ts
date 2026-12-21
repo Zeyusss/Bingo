@@ -51,7 +51,7 @@ import {
 import { tellSellerChargebackClosedOrder } from "../../utils/seller-chargeback-close-notice";
 import { recordOrderEvent } from "../../utils/order-events";
 import { countOrderCasesWhere } from "../../utils/order-case-rows";
-import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
+import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 
 /**
  * The refusal a clear gives when its compare-and-set matched nothing.

@@ -21,7 +21,7 @@ import {
 import { logger } from "./shared";
 import { writePayoutDestination } from "../../utils/payout-default-guard";
 import { capsCommittedFor, remainingCapsOf } from "../../utils/withdrawal-caps";
-import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
+import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 
 // A seller's payout destinations: where their money can be sent.
 //

@@ -7,7 +7,7 @@ import redis from "@packages/libs/redis";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { formatEgp } from "@packages/utils/currency";
-import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
+import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 import { formatDay } from "@packages/utils/date";
 import { isCancellableDeliveryStatus, isCancellableDeliveryStatusByOperator } from "@packages/utils/delivery-status";
 import {

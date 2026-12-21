@@ -38,7 +38,7 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import { confirmCashOnDelivery } from "../../apps/order-service/src/controllers/order/checkout";
-import { MONEY_REFUSALS } from "../../apps/order-service/src/utils/money-refusal-copy";
+import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 
 const db = prisma as any;
 const cache = redis as any;

@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // Every money-screen refusal is written through the copy module, or it is a declared exception.
 //
-// The module (`apps/order-service/src/utils/money-refusal-copy.ts`) and its edge twin
+// The module (`packages/utils/money-refusal-copy.ts`) and its edge twin
 // (`apps/api-gateway/src/utils/edge-refusal-copy.ts`) hold the sentences a person reads when we
-// refuse their money. Nothing enforced that a new one is written there: the module said so in its
+// refuse their money. The module lives in the package rather than in the service because a screen
+// has to be able to read it: the admin-ui's path map reaches `packages/*` and its own `src` only,
+// and a second copy file in a second app is exactly what this gate exists to prevent. Nothing enforced that a new one is written there: the module said so in its
 // own header, and a sentence added tomorrow in a handler nobody told about it would keep every
 // case green.
 //
@@ -37,7 +39,7 @@ const path = require("path");
 
 const ROOT = process.cwd();
 const MODULES = [
-  "apps/order-service/src/utils/money-refusal-copy.ts",
+  "packages/utils/money-refusal-copy.ts",
   "apps/api-gateway/src/utils/edge-refusal-copy.ts",
 ];
 const PATTERNS = [
