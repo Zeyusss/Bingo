@@ -10,6 +10,7 @@
 // money back.
 
 import { formatEgp } from "@packages/utils/currency";
+import { stateOf } from "@packages/utils/refund-in-flight";
 
 /**
  * The ledger's answer about who paid, read from the case route's response.
@@ -171,7 +172,14 @@ export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
   // inventing a word for it.
   const folded = refundStateForMoneyState(order.state?.moneyState);
   if (folded) return folded;
-  const value = order.refundStatus;
+  // Trimmed, because this is where the column is read and every guard downstream assumes the
+  // value it is given is one this list can hold. A status with whitespace is not an unknown state -
+  // with a raw read it is NO state, and the membership test below answers null for it, so the row
+  // falls through the refund chain and the buyer is shown the plain partial sentence: "200.00 EGP
+  // of 500.00 EGP has been refunded", with nothing saying the remainder could not be read. That is
+  // a confident money sentence over a column nobody could parse, which is worse than the missing
+  // line this file's own comment worries about.
+  const value = stateOf(order.refundStatus);
   const known: readonly (string | null | undefined)[] = [
     "refunded",
     "pending",
