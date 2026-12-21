@@ -105,4 +105,23 @@ describe("the order detail keeps a case whose refund status carries whitespace",
     expect(String(order.refundCaseStatus).trim()).toBe("refunded");
   });
 
+  it("seller: a padded case row still classifies the chargeback close", async () => {
+    // The seller branch keeps the case row the same way the admin one does, then classifies its
+    // close reason. Padded, the row is dropped and the close reason is null on the one order the
+    // case is the evidence for.
+    db.order_cases.aggregateRaw.mockResolvedValue([
+      {
+        id: "case-1",
+        shopId: "shop-1",
+        refundStatus: "refunded ",
+        decisionOutcome: "refund",
+        decidedAt: new Date("2026-12-01T10:00:00Z"),
+        reasonCode: null,
+        refundCloseReason: "chargeback_closed_without_payout",
+      },
+    ]);
+    const order = await run("seller", row({ chargebackLostAt: new Date("2026-12-02T10:00:00Z") }));
+
+    expect(order.refundCaseCloseReason).toBe("chargeback_closed_without_payout");
+  });
 });
