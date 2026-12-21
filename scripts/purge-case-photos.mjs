@@ -30,6 +30,14 @@ const apply = process.argv.includes("--apply");
 const FOLDER = "/case_photos";
 // CASE_PHOTO_RETENTION_DAYS. Same reason, same spec.
 const RETENTION_DAYS = 120;
+// The three states that are an ANSWER to a dispute. `apps/order-service/src/utils/chargeback-writes-sweep.ts`
+// declares the same list and selects on it; this script runs outside the TS build, so it is a literal
+// here and the spec asserts the two agree.
+//
+// The hold is `notIn` this list rather than `state: "open"`, and that direction is the point: a row
+// holding a state this tree does not write - a backfill, a hand fix, a future arm - is not an answer,
+// so it holds the photos. A wrongly held photo is recoverable; a wrongly deleted one is not.
+const DISPUTE_DECIDED_STATES = ["won", "lost", "closed_other"];
 
 const prisma = new PrismaClient();
 const imagekit = new ImageKit({
@@ -61,7 +69,10 @@ const loadCases = () =>
 // which is the one reader the retention window does not account for. Only `open` is a question
 // still being asked; `won`, `lost` and `closed_other` are answers.
 const loadOpenDisputeOrderIds = async () => {
-  const rows = await prisma.chargeback_disputes.findMany({ where: { state: "open" }, select: { orderId: true } });
+  const rows = await prisma.chargeback_disputes.findMany({
+    where: { state: { notIn: DISPUTE_DECIDED_STATES } },
+    select: { orderId: true },
+  });
   return new Set(rows.map((row) => row.orderId).filter(Boolean));
 };
 
@@ -151,7 +162,13 @@ const main = async () => {
     }
   }
 
-  console.log(`\nDeleted ${deleted} of ${total} file(s). Cleared the deleted photos from ${cleared} case row(s).`);
+  // The held count belongs in the totals line, not only in its own section: a run that holds forty
+  // cases and deletes two must not read as a two-file run at the top.
+  const held = plan.heldCases.length;
+  console.log(
+    `\nDeleted ${deleted} of ${total} file(s). Cleared the deleted photos from ${cleared} case row(s). ` +
+      `Held by an open chargeback: ${held} case(s), ${plan.heldCases.reduce((n, row) => n + row.photos, 0)} photo(s).`,
+  );
   if (missed.length) {
     const report = "purge-case-photos.misses.json";
     writeFileSync(report, JSON.stringify(missed, null, 2));

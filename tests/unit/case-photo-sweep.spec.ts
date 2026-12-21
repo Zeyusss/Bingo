@@ -223,3 +223,47 @@ describe("a chargeback the retention window does not account for", () => {
     expect(plan.orphans).toEqual([]);
   });
 });
+
+describe("the hold selects what is not an answer, and the run says how much it held", () => {
+  // The script itself is not imported by any case - it opens a Prisma client and an ImageKit
+  // client at module scope - so these two read its source. That is the whole of what pins the
+  // CLI's application of the rule: the cases above prove `planSweep`, not the run.
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const script = fs.readFileSync(path.join(__dirname, "../../scripts/purge-case-photos.mjs"), "utf8");
+  // Read rather than imported: that module constructs a PrismaClient at module scope, so importing
+  // it here would need a DATABASE_URL to open a connection this case never uses.
+  const sweepSource = fs.readFileSync(
+    path.join(__dirname, "../../apps/order-service/src/utils/chargeback-writes-sweep.ts"),
+    "utf8",
+  );
+  const declaredIn = (text: string) => {
+    const match = text.match(/DISPUTE_DECIDED_STATES = \[([^\]]*)\]/);
+    expect(match).not.toBeNull();
+    return (match as RegExpMatchArray)[1].split(",").map((part: string) => part.trim().replace(/^"|"$/g, "")).filter(Boolean);
+  };
+
+  it("holds on a state that is not one of the three answers, rather than on `open`", () => {
+    // `state: "open"` would treat any state this tree does not write - a backfill, a hand fix, a
+    // future arm - as decided, and delete the photos of a dispute that may still be live. The
+    // direction has to be the other one: only an answer releases the hold.
+    expect(script).toContain("state: { notIn: DISPUTE_DECIDED_STATES }");
+    // The query form, not the phrase: the comment above the query names `state: "open"` to explain
+    // why it is not that.
+    expect(script).not.toContain('where: { state: "open" }');
+  });
+
+  it("keeps its copy of the decided states equal to the one the sweep selects on", () => {
+    // Two literals, one meaning: the script runs outside the TS build, so the copy is a copy, and
+    // a state added to one and not the other is a hold that stops holding for that state.
+    expect(declaredIn(sweepSource)).toEqual(["won", "lost", "closed_other"]);
+    expect(declaredIn(script)).toEqual(declaredIn(sweepSource));
+  });
+
+  it("prints the held count in the totals line, not only in its own section", () => {
+    // A run that holds forty cases and deletes two must not read as a two-file run at the top.
+    const totals = script.split("\n").find((line: string) => line.includes("Deleted ${deleted} of ${total}"));
+    expect(totals).toBeDefined();
+    expect(script).toMatch(/Deleted \$\{deleted\} of \$\{total\}[\s\S]{0,400}Held by an open chargeback: \$\{held\}/);
+  });
+});
