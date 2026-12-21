@@ -64,7 +64,7 @@ const results = [];
 // block to tests/ui/out/click-failures.txt, which the job already uploads as an artifact. The error's
 // own text carries Playwright's call log, which names the locator it was waiting on; the first line
 // alone (what this used to keep) throws that away.
-const failureBlock = ({ index, name, error, page, lastSaid, screenshot }) => {
+const failureBlock = ({ index, name, error, page, lastSaid, consoleTail = [], sockets = [], probe = null, screenshot }) => {
   const text = String(error?.message || error);
   const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
   const waiting = lines.find((line) => /waiting for|locator\(|getBy|selector/i.test(line)) ?? lines[0] ?? "(no error text)";
@@ -74,6 +74,15 @@ const failureBlock = ({ index, name, error, page, lastSaid, screenshot }) => {
     `  step: ${lines[0] ?? "(no error text)"}`,
     `  waiting on: ${waiting}`.slice(0, 500),
     `  page said: ${said}`.slice(0, 500),
+    // The last console line alone could not tell a refused upgrade from a socket the flow never
+    // saw: a red that says "the page opened no log socket" beside a console line naming one sends
+    // the reader to the gateway when the capture is what missed it. Bounded, because a flow that
+    // runs in a 25-run window must not bury the assertion it is explaining.
+    `  console tail (last ${consoleTail.length}): ${consoleTail.length ? consoleTail.join(" | ") : "(nothing logged)"}`.slice(0, 900),
+    `  websocket events the flow saw (last ${sockets.length}): ${sockets.length ? sockets.join(", ") : "(none)"}`.slice(0, 600),
+    // Only a flow that asks for one, and only on failure: a measured answer to the question the dump
+    // cannot answer, bounded by the probe's own timeout rather than by this line.
+    ...(probe === null ? [] : [`  probe: ${String(probe).slice(0, 400)}`]),
     `  url: ${page.url()}`,
     `  screenshot: ${screenshot}`,
   ].join("\n");
@@ -97,7 +106,7 @@ const say = (line) => {
 const escapeAnnotation = (text) =>
   String(text).replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
 
-const flow = async (name, browser, fn) => {
+const flow = async (name, browser, fn, onFailure = null) => {
   const index = results.length + 1;
   say(`--- flow ${index}: ${name}`);
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -105,8 +114,27 @@ const flow = async (name, browser, fn) => {
   // The last thing the page said: a console error or an uncaught exception, whichever came last.
   // Kept on the flow so a failure block can quote it instead of describing the silence.
   let lastSaid = null;
-  page.on("console", (m) => { if (m.type() === "error") lastSaid = `console: ${m.text().slice(0, 300)}`; });
-  page.on("pageerror", (e) => { lastSaid = `page error: ${String(e.message).slice(0, 300)}`; });
+  // What the page said and what sockets it opened, kept to a bounded tail. `lastSaid` is unchanged -
+  // it is the last error, which is what the block has always quoted - and these two are the history
+  // behind it, printed only when the flow fails.
+  const SAID_KEEP = 12;
+  const SOCKETS_KEEP = 12;
+  const said = [];
+  const sockets = [];
+  page.on("console", (m) => {
+    if (m.type() === "error") lastSaid = `console: ${m.text().slice(0, 300)}`;
+    said.push(`${m.type()}: ${m.text().slice(0, 200)}`);
+    if (said.length > SAID_KEEP) said.shift();
+  });
+  page.on("pageerror", (e) => {
+    lastSaid = `page error: ${String(e.message).slice(0, 300)}`;
+    said.push(`page error: ${String(e.message).slice(0, 200)}`);
+    if (said.length > SAID_KEEP) said.shift();
+  });
+  page.on("websocket", (ws) => {
+    sockets.push(ws.url());
+    if (sockets.length > SOCKETS_KEEP) sockets.shift();
+  });
   try {
     await fn(page);
     results.push({ name, ok: true });
@@ -116,7 +144,19 @@ const flow = async (name, browser, fn) => {
     const screenshot = `${OUT}/click-fail-${name.replace(/\W+/g, "-")}.png`;
     results.push({ name, ok: false, why });
     await page.screenshot({ path: screenshot, fullPage: true }).catch(() => {});
-    const block = failureBlock({ index, name, error: e, page, lastSaid, screenshot });
+    // A flow may ask for one measurement the dump cannot make - whether the service behind a socket
+    // answers at this moment. It runs here, only on failure, inside its own guard: a probe that threw
+    // would replace the report with its own error, and the flow is already in a catch, so the
+    // diagnostics it just collected would go with it. Bounded by the probe's own timeout.
+    let probe = null;
+    if (onFailure) {
+      try {
+        probe = await onFailure(page);
+      } catch (probeError) {
+        probe = `the probe itself failed: ${String(probeError?.message || probeError).slice(0, 200)}`;
+      }
+    }
+    const block = failureBlock({ index, name, error: e, page, lastSaid, consoleTail: said, sockets, probe, screenshot });
     say(`FAIL ${name}: ${why} (url ${page.url()})`);
     say(block);
     // The annotation and the artifact, in their own guard: a closed stdout or a full disk here
@@ -758,7 +798,11 @@ async function main() {
     await loginAdmin(p);
     await open(p, `${ADMIN_UI}/dashboard/loggers`);
     const opened = await appSocket;
-    expect(opened, `the admin console opened no log socket at ${LOG_SOCKET}`);
+    // What this establishes is what the flow saw, not what the gateway did: the two have disagreed
+    // twice, with this sentence saying no socket opened beside a console line naming one at this
+    // exact URL. The block below the failure carries every socket the flow saw and the console tail,
+    // so the next occurrence says which of the two readings it is.
+    expect(opened, `the flow saw no websocket event for ${LOG_SOCKET} within 90s - that is what the flow observed, not a claim about the gateway`);
 
     // As with the chat socket: the event fires when the request is sent, so the
     // console's own socket is watched for five seconds. logger-service
@@ -778,6 +822,20 @@ async function main() {
       setTimeout(() => resolve(events.join(",") || "no event"), 6000);
     }), LOG_SOCKET);
     expect(outcome === "open", `the admin log socket through the gateway reported ${outcome}`);
+  }, async (p) => {
+    // On failure only. One handshake through the gateway to the URL the page builds, so the report
+    // carries what the gateway answered rather than only what the flow saw. It answers "does the
+    // gateway serve this path now" - refused upgrade or capture miss - and it does not answer
+    // whether this is the same socket the page built, which is a different question.
+    const answer = await p.evaluate((url) => new Promise((resolve) => {
+      const ws = new WebSocket(url);
+      const events = [];
+      ws.onopen = () => { events.push("open"); resolve("open"); };
+      ws.onerror = () => events.push("error");
+      ws.onclose = (e) => { events.push(`close:${e.code}`); resolve(events.join(",")); };
+      setTimeout(() => resolve(events.join(",") || "no event"), 6000);
+    }), LOG_SOCKET);
+    return `handshake to ${LOG_SOCKET} at failure time: ${answer}`;
   });
 
   await browser.close();
