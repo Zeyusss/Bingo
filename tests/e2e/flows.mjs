@@ -1100,7 +1100,9 @@ await check("card payment: intent, signed webhook, one paid order, one email, st
   // Last, so a wrong method cannot hide whether the money, the stock and the
   // mail are right.
   const recorded = await prisma.orders.findUnique({ where: { id: order.id } });
-  expect(recorded.paymentMethod === "Credit Card", `paid order payment method is ${recorded.paymentMethod}`);
+  // The canonical channel, because that is what the paid-intent arm now stores - this
+  // line pins the column, not the word a screen prints from it.
+  expect(recorded.paymentMethod === "card", `paid order payment method is ${recorded.paymentMethod}`);
 
   // The same order, now that the field is populated, has to refund through the
   // provider. The fallback that used to catch a null method is gone, so this
