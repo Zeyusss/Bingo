@@ -182,16 +182,22 @@ describe("payment succeeded on a replaced session", () => {
     ]);
     writes.slice(0, 2).forEach((c: any) => expect(c.data.refundStatus).toBe("pending"));
     // Then the claim that closes each order and records the outcome.
+    // The close carries the refund guard now: a row that already holds a refund record is not
+    // the row this close pays. The order targeting is still pinned by `id` and `status`, and the
+    // guard is asserted as its own clause rather than absorbed into a loosened matcher.
     expect(writes.slice(2, 4).map((c: any) => c.where)).toEqual([
-      { id: "order-p", status: "pending_payment" },
-      { id: "order-a", status: "abandoned" },
+      { id: "order-p", status: "pending_payment", AND: [unset("refundStatus")] },
+      { id: "order-a", status: "abandoned", AND: [unset("refundStatus")] },
     ]);
     // Then a sweep for an order the cron abandoned between the read and the claim.
     // One update per order, because each order records its own refundedMinor and
     // a session-wide write cannot carry a per-order amount.
+    // The sweep carries the reconciliation marker and the same refund guard the close uses, in
+    // that order: it clears the marker on the row it paid, and it must not touch a row that
+    // already holds a refund record.
     expect(writes.slice(4).map((c: any) => c.where)).toEqual([
-      { id: "order-p", status: "abandoned", AND: [unset("needsReconciliationAt")] },
-      { id: "order-a", status: "abandoned", AND: [unset("needsReconciliationAt")] },
+      { id: "order-p", status: "abandoned", AND: [unset("needsReconciliationAt"), unset("refundStatus")] },
+      { id: "order-a", status: "abandoned", AND: [unset("needsReconciliationAt"), unset("refundStatus")] },
     ]);
     writes.slice(2).forEach((c: any) => expect(c.data.status).toBe("Cancelled"));
     expect(res.status).toHaveBeenCalledWith(200);
@@ -275,6 +281,8 @@ describe("payment succeeded on a replaced session", () => {
     expect(db.orders.updateMany.mock.calls[1][0].where).toEqual({
       id: "order-p",
       status: "pending_payment",
+      // The close's own guard: it pays nobody only when the row holds no refund record.
+      AND: [unset("refundStatus")],
     });
   });
 

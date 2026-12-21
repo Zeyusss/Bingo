@@ -378,8 +378,15 @@ describe("a success on a session the buyer already replaced", () => {
   it("closes the old orders as cancelled and tells the buyer", async () => {
     await run();
 
+    // The order targeting stays pinned by `id` and `status`; the refund guard the close now
+    // carries is asserted as its own clause, so loosening this matcher would lose the guard
+    // rather than pass quietly.
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "o2", status: "abandoned" },
+      where: {
+        id: "o2",
+        status: "abandoned",
+        AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }],
+      },
       data: expect.objectContaining({ status: "Cancelled", refundStatus: "refunded", paymentIntentId: "pi_1" }),
     });
     expect(tellBuyerAboutTheRefund).toHaveBeenCalled();
