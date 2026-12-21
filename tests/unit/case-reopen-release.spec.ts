@@ -24,13 +24,7 @@ jest.mock("@packages/libs/prisma", () => {
     // The release now says what it released on the order's own log, in the same transaction. The
     // log is empty here and the raw command answers the version move, which is what an append
     // needs; these cases are about the figure and the status, not about the event's own numbers.
-    // The append's version move, answered as the row these fixtures model: they carry no
-    // `stateVersion`, so every append computes 1 and the reply has to be that same 1 - the shared
-    // `rawCommandDouble` climbs instead, and with two appends in one transaction (the release, then
-    // the close's own event) the second one is refused for a number the log does not hold. Canned on
-    // purpose and named here: these cases are about the columns, and the version and seq are
-    // modelled against a real row store in tests/unit/refund-release-movement.spec.ts.
-    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 1 }, cursor: { firstBatch: [] }, ok: 1 })),
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
       findMany: jest.fn(async () => []),
       findUnique: jest.fn(async () => null),

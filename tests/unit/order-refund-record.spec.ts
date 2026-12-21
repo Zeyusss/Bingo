@@ -12,7 +12,7 @@ import {
   settledMinorOf,
   settledRefundRecord,
 } from "../../apps/order-service/src/utils/order-refund-record";
-import { asTransactionClient } from "../helpers/interactive-transaction-fixture";
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
 
 describe("orderTotalMinor", () => {
   // An absent total is not a total of zero: `Number(null)` is 0, so this used to price a row that
@@ -63,25 +63,41 @@ describe("refundRecord", () => {
 });
 
 describe("releaseRefundedMinor", () => {
-  const txWith = (recorded: number, written = 1, settled: number | null = null) => asTransactionClient({
-    orders: {
-      // Row 2035: the release reads the status as well, because the clause it writes is built
-      // from it. A reservation sits in a holding state, so that is the state these cases use.
-      // It reads the settled marker too: the committed figure may not be released below money
-      // that actually moved, and the marker is the record of that money.
-      findUnique: jest.fn(async () => ({
-        refundedMinor: recorded,
-        refundStatus: "manual_pending",
-        refundSettledMinor: settled,
-      })),
-      updateMany: jest.fn(async () => ({ count: written })),
-    },
-  });
+  const txWith = (recorded: number, written = 1, settled: number | null = null) =>
+    // A transaction handle rather than a type cast: the release now appends the movement it made,
+    // and the event writer refuses a client that is not an interactive transaction. The log model
+    // and the version answer are what that append needs; `stateVersion: 0` is the row these
+    // fixtures model, so the append computes 1 and the shared double answers 1.
+    asTransactionHandle({
+      orders: {
+        // Row 2035: the release reads the status as well, because the clause it writes is built
+        // from it. A reservation sits in a holding state, so that is the state these cases use.
+        // It reads the settled marker too: the committed figure may not be released below money
+        // that actually moved, and the marker is the record of that money.
+        findUnique: jest.fn(async () => ({
+          refundedMinor: recorded,
+          refundStatus: "manual_pending",
+          refundSettledMinor: settled,
+          stateVersion: 0,
+          stateProjection: null,
+          lastEventAt: null,
+        })),
+        updateMany: jest.fn(async () => ({ count: written })),
+      },
+      order_events: {
+        create: jest.fn(async (args: any) => args?.data ?? {}),
+        findUnique: jest.fn(async () => null),
+        findMany: jest.fn(async () => []),
+      },
+      $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
+    });
 
   it("takes the reservation back off the order", async () => {
     const tx = txWith(80_00);
     const result = await releaseRefundedMinor({ tx, orderId: "order-1", amountMinor: 30_00 });
-    expect(result).toEqual({ ok: true, refundedTotal: 50_00 });
+    // The movement travels with the answer because the log now records it: 30.00 came off, and a
+    // caller that read only the resulting figure could not say what it had released.
+    expect(result).toEqual({ ok: true, refundedTotal: 50_00, movementMinor: -30_00 });
     // The write moved from a decrement to an absolute figure when the floor landed: the result
     // is `max(recorded - amount, marker)`, and the where pins both figures it was priced from,
     // so a settle landing between the read and the write makes it match nothing.
@@ -104,7 +120,10 @@ describe("releaseRefundedMinor", () => {
     // that actually went back; the floor holds it at the marker.
     const tx = txWith(80_00, 1, 100_00);
     const result = await releaseRefundedMinor({ tx, orderId: "order-1", amountMinor: 30_00 });
-    expect(result).toEqual({ ok: true, refundedTotal: 100_00 });
+    // The figure went UP, not down: the floor set it to the 100.00 marker, so the movement is the
+    // 20.00 rise and the log records a commitment rather than a release. Signed, because a caller
+    // that read only "how much came off" would have to guess the direction.
+    expect(result).toEqual({ ok: true, refundedTotal: 100_00, movementMinor: 20_00 });
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
       where: {
         id: "order-1",
@@ -121,7 +140,7 @@ describe("releaseRefundedMinor", () => {
     // second release finds less than it was asked to take and reports that instead
     // of pushing the order's total below zero or off the books.
     const tx = txWith(50_00);
-    const result = await releaseRefundedMinor({ tx: asTransactionClient(tx), orderId: "order-1", amountMinor: 80_00 });
+    const result = await releaseRefundedMinor({ tx, orderId: "order-1", amountMinor: 80_00 });
     // The figure the order carried travels with the refusal: it is the only evidence of what the
     // row actually holds, and the caller's sentence is read by a person deciding whether there is
     // a hold to chase. Without it the caller can only say "nothing to release", which cannot be
@@ -134,8 +153,8 @@ describe("releaseRefundedMinor", () => {
     // A row that is not there is not a row that records zero, and the caller's sentence is shown to
     // a person deciding whether there is a hold to chase: "records 0" sends them looking for money
     // that is not on an order that is not there either.
-    const tx = { orders: { findUnique: jest.fn(async () => null), updateMany: jest.fn() } };
-    const result = await releaseRefundedMinor({ tx: asTransactionClient(tx), orderId: "order-1", amountMinor: 80_00 });
+    const tx = asTransactionHandle({ orders: { findUnique: jest.fn(async () => null), updateMany: jest.fn() } });
+    const result = await releaseRefundedMinor({ tx, orderId: "order-1", amountMinor: 80_00 });
     expect(result).toEqual({ ok: false, reason: "order_missing" });
     expect(tx.orders.updateMany).not.toHaveBeenCalled();
   });

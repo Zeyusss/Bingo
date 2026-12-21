@@ -87,7 +87,7 @@ it("a release lowers the column and appends the movement, and the fold's committ
     actorId: "admin-1",
   });
 
-  expect(result).toEqual({ ok: true, refundedTotal: 3000, releasedMinor: 5000 });
+  expect(result).toEqual({ ok: true, refundedTotal: 3000, movementMinor: -5000 });
   // Two writes on the row: the release's own compare-and-set, then the append's projection. The
   // first is the one that moves the figure, and it is the one this asserts.
   expect(tx.orders.updateMany).toHaveBeenCalledTimes(2);
@@ -139,7 +139,7 @@ it("keeps the fold's committed figure on the column while its moved figure stays
     actorType: "admin",
     actorId: "admin-1",
   });
-  expect(released).toEqual({ ok: true, refundedTotal: 3000, releasedMinor: 5000 });
+  expect(released).toEqual({ ok: true, refundedTotal: 3000, movementMinor: -5000 });
 
   const state = deriveOrderState([placed, committed(8000), settled(3000), ...appendedByTheRelease(tx)] as any)!;
   expect(state.refundedMinor).toBe(3000);
