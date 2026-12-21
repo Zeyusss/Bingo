@@ -330,7 +330,7 @@ describe("the line the fee repair prints for rows no intent can price", () => {
 
   it("names the row, its shop, its total and the day it was placed", () => {
     expect(unpricedRowLabel({ id: "ORD-1099", shopId: "65f0a1", total: 80, createdAt: at })).toBe(
-      "ORD-1099 (shop 65f0a1, 80 on 2026-12-05)",
+      "ORD-1099 (shop 65f0a1, 80 on 5 Dec 2026)",
     );
   });
 
@@ -361,8 +361,8 @@ describe("the line the fee repair prints for rows no intent can price", () => {
     }));
     const line = unpricedPopulationLine(rows);
     expect(line.startsWith("20 paid order(s) carry no recorded fee")).toBe(true);
-    expect(line).toContain("ORD-0 (shop shop-1, 10 on 2026-12-05)");
-    expect(line).toContain("ORD-19 (shop shop-1, 10 on 2026-12-05)");
+    expect(line).toContain("ORD-0 (shop shop-1, 10 on 5 Dec 2026)");
+    expect(line).toContain("ORD-19 (shop shop-1, 10 on 5 Dec 2026)");
     // The tail is the only place " more" appears; ", and " would also match the sentence that
     // follows the list ("and the order total does not answer it"), which is not a count.
     expect(line).not.toContain(" more");
@@ -396,7 +396,7 @@ describe("the line the fee repair prints for rows no intent can price", () => {
     const rows = [{ id: "ORD-1099", shopId: "65f0a1", total: 80, createdAt: at }];
     expect(unpricedPopulationLine(rows)).toBe(
       "1 paid order(s) carry no recorded fee and no payment intent, so no intent holds their " +
-        "fee and this run cannot plan them: ORD-1099 (shop 65f0a1, 80 on 2026-12-05). The " +
+        "fee and this run cannot plan them: ORD-1099 (shop 65f0a1, 80 on 5 Dec 2026). The " +
         "seller's wallet counts an order placed since the shop's ledger began as an unknown " +
         "fee, counts none before that, and counts none at all for a shop with no ledger " +
         "entries yet. The order total does not answer what the fee was, so each row needs a " +
