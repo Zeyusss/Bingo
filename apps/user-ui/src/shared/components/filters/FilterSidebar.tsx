@@ -97,7 +97,7 @@ const FilterSidebar: React.FC<FilterSidebarProps> = ({
 
     // The same lock the other three use: it restores what was there, and it is counted so a second
     // overlay opening over this one cannot unlock the page when it closes first.
-    const release = lockBodyScroll();
+    const release = lockBodyScroll(document.body);
     return () => release();
   }, [isOpen]);
 

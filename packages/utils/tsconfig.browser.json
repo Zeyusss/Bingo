@@ -2,6 +2,11 @@
   // Browser-only utilities in this package. convertToWebP uses window and
   // document, so it cannot be compiled by a Node service's project
   // (tsconfig.service.json leaves it out) and is checked here instead.
+  // body-scroll-lock.ts compiles in a Node project as well, because the element
+  // it locks is a parameter and the module names no DOM global - but it is a
+  // browser utility, and this is the project that exists to check those with the
+  // DOM lib present. A file checked only by whoever imports it is a file nothing
+  // looks at.
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "lib": ["es2022", "dom", "dom.iterable"],
@@ -11,5 +16,5 @@
     "composite": false,
     "emitDeclarationOnly": false
   },
-  "include": ["./convertToWebP.ts"]
+  "include": ["./convertToWebP.ts", "./body-scroll-lock.ts"]
 }

@@ -55,7 +55,7 @@ const ShopFilterSidebar: React.FC<ShopFilterSidebarProps> = ({
     if (!isOpen) return;
 
     document.addEventListener('mousedown', handleClickOutside);
-    const release = lockBodyScroll();
+    const release = lockBodyScroll(document.body);
 
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
