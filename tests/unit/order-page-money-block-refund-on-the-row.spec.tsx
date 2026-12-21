@@ -48,9 +48,9 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
 import {
+  PART_REFUND_STATE_SENTENCE,
   REFUND_PENDING_SENTENCE,
   partialRefundNote,
-  partialRefundSentence,
   refundLineFor,
   refundedAmountUnrecordedSentence,
 } from "../../packages/utils/refund-copy";
@@ -59,8 +59,9 @@ import { PAYMENT_LINE, paymentFiguresOf, paymentLineOf } from "../../packages/ut
 import { refundViewOf } from "../../apps/user-ui/src/shared/refund-status";
 
 const CREATED_AT = "2026-12-01T10:00:00Z";
-// How the buyer paid: the block prints it on every state now (row B), so it leads the list.
-const METHOD_LINE = "Payment method Credit Card";
+// How the buyer paid: the block prints it on the cost line now, on every state (row B), so it no
+// longer leads the list as a paragraph of its own.
+const COST_LINE = (method = "Credit Card", label = "Total Paid:") => `${label} 500 EGP (${method})`;
 
 /**
  * A placed, paid order whose log holds `payment_settled` alone: the fold the buyer's route
@@ -123,6 +124,9 @@ const paragraphs = (testId: string): string[] =>
 
 const DATE_LINE = `Date : ${formatDay(CREATED_AT)}`;
 
+/** The partial sentence the block prints: the view's state form, which names no figure. */
+const partialRefundStateLine = () => PART_REFUND_STATE_SENTENCE;
+
 afterEach(cleanup);
 
 it("does not tell a buyer they paid money that came back in full", async () => {
@@ -133,30 +137,39 @@ it("does not tell a buyer they paid money that came back in full", async () => {
   await screen.findByTestId("status-block");
 
   const money = paragraphs("money-block");
-  expect(money).toEqual([METHOD_LINE,
-    "Order total 500 EGP",
+  expect(money).toEqual([
+    COST_LINE(),
     "Refunded 500 EGP",
     `Refund: ${refundLineFor("refunded", "card", { moneyBack: true })}`,
     DATE_LINE,
   ]);
-  // The claim itself, named: "Total Paid" is what a receipt says, and the money is not paid.
-  expect(money.join(" ")).not.toContain("Total Paid");
+  // This case used to assert that "Total Paid" is absent - the old block kept its own version of
+  // the label question and answered "Order total" the moment money came back. `orderTotalLabel`
+  // answers the other way from the same fact, and #2125 moved the question into the module: a
+  // refund is proof the order took money, so the cost line reads "Total Paid:" whatever the status
+  // says now, and the line under it says how much of it came back. Two facts, one screen, and
+  // neither is a claim that the money is still with the shop.
+  expect(money[0]).toBe(COST_LINE());
+  expect(money).toContain("Refunded 500 EGP");
 });
 
-it("leaves a part that came back to the partial sentence that already owns it", async () => {
-  // The boundary this cut stops at, written down so it is a decision and not an omission. A
-  // partial refund is not the ruled shape: the buyer did pay the rest, so the total is true of
-  // it, and the page's own partial sentence carries the arithmetic ("150.00 EGP of 500.00 EGP
-  // has been refunded"). order-page-partial-refund-line.spec.tsx pins that, and this case keeps
-  // the two from drifting: the money block changes for a whole refund and not for a part.
+it("prints what came back on a part, and leaves the arithmetic sentence to the page", async () => {
+  // This case used to be the boundary the block stopped at: on a part refund it printed the total
+  // and the sentence, and no figure of its own. That boundary is gone - the block prints the money
+  // that moved and the money that has not, on a part as on a whole - so what it pins now is the
+  // split: the figures are the block's, the sentence and the statement window are the page's, and
+  // the same two numbers do not appear in both places.
   route(order({ refundStatus: null, refundSettledMinor: 15000 }));
 
   render(<OrderPage />);
   await screen.findByTestId("status-block");
 
-  expect(paragraphs("money-block")).toEqual([METHOD_LINE,
-    "Total Paid 500 EGP",
-    `Refund: ${partialRefundSentence("150 EGP", "500 EGP")}`,
+  expect(paragraphs("money-block")).toEqual([
+    COST_LINE(),
+    "Refunded 150 EGP",
+    // No obligation recorded on this row: nobody owes the rest, so the word says where it is.
+    "Still with the shop 350 EGP",
+    `Refund: ${partialRefundStateLine()}`,
     partialRefundNote,
     DATE_LINE,
   ]);
@@ -174,11 +187,14 @@ it("keeps Total Paid when the status and the settled figure disagree about a par
   await screen.findByTestId("status-block");
 
   const money = paragraphs("money-block");
-  // The first line is the method now (row B); the figure this case is about follows it.
-  expect(money).toContain("Total Paid 500 EGP");
-  expect(money[0]).toBe(METHOD_LINE);
-  expect(money).not.toContain("Refunded 150 EGP");
-  expect(money).not.toContain("Order total 500 EGP");
+  // The cost line carries the method and reads "Total Paid:", because the order did take money and
+  // the buyer paid the rest of it. The figure this case is about is the one under it: the settled
+  // 150.00 prints as returned, because the figure that moved outranks the status word - and the
+  // remainder prints under the word that promises nothing, since this row records no obligation.
+  expect(money).toContain(COST_LINE());
+  expect(money).toContain("Refunded 150 EGP");
+  expect(money).toContain("Still with the shop 350 EGP");
+  expect(money.some((line) => line.startsWith("Order total"))).toBe(false);
 });
 
 it("silences the paid sentence on the same rule the figures use", () => {
@@ -217,8 +233,8 @@ it("still says Total Paid while the refund has not come back", async () => {
   // No outstanding figure here: that label is chosen from the fold's money state, and this
   // row's fold says `paid`. What this case pins is the claim itself, which stays while the
   // money has not moved.
-  expect(paragraphs("money-block")).toEqual([METHOD_LINE,
-    "Total Paid 500 EGP",
+  expect(paragraphs("money-block")).toEqual([
+    COST_LINE(),
     `Refund: ${refundLineFor("pending")}`,
     DATE_LINE,
   ]);
@@ -230,7 +246,7 @@ it("leaves a paid order with no refund alone", async () => {
   render(<OrderPage />);
   await screen.findByTestId("status-block");
 
-  expect(paragraphs("money-block")).toEqual([METHOD_LINE, "Total Paid 500 EGP", DATE_LINE]);
+  expect(paragraphs("money-block")).toEqual([COST_LINE(), DATE_LINE]);
 });
 
 // The two callers of `settledReachesTotal` still differ either side of it, deliberately: the
@@ -277,8 +293,8 @@ it("says whole when the status does, even with no settled figure sent", async ()
   render(<OrderPage />);
   await screen.findByTestId("status-block");
 
-  expect(paragraphs("money-block")).toEqual([METHOD_LINE,
-    "Order total 500 EGP",
+  expect(paragraphs("money-block")).toEqual([
+    COST_LINE(),
     // The third sentence: the column says the refund was issued, and no figure sizes it, so the
     // page says exactly that and points the buyer at their own bank. Not the completion sentence,
     // which would claim a whole nobody can measure, and not the processing one, which would
@@ -288,11 +304,16 @@ it("says whole when the status does, even with no settled figure sent", async ()
   ]);
 });
 
-it("says whole when the log recorded the refund and the row lags behind it", async () => {
-  // The second shape, which the helper could not express until it could set the fold's figure
-  // apart from the row's: the log recorded the whole refund, the row's settled figure is still
-  // zero, and the resolver - which reads the row alone - says not whole. The block prints the
-  // refund the log recorded.
+it("prints no figure for a refund the log recorded and the row has not", async () => {
+  // THE LIMIT, PINNED. The log recorded the whole refund and the row's settled column is still
+  // zero. The block reads the row's own figures and never the projection, so it prints no refund
+  // figure at all here: a block that reached for the fold would make the page right while leaving
+  // the writer that failed to stamp the column wrong and invisible. The sentence beside it still
+  // says what the state says, in the state's own words.
+  //
+  // This case used to assert "Refunded 500 EGP" on this row, which was the old block reading the
+  // fold's figure - the exact reach this limit exists to stop. If a production row is ever in this
+  // shape, the fix is the writer, not this block.
   route(
     order({
       refundStatus: "refunded",
@@ -305,11 +326,10 @@ it("says whole when the log recorded the refund and the row lags behind it", asy
   render(<OrderPage />);
   await screen.findByTestId("status-block");
 
-  expect(paragraphs("money-block")).toEqual([METHOD_LINE,
-    "Order total 500 EGP",
-    "Refunded 500 EGP",
-    DATE_LINE,
-  ]);
+  expect(paragraphs("money-block")).toEqual([COST_LINE(), DATE_LINE]);
+  expect(paragraphs("money-block").some((line) => line.startsWith("Refunded "))).toBe(false);
+  // And the absence is honest: the status block still tells the buyer what the log says happened.
+  expect(screen.getByTestId("status-block").textContent ?? "").not.toBe("");
 });
 
 it("says a part came back when the status says refunded over a settled figure short of the total", async () => {
@@ -323,9 +343,11 @@ it("says a part came back when the status says refunded over a settled figure sh
   render(<OrderPage />);
   await screen.findByTestId("status-block");
 
-  expect(paragraphs("money-block")).toEqual([METHOD_LINE,
-    "Total Paid 500 EGP",
-    `Refund: ${partialRefundSentence("150 EGP", "500 EGP")}`,
+  expect(paragraphs("money-block")).toEqual([
+    COST_LINE(),
+    "Refunded 150 EGP",
+    "Still with the shop 350 EGP",
+    `Refund: ${partialRefundStateLine()}`,
     partialRefundNote,
     DATE_LINE,
   ]);
@@ -342,9 +364,11 @@ describe("a partial that came back by hand carries no statement window", () => {
     render(<OrderPage />);
     await screen.findByTestId("status-block");
 
-    expect(paragraphs("money-block")).toEqual([METHOD_LINE,
-      "Total Paid 500 EGP",
-      `Refund: ${partialRefundSentence("150 EGP", "500 EGP")}`,
+    expect(paragraphs("money-block")).toEqual([
+      COST_LINE(),
+      "Refunded 150 EGP",
+      "Still with the shop 350 EGP",
+      `Refund: ${partialRefundStateLine()}`,
       DATE_LINE,
     ]);
   });
@@ -355,9 +379,11 @@ describe("a partial that came back by hand carries no statement window", () => {
     render(<OrderPage />);
     await screen.findByTestId("status-block");
 
-    expect(paragraphs("money-block")).toEqual([METHOD_LINE,
-      "Total Paid 500 EGP",
-      `Refund: ${partialRefundSentence("150 EGP", "500 EGP")}`,
+    expect(paragraphs("money-block")).toEqual([
+      COST_LINE(),
+      "Refunded 150 EGP",
+      "Still with the shop 350 EGP",
+      `Refund: ${partialRefundStateLine()}`,
       DATE_LINE,
     ]);
   });

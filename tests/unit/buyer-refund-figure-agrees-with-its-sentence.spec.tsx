@@ -14,13 +14,19 @@
 //   would get - and the settled column, the only record of money that actually moved, held nothing.
 //
 // The label now reads from the same facts the sentence does: a row a person owes says "Refund owed"
-// whether or not a payout exists yet, a figure taken from the fold on an unconfirmed refund says
-// "Not confirmed back", and a figure the settled column holds keeps "Refunded" because that money
-// moved.
+// whether or not a payout exists yet, a figure the settled column holds keeps "Refunded" because
+// that money moved, and a commitment nobody has moved money against prints no figure at all.
+//
+// That last clause is where this file was rebuilt rather than patched. It used to assert "Not
+// confirmed back 80.00 EGP" on the unconfirmed row, and the label is retired: it named the
+// commitment - what the buyer was told they would get - as though it were money in question, and the
+// block's rule is that a label may only promise money the row records as owed. A sentence saying the
+// provider could not be read is now paired with the absence of a refund figure, and the table below
+// states that absence rather than a word.
 //
 // The last case is the pair itself rather than either half: for each arm, the label the block
-// prints and the sentence beside it are asserted together, so a later change that moves one without
-// the other reds here rather than reaching a buyer.
+// prints - or does not - and the sentence beside it are asserted together, so a later change that
+// moves one without the other reds here rather than reaching a buyer.
 //
 // One arm is not fixed here. When the settled column holds a figure the status has not caught up
 // with, the label now says "Refunded" because that money moved, and the sentence above it still
@@ -116,14 +122,21 @@ it("names money a person owes as owed, on a row with no payout recorded yet", as
   expect(money().some((line) => line.startsWith(`${PAYMENT_FIGURE_LABEL.refunded} `))).toBe(false);
 });
 
-it("does not call an unconfirmed refund refunded when the figure is the commitment", async () => {
+it("prints no figure for a commitment nobody has moved money against", async () => {
+  // The row is a pending refund whose only figure is the commitment: 80.00 EGP the buyer was told
+  // they would get, with the settled column empty. This case used to assert "Not confirmed back
+  // 80.00 EGP" - the commitment under a label that said a refund of that size existed and could not
+  // be confirmed - and the restored truth is that the row records no money that moved, so the block
+  // prints no refund figure at all and the sentence says what is missing.
   route(row());
   render(<OrderPage />);
   await screen.findByTestId("status-block");
 
   expect(status()).toContain("We have not been able to confirm this refund yet");
-  expect(money()).toContain(`${PAYMENT_FIGURE_LABEL.notConfirmedBack} 80.00 EGP`);
+  expect(money().some((line) => line.startsWith(`${PAYMENT_FIGURE_LABEL.notConfirmedBack} `))).toBe(false);
   expect(money().some((line) => line.startsWith(`${PAYMENT_FIGURE_LABEL.refunded} `))).toBe(false);
+  // Nothing at all: the cost line and the date, and no second figure under any word.
+  expect(money().filter((line) => /[0-9]\.[0-9]{2} EGP/.test(line))).toEqual(["Total Paid: 80.00 EGP (Credit Card)"]);
 });
 
 it("keeps the settled word where the settled column holds the money that moved", async () => {
@@ -160,30 +173,42 @@ it("does not take the fold's figure for the row's commitment", () => {
 });
 
 it("agrees with its sentence on every arm where both halves read the same fact", async () => {
-  // The settled-under-a-lagging-status row is deliberately absent: its label and its sentence still
-  // disagree, and pinning that disagreement here would read as the intended contract. The third case
-  // holds the label's side of it.
-  const arms = [
+  // Rebuilt, not patched: the table now says what each arm may print, and for the unconfirmed arm it
+  // says "nothing" - the absence of a refund figure beside a sentence that says the refund could not
+  // be confirmed. That is the agreement the old table could not state, because it was written around
+  // a label ("Not confirmed back") that named the commitment as money in question.
+  const arms: Array<{ name: string; payload: any; label: string | null; sentence: string }> = [
     { name: "owed by hand", payload: row({ refundStatus: "manual" }, { moneyState: "refund_manual" }), label: PAYMENT_FIGURE_LABEL.refundOwed, sentence: "The money is still owed to you" },
-    { name: "unconfirmed", payload: row(), label: PAYMENT_FIGURE_LABEL.notConfirmedBack, sentence: "We have not been able to confirm this refund yet" },
+    { name: "unconfirmed", payload: row(), label: null, sentence: "We have not been able to confirm this refund yet" },
     { name: "came back", payload: row({ refundStatus: "refunded", refundSettledMinor: 8000 }, { moneyState: "refunded" }), label: PAYMENT_FIGURE_LABEL.refunded, sentence: "The refund is complete" },
   ];
+  // Every word this block can put on a refund figure, so an arm that prints the wrong one - or any
+  // one where it promised none - reds here.
+  const refundWords = [
+    PAYMENT_FIGURE_LABEL.refunded,
+    PAYMENT_FIGURE_LABEL.refundOwed,
+    PAYMENT_FIGURE_LABEL.notConfirmedBack,
+    PAYMENT_FIGURE_LABEL.notYetBack,
+    PAYMENT_FIGURE_LABEL.remainingWithShop,
+  ];
+  const carrying = (lines: string[], words: string[]) =>
+    lines.filter((line) => words.some((word) => line.startsWith(`${word} `)));
+
   for (const arm of arms) {
     route(arm.payload);
     render(<OrderPage />);
     await screen.findByTestId("status-block");
     const lines = money();
-    // The label this arm should carry, and no other label on the row saying the opposite.
-    expect({ arm: arm.name, label: lines.some((line) => line.startsWith(`${arm.label} `)) }).toEqual({ arm: arm.name, label: true });
+    if (arm.label === null) {
+      expect({ arm: arm.name, figures: carrying(lines, refundWords) }).toEqual({ arm: arm.name, figures: [] });
+    } else {
+      expect({ arm: arm.name, label: lines.some((line) => line.startsWith(`${arm.label} `)) }).toEqual({ arm: arm.name, label: true });
+      expect({
+        arm: arm.name,
+        others: carrying(lines, refundWords.filter((word) => word !== arm.label)),
+      }).toEqual({ arm: arm.name, others: [] });
+    }
     expect({ arm: arm.name, sentence: card().includes(arm.sentence) }).toEqual({ arm: arm.name, sentence: true });
-    // No other refund word on the row: "Order total" is the cost figure and belongs there, so the
-    // check is over the three words that describe the refund itself.
-    const refundWords = [
-      PAYMENT_FIGURE_LABEL.refunded,
-      PAYMENT_FIGURE_LABEL.refundOwed,
-      PAYMENT_FIGURE_LABEL.notConfirmedBack,
-    ].filter((label) => label !== arm.label);
-    expect({ arm: arm.name, others: lines.filter((line) => refundWords.some((label) => line.startsWith(`${label} `))) }).toEqual({ arm: arm.name, others: [] });
     cleanup();
   }
 });

@@ -90,10 +90,10 @@ const route = (payload: any) =>
 
 // The money block, reached from the label of its first figure, so the case cannot compare
 // some other part of the page by accident.
-// How the buyer paid: the block prints it on every state now (row B). It leads the list on
-// the rows that did not already print it.
-const METHOD_LINE = "Payment method Credit Card";
-
+//
+// The cost line carries the method now, on every row, so there is no separate "Payment method"
+// paragraph to lead the list: the first paragraph is the cost, and the label it wears is
+// `orderTotalLabel`'s answer - "Total Paid:" wherever the row carries a refund fact.
 const blockLines = (firstLabel: string): string[] => {
   const paragraph = screen.getByText(firstLabel).closest("p");
   const block = paragraph?.parentElement;
@@ -122,23 +122,32 @@ it("prints the arithmetic on a partly refunded order", async () => {
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Order total:")).toBeTruthy());
-  expect(blockLines("Order total")).toEqual([METHOD_LINE,
-    "Order total 500 EGP",
+  await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
+  // Three changes from the shape this case used to assert. The method rides on the cost line
+  // instead of leading the list. The cost line reads "Total Paid:" because a refund fact is proof
+  // the order took money, which is `orderTotalLabel`'s rule and not a second one kept here. And the
+  // third figure is no longer "Remaining": the row records no obligation to return the rest of the
+  // order - the buyer kept the goods - so the word says where the money is and promises nothing.
+  expect(blockLines("Total Paid:")).toEqual([
+    "Total Paid: 500 EGP (Credit Card)",
     "Refunded 150 EGP",
-    "Remaining 350 EGP",
+    "Still with the shop 350 EGP",
     dateLine,
   ]);
+  expect(screen.queryByText("Remaining")).toBeNull();
 });
 
-it("says the money is still with the shop while a case is open, instead of Remaining", async () => {
-  // The same arithmetic, but the row is one the shop is answering a problem about: "Remaining"
-  // there reads as an amount still being argued over, and the sentence above the figures has
-  // already named the shop. The label says where the money is. The state comes from the payload's
-  // own orderSupport, which is the field the case sentence above this block reads.
+it("says the money is still with the shop while a case is open, instead of the owed word", async () => {
+  // The same arithmetic, but this row records a cap on the refund that has only partly settled:
+  // 400.00 committed, 150.00 settled. That is the shape where the remainder's word has to choose
+  // between "who has it" and "what is owed", and a live case decides it - the money is not late, it
+  // is with the shop while the shop answers, which is also the buyer's answer to "when". The state
+  // comes from the payload's own orderSupport, which is the field the case sentence above this
+  // block reads.
   route(
     order({
       status: "Paid",
+      refundedMinor: 40000,
       refundSettledMinor: 15000,
       orderSupport: {
         action: "view_case",
@@ -154,7 +163,7 @@ it("says the money is still with the shop while a case is open, instead of Remai
         deliveryStatus: "Packed",
         headline: "problem_reported",
         moneyState: "partly_refunded",
-        refundedMinor: 15000,
+        refundedMinor: 40000,
         caseOpen: true,
         problemOpen: true,
       }),
@@ -163,23 +172,30 @@ it("says the money is still with the shop while a case is open, instead of Remai
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Order total:")).toBeTruthy());
-  expect(blockLines("Order total")).toEqual([METHOD_LINE,
-    "Order total 500 EGP",
+  await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
+  expect(blockLines("Total Paid:")).toEqual([
+    "Total Paid: 500 EGP (Credit Card)",
     "Refunded 150 EGP",
     "Still with the shop 350 EGP",
     dateLine,
   ]);
+  // The owed word is what the row records, so it is what this case has to prove is NOT printed while
+  // the case holds the answer - and "Remaining" is gone from the family entirely.
+  expect(screen.queryByText("Not yet back")).toBeNull();
+  expect(screen.queryByText("Refund owed")).toBeNull();
   expect(screen.queryByText("Remaining")).toBeNull();
 });
 
-it("keeps the neutral word when the case is in a state the build cannot read", async () => {
+it("keeps the owed word when the case is in a state the build cannot read", async () => {
   // `in_review` is how the payload reports a live case row in a status nothing in the tree writes.
   // A case exists - the case sentence above the figures says so - but the state cannot support a
-  // claim about who is holding the money, so the figure keeps the word it had.
+  // claim about who is holding the money, so the label falls back to what the row records rather
+  // than guessing in either direction: the cap is still outstanding, so the rest is not back yet.
+  // The neutral word this case used to assert ("Remaining") is retired; the obligation decides now.
   route(
     order({
       status: "Paid",
+      refundedMinor: 40000,
       refundSettledMinor: 15000,
       orderSupport: {
         action: "view_case",
@@ -195,7 +211,7 @@ it("keeps the neutral word when the case is in a state the build cannot read", a
         deliveryStatus: "Packed",
         headline: "problem_reported",
         moneyState: "partly_refunded",
-        refundedMinor: 15000,
+        refundedMinor: 40000,
         caseOpen: true,
         problemOpen: true,
       }),
@@ -204,17 +220,17 @@ it("keeps the neutral word when the case is in a state the build cannot read", a
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Order total:")).toBeTruthy());
-  expect(blockLines("Order total")).toEqual([METHOD_LINE,
-    "Order total 500 EGP",
+  await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
+  expect(blockLines("Total Paid:")).toEqual([
+    "Total Paid: 500 EGP (Credit Card)",
     "Refunded 150 EGP",
-    "Remaining 350 EGP",
+    "Not yet back 350 EGP",
     dateLine,
   ]);
   expect(screen.queryByText("Still with the shop")).toBeNull();
 });
 
-it("prints how much is not back when the provider could not be read", async () => {
+it("prints no figure it cannot confirm when the provider could not be read", async () => {
   route(
     order({
       refundStatus: "unverified",
@@ -224,17 +240,20 @@ it("prints how much is not back when the provider could not be read", async () =
 
   render(<OrderPage />);
 
-  // The state's own sentence still says the confirmation is missing; the figure says how
-  // much of the buyer's money is in question, which the block used to leave out.
+  // The state's own sentence still says the confirmation is missing. What changed is the figure:
+  // this case used to assert "Not confirmed back 500 EGP" - a label the design removed, over a
+  // figure no column records, on the row whose whole answer is that nobody can read the provider.
+  // The block now prints no refund figure here at all, and the sentence carries the state.
   await waitFor(() => expect(screen.getByText(refundLineFor("unverified"))).toBeTruthy());
-  expect(blockLines("Total Paid")).toEqual([METHOD_LINE,
-    "Total Paid 500 EGP",
-    "Not confirmed back 500 EGP",
+  expect(blockLines("Total Paid:")).toEqual([
+    "Total Paid: 500 EGP (Credit Card)",
     dateLine,
   ]);
+  expect(screen.queryByText(/Not confirmed back/)).toBeNull();
+  expect(screen.queryByText(/Remaining/)).toBeNull();
 });
 
-it("prints how much is not back when the refund fell to a person", async () => {
+it("prints no figure when the refund fell to a person and nothing has moved", async () => {
   route(
     order({
       refundStatus: "manual",
@@ -244,15 +263,19 @@ it("prints how much is not back when the refund fell to a person", async () => {
 
   render(<OrderPage />);
 
+  // The sentence says a person pays it back; nothing on the row prices it, so nothing here may. This
+  // case used to assert "Not yet back 500 EGP" - total minus a settled figure of zero, labelled as
+  // though a refund of that size were on its way.
   await waitFor(() => expect(screen.getByText(refundLineFor("manual"))).toBeTruthy());
-  expect(blockLines("Total Paid")).toEqual([METHOD_LINE,
-    "Total Paid 500 EGP",
-    "Not yet back 500 EGP",
+  expect(blockLines("Total Paid:")).toEqual([
+    "Total Paid: 500 EGP (Credit Card)",
     dateLine,
   ]);
+  expect(screen.queryByText(/Not yet back/)).toBeNull();
+  expect(screen.queryByText(/Refund owed/)).toBeNull();
 });
 
-it("takes the money already back off the outstanding figure", async () => {
+it("names the money already back, and derives nothing on the row the provider could not be read for", async () => {
   route(
     order({
       refundStatus: "unverified",
@@ -263,13 +286,18 @@ it("takes the money already back off the outstanding figure", async () => {
 
   render(<OrderPage />);
 
+  // This case used to assert that the block "takes the money already back off the outstanding
+  // figure" and printed "Not confirmed back 300 EGP". There is no outstanding figure to take it off
+  // any more: the recorded money prints as returned, and the remainder - the one quantity this row
+  // cannot confirm - is not printed at all.
   await waitFor(() => expect(screen.getByText("Refunded")).toBeTruthy());
-  expect(blockLines("Order total")).toEqual([METHOD_LINE,
-    "Order total 500 EGP",
+  expect(blockLines("Total Paid:")).toEqual([
+    "Total Paid: 500 EGP (Credit Card)",
     "Refunded 200 EGP",
-    "Not confirmed back 300 EGP",
     dateLine,
   ]);
+  expect(screen.queryByText(/Not confirmed back/)).toBeNull();
+  expect(screen.queryByText(/300 EGP/)).toBeNull();
 });
 
 it("prints no outstanding figure on a cash order", async () => {
@@ -288,14 +316,12 @@ it("prints no outstanding figure on a cash order", async () => {
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Order total:")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
   // The cash voice and the cash refund line are on this row by design; what must not be
-  // here is a figure claiming the platform owes the buyer money it never took.
-  expect(blockLines("Order total")).toEqual([
-    // No log and no refund word: the block states the method, and the total line's own
-    // label carries the money answer.
-    "Payment method Cash on Delivery",
-    "Order total 500 EGP",
+  // here is a figure claiming the platform owes the buyer money it never took. The method rides on
+  // the cost line now, and the label is "Total Paid:" because the row carries a refund word.
+  expect(blockLines("Total Paid:")).toEqual([
+    "Total Paid: 500 EGP (Cash on Delivery)",
     `Refund: ${orderCashRefundLineFor("manual")}`,
     dateLine,
   ]);
@@ -324,33 +350,33 @@ it("prints the settled figure the row records, and never the arithmetic differen
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Order total:")).toBeTruthy());
-  expect(blockLines("Order total")).toEqual([
+  await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
+  expect(blockLines("Total Paid:")).toEqual([
     // The claim about the money, in the refund's own words rather than the column's "Paid".
     "Payment Status Checking your refund",
-    "Payment method Credit Card",
-    "Order total 500 EGP",
+    "Total Paid: 500 EGP (Credit Card)",
     // The figure the row records, named as returned. It is the same figure the with-log row prints
     // in its refund sentence, read off the same column.
     "Refunded 200 EGP",
     // The retry sentence is kept: the sweep selects Cancelled rows in "pending" and "unverified"
-    // every half hour, so on this row it is true unless one of the three guards stopped it - and
-    // the stop-specific sentences are chosen from the guard the row carries.
+    // every half hour, so on this row it is true unless one of the three guards stopped it - and the
+    // stop-specific sentences are chosen from the guard the row carries.
     `Refund: ${refundLineFor("unverified")}`,
     dateLine,
   ]);
   // Nothing here prices a refund the row did not record: no arithmetic remainder under any label.
   expect(screen.queryByText(/Not confirmed back/)).toBeNull();
   expect(screen.queryByText(/Remaining/)).toBeNull();
+  expect(screen.queryByText(/Still with the shop/)).toBeNull();
   // And the window is not printed on this row: the provider could not be read, so there is no
   // landed refund to give a statement window for.
   expect(screen.queryByText(/5 to 10 business days/)).toBeNull();
 });
 
 it("reads the row's own settled figure when the order has no log", async () => {
-  // Without a log the block keeps the column's shape - the total stays Total Paid - and
-  // the outstanding figure is the only new line. The settled figure has to reach the
-  // module from the row, which is what this case binds.
+  // Without a log the block keeps the column's shape - the cost line carries the method and the
+  // label a refund fact earns - and the settled figure has to reach the module from the row, which
+  // is what this case binds.
   route(
     order({
       refundStatus: "unverified",
@@ -361,12 +387,9 @@ it("reads the row's own settled figure when the order has no log", async () => {
 
   render(<OrderPage />);
 
-  // Nothing arrived in the column's reading of this cancelled row, so the total keeps the
-  // neutral label - the figure the case is about is the one under it.
-  await waitFor(() => expect(screen.getByText("Order total:")).toBeTruthy());
-  expect(blockLines("Order total")).toEqual([
-    "Payment method Credit Card",
-    "Order total 500 EGP",
+  await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
+  expect(blockLines("Total Paid:")).toEqual([
+    "Total Paid: 500 EGP (Credit Card)",
     // The row's own settled figure, which is what this case exists to bind: it has to reach the
     // module from the row. It is printed as returned, for the reason the case above records.
     "Refunded 200 EGP",
@@ -383,7 +406,7 @@ it("reads the row's own settled figure when the order has no log", async () => {
 // Today's code always writes an amount, so this arm is reachable through legacy rows rather than
 // through a new refund - but the rows exist, and one of them was on the landing database while
 // this was written. The case that matters is the pair: the sentence and the figures read together.
-it("does not print Remaining as the whole order when the refund has no amount recorded", async () => {
+it("prints no remainder as the whole order when the refund has no amount recorded", async () => {
   route(
     order({
       status: "Paid",
@@ -404,15 +427,20 @@ it("does not print Remaining as the whole order when the refund has no amount re
   await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
   // The pair, in one assertion: the sentence says money came back, and no figure on the block
   // contradicts it. "Remaining is absent" alone would have passed on the broken build.
-  const lines = blockLines("Total Paid");
+  const lines = blockLines("Total Paid:");
   expect(screen.getByText(/Part of the 80 EGP you paid has been refunded/)).toBeTruthy();
   // And the sentence beside the block says nothing either, for the same reason: no figure records
   // how much came back, so neither the remainder nor the finish line may state one.
   expect(screen.queryByTestId("refund-finishing")).toBeNull();
-  expect(lines).toEqual([METHOD_LINE, "Total Paid 80 EGP", dateLine]);
+  expect(lines).toEqual(["Total Paid: 80 EGP (Credit Card)", dateLine]);
+  expect(screen.queryByText(/Still with the shop/)).toBeNull();
 });
 
-it("prints the remainder when the refund event carries an amount", async () => {
+// The limit, stated where a reader of this family will meet it: the block reads the row's columns
+// and never the fold's figures. A row whose only record of the amount is the projection therefore
+// prints no refund figure at all - the fold-versus-row disagreement is a writer problem, and the pin
+// that keeps this block from papering over it is in order-page-money-block-refund-on-the-row.
+it("does not print the fold's figure when the row records no amount", async () => {
   route(
     order({
       status: "Paid",
@@ -430,40 +458,39 @@ it("prints the remainder when the refund event carries an amount", async () => {
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Order total:")).toBeTruthy());
-  expect(blockLines("Order total")).toEqual([METHOD_LINE,
-    "Order total 80 EGP",
-    "Refunded 30 EGP",
-    "Remaining 50 EGP",
-    dateLine,
-  ]);
+  await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
+  // The fold says 30.00 came back and 50.00 is left; the row records neither, so neither prints.
+  // The case above used to assert "Refunded 30 EGP" and "Remaining 50 EGP" here, which was the old
+  // block reading the projection - the very thing this module's header says it will not do.
+  expect(blockLines("Total Paid:")).toEqual(["Total Paid: 80 EGP (Credit Card)", dateLine]);
 });
 
-it("prints the remainder when a later event carries the amount", async () => {
-  // The arm that makes the recovery worth doing: the refunded event itself carries no amount and a
-  // later one does, and the fold's sum is what the figures read.
+it("prints the remainder when the row records the amount that came back", async () => {
+  // The arm that makes the recovery worth doing, on today's rows: the amount is in the row's own
+  // settled column, so the block prints what came back and what is left, and the remainder says
+  // where the money is because the row records no obligation to return it.
   route(
     order({
       status: "Paid",
       total: 80,
-      refundSettledMinor: 0,
+      refundSettledMinor: 3000,
       state: state({
         status: "Paid",
         deliveryStatus: "Delivered",
         headline: "placed",
         moneyState: "partly_refunded",
-        refundedMinor: 5000,
+        refundedMinor: 3000,
       }),
     }),
   );
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Order total:")).toBeTruthy());
-  expect(blockLines("Order total")).toEqual([METHOD_LINE,
-    "Order total 80 EGP",
-    "Refunded 50 EGP",
-    "Remaining 30 EGP",
+  await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
+  expect(blockLines("Total Paid:")).toEqual([
+    "Total Paid: 80 EGP (Credit Card)",
+    "Refunded 30 EGP",
+    "Still with the shop 50 EGP",
     dateLine,
   ]);
 });
