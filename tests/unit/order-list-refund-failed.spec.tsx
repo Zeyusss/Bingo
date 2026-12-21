@@ -79,8 +79,13 @@ describe("the list payload's refundFailed flag", () => {
     // The shape this flag was blind to: the door makes the provider call itself, so there is no
     // case row to read "failed" from, and the buyer read only that the money was owed.
     db.orders.findMany.mockResolvedValue([
-      { id: "o-refused", status: "Paid", paymentMethod: "card", total: 100, userId: "u1", refundProviderRefusedAt: new Date() },
+      // The stamp is written with `refundStatus: "manual"` in one statement, so that is the row a
+      // refusal leaves - and the flag asks `providerRefusedRefund`, which needs both facts.
+      { id: "o-refused", status: "Paid", paymentMethod: "card", total: 100, userId: "u1", refundStatus: "manual", refundProviderRefusedAt: new Date() },
       { id: "o-nothing-asked", status: "Paid", paymentMethod: "Paymob", total: 100, userId: "u1", refundProviderRefusedAt: null },
+      // Refused and then paid back by hand: the stamp is history and the money has gone back, so
+      // the list may not say the refund failed. Read raw, this row said it did.
+      { id: "o-settled", status: "Cancelled", paymentMethod: "card", total: 100, userId: "u1", refundStatus: "refunded", refundSettledMinor: 10000, refundProviderRefusedAt: new Date() },
     ]);
     db.order_cases.aggregateRaw.mockResolvedValue([]);
     const res = makeRes();
@@ -92,6 +97,8 @@ describe("the list payload's refundFailed flag", () => {
     expect(byId["o-refused"].refundFailed).toBe(true);
     // Nothing was asked, so nothing may claim an attempt failed.
     expect(byId["o-nothing-asked"].refundFailed).toBe(false);
+    // And the stamp outlives the refund: a settled row does not read as refused.
+    expect(byId["o-settled"].refundFailed).toBe(false);
   });
 
   it("asks once for the page's cases, not once per order", async () => {

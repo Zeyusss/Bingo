@@ -53,23 +53,65 @@ it("reads as refused on no row that carries no stamp", () => {
   expect(providerRefusedRefund(undefined)).toBe(false);
 });
 
-it("is the only way the two readers ask the question", () => {
-  const headline = fs.readFileSync(
-    path.join(__dirname, "../../packages/utils/order-headline-for-order.ts"),
-    "utf8",
-  );
-  // The ungated reader that made the row real: it computed `refundFailed` from the raw column, and
-  // only two arms' ordering kept that from a screen. It asks the helper now.
-  expect(headline).toContain("providerRefusedRefund(order)");
-  expect(headline).not.toMatch(/refundProviderRefusedAt\s*!=/);
-  expect(headline).not.toMatch(/refundProviderRefusedAt\s*===?\s*null/);
+it("is the only way the tree asks the question, and the one exception says why", () => {
+  // A walk, not a search I can describe. The first version of this pin read two files and could not
+  // see a third reader, which is exactly how two more raw reads survived the first cut - the buyer's
+  // detail payload and the admin list both computed `refundFailed` from the column. So this reads
+  // every source file under apps/ and packages/ and decides, line by line, which hits are allowed.
+  const root = path.join(__dirname, "../..");
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "node_modules" || entry.name === ".next" || entry.name === "dist") continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(ts|tsx)$/.test(entry.name)) files.push(full);
+    }
+  };
+  walk(path.join(root, "apps"));
+  walk(path.join(root, "packages"));
 
-  const operatorCopy = fs.readFileSync(
-    path.join(__dirname, "../../packages/utils/operator-refund-copy.ts"),
+  const allowed = [
+    // The helper itself, which is where the column is supposed to be read.
+    /packages\/utils\/refund-refusal\.ts$/,
+  ];
+  // Hits that are not claims about the refund's state, each with the reason it is allowed.
+  const allowedLines: Array<[RegExp, string]> = [
+    [/refundProviderRefusedAt\?:\s/, "a type declaration: the field's shape"],
+    [/refundProviderRefusedAt:\s*true/, "a Prisma select: it sends the column to a page, it does not read it"],
+    [/refundProviderRefusedAt:\s*refundRefusedByProvider/, "the writer: the cancel door's own refusal arm"],
+    [/refundProviderRefusedAt:\s*refusedAt/, "the writer: the cancel door's own refundRecord"],
+    [
+      /Boolean\(\s*$/,
+      "the admin queue's send-money warning (orders.ts:7694): kept on the raw stamp on purpose",
+    ],
+  ];
+  const offenders: string[] = [];
+  for (const file of files) {
+    if (allowed.some((re) => re.test(file))) continue;
+    const lines = fs.readFileSync(file, "utf8").split("\n");
+    lines.forEach((line, index) => {
+      if (!line.includes("refundProviderRefusedAt")) return;
+      // Prose about the column is not a read of it. Every hit below is code.
+      const trimmed = line.trim();
+      if (trimmed.startsWith("//") || trimmed.startsWith("*") || trimmed.startsWith("/*")) return;
+      if (allowedLines.some(([re]) => re.test(line))) return;
+      // The one raw read that is allowed keeps its decision beside it rather than in this list.
+      if (
+        line.trim() === "(order as { refundProviderRefusedAt?: unknown }).refundProviderRefusedAt," &&
+        lines.slice(Math.max(0, index - 6), index).join("\n").includes("deliberately not through `providerRefusedRefund`")
+      ) {
+        return;
+      }
+      offenders.push(`${path.relative(root, file)}:${index + 1} ${line.trim()}`);
+    });
+  }
+  expect(offenders).toEqual([]);
+  // And the one exception is stated at the site, not only here.
+  const orders = fs.readFileSync(
+    path.join(root, "apps/order-service/src/controllers/order/orders.ts"),
     "utf8",
   );
-  // The admin list's line, which was already gated on the same two facts: it asks the helper too,
-  // so the two readers cannot drift apart the day one of them changes its mind.
-  expect(operatorCopy).toContain("providerRefusedRefund(order)");
-  expect(operatorCopy).not.toContain("order?.refundProviderRefusedAt &&");
+  expect(orders).toContain("deliberately not through `providerRefusedRefund`");
+  expect(orders).toContain("show the warning and cost a look, not to hide");
 });
