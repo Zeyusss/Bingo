@@ -192,6 +192,16 @@ const titles = (deps: any) =>
 const messages = (deps: any) =>
   deps.prisma.notifications.create.mock.calls.map((call: any[]) => call[0].data.message);
 
+// The attempt claim is a status write in this census: it names the status it takes, `pending`, on
+// the row it enters. Its where decides whether it lands, so a case that means "nothing moved the
+// row" names this entry and asserts that no decision follows it - the claim itself writing the
+// status the row already carries is not a movement, and the case where it moves a row with no
+// status is driven in recon-owed-and-unread-settles.spec.ts.
+const attemptClaim = () => ({
+  where: expect.any(Object),
+  data: { refundStatus: "pending", refundAttempts: 1, refundLastAttemptAt: expect.any(Date) },
+});
+
 const statusWrites = (deps: any) =>
   deps.prisma.orders.updateMany.mock.calls
     .map((call: any[]) => call[0])
@@ -216,6 +226,7 @@ describe("settlePendingRefund", () => {
     });
     await settlePendingRefund(makeOrder(), deps);
     expect(statusWrites(deps)).toEqual([
+      attemptClaim(),
       {
         where: {
           id: "order-1",
@@ -542,6 +553,7 @@ describe("settlePendingRefund", () => {
     // refund: a settled row that keeps "still with the provider" is a sentence
     // about a wait that is over.
     expect(statusWrites(deps)).toEqual([
+      attemptClaim(),
       {
         where: {
           id: "order-1",
@@ -597,7 +609,7 @@ describe("settlePendingRefund", () => {
     expect(claim.where.AND).toEqual(expect.arrayContaining([chargebackLossAbsentWhere()]));
     // A claim that matched nothing writes nothing, so no refund is sent on the row.
     expect(deps.processRefund).not.toHaveBeenCalled();
-    expect(statusWrites(deps)).toEqual([]);
+    expect(statusWrites(deps)).toEqual([attemptClaim()]);
   });
 
   it("does not count an attempt or tell the buyer when the provider could not be read", async () => {
@@ -658,7 +670,7 @@ describe("settlePendingRefund", () => {
 
     expect(result.state).toBe("pending");
     expect(deps.processRefund).not.toHaveBeenCalled();
-    expect(statusWrites(deps)).toEqual([]);
+    expect(statusWrites(deps)).toEqual([attemptClaim()]);
     expect(titles(deps)).toEqual(["We are still confirming your refund"]);
   });
 
@@ -703,7 +715,7 @@ describe("settlePendingRefund", () => {
     const result = await settlePendingRefund(makeOrder(), deps);
 
     expect(result.state).toBe("pending");
-    expect(statusWrites(deps)).toEqual([]);
+    expect(statusWrites(deps)).toEqual([attemptClaim()]);
     expect(titles(deps)).toEqual(["We are still confirming your refund"]);
 
     // The next attempt failing again does not send a second notice.
@@ -738,6 +750,7 @@ describe("settlePendingRefund", () => {
     // The queue row carries its reason: the write that says a person is needed
     // is the same write that says why.
     expect(statusWrites(deps)).toEqual([
+      attemptClaim(),
       {
         // Keyed on "pending" alone, and that is the design: this write hands the row
         // to a person to settle by hand, and an unverified row is one nobody could
@@ -893,7 +906,7 @@ describe("settlePendingRefund", () => {
 
     expect(result.state).toBe("pending");
     expect(deps.processRefund).toHaveBeenCalledTimes(1);
-    expect(statusWrites(deps)).toEqual([]);
+    expect(statusWrites(deps)).toEqual([attemptClaim()]);
     expect(titles(deps)).toEqual([]);
   });
 
@@ -983,7 +996,7 @@ describe("settlePendingRefund", () => {
     const result = await settlePendingRefund(makeOrder(), deps);
 
     expect(result.state).toBe("pending");
-    expect(statusWrites(deps)).toEqual([]);
+    expect(statusWrites(deps)).toEqual([attemptClaim()]);
     expect(titles(deps)).toEqual([]);
     expect(deps.processRefund).not.toHaveBeenCalled();
     // The log says what was seen. "In flight" is a fact about the money; the
@@ -1015,7 +1028,7 @@ describe("settlePendingRefund", () => {
     const result = await settlePendingRefund(makeOrder(), deps);
 
     expect(result.state).toBe("pending");
-    expect(statusWrites(deps)).toEqual([]);
+    expect(statusWrites(deps)).toEqual([attemptClaim()]);
     expect(deps.processRefund).not.toHaveBeenCalled();
     // Nothing was learned, so nothing may be claimed: the message says the read
     // failed, not that the refund is in flight.
@@ -1127,6 +1140,7 @@ describe("an admin alert with no admin account to receive it", () => {
     // whether or not an admin notification went out.
     expect(result.state).toBe("manual");
     expect(statusWrites(deps)).toEqual([
+      attemptClaim(),
       expect.objectContaining({ data: expect.objectContaining({ refundStatus: "manual" }) }),
     ]);
     // Neither notice is written now: the admin notice is the one that had nowhere to go,
@@ -1154,7 +1168,14 @@ describe("the refund sweep's selection", () => {
     // question to ask again, and the only way the sweep asks it again is by
     // selecting the row. It is still not the same as "pending" - the two are told
     // apart inside the settle step, where the provider is actually asked.
-    expect(where.refundStatus).toEqual({ in: ["pending", "unverified"] });
+    // Two arms, and the second one is the owed-and-unread row: a cancel that could not read the
+    // provider writes the cap and no status, and no other queue lists a null status. The pair is
+    // in an OR of its own, beside the guards' AND array, because a top-level OR is a key of its
+    // own and the guards are AND clauses.
+    expect(where.OR).toEqual([
+      { refundStatus: { in: ["pending", "unverified"] } },
+      { AND: [unset("refundStatus"), { refundOwedMinor: { gt: 0 } }] },
+    ]);
     // Past the wait, so a refund the provider is still working on is not retried
     // every half hour.
     expect(where.updatedAt.lt).toBeInstanceOf(Date);
@@ -1172,7 +1193,15 @@ describe("the refund sweep's selection", () => {
     // replaced the first and the sweep went on paying what the other refused.
     const where = findMany().mock.calls[0][0].where;
     expect(where.AND).toEqual(expect.arrayContaining([noCaseHoldsTheMoney()]));
-    expect(where.OR).toBeUndefined();
+    // The top-level OR is the population pair, not a guard: the guards stay in the AND array,
+    // because a guard spread into the OR would widen the page instead of narrowing it.
+    expect(where.OR).toEqual([
+      { refundStatus: { in: ["pending", "unverified"] } },
+      { AND: [unset("refundStatus"), { refundOwedMinor: { gt: 0 } }] },
+    ]);
+    // One guard, in one array: a copy in the OR would let a held row through on the arm it sat
+    // in, which is the defect the array exists to prevent.
+    expect(where.AND.filter((clause: any) => JSON.stringify(clause) === JSON.stringify(noCaseHoldsTheMoney()))).toHaveLength(1);
   });
 
   it("keeps out a stamped order, because a dispute has to be looked at before it is paid", async () => {
@@ -1187,7 +1216,10 @@ describe("the refund sweep's selection", () => {
     // The case guard it sits beside is still in the query, in the same array: two
     // top-level ORs would mean one of them had replaced the other.
     expect(where.AND).toEqual(expect.arrayContaining([noCaseHoldsTheMoney()]));
-    expect(where.OR).toBeUndefined();
+    expect(where.OR).toEqual([
+      { refundStatus: { in: ["pending", "unverified"] } },
+      { AND: [unset("refundStatus"), { refundOwedMinor: { gt: 0 } }] },
+    ]);
   });
 
   it("keeps out an order whose payment the bank already took back, and reads the columns that answer it", async () => {
@@ -1200,7 +1232,12 @@ describe("the refund sweep's selection", () => {
     const args = findMany().mock.calls[0][0];
     expect(args.where.AND).toEqual(expect.arrayContaining([chargebackLossAbsentWhere()]));
     expect(args.where.AND).toEqual(expect.arrayContaining([unset("needsReconciliationAt")]));
-    expect(args.where.OR).toBeUndefined();
+    // The OR carries the population pair and the loss guard stays in the AND array beside the
+    // other two: the guard is an AND of two ORs itself, so it cannot be spread into the OR.
+    expect(args.where.OR).toEqual([
+      { refundStatus: { in: ["pending", "unverified"] } },
+      { AND: [unset("refundStatus"), { refundOwedMinor: { gt: 0 } }] },
+    ]);
     // A sweep that cannot see the loss cannot exclude it: the projection carries the
     // columns the clause asks about.
     expect(args.select.chargebackLostAt).toBe(true);
@@ -1264,6 +1301,7 @@ describe("an unverified refund", () => {
     // A claim that also matched an already-unverified row would append the event on
     // every pass and move the clock the escalation reads.
     expect(statusWrites(deps)).toEqual([
+      attemptClaim(),
       {
         where: { id: "order-1", refundStatus: "pending" },
         data: {
