@@ -27,7 +27,7 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
 
 import CaseRefundPanel, { asCaseId, caseRowOf, type CaseRow } from "../../apps/admin-ui/src/app/order/[id]/CaseRefundPanel";
 import { formatEgp } from "../../apps/admin-ui/src/utils/format-currency";
-import { orderTotalMinorOf } from "../../apps/admin-ui/src/utils/order-total-minor";
+import { orderTotalMinorOf } from "@packages/utils/order-total-minor";
 
 afterEach(() => {
   cleanup();

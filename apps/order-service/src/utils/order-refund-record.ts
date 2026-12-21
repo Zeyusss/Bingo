@@ -42,6 +42,7 @@ import type { Prisma } from "@prisma/client";
 // cannot carry it - `releaseRefundedMinor` is the one that cannot, because the log has no decrease.
 
 import prisma from "@packages/libs/prisma";
+import { orderTotalMinorOf } from "@packages/utils/order-total-minor";
 import { unset } from "@packages/libs/mongo/unset";
 import { formatEgp } from "@packages/utils/currency";
 import { reservationHoldingStatusClause } from "./case-release";
@@ -247,9 +248,20 @@ export const refundRecordWhere = (input: {
   ],
 });
 
-/** An order's total in minor units, the unit the ledger, the provider and a case decision use. */
-export const orderTotalMinor = (total?: number | null): number =>
-  Math.round(Number(total ?? 0) * 100);
+/**
+ * An order's total in minor units, the unit the ledger, the provider and a case decision use.
+ *
+ * One definition, in `packages/utils/order-total-minor.ts`, because three copies of
+ * `Math.round(Number(total ?? 0) * 100)` were reading an absent total as zero: `Number(null)` is
+ * 0, so the null this column can carry on a legacy row priced as "this order charged nothing" -
+ * a claim about money made from a read that carried none. The shared helper answers NaN for
+ * anything it cannot price, and the screen, the ledger and this file now agree on that.
+ *
+ * The name here is the service's spelling of it. A second expression under a second name is what
+ * made `case-decision.ts` import this as `orderTotalMinorOf` and read like the fixed helper while
+ * doing the old thing.
+ */
+export const orderTotalMinor = orderTotalMinorOf;
 
 /**
  * The refund fields to write on an order whose full amount was handed back, or

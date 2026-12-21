@@ -7,7 +7,7 @@ import { useAdminStepUp, withStepUp } from '../../../utils/adminStepUp';
 import { useParams, useRouter } from 'next/navigation';
 import { formatEgp } from "@/utils/format-currency";
 import { ledgerNamesAPayer } from "@packages/utils/refund-copy";
-import { orderTotalMinorOf } from "@/utils/order-total-minor";
+import { orderTotalMinorOf } from "@packages/utils/order-total-minor";
 import CaseRefundPanel from "./CaseRefundPanel";
 import { orderCouponUsedLabel, orderDiscountLine, orderDiscountParts } from "../../../utils/order-discount-line";
 import { adminRefundStateWord, caseRefundWord } from "../../../utils/order-refund-state";
