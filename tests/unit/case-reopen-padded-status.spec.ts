@@ -67,6 +67,13 @@ jest.mock("@packages/libs/prisma", () => {
       update: jest.fn(async ({ data }: any) => Object.assign(state().order, data)),
     },
     case_events: { create: jest.fn(async () => ({})) },
+    // The order's log, for the movement the release appends inside this transaction.
+    order_events: {
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+      findUnique: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+    },
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), count: jest.fn(async () => 0) },
     withdrawal_requests: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
   });
@@ -80,7 +87,11 @@ jest.mock("@packages/libs/prisma", () => {
     },
     $transaction: jest.fn(async (fn: any) => {
       const staged = (global as any).__clone((global as any).__committed);
-      const result = await fn(build(() => staged));
+      // The handle is marked as the interactive transaction it models: the release appends the
+      // movement it made, and the event writer refuses a client it cannot tell from a root one.
+      const result = await fn(
+        require("../helpers/interactive-transaction-fixture").asTransactionHandle(build(() => staged)),
+      );
       (global as any).__committed = staged; // reached only if the callback finished
       return result;
     }),
@@ -118,6 +129,12 @@ beforeEach(() => {
     },
     order: {
       id: "order-1",
+      // The append reads the row's version and snapshot, and the reopen appends the movement its
+      // release made. Zero is the version these fixtures model, so the append computes 1 and the
+      // shared raw double answers 1.
+      stateVersion: 0,
+      stateProjection: null,
+      lastEventAt: null,
       status: "Paid",
       isDeleted: false,
       fundsFrozenAt: null,

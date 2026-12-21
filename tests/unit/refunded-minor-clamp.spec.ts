@@ -15,7 +15,7 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 import { recordRefundedMinor, releaseRefundedMinor, reservationDelta } from "../../apps/order-service/src/utils/order-refund-record";
-import { asTransactionClient } from "../helpers/interactive-transaction-fixture";
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
 
 const row = (extra: Record<string, unknown> = {}) => ({
   refundedMinor: 0,
@@ -33,14 +33,24 @@ const txOf = (stored: Record<string, unknown>) => {
   const written: any[] = [];
   return {
     written,
-    tx: asTransactionClient({
+    // A transaction handle with the log model and the version answer the append needs: the release
+    // this spec drives appends the movement it made, and the writer refuses a client that is not an
+    // interactive transaction. `stateVersion: 0` is the row these fixtures model, so the append
+    // computes 1 and the shared double answers 1.
+    tx: asTransactionHandle({
       orders: {
-        findUnique: async () => stored,
+        findUnique: async () => ({ stateVersion: 0, stateProjection: null, lastEventAt: null, ...stored }),
         updateMany: async (args: any) => {
           written.push(args.data);
           return { count: 1 };
         },
       },
+      order_events: {
+        create: async (args: any) => args?.data ?? {},
+        findUnique: async () => null,
+        findMany: async () => [],
+      },
+      $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     }),
   };
 };
