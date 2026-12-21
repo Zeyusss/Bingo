@@ -280,6 +280,22 @@ const onRecordLabel = (row: ReconciliationQueueRow) =>
 // What a row whose refund figures did not arrive says, and why it gets no control. The completion
 // is withheld rather than offered on a zero: "nothing went back" is a claim this screen cannot make
 // about a row it could not read, and the action it authorises records money as returned.
+// The total is the other figure this screen can be handed without. The queue reads it raw
+// (orders.ts:6876-6881) so one row holding no total cannot take the page down, and the amount cell
+// keeps its dash for that row rather than printing prose inside a number - so the row says it here,
+// in the same shape as the absence above. One page, one way of saying a figure could not be read.
+//
+// Which one a row shows when it carries both: the refund-figures line, because that absence blocks
+// every action on the row while this one only blocks the actions that check a figure against the
+// order's total. Two lines saying different halves of the same "we could not read this" would leave
+// the operator to work out which is the larger fact.
+const TOTAL_NOT_READ_LABEL = "Order total not read";
+const TOTAL_NOT_READ_SENTENCE =
+  "This order's total did not arrive with the row, so this screen cannot price it or check a chargeback loss against it. The refund figures are read; the total is the one figure missing, and the order's total has to be fixed before a loss can be recorded on it.";
+
+const totalNotRead = (row: ReconciliationQueueRow): boolean =>
+  row.total === undefined || row.total === null;
+
 const UNKNOWN_FIGURES_LABEL = "Refund figures not read";
 const UNKNOWN_FIGURES_SENTENCE =
   "This order's refund figures did not arrive with the row, so this screen cannot tell whether money went back. Completing or closing on that would record money as returned that nothing here can see. Reload the row; the order page is where the refund itself is read.";
@@ -982,6 +998,18 @@ const ReconciliationQueuePage = () => {
                               className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500"
                             >
                               {UNKNOWN_FIGURES_SENTENCE}
+                            </p>
+                          </div>
+                        ) : totalNotRead(row) ? (
+                          <div className="flex flex-col items-start gap-1">
+                            <span className="whitespace-nowrap text-xs font-semibold text-gray-900">
+                              {TOTAL_NOT_READ_LABEL}
+                            </span>
+                            <p
+                              data-testid="action-detail"
+                              className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500"
+                            >
+                              {TOTAL_NOT_READ_SENTENCE}
                             </p>
                           </div>
                         ) : rowMoney(row) === "full" ? (
