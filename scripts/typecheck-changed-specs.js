@@ -355,7 +355,13 @@ const main = () => {
   // not add is printed and does not fail the run - failing on it would block every pull request -
   // but an error in a file the branch changes is the branch's own, and the exit code carries that
   // verdict instead of leaving a reader to parse two clauses.
-  const touched = new Set(touchedPaths({ base, files }));
+  // `--files` names what to compile; `--touched` names what the branch changed. The two differ
+  // when the set is an affected set rather than the diff - the specs a change reaches are mostly
+  // files the branch did not touch - and without the second flag an error in a source file this
+  // branch changed is classified as debt. Default stays the old behaviour: without `--touched`, a
+  // `--files` run compares against the files it was given.
+  const touchedBase = argument("touched", null);
+  const touched = new Set(touchedBase ? touchedPaths({ base: touchedBase }) : touchedPaths({ base, files }));
   const outsideInDiff = outsideFiles.filter((entry) => touched.has(entry.file));
 
   // Errors in files the changed specs import are counted, never compared - the same stance the
