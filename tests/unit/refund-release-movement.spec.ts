@@ -113,7 +113,7 @@ describe("the release says on the order's log what it took off", () => {
     );
 
     const result = await release();
-    expect(result).toEqual({ ok: true, refundedTotal: 0, releasedMinor: 3_000 });
+    expect(result).toEqual({ ok: true, refundedTotal: 0, movementMinor: -3_000 });
 
     // The column came off, and the log says so in the same commit.
     expect(row().refundedMinor).toBe(0);
@@ -156,7 +156,7 @@ describe("the release says on the order's log what it took off", () => {
     );
 
     const result = await release({ amountMinor: 5_000 });
-    expect(result).toEqual({ ok: true, refundedTotal: 6_000, releasedMinor: 4_000 });
+    expect(result).toEqual({ ok: true, refundedTotal: 6_000, movementMinor: -4_000 });
     expect(row().refundedMinor).toBe(6_000);
     expect(log().find((event) => event.kind === "refund_released")?.data).toEqual({ amountMinor: 4_000 });
     // The fold says 10,000 committed less the 4,000 that came off; the column says 6,000. Equal.
@@ -197,7 +197,7 @@ describe("the release says on the order's log what it took off", () => {
     const { row, folded } = install(orderRow());
 
     const result = await release();
-    expect(result).toEqual({ ok: true, refundedTotal: 0, releasedMinor: 3_000 });
+    expect(result).toEqual({ ok: true, refundedTotal: 0, movementMinor: -3_000 });
     expect(row().refundedMinor).toBe(0);
     expect(folded()?.committedMinor).toBeNull();
   });

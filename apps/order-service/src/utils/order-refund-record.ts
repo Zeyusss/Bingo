@@ -1136,7 +1136,12 @@ export const releaseRefundedMinor = async (input: {
   actorType: OrderEventActor;
   actorId?: string | null;
 }): Promise<
-  | { ok: true; refundedTotal: number; releasedMinor: number }
+  // What the column moved by, in the column's own direction: negative when the reservation came
+  // off, positive in the one case the floor raises the figure to the marker. Signed because the
+  // log carries a signed fact - a `refund_released` for a fall and a `refund_committed` for a rise -
+  // and a caller that read only "how much came off" would have to re-derive the direction from a
+  // figure it does not have.
+  | { ok: true; refundedTotal: number; movementMinor: number }
   // `recordedMinor` is the figure the order carried when the release found less than it was asked
   // to take off. It travels with the refusal because it is the only evidence of what the row
   // actually holds, and the caller's sentence is read by a person deciding whether there is a hold
@@ -1211,7 +1216,7 @@ export const releaseRefundedMinor = async (input: {
   // the marker releases only the difference. The log carries the movement for the same reason
   // `refund_committed` does after the sweep's own fix - the fold sums movements, so an event
   // carrying `nextTotal` would be added to the commitments before it and state a figure nobody wrote.
-  const releasedMinor = recorded - nextTotal;
+  const movementMinor = nextTotal - recorded;
   // In the caller's transaction, after the write it describes: the append's own claim is the
   // release's compare-and-set above, and the movement writer is the one for a caller that has
   // already moved the row's columns. A second attempt under the same key finds the row and appends
@@ -1219,12 +1224,12 @@ export const releaseRefundedMinor = async (input: {
   await recordRefundMovementIn({
     tx: input.tx,
     orderId: input.orderId,
-    movementMinor: -releasedMinor,
+    movementMinor,
     discriminator: input.discriminator,
     actorType: input.actorType,
     actorId: input.actorId,
   });
-  return { ok: true, refundedTotal: nextTotal, releasedMinor };
+  return { ok: true, refundedTotal: nextTotal, movementMinor };
 };
 
 /**
