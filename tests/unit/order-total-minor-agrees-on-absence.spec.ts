@@ -88,7 +88,12 @@ describe("an absent total is not a total of zero", () => {
     // that arm on for both, which is a decision changing under a fix that claims to change none.
     const decision = read("apps/order-service/src/utils/case-decision.ts");
     const strict = decision.match(/orderTotalMinorOf\(order\.total\) > 0/g) ?? [];
-    expect(strict).toHaveLength(3);
+    // Four sites since the lost-race recovery began appending the refund to the order's log: the
+    // three the decision already had, and the recovery's append, which reads `full` off the same
+    // running total and off nothing else. The count is the census, not a copy of any one arm - a
+    // fifth site without a line here is a change somebody has to look at, and flipping any of the
+    // four to `>= 0` still reds the assertion below.
+    expect(strict).toHaveLength(4);
     expect(decision).not.toContain("orderTotalMinorOf(order.total) >= 0");
 
     // And the helper's own answer for each input, so the arithmetic the arm rests on is in the
