@@ -441,6 +441,21 @@ export type DerivedOrderState = {
   caseOpen: boolean;
   refundedMinor: number;
   /**
+   * What the log says the shop has committed to give back, whether or not it has moved: the sum of
+   * `refund_committed` amounts. Null when no commitment in the log carried a figure - which is a
+   * fact and not a zero. The cancel route writes the event without an amount exactly where the
+   * total cannot price a refund (a total of zero, below zero, or unpriceable), because a figure
+   * invented there would be money nobody was asked for; a fold that defaulted the absence to zero
+   * would state the same false figure in another place.
+   *
+   * Deliberately not folded into `refundedMinor`, which is the money that MOVED (the sum of
+   * `refund_settled` amounts). The column vocabulary already separates the two - `refundedMinor`
+   * is the commitment and `refundSettledMinor` is the movement - and the fold's `refundedMinor`
+   * took the settled meaning under the commitment's name. That naming is its own row; this field
+   * is what a reader needs to say "owed" and "back" without asking a column.
+   */
+  committedMinor: number | null;
+  /**
    * Kinds this build does not know, once each, in the order they appear.
    *
    * The fold ignores a kind it cannot read rather than guessing at it, which is
@@ -502,6 +517,8 @@ export type OrderStateFields = {
   moneyState: OrderMoneyState;
   paymentTerms: "cod" | "prepaid" | null;
   refundedMinor: number;
+  /** What the log says was committed, not moved. Null means no figure was priced. See DerivedOrderState. */
+  committedMinor: number | null;
   problemOpen: boolean;
   problemResolved: boolean;
   caseOpen: boolean;
@@ -526,6 +543,7 @@ export const EMPTY_ORDER_STATE: OrderStateFields = {
   moneyState: "unpaid",
   paymentTerms: null,
   refundedMinor: 0,
+  committedMinor: null,
   problemOpen: false,
   problemResolved: false,
   caseOpen: false,
@@ -748,8 +766,21 @@ export const applyOrderEvent = (
     case "case_decided":
       // A decision ends the case; whether it moved money is a refund event.
       return next({ caseOpen: false });
-    case "refund_committed":
-      return next({ moneyState: "refund_pending" });
+    case "refund_committed": {
+      // The figure the event carries, kept rather than dropped. `null` when it carries none, which
+      // is the cancel route's arm on a row whose total prices no refund - absence means "no figure
+      // was priced", never zero, and a default here would state money nobody was asked for. A
+      // commitment adds to what is owed, not to what has moved, so this does not touch
+      // `refundedMinor`.
+      const committed = data.amountMinor;
+      const priced = typeof committed === "number" && Number.isFinite(committed);
+      return next({
+        moneyState: "refund_pending",
+        ...(priced
+          ? { committedMinor: Math.max(0, Math.round(Number(state.committedMinor ?? 0) + committed)) }
+          : {}),
+      });
+    }
     case "refund_settled":
       return next({
         refundedMinor: state.refundedMinor + Math.max(0, Math.round(Number(data.amountMinor ?? 0))),
@@ -817,6 +848,7 @@ const derivedOf = (fields: OrderStateFields): DerivedOrderState => {
     wasDelivered: fields.wasDelivered,
     wasCancelled: fields.wasCancelled,
     refundedMinor: fields.refundedMinor,
+    committedMinor: fields.committedMinor,
     unknownKinds: fields.unknownKinds,
   };
 };
@@ -900,6 +932,15 @@ export const readOrderStateProjection = (value: unknown): OrderStateProjection |
   if (!stringOrNull(raw.status) || !stringOrNull(raw.deliveryStatus)) return null;
   if (!stringOrNull(raw.paymentTerms)) return null;
   if (typeof raw.refundedMinor !== "number" || !Number.isFinite(raw.refundedMinor)) return null;
+  // A snapshot without this field is a snapshot this build cannot read, and null sends the reader
+  // back to the order's log - the same rule as `wasDelivered` and `wasCancelled`, and the same
+  // cost: those rows re-fold on their next read. Absent is not null here, and the difference is the
+  // whole field: null says "no figure was priced", absent says "this snapshot never asked".
+  if (!("committedMinor" in (raw as Record<string, unknown>))) return null;
+  const committedMinor = (raw as Record<string, unknown>).committedMinor;
+  if (committedMinor !== null && (typeof committedMinor !== "number" || !Number.isFinite(committedMinor))) {
+    return null;
+  }
   for (const flag of ["problemOpen", "problemResolved", "caseOpen"] as const) {
     if (typeof raw[flag] !== "boolean") return null;
   }
@@ -924,6 +965,7 @@ export const readOrderStateProjection = (value: unknown): OrderStateProjection |
     moneyState: moneyState as OrderMoneyState,
     paymentTerms: raw.paymentTerms as "cod" | "prepaid" | null,
     refundedMinor: raw.refundedMinor,
+    committedMinor: committedMinor as number | null,
     problemOpen: raw.problemOpen as boolean,
     problemResolved: raw.problemResolved as boolean,
     caseOpen: raw.caseOpen as boolean,

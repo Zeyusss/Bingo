@@ -46,6 +46,7 @@ const staleSnapshot: OrderStateProjection = {
   caseOpen: false,
   wasDelivered: false,
   wasCancelled: false,
+  committedMinor: null,
   unknownKinds: [],
 };
 
