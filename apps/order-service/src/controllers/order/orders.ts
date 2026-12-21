@@ -62,6 +62,7 @@ import { EMPTY_BUYER_SUPPORT, type BuyerOrderSupport } from "@packages/utils/ord
 import { caseRefundCloseReasonOf } from "@packages/utils/case-refund-close-reason";
 import { REFUND_STATES } from "@packages/utils/refund-copy";
 import { refundWordInsteadOfPaid } from "@packages/utils/refund-status";
+import { operatorRefundCaveatOf } from "@packages/utils/operator-refund-copy";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
 import { recordRefusalForQueue } from "../../utils/reconciliation-money";
 import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError, handlePaidOrderCannotComplete, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
@@ -6700,6 +6701,13 @@ const ORDER_ADMIN_PAYMENT_WORD_VIEW = {
   needsReconciliationAt: true,
   fundsFrozenAt: true,
   openCaseId: true,
+  // The provider's refusal, as the timestamp the refusal wrote. The word above the line is the
+  // refund reader's answer for the `manual` status a refusal writes - "Refund by hand" - so the
+  // list had one pill saying nobody has paid this back yet and nothing saying why, and a refund
+  // the provider refused was indistinguishable from a refund nobody had attempted (row: admin
+  // orders list, one pill, no second line). Selected here because it is the record of the answer,
+  // not a state the list would have to re-fold.
+  refundProviderRefusedAt: true,
 } as const;
 
 // Every order, one page at a time, with the search and the status filter in the
@@ -6834,6 +6842,11 @@ export const getAdminOrders = async (
             { ...order, refundSweepStopped: refundSweepStoppedBy(order) },
             order.status,
           ) ?? order.status,
+          // The operator's second line, from the same payload and the module that holds the
+          // sentence: the page prints what it is sent rather than reading the row's facts a
+          // second time. Null on every row the provider never refused, so the ordinary row
+          // renders nothing under its pill.
+          paymentCaveat: operatorRefundCaveatOf(order),
         };
       }),
       currentPage: page,
