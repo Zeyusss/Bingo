@@ -798,6 +798,13 @@ async function main() {
   // as the chat flow: the console's own socket goes to the gateway, and a
   // handshake through the gateway opens and stays open.
   await flow("admin: the log socket opens through the gateway and stays open", browser, async (p) => {
+    // The sign-in comes first, and the waiter is created after it, on purpose. `loginAdmin` retries
+    // a rate-limited sign-in after a 65-second wait, and this is the last admin flow, so it spends
+    // whatever is left of the per-address budget the flows before it used. Created before the
+    // sign-in, the 90-second window measured that wait plus two page loads, and on a limited run it
+    // expired before this page was opened at all - which is why the sockets the failure block now
+    // prints arrived just after it. The window measures the page and its socket, and nothing else.
+    await loginAdmin(p);
     const appSocket = p.waitForEvent("websocket", {
       predicate: (ws) => {
         const url = new URL(ws.url());
@@ -805,7 +812,6 @@ async function main() {
       },
       timeout: 90000,
     }).catch(() => null);
-    await loginAdmin(p);
     await open(p, `${ADMIN_UI}/dashboard/loggers`);
     const opened = await appSocket;
     // What this establishes is what the flow saw, not what the gateway did: the two have disagreed
