@@ -44,7 +44,8 @@ const clientText = existsSync(clientPath) ? readFileSync(clientPath, "utf8") : n
 
 // Asked before the first project is compiled, because the answer decides whether any project
 // verdict below would mean anything. A run with no client reports fifteen failing projects and
-// says nothing about the code; this says the one true thing instead.
+// says nothing about the code, and a run with a client older than the schema reports the fields
+// that schema added as errors in files nobody touched; this says the one true thing instead.
 const precondition = clientPrecondition({ clientText });
 if (precondition.refuse) {
   console.error(precondition.message);
@@ -87,7 +88,7 @@ for (const step of checked) {
   const { status, output } = runTsc(step.config);
   const problems =
     step.kind === "service"
-      ? problemsFor({ name: step.name, status, output, clientText })
+      ? problemsFor({ name: step.name, status, output })
       : problemsForBrowserPackage({ name: step.name, status, output, source: step.source });
   report(step.name, problems, output);
 }

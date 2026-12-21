@@ -112,10 +112,10 @@ const normalize = (text) => String(text ?? "").replace(/\\/g, "/");
  * Empty means the run actually checked this service's source against a client
  * generated from this schema.
  *
- * @param {{name: string, status: number, output: string, clientText?: string | null}} run
+ * @param {{name: string, status: number, output: string}} run
  * @returns {string[]}
  */
-const problemsFor = ({ name, status, output, clientText }) => {
+const problemsFor = ({ name, status, output }) => {
   const problems = [];
   const listed = normalize(output);
 
@@ -132,10 +132,6 @@ const problemsFor = ({ name, status, output, clientText }) => {
     problems.push(
       `${name} type-checked without a generated Prisma client, so a wrong field or a renamed column would pass: run npx prisma generate`,
     );
-  } else if (clientText !== undefined && clientText !== null && !normalize(clientText).includes(SCHEMA_CANARY)) {
-    problems.push(
-      `the Prisma client was not generated from this schema (no ${SCHEMA_CANARY} model): run npx prisma generate`,
-    );
   }
   return problems;
 };
@@ -143,25 +139,49 @@ const problemsFor = ({ name, status, output, clientText }) => {
 /**
  * Whether the run can answer anything at all, asked before the first project is compiled.
  *
- * With no generated client every project reports the client's own absence as a compile error -
- * `Module '"@prisma/client"' has no exported member 'PrismaClient'` - against files nobody
- * touched, and the run closes with a count of failing projects. That is a verdict about the tree,
- * and a reader cannot tell it apart from a real compile error; the lesson a lane takes away is
- * that the gate's red is noise. So the run refuses before compiling anything and says why: no
- * project verdicts at all is a smaller lie than fifteen.
+ * Two states make every verdict below a statement about something other than the code:
+ *
+ *   no client     every project reports the client's own absence as a compile error -
+ *                 `Module '"@prisma/client"' has no exported member 'PrismaClient'` - against
+ *                 files nobody touched.
+ *   stale client  the file is there and generated from an older schema, so a project that uses a
+ *                 field or a model the schema has since added reports `error TS2339` on a column
+ *                 that exists. Measured in the row behind this check: a client older than
+ *                 `chargeback_disputes` reported 13 errors in `orders.ts` and `reconciliation.ts`
+ *                 on a tree touching neither.
+ *
+ * The second one used to be asked inside `problemsFor`, after its `status !== 0` return - so a
+ * project that failed because the client was old reported "has type errors" and the client
+ * sentence was never printed. The note printed only for projects that compiled clean with a
+ * client from another schema: the population where the age is the reason was exactly the
+ * population that could not hear it. Asking both here is one sentence for every project instead
+ * of one note for the few that happened to pass.
+ *
+ * No project verdicts at all is a smaller lie than fifteen, so the run refuses before compiling
+ * anything and says why.
  *
  * @param {{clientText?: string | null}} input the generated client's text, or null when absent
  * @returns {{refuse: boolean, message: string}}
  */
-const clientPrecondition = ({ clientText }) =>
-  clientText === null || clientText === undefined
-    ? {
-        refuse: true,
-        message:
-          `refusing to type-check: ${PRISMA_CLIENT} is missing, so every project would report the client's own absence as a compile error instead of anything about the code. ` +
-          `Run \`npx prisma generate\` (offline, under a second) and run this again. No project verdicts were produced.`,
-      }
-    : { refuse: false, message: "" };
+const clientPrecondition = ({ clientText }) => {
+  if (clientText === null || clientText === undefined) {
+    return {
+      refuse: true,
+      message:
+        `refusing to type-check: ${PRISMA_CLIENT} is missing, so every project would report the client's own absence as a compile error instead of anything about the code. ` +
+        `Run \`npx prisma generate\` (offline, under a second) and run this again. No project verdicts were produced.`,
+    };
+  }
+  if (!normalize(clientText).includes(SCHEMA_CANARY)) {
+    return {
+      refuse: true,
+      message:
+        `refusing to type-check: ${PRISMA_CLIENT} was not generated from this schema (no \`${SCHEMA_CANARY}\` model in it), so a project using a field this schema added would report it as a compile error in code nobody touched. ` +
+        `Run \`npx prisma generate\` (offline, under a second) and run this again. No project verdicts were produced.`,
+    };
+  }
+  return { refuse: false, message: "" };
+};
 
 /**
  * The same question for one of the browser packages: did the project compile the

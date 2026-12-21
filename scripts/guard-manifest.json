@@ -128,7 +128,7 @@
     },
     "typecheck-lib.js": {
       "kind": "library",
-      "why": "The checks the type-check gate makes, shared by scripts/typecheck.js and tests/unit/typecheck-gate.spec.ts so the local gate and ci.yml cannot drift. Not runnable on its own."
+      "why": "The checks the type-check gate makes, shared by scripts/typecheck.js and tests/unit/typecheck-gate.spec.ts so the local gate and ci.yml cannot drift. Not runnable on its own. The precondition it exports is asked before the first project is compiled: a missing or stale Prisma client refuses once, with the command that fixes it, instead of arriving as fifteen project verdicts about code nobody touched."
     },
     "integration-with-mongo.js": {
       "kind": "tool",
