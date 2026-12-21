@@ -258,14 +258,16 @@ const openCaseOn = (row: Record<string, any>) => {
   row.openCaseId = "case-1";
 };
 
-// A cancellation's key names a transition, and the key is built from the row the caller read. When
-// the log already carries that key, the claim is refused and the row is left exactly as it was.
+// A cancellation's key names a transition, and the key is built at the version the row holds inside
+// the transaction that writes it (#2148), not at the version the caller read. When the log already
+// carries that key, the claim is refused and the row is left exactly as it was.
 //
 // The fixture reaches that state the way production does: a caller reads the order at
-// `stateVersion 1`, a cancellation and a provider's revert take the row to `5` and back to the same
-// status, and the cancellation that happened at `1` is still in the log. What refuses the claim here
-// is the key, not the version - a fresh key on the same stale read applies, and that shape is the
-// separate defect (`from` names a version the row was never at). This case pins the refusal only.
+// `stateVersion 1`, the row has moved to `5` since, and another writer's cancellation of this same
+// transition is already in the log at the key the claim builds from `5` - the duplicate the courtesy
+// read and the unique index exist for. The double answers by key and to nothing else: a blanket
+// answer refuses the claim whatever key it builds, which is how this case passed while its own
+// comment named the caller's read as the source of the key.
 describe("a cancellation whose key the log already carries", () => {
   afterEach(() => {
     // The double is shared by every case in this file, and a case that leaves its own row in it
@@ -273,6 +275,9 @@ describe("a cancellation whose key the log already carries", () => {
     // afterEach rather than the last line of the body, because an assertion that throws skips the
     // body's tail and the red path is the one a future edit takes.
     tx.orders.findUnique.mockResolvedValue({ stateVersion: 1 });
+    // The log's double answers by key in the case below; left in place it would answer every later
+    // case in this file with "not recorded" for a key it was never given.
+    tx.order_events.findUnique.mockReset();
   });
 
   it("is refused, and the row keeps the status and the refund columns it had", async () => {
@@ -280,12 +285,22 @@ describe("a cancellation whose key the log already carries", () => {
     const live = makeRow({ ...read, stateVersion: 5 });
     tx.orders.updateMany.mockImplementation(live.updateMany);
     tx.orders.findUnique.mockResolvedValue({ stateVersion: 5 });
-    // The earlier cancellation, at the key this read builds.
-    tx.order_events.findUnique.mockResolvedValueOnce({ seq: 1 });
+    // The earlier cancellation, at the key the claim builds from the row it reaches: `v5`, the
+    // version the row holds, not the `v1` the caller read.
+    const earlierKey = `cancelled:${read.id}:from:Paid:v5`;
+    tx.order_events.findUnique.mockImplementation(async ({ where }: any) =>
+      where?.idempotencyKey === earlierKey ? { seq: 1 } : null,
+    );
 
     const claimed = await cancelOrderClaim(tx, read as any, [], { unitsAlreadyReturned: false });
 
     expect(claimed).toBe(false);
+    // And it asked the log for that key. A claim that keyed at the version the caller read would ask
+    // for `v1`, miss the row above and apply - the failure #2148 closed, and the one this case reds
+    // on if the writer ever goes back to it.
+    const asked = tx.order_events.findUnique.mock.calls.map(([args]: any[]) => args?.where?.idempotencyKey);
+    expect(asked).toContain(earlierKey);
+    expect(asked).not.toContain(`cancelled:${read.id}:from:Paid:v1`);
     // The assertion that carries this case: the row did not move.
     expect(live.row.status).toBe("Paid");
     expect(live.row.refundStatus).toBeNull();
