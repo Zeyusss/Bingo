@@ -211,7 +211,13 @@ const isOldest = (stamp: string) => Date.now() - new Date(stamp).getTime() >= 48
 // clear route itself writes; it never learned "disputed", which the chargeback
 // handler writes on the same money, so an order under chargeback drew "Complete
 // order" - the control the clear route refuses under a dispute.
-const orderTotalMinor = (total?: number | null) => Math.round(Number(total ?? 0) * 100);
+// An absent total is not zero. `Number(total ?? 0)` made it 0, and 0 is finite, so a row with no
+// total walked past the "cannot be read" refusal and reached the cap comparison with a cap of
+// zero: the operator's figure was refused with a sentence naming a total the row does not have,
+// and no loss could be recorded on that row at all. Absence and an unreadable value both come back
+// as NaN, which is what that guard is for.
+const orderTotalMinor = (total?: number | null) =>
+  total === undefined || total === null ? Number.NaN : Math.round(Number(total) * 100);
 // "committed" is the shape this screen used to answer with the wrong arm: a refund a decision
 // promised, with no money settled. It read as "full" when the promise was the whole order - which
 // offered "Close as refunded" and a note saying the money had already gone back - and as "partial"
