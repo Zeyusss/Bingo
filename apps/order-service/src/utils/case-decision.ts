@@ -571,12 +571,15 @@ const caseSettledRefundEventId = (caseId: string, generation: number): string =>
  * A partial provider refund carries `full: false` and leaves the case where it is: a remainder
  * is still owed and a person still has to settle it.
  */
-const providerRefundReachedTotalOnTheLog = async (tx: any, orderId: string): Promise<boolean> => {
-  const events = await tx.order_events.findMany({
+const providerRefundReachedTotalOnTheLog = async (
+  tx: Prisma.TransactionClient,
+  orderId: string,
+): Promise<boolean> => {
+  const events = (await tx.order_events.findMany({
     where: { orderId, kind: "refund_settled" },
     select: { data: true },
-  });
-  return (events ?? []).some((event: any) => event?.data?.full === true);
+  })) as Array<{ data?: { full?: boolean } | null }>;
+  return (events ?? []).some((event) => event?.data?.full === true);
 };
 
 export const settleManualRefund = async (input: {
