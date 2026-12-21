@@ -210,3 +210,39 @@ describe("typecheck-changed-specs", () => {
     // And the phrase the other cases read is still there, so naming did not replace the verdict.
     expect(printed).toContain("3 error(s) in file(s) the changed specs import were not compared");
   });
+
+  it("exits 0 when the only errors are in a file the changed spec imports, and says so", () => {
+    // The decision this pins is a comment otherwise: `typecheck-changed-specs.js:191-198` says the
+    // run exits 0 because failing on imported debt would block every pull request. Nothing tested
+    // it, so a well-meaning `return outside > 0 ? 1 : 0` was green - and would have blocked every
+    // pull request in the tree. The reversal is silent and the suite agrees with it, which is why
+    // this case exists rather than a paragraph in a body.
+    //
+    // Built as a real run: a spec that imports a file with a type error of its own, compiled by the
+    // script itself. The spec file is clean, the error is outside the changed set, so the run is
+    // "outside" and the exit code is the thing under test.
+    const specPath = path.join(ROOT, "tests/unit/zz-exit-code-pin.spec.ts");
+    const importPath = path.join(ROOT, "tests/unit/zz-exit-code-pin-import.ts");
+    fs.writeFileSync(importPath, "export const broken: number = \"not a number\";\n");
+    fs.writeFileSync(
+      specPath,
+      "import { broken } from \"./zz-exit-code-pin-import\";\n\nit(\"pins the import\", () => {\n  expect(broken).toBe(1);\n});\n",
+    );
+    try {
+      const run = spawnSync(
+        process.execPath,
+        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-exit-code-pin.spec.ts"],
+        { cwd: ROOT, encoding: "utf8" },
+      );
+      // The error is in the imported file, so the run counts it and does not say clean. (Naming
+      // the file is a separate cut; this case is about the exit code only, and asserting the name
+      // here would make it depend on that one.)
+      expect(run.stdout).toContain("1 error(s) in file(s) the changed specs import were not compared");
+      expect(run.stdout).not.toContain("clean:");
+      // And the exit code stays 0. This is the assertion the cut exists for.
+      expect(run.status).toBe(0);
+    } finally {
+      fs.rmSync(specPath, { force: true });
+      fs.rmSync(importPath, { force: true });
+    }
+  }, 30000);
