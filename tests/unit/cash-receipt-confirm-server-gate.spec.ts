@@ -43,6 +43,10 @@ const SCHEMA = {
 const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
 
 let double: ReturnType<typeof prismaDouble>;
+/** The claim's own `where`: the handler re-reads the order after the transaction, so the last
+ * `orders` call is that read, not the update. Named by operation rather than by position. */
+const claimWhere = () =>
+  [...double.entries].reverse().find((entry) => entry.model === "orders" && entry.op === "updateMany")?.args?.where;
 const db = prisma as any;
 
 const makeRes = () => {
@@ -125,7 +129,7 @@ describe("the receipt confirmation accepts the state the page offers it for", ()
   it("claims the row on the absence of a receipt, not on the status word", async () => {
     await confirm(order({ status: "Confirmed" }));
 
-    const where = double.lastCall("orders")?.args?.where;
+    const where = claimWhere();
     // Through `unset`, not a plain null: see the shape case and the store case below.
     expect(where.deliveryConfirmedAt).toBeUndefined();
     expect(JSON.stringify(where.AND)).toContain("deliveryConfirmedAt");
@@ -189,7 +193,7 @@ describe("the claim's own shape", () => {
 
     // The handler's own call, with the step it read and the version it read. Asserted against the
     // function so the two cannot drift, and the arguments are the ones the handler holds.
-    expect(double.lastCall("orders")?.args?.where).toEqual(
+    expect(claimWhere()).toEqual(
       receiptConfirmClaimWhere(ORDER_ID, { columnDeliveryStatus: "Delivered", stateVersion: 0 }),
     );
   });

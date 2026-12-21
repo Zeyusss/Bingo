@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { asTransactionHandle } from "./interactive-transaction-fixture";
 
 /**
@@ -60,6 +62,41 @@ import { asTransactionHandle } from "./interactive-transaction-fixture";
 export type Row = Record<string, any>;
 export type Schema = Record<string, string[]>;
 export type Seed = Record<string, Row[]>;
+
+/**
+ * Every field each model declares, read from `prisma/schema.prisma` rather than mirrored by hand.
+ *
+ * The defect this closes: a spec declared the fields it thought a model had, so a select naming a
+ * field the schema gained threw `Unknown field` in a suite that had done nothing wrong. Two reds in
+ * one night were that shape - a hand-built client with no `ledger_entries`, another with
+ * `order_cases.findMany` and no `aggregateRaw` - each a fixture modelling an older client than the
+ * code was using.
+ *
+ * Read the way `message-unique-read-shape.spec.ts` reads its model: the schema is the source, and a
+ * parse that finds nothing must not pass for a schema with no fields. `schemaFields` throws on a
+ * source it cannot read a single model out of, because a silent empty answer here would make every
+ * field unknown and red the whole tree at once, which is a worse failure than saying so.
+ */
+export const schemaFields = (source?: string): Record<string, string[]> => {
+  const text = source ?? readFileSync(join(__dirname, "../../prisma/schema.prisma"), "utf8");
+  const models: Record<string, string[]> = {};
+  // Indentation-agnostic on purpose, in both places. The closing brace is matched at any indent
+  // because one model in this file closes with ` }` - a single space - and a rule that expected the
+  // model's own indent ran that block past the model after it, dropping `chat_dead_letter` from the
+  // map entirely. The field rule takes any run of leading whitespace for the same reason: a field
+  // indented three or four spaces is a field, and a two-space rule dropped `users.blogComments` and
+  // `sellers.blogs` - the only two places where the two rules differ, which is exactly why nothing
+  // noticed. Both are pinned against the file itself in the spec, by counting models rather than
+  // naming a few.
+  for (const block of text.matchAll(/^model\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{([\s\S]*?)^\s*\}/gm)) {
+    const [, name, body] = block;
+    models[name] = [...body.matchAll(/^\s+([A-Za-z_][A-Za-z0-9_]*)\s+\S/gm)].map((field) => field[1]);
+  }
+  if (Object.keys(models).length === 0) {
+    throw new Error("prisma/schema.prisma declared no models; the double reads it for every field it accepts");
+  }
+  return models;
+};
 
 export type JournalEntry = {
   /** `begin`, `end`, or `<model>.<op>` for a model call. */
@@ -369,10 +406,27 @@ export const prismaDouble = (
   const failures: { model: string; op: string; error: Error; when?: (args: any) => boolean }[] = [];
   let depth = 0;
 
-  const allFields = new Set(Object.values(schema).flat());
+  // The fields each declared model accepts: what the schema declares, plus whatever the spec also
+  // listed. A union rather than a replacement, because the two failure directions are not equal -
+  // a derived list that dropped a field the schema has would make the double refuse a select the
+  // client accepts, which is the defect this closes wearing the opposite sign. The union can only
+  // add, so a spec that names a model the schema does not declare keeps working exactly as before.
+  const declared = schemaFields();
+  const effective: Schema = Object.fromEntries(
+    Object.entries(schema).map(([model, fields]) => [
+      model,
+      // A spec may hand this map something that is not a field list; those entries pass through
+      // untouched rather than turning a derivation into a crash on a suite that did nothing wrong.
+      Array.isArray(fields) ? [...new Set([...(declared[model] ?? []), ...fields])] : fields,
+    ]),
+  );
+
+  const allFields = new Set(
+    Object.values(effective).filter((fields) => Array.isArray(fields)).flat(),
+  );
 
   const checkFields = (model: string, arg: any, clause: string) => {
-    const known = schema[model];
+    const known = effective[model];
     if (!known) fail(`the double was asked about model "${model}", which this schema does not declare`);
     if (!arg || typeof arg !== "object") return;
     const named = new Set<string>();
