@@ -14,7 +14,8 @@
 // abandoned        the checkout was given up on and the hold released; the
 //                  lifecycle job soft-deletes these, so they only appear while
 //                  that sweep has not run yet
-import { stateOf } from "@packages/utils/refund-in-flight";
+import type { RefundState } from "./refund-copy";
+import { isRefundState, stateOf } from "./refund-in-flight";
 
 export const ORDER_STATUSES = [
   "pending_payment",
@@ -506,7 +507,7 @@ const owedAgainstCapMinor = (
  * does. With no cap these states would otherwise fall to `total - settled` and sit in
  * "Refunds still to send" at the whole order's value.
  */
-export const REFUND_UNPRICED_STATES: readonly string[] = [
+export const REFUND_UNPRICED_STATES: readonly RefundState[] = [
   "manual",
   "manual_pending",
   "pending",
@@ -557,7 +558,7 @@ export const refundOwedReading = (order: {
     const owedMinor = owedAgainstRecordedCapMinor(order);
     return owedMinor > 0 ? { kind: "priced", owedMinor } : { kind: "none" };
   }
-  if (REFUND_UNPRICED_STATES.includes(status)) return { kind: "unpriced" };
+  if (isRefundState(status, REFUND_UNPRICED_STATES)) return { kind: "unpriced" };
   return { kind: "none" };
 };
 
@@ -788,4 +789,7 @@ export const refundOwedOf = (order: {
 // missing. Outside this list, `hasRefundOnRecord` answers false for it, so a person can
 // record "nothing was taken" over money that was committed and may already be back, and
 // the reconciliation clear can complete an order whose money is in the refund path.
-export const REFUND_DECIDED_STATES = ["pending", "manual", "manual_pending", "manual_settled", "refunded", "disputed", "unverified"];
+// Not `readonly`: the list is also handed to Prisma as a `notIn` filter (controllers/order/
+// cases.ts:3226), and that filter takes a mutable `string[]`. The type is still `RefundState[]`, so
+// a word no writer produces is a compile error either way.
+export const REFUND_DECIDED_STATES: RefundState[] = ["pending", "manual", "manual_pending", "manual_settled", "refunded", "disputed", "unverified"];

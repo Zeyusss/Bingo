@@ -38,7 +38,8 @@ import {
   type WorkItemDecision,
 } from "@packages/utils/reconciliation-work-decisions";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
-import { stateOf } from "@packages/utils/refund-in-flight";
+import { isRefundState, stateOf } from "@packages/utils/refund-in-flight";
+import type { RefundState } from "@packages/utils/refund-copy";
 import { refundOutcome, type RefundOutcome } from "./reconciliation-money";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { hasRefundOnRecord } from "./refund-on-record";
@@ -248,7 +249,7 @@ const RETURN_SENTENCE = (order: ExpiryOrderFacts) => {
 // "unverified" is the same in-flight refund with an unread answer: the refund was committed
 // and the provider has not said whether the money went back. Writing "refunded" here would
 // settle a refund nobody has seen settle.
-const REFUND_IN_FLIGHT_STATUSES = ["pending", "manual", "manual_pending", "disputed", "unverified"];
+const REFUND_IN_FLIGHT_STATUSES: readonly RefundState[] = ["pending", "manual", "manual_pending", "disputed", "unverified"];
 
 // The loss record is read beside the status, for the reason the type says: on a row that carries
 // it the bank has already returned the money, so the refusal must not tell a person the dispute is
@@ -469,7 +470,7 @@ export const planExpiryDecision = (
   // Read through the one normaliser: a padded status is still that status, and a membership test on
   // the raw column lets a row whose refund is moving take the arm that completes the order.
   const refundStatus = stateOf(order.refundStatus);
-  if (REFUND_IN_FLIGHT_STATUSES.includes(refundStatus)) {
+  if (isRefundState(refundStatus, REFUND_IN_FLIGHT_STATUSES)) {
     return { arm: "refused", reason: "refund_in_flight", sentence: REFUND_IN_FLIGHT_SENTENCE(order, refundStatus) };
   }
   // One predicate, the outcome's own kind: it already folds "the provider says succeeded" and "the

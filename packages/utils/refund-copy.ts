@@ -1,5 +1,5 @@
 import { formatEgp } from "./currency";
-import { stateOf } from "./refund-in-flight";
+import { isRefundState } from "./refund-in-flight";
 
 // One sentence per refund state a buyer can be shown, in one place.
 //
@@ -310,7 +310,7 @@ export const HAND_PAYOUT_ARMS = {
  * without a sentence behind it.
  */
 export const isHandPayoutStatus = (status: string | null | undefined): boolean =>
-  (HAND_PAYOUT_ARMS.states as readonly string[]).includes(stateOf(status));
+  isRefundState(status, HAND_PAYOUT_ARMS.states);
 
 /** A refund still in the sweep's hands: the row is watched, and a person takes it over if it stalls. */
 export const REFUND_PENDING_SENTENCE =
