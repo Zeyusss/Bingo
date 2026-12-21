@@ -21,6 +21,7 @@
 // carries, so the release reports nothing to release and the reservation stays. That is
 // the case that reds if this ever moves to a post-write read.
 import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+import { guardSharedDouble } from "../helpers/shared-double-guard";
 
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
@@ -84,6 +85,35 @@ import { SELLER_ENTRY } from "@packages/utils/seller-ledger";
 import { CHARGEBACK_LOSS_NO_REFUND_NOTE } from "@packages/utils/reconciliation-chargeback";
 import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import { caseRowsAggregateRaw } from "./helpers/order-case-rows-double";
+
+// The members this file installs once, in the factory, and never puts back. Everything the
+// per-case `prime` helper installs - orders.findUnique, $transaction, shops.findUnique - is set for
+// every case by that helper and is therefore not watched: a member that is put back cannot leak.
+guardSharedDouble("chargeback-close-reservation-release", prisma as any, [
+  "order_events.findMany",
+  "order_events.findUnique",
+  "order_events.create",
+  "audit_logs.create",
+  "chargeback_disputes.findFirst",
+  "chargeback_disputes.updateMany",
+  "order_cases.count",
+]);
+
+// The guard sees standing implementations and not queued ones, and this file arms
+// `notifications.create` with `mockRejectedValueOnce` at one case. A queued answer sits beside the
+// base implementation, so without this reset the next case that writes a notification receives
+// "mongo down" and the guard is silent - the gap the guard's header names, closed here the only way
+// it can be: a reset in the file's own beforeEach.
+//
+// That reset is also why `notifications.create` is not in the watched list above: a member this
+// beforeEach re-installs every case cannot leak, and watching it would red every case after the
+// first on a fresh function identity - the false red the reviewer warned a batch would produce.
+beforeEach(() => {
+  const create = prisma.notifications.create as jest.Mock;
+  create.mockReset();
+  create.mockResolvedValue({});
+});
+
 
 const ORDER_ID = "5f2b8c1e9a7d4b0012ab34cd";
 // The refusal the close answers a compare-and-set miss with. It names the guard's terms and
