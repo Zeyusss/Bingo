@@ -15,7 +15,9 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     orders: { findMany: jest.fn() },
     products: { findMany: jest.fn() },
-    order_cases: { findMany: jest.fn() },
+    // The list's cases are the both-types aggregation now: a typed `findMany` cannot see a row
+    // holding a plain string `orderId`, which is the miss the read exists to stop.
+    order_cases: { findMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
     // The headline the list now serves is folded from the log, so the payload's read asks
     // for the page's events and for the cash rows that name a hand payout.
     order_events: { findMany: jest.fn(async () => []) },
@@ -62,7 +64,7 @@ describe("the list payload's refundFailed flag", () => {
       { id: "o-failed", status: "Paid", paymentMethod: "card", total: 100, userId: "u1" },
       { id: "o-paid", status: "Paid", paymentMethod: "card", total: 200, userId: "u1" },
     ]);
-    db.order_cases.findMany.mockResolvedValue([{ orderId: "o-failed", refundStatus: "failed" }]);
+    db.order_cases.aggregateRaw.mockResolvedValue([{ _id: { $oid: "case-failed" }, orderId: "o-failed", refundStatus: "failed" }]);
     const res = makeRes();
 
     await getUserOrders({ user: { id: "u1" }, query: {} } as any, res, jest.fn());
@@ -80,7 +82,7 @@ describe("the list payload's refundFailed flag", () => {
       { id: "o-refused", status: "Paid", paymentMethod: "card", total: 100, userId: "u1", refundProviderRefusedAt: new Date() },
       { id: "o-nothing-asked", status: "Paid", paymentMethod: "Paymob", total: 100, userId: "u1", refundProviderRefusedAt: null },
     ]);
-    db.order_cases.findMany.mockResolvedValue([]);
+    db.order_cases.aggregateRaw.mockResolvedValue([]);
     const res = makeRes();
 
     await getUserOrders({ user: { id: "u1" }, query: {} } as any, res, jest.fn());
@@ -98,10 +100,13 @@ describe("the list payload's refundFailed flag", () => {
       { id: "o-2", status: "Paid", paymentMethod: "card", total: 200, userId: "u1" },
     ]);
     await getUserOrders({ user: { id: "u1" }, query: {} } as any, makeRes(), jest.fn());
-    expect(db.order_cases.findMany).toHaveBeenCalledTimes(1);
-    expect(db.order_cases.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { orderId: { in: ["o-1", "o-2"] } } }),
-    );
+    // One read for the page, and its match names both orders - in both id types, which is why
+    // the pipeline is asserted rather than a typed `where`.
+    expect(db.order_cases.aggregateRaw).toHaveBeenCalledTimes(1);
+    expect(db.order_cases.aggregateRaw.mock.calls[0][0].pipeline[0].$match.orderId.$in).toEqual([
+      "o-1",
+      "o-2",
+    ]);
   });
 });
 

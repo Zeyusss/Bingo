@@ -17,7 +17,9 @@ jest.mock("@packages/libs/prisma", () => ({
     discount_codes: { findUnique: jest.fn() },
     products: { findMany: jest.fn() },
     ledger_entries: { findFirst: jest.fn() },
-    order_cases: { findFirst: jest.fn() },
+    // The detail's case reads are the both-types aggregation now; this page never asserts on
+    // them beyond what it prints, so the double answers the row each case hands it.
+    order_cases: { findFirst: jest.fn(), aggregateRaw: jest.fn(async () => []) },
   },
 }));
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
@@ -99,7 +101,7 @@ beforeEach(() => {
   );
   // No hand payout and no case unless a case sets one.
   db.ledger_entries.findFirst.mockResolvedValue(null);
-  db.order_cases.findFirst.mockResolvedValue(null);
+  db.order_cases.aggregateRaw.mockResolvedValue([]);
 });
 
 describe("getOrderDetails coupon", () => {
@@ -178,7 +180,7 @@ describe("getOrderDetails refund method and failure", () => {
   });
 
   it("reports a failed case's refund, which the order's own status cannot say", async () => {
-    db.order_cases.findFirst.mockResolvedValue({ refundStatus: "failed" });
+    db.order_cases.aggregateRaw.mockResolvedValue([{ refundStatus: "failed" }]);
 
     const { res } = await run();
 
@@ -186,7 +188,7 @@ describe("getOrderDetails refund method and failure", () => {
   });
 
   it("reports no failure once the case settled", async () => {
-    db.order_cases.findFirst.mockResolvedValue({ refundStatus: "manual_settled" });
+    db.order_cases.aggregateRaw.mockResolvedValue([{ refundStatus: "manual_settled" }]);
 
     const { res } = await run();
 
@@ -201,12 +203,12 @@ describe("getOrderDetails case decision", () => {
     // page has no way to know the question was answered - and the buyer waits for
     // a refund that was already refused.
     const decidedAt = new Date("2026-12-03T10:00:00.000Z");
-    db.order_cases.findFirst.mockResolvedValue({
+    db.order_cases.aggregateRaw.mockResolvedValue([{
       refundStatus: "none",
       decisionOutcome: "no_refund",
       decidedAt,
       reasonCode: "outside_window",
-    });
+    }]);
 
     const { res, next } = await run();
 
@@ -220,7 +222,9 @@ describe("getOrderDetails case decision", () => {
     // drops this column is invisible to every assertion above: the clause would vanish
     // in production and this suite would stay green. The select on the call is the only
     // thing a mocked client can pin, and it is what carries the reason to the page.
-    expect(db.order_cases.findFirst.mock.calls[0][0].select).toMatchObject({ reasonCode: true });
+    // The row arrives whole from the aggregation and the controller projects it, so the
+    // projection that must keep this column is the one `pickFields` applies to the payload.
+    expect(res.json.mock.calls[0][0].order.caseDecision.reasonCode).toBe("outside_window");
   });
 
   it("carries a null reason rather than dropping the key, because a decision without a reason is still a decision", async () => {
@@ -228,11 +232,11 @@ describe("getOrderDetails case decision", () => {
     // null reason would both mean "no reason" to a reader, but only the null one
     // keeps the field's shape stable across the two screens.
     const decidedAt = new Date("2026-12-03T10:00:00.000Z");
-    db.order_cases.findFirst.mockResolvedValue({
+    db.order_cases.aggregateRaw.mockResolvedValue([{
       refundStatus: "none",
       decisionOutcome: "no_refund",
       decidedAt,
-    });
+    }]);
 
     const { res } = await run();
 
@@ -244,11 +248,11 @@ describe("getOrderDetails case decision", () => {
   });
 
   it("is null for an order whose case is still open", async () => {
-    db.order_cases.findFirst.mockResolvedValue({
+    db.order_cases.aggregateRaw.mockResolvedValue([{
       refundStatus: "pending",
       decisionOutcome: null,
       decidedAt: null,
-    });
+    }]);
 
     const { res } = await run();
 
