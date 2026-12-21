@@ -108,6 +108,8 @@ const civilDayOf = (value?: string | null): string | null => {
   return Number.isFinite(at) ? civilDayIn(BUSINESS_TIME_ZONE, new Date(at)) : null;
 };
 
+import { isEgyptBankHoliday } from "@packages/utils/egypt-bank-holidays";
+
 const addDays = (iso: string, days: number): string => {
   const [y, m, d] = iso.split("-").map(Number);
   return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
@@ -127,18 +129,18 @@ const isWeekend = (iso: string): boolean => {
  * and counting calendar days would print a day earlier than the rail promises on every promise
  * that crosses a weekend. Friday and Saturday are the weekend here.
  *
- * It knows nothing about public holidays. A window that spans Eid, or any national holiday,
- * lands a day or two early - the same direction of error the promise always had, named here
- * rather than fixed: a holiday calendar needs a source of truth for Egyptian bank holidays that
- * nobody has to maintain by hand, and that is its own piece of work rather than a line in this
- * function.
+ * A day the banks are closed is not a working day either. The table is
+ * `packages/utils/egypt-bank-holidays.ts` and it carries its own horizon and its own provenance: a
+ * window that spans Eid now lands a day or two late rather than early, which is the direction a
+ * promise about money has to err in. An Islamic date there is the calendar's prediction until the
+ * decree, and the entry says which it is rather than presenting a guess as a fact.
  */
 export const businessDaysAfter = (iso: string, days: number): string => {
   let out = iso;
   let left = Math.max(0, Math.floor(Number(days) || 0));
   while (left > 0) {
     out = addDays(out, 1);
-    if (!isWeekend(out)) left -= 1;
+    if (!isWeekend(out) && !isEgyptBankHoliday(out)) left -= 1;
   }
   return out;
 };
