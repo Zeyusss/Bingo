@@ -111,7 +111,9 @@ it("tells one story about a chargeback-lost order: the bank has the money", asyn
   // The stage line and the refund sentence, on the same row. There is no third statement to
   // hold to them any more: the figure that named the bank is gone from this card, because the
   // buyer's payload does not carry the bank's amount and `total - settled` is the order's
-  // remainder, not the loss (see the partly-settled case in payment-figures.spec.ts).
+  // remainder, not the loss. The partly-settled case that pins the difference lives at
+  // `buyer-money-block.spec.ts:189`, "does not claim money is owed when the commitment is
+  // already settled, and still shows what moved".
   await waitFor(() => expect(screen.getByText(STAGE_LOSS)).toBeTruthy());
   expect(screen.getByText(LOST_REFUND_SENTENCE)).toBeTruthy();
   expect(screen.queryByText(PAYMENT_FIGURE_LABEL.takenBackByBank)).toBeNull();

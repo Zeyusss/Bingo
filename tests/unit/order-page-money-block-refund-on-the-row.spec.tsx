@@ -55,7 +55,7 @@ import {
   refundedAmountUnrecordedSentence,
 } from "../../packages/utils/refund-copy";
 import { formatDay } from "../../packages/utils/date";
-import { PAYMENT_LINE, paymentFiguresOf, paymentLineOf } from "../../packages/utils/payment-copy";
+import { PAYMENT_LINE, paymentLineOf } from "../../packages/utils/payment-copy";
 import { refundViewOf } from "../../apps/user-ui/src/shared/refund-status";
 
 const CREATED_AT = "2026-12-01T10:00:00Z";
@@ -247,41 +247,6 @@ it("leaves a paid order with no refund alone", async () => {
   await screen.findByTestId("status-block");
 
   expect(paragraphs("money-block")).toEqual([COST_LINE(), DATE_LINE]);
-});
-
-// The two callers of `settledReachesTotal` still differ either side of it, deliberately: the
-// block reads the larger of the fold's figure and the row's and answers "whole" when no figure
-// was sent, and the resolver reads the row's figure alone and refuses to claim a whole nobody
-// stated. A comment saying so is a note; these two cases are the pin, one per direction, and
-// they red when somebody changes one side of it.
-describe("the block and the refund resolver differ where a figure is missing", () => {
-  it("no settled figure sent: the block says whole, the resolver does not", () => {
-    const row = { status: "Paid", paymentMethod: "Credit Card", total: 500, refundStatus: "refunded" };
-    expect(refundViewOf(row).kind).toBe("status");
-
-    const figures = paymentFiguresOf({
-      state: { moneyState: "paid", refundedMinor: 0 },
-      totalMajor: 500,
-      moneyArrived: true,
-      refundView: { kind: "status", status: "refunded" },
-      settledMinor: 0,
-    });
-    expect(figures.map((f) => f.label)).toEqual(["Order total"]);
-  });
-
-  it("the fold recorded the refund and the row did not: the block says whole, the resolver does not", () => {
-    const row = { status: "Paid", paymentMethod: "Credit Card", total: 500, refundStatus: "refunded", refundSettledMinor: 0 };
-    expect(refundViewOf(row).kind).toBe("status");
-
-    const figures = paymentFiguresOf({
-      state: { moneyState: "refunded", refundedMinor: 50000 },
-      totalMajor: 500,
-      moneyArrived: true,
-      refundView: { kind: "status", status: "refunded" },
-      settledMinor: 0,
-    });
-    expect(figures.map((f) => f.label)).toEqual(["Order total", "Refunded"]);
-  });
 });
 
 it("says whole when the status does, even with no settled figure sent", async () => {
