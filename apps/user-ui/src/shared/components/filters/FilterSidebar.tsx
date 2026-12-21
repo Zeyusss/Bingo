@@ -4,6 +4,7 @@ import React, { useEffect, useRef } from 'react';
 import { X, Search } from 'lucide-react';
 import { useEscapeToClose } from '../../../hooks/useEscapeToClose';
 import { Range } from "react-range";
+import { lockBodyScroll } from "@packages/utils/body-scroll-lock";
 
 interface FilterSidebarProps {
   isOpen: boolean;
@@ -92,19 +93,12 @@ const FilterSidebar: React.FC<FilterSidebarProps> = ({
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    if (!isOpen) return;
 
-    if (isOpen) {
-      const originalOverflow = document.body.style.overflow;
-      document.body.style.overflow = 'hidden';
-      
-      return () => {
-        document.body.style.overflow = originalOverflow;
-      };
-    } else {
-      document.body.style.overflow = 'unset';
-      
-      return () => {};
-    }
+    // The same lock the other three use: it restores what was there, and it is counted so a second
+    // overlay opening over this one cannot unlock the page when it closes first.
+    const release = lockBodyScroll();
+    return () => release();
   }, [isOpen]);
 
   // Escape closes the panel, from one hook shared with the shop filter and the mobile drawer.

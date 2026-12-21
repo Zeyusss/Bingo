@@ -5,6 +5,7 @@ import React, { useEffect, useRef } from 'react';
 import { X, Search, MapPin, Star } from 'lucide-react';
 import { useEscapeToClose } from '../../../hooks/useEscapeToClose';
 import { Range } from "react-range";
+import { lockBodyScroll } from "@packages/utils/body-scroll-lock";
 
 interface ShopFilterSidebarProps {
   isOpen: boolean;
@@ -51,14 +52,14 @@ const ShopFilterSidebar: React.FC<ShopFilterSidebarProps> = ({
       }
     };
 
-    if (isOpen) {
-      document.addEventListener('mousedown', handleClickOutside);
-      document.body.style.overflow = 'hidden'; 
-    }
+    if (!isOpen) return;
+
+    document.addEventListener('mousedown', handleClickOutside);
+    const release = lockBodyScroll();
 
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
-      document.body.style.overflow = 'unset';
+      release();
     };
   }, [isOpen, onClose]);
 
