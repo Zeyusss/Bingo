@@ -352,6 +352,77 @@ describe("a reopened case and the lines its abandoned round took", () => {
     store.order_items.push({ id: "line-2", orderId: "order-1", productId: "product-2", quantity: 1, price: 250 });
   });
 
+  // The tie the CI-red lane found: a decision and the reopen that abandons it can land in the same
+  // millisecond, and a filter comparing two clock reads cannot tell which round either belongs to.
+  // The clock is frozen so the tie is by construction rather than waited for - a case that waits
+  // for a millisecond to collide passes on a fast machine and reds on a slow one, which is the
+  // defect wearing a test's clothes.
+  const onlyDateFaked = () =>
+    jest.useFakeTimers({
+      doNotFake: [
+        "nextTick",
+        "setImmediate",
+        "setTimeout",
+        "clearTimeout",
+        "setInterval",
+        "clearInterval",
+        "queueMicrotask",
+        "performance",
+      ],
+      now: new Date("2026-12-21T10:00:00.000Z"),
+    });
+
+  it("counts a decision written in the same millisecond as the reopen as the abandoned round", async () => {
+    onlyDateFaked();
+    try {
+      const first = await decideCase({
+        caseId: "case-1", actorId: "admin-1", outcome: "partial_refund", lineIds: ["line-1"], amountMinor: 250_00,
+      });
+      expect(first).toMatchObject({ ok: true, refundStatus: "manual_pending" });
+
+      const answer = reopenRes();
+      const reopened = jest.fn();
+      await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" } } as any, answer, reopened);
+      expect(reopened).not.toHaveBeenCalled();
+      expect(answer.answers[0]).toMatchObject({ status: 200, body: { reopened: true } });
+
+      // Both writes are stamped at the frozen instant, so `at >= reopenedAt` reads the abandoned
+      // decision as belonging to the new round and its 250.00 still caps the lines. The decision
+      // records the generation it was written under, and the case's generation moved at the
+      // reopen, so the two are compared as values instead.
+      const second = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+      expect(JSON.parse(JSON.stringify({ second }))).toEqual(
+        expect.objectContaining({ second: expect.objectContaining({ ok: true }) }),
+      );
+      expect(second).toMatchObject({ refundStatus: "manual_pending" });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it("still counts a decision written under the round the case is on", async () => {
+    // The other direction, and the one that matters: the filter may not be loosened. A decision
+    // that recorded the case's current generation is a live commitment, whatever the clock says,
+    // so its 250.00 still caps the line and a 500.00 ask is refused.
+    const reopenedAt = new Date("2026-12-20T09:00:00.000Z");
+    store.order_cases[0].reopenedAt = reopenedAt;
+    store.case_events.push({
+      id: "event-1",
+      caseId: "case-1",
+      at: reopenedAt,
+      actorType: "admin",
+      kind: "decision",
+      metadata: {
+        generation: reopenedAt.getTime(),
+        lines: [{ lineId: "line-1", productId: "product-1", amountMinor: 250_00 }],
+      },
+    });
+
+    const second = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(second).toMatchObject({ ok: false, code: 400, reason: "amount_above_lines" });
+  });
+
   it("lets the reopened round refund the lines its abandoned round had taken", async () => {
     const first = await decideCase({
       caseId: "case-1", actorId: "admin-1", outcome: "partial_refund", lineIds: ["line-1"], amountMinor: 250_00,

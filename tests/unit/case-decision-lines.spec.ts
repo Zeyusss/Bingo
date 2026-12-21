@@ -251,7 +251,9 @@ describe("what a decision records about the lines it refunded", () => {
 
     expect(result).toMatchObject({ ok: true, amountMinor: 0 });
     expect(decidedData().decisionLines).toBeNull();
-    expect(decisionEvent().metadata).toBeUndefined();
+    // The event records the round it was written under even when it moves no money, so the assertion
+    // is about the allocation rather than about the object being absent.
+    expect(decisionEvent().metadata?.lines).toBeUndefined();
   });
 });
 
