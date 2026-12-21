@@ -4,6 +4,8 @@
 // so the sweep that decides a silent seller uses the same functions the admin
 // route does.
 
+import { isRefundState, stateOf } from "@packages/utils/refund-in-flight";
+
 import { unset } from "@packages/libs/mongo/unset";
 // Imported as well as re-exported: the case window counts the delivered clock from the
 // product's own return window, so this file calls it, not just passes it on.
@@ -510,7 +512,7 @@ export const caseEligibility = (input: {
   // cannot be. "Disputed" is the bank pulling the money out, which is the one state
   // where "already refunded" says the opposite of what is happening, so it carries
   // its own reason and its own sentence.
-  if (order?.refundStatus === "disputed") return { allowed: false, reason: "order_disputed" };
+  if (stateOf(order?.refundStatus) === "disputed") return { allowed: false, reason: "order_disputed" };
   // The bank taking the payment back, on an order that kept its own refund state: the
   // dispute handler stamps those rather than overwriting them, and the stamp is the only
   // record that a chargeback is running.
@@ -526,11 +528,11 @@ export const caseEligibility = (input: {
   // so a person sends it - and it said "already refunded" until this cut: one state was
   // named and the general refusal below was left to cover the other, which is how a
   // sentence that is false for two states came to be written for one of them.
-  if (order?.refundStatus === "manual_pending" || order?.refundStatus === "manual") {
+  if (isRefundState(order?.refundStatus, ["manual_pending", "manual"])) {
     return { allowed: false, reason: "order_refund_owed" };
   }
   // A refund the job is retrying: the provider has the money and has not paid it out.
-  if (order?.refundStatus === "pending") return { allowed: false, reason: "order_refund_in_flight" };
+  if (stateOf(order?.refundStatus) === "pending") return { allowed: false, reason: "order_refund_in_flight" };
   if (order?.refundStatus) return { allowed: false, reason: "order_refunded" };
   // A running case speaks first: it is the state a buyer can still act on today.
   if (input.openCase) return { allowed: false, reason: "case_already_open" };

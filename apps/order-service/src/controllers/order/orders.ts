@@ -1,3 +1,4 @@
+import { isRefundState, stateOf } from "@packages/utils/refund-in-flight";
 import { paymentMethodWordOf } from "@packages/utils/payment-copy";
 import { NextFunction, Request, Response } from "express";
 import Stripe from "stripe";
@@ -3770,7 +3771,7 @@ export const createOrder = async (
               refundedOrders.map((order: any) => String(order.id)),
               { orderId: 1 },
             )
-          ).filter((row: any) => row.refundStatus === "manual_pending" && row.status === "decided");
+          ).filter((row: any) => stateOf(row.refundStatus) === "manual_pending" && row.status === "decided");
           casesStillOpen = new Set(waiting.map((row: any) => String(row.orderId))).size;
         } catch (readError: any) {
           // The refund record is worth more than the sentence describing it: a read
@@ -5171,7 +5172,7 @@ export const getOrderDetails = async (
               // answered, which is the one behaviour change in this read.
               .then((rows) =>
                 rows
-                  .filter((row: any) => [...REFUND_STATES].includes(row.refundStatus))
+                  .filter((row: any) => isRefundState(row.refundStatus, REFUND_STATES))
                   .sort(newestDecidedCaseFirst),
               )
               .then((rows) =>
@@ -5211,7 +5212,7 @@ export const getOrderDetails = async (
                 // for the chargeback first could put an old case over a newer refund.
                 .filter(
                   (row: any) =>
-                    row.shopId === order.shopId && [...REFUND_STATES].includes(row.refundStatus),
+                    row.shopId === order.shopId && isRefundState(row.refundStatus, REFUND_STATES),
                 )
                 // The three-key ordering this read always asked for, by name: two cases decided
                 // in the same millisecond are told apart by when they opened, then by creation.
@@ -5366,7 +5367,7 @@ export const getOrderDetails = async (
               // derive this and is told it, from the one module the guards are named in.
               refundSweepStopped: refundSweepStoppedBy(order),
               refundMethod: refundLedgerRow ? "cash" : "card",
-              refundFailed: refundCase?.refundStatus === "failed" || providerRefusedRefund(order),
+              refundFailed: stateOf(refundCase?.refundStatus) === "failed" || providerRefusedRefund(order),
               // The decision this order's case reached, when it reached one. Null
               // for an order with no case and for a case still open, so the page
               // can tell "no decision" from "decided, and the answer was no".
@@ -7679,7 +7680,7 @@ export const getRefundsNeedingAttention = async (
         const listedAfterLoss =
           disputeBlock.blocked &&
           disputeBlock.lost &&
-          order.refundStatus === "pending" &&
+          stateOf(order.refundStatus) === "pending" &&
           Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS &&
           Math.max(0, Math.round(Number((order as { chargebackLostMinor?: number | null }).chargebackLostMinor ?? 0))) > 0 &&
           !(order as { chargebackLossClosedAt?: Date | null }).chargebackLossClosedAt;
@@ -7701,14 +7702,14 @@ export const getRefundsNeedingAttention = async (
         // "unverified" is the state a refund nobody could read is parked in, and it is a status
         // rather than a stamp - so it is the second arm's whole mark, and the reason this needs no
         // new column.
-        const providerUnread = String(order.refundStatus ?? "") === "unverified";
+        const providerUnread = stateOf(order.refundStatus) === "unverified";
         const needsProviderCheck = driftUnattributed || providerRefused || providerUnread;
         // A person's own priced figure on a row with no status: the shape `clearUnattributedRefund`
         // writes. Admitted here so the row the fifth arm lists offers a control the route will
         // take - the same predicate the settle route gates on, spelled once on each side because
         // the queue cannot import from the route's handler.
         const personPriced =
-          String(order.refundStatus ?? "") === "" &&
+          stateOf(order.refundStatus) === "" &&
           (order as { refundOwedSource?: string | null }).refundOwedSource === "person" &&
           Math.round(Number(order.refundOwedMinor ?? 0)) > 0;
         // The gate is the drift mark alone, on purpose. `canAct` decides whether a button appears,
@@ -7720,13 +7721,13 @@ export const getRefundsNeedingAttention = async (
         // carries no drift mark (the writer clears it), so it passes this gate on its own merits.
         const canAct = !disputeBlock.blocked && !driftUnattributed &&
           (personPriced ||
-            order.refundStatus === "manual" ||
-            (order.refundStatus === "pending" &&
+            stateOf(order.refundStatus) === "manual" ||
+            (stateOf(order.refundStatus) === "pending" &&
               Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS) ||
             // An unverified refund is settleable from here, and only with a provider to read:
             // the route refuses a row with no payment intent because there is nothing to ask,
             // so the queue does not offer a control the route would refuse.
-            (order.refundStatus === "unverified" && Boolean(paymentIntentId)));
+            (stateOf(order.refundStatus) === "unverified" && Boolean(paymentIntentId)));
         const refundPriceMissing = canAct && refundPayoutPrice(order).kind === "unpriced";
         const canSettle = canAct && !refundPriceMissing;
         const canConfirmProvider = canAct && hasRefundProviderToConfirm(order.paymentMethod, paymentIntentId);
@@ -7758,13 +7759,13 @@ export const getRefundsNeedingAttention = async (
           : canSettle
           ? personPriced
             ? "settle_person_priced"
-            : order.refundStatus === "unverified"
+            : stateOf(order.refundStatus) === "unverified"
             ? "confirm_provider_first"
-            : order.refundStatus === "manual"
+            : stateOf(order.refundStatus) === "manual"
             ? isCashOnDeliveryOrder(order.paymentMethod)
               ? "pay_by_hand"
               : "confirm_provider_first"
-            : order.refundStatus === "pending" &&
+            : stateOf(order.refundStatus) === "pending" &&
                 Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS
               ? "confirm_provider_first"
               : null
@@ -7992,7 +7993,7 @@ export const declareHandPayoutUnrecorded = async (
       },
     });
     if (!order) return sendApiError(res, 404, "That order does not exist.");
-    if (order.status !== "Cancelled" || order.refundStatus !== "pending") {
+    if (order.status !== "Cancelled" || stateOf(order.refundStatus) !== "pending") {
       return sendApiError(
         res,
         409,
@@ -8094,7 +8095,7 @@ export const settleManualOrderRefund = async (
       },
     });
     if (!order) return sendApiError(res, 404, "That order does not exist.");
-    if (order.refundStatus === "manual_pending") {
+    if (stateOf(order.refundStatus) === "manual_pending") {
       return sendApiError(
         res,
         409,
@@ -8105,7 +8106,7 @@ export const settleManualOrderRefund = async (
     // retrying it: REFUND_RETRY_BACKOFF_MS has four steps, so attempt 4 is the
     // last one that gets a backoff and nothing will send it after that.
     const stuckPending =
-      order.refundStatus === "pending" &&
+      stateOf(order.refundStatus) === "pending" &&
       Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS;
     // An unverified row is settleable, and only through a read this route performs itself: the
     // provider is asked below before any payout, and a payout happens only on the answer `none`.
@@ -8118,7 +8119,7 @@ export const settleManualOrderRefund = async (
     // its refusals sit inside `if (couldHaveProviderRefund)` - so it would reach the payout with
     // nobody asked and an acknowledgement of nothing. No writer produces that row today; the
     // refusal is here so that the route cannot be the place a future writer finds out.
-    if (order.refundStatus === "unverified" && !order.paymentIntentId) {
+    if (stateOf(order.refundStatus) === "unverified" && !order.paymentIntentId) {
       return sendApiError(
         res,
         409,
@@ -8136,9 +8137,9 @@ export const settleManualOrderRefund = async (
     // the check on: a manual row passes the gate already, and a pending row is the reconciliation
     // job's until its retries are spent.
     const providerOnly = req.body?.providerOnly === true;
-    const providerOnlyRead = providerOnly && order.refundStatus === "unverified";
+    const providerOnlyRead = providerOnly && stateOf(order.refundStatus) === "unverified";
     const unverifiedAcknowledged =
-      order.refundStatus === "unverified" && req.body?.acknowledgeUnverified === true;
+      stateOf(order.refundStatus) === "unverified" && req.body?.acknowledgeUnverified === true;
     // A person's own priced figure on a row with no status, which is what `clearUnattributedRefund`
     // writes: the figure, the source and the cleared drift mark, and no status at all. Narrow on
     // purpose - the same three conditions the queue's fifth arm selects on - because every other
@@ -8147,11 +8148,11 @@ export const settleManualOrderRefund = async (
     // status it reads). Nothing else about this route changes: the dispute guard, the price, the
     // provider read and the reference all still apply below.
     const personPriced =
-      String(order.refundStatus ?? "") === "" &&
+      stateOf(order.refundStatus) === "" &&
       (order as { refundOwedSource?: string | null }).refundOwedSource === "person" &&
       Math.round(Number(order.refundOwedMinor ?? 0)) > 0;
     if (
-      order.refundStatus !== "manual" &&
+      stateOf(order.refundStatus) !== "manual" &&
       !stuckPending &&
       !unverifiedAcknowledged &&
       !providerOnlyRead &&
@@ -8160,9 +8161,9 @@ export const settleManualOrderRefund = async (
       return sendApiError(
         res,
         409,
-        order.refundStatus === "pending"
+        stateOf(order.refundStatus) === "pending"
           ? "The reconciliation job is still retrying this refund, so it is not a person's yet."
-          : order.refundStatus === "unverified"
+          : stateOf(order.refundStatus) === "unverified"
             ? UNVERIFIED_REFUND_PROVIDER_UNREADABLE
             : "This order has no refund waiting for a person, so there is nothing to settle."
       );
@@ -8437,7 +8438,7 @@ export const settleManualOrderRefund = async (
         return sendApiError(
           res,
           409,
-          order.refundStatus === "unverified"
+          stateOf(order.refundStatus) === "unverified"
             ? "The payment provider's state for this refund could not be read, so nothing was written. The reconciliation job keeps asking the provider; leave the row to it and check again when the provider answers."
             : "The payment provider's state for this refund could not be read, so nothing was written. It may still be sending this refund: check the provider, then settle this row or leave it to them."
         );
