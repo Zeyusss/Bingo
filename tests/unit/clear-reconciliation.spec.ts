@@ -664,3 +664,26 @@ describe("clearing a reconciliation stamp", () => {
     expect(completeOrders).not.toHaveBeenCalled();
   });
 });
+
+describe("the ids the provider's answer named", () => {
+  // The reading is a union and `refundIds` lives only on the arms that name refunds. The read is
+  // narrowed now that the require is typed, and this case is what distinguishes "the ids this
+  // answer named" from "no ids": replacing the narrowing with `[]` left every suite green before it.
+  beforeEach(() => {
+    db.orders.findUnique.mockResolvedValue(stampedOrder());
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+    refundReadingAtProvider.mockResolvedValue({ state: "succeeded", refundIds: ["re_1", "re_2"] });
+  });
+
+
+  it("carries them onto the order's settled list", async () => {
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const write = db.orders.updateMany.mock.calls
+      .map((c: any[]) => c[0])
+      .find((w: any) => w?.data?.refundSettledIds !== undefined);
+    expect(write?.data?.refundSettledIds).toEqual({ push: ["re_1", "re_2"] });
+  });
+
+});
