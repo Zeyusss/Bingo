@@ -36,7 +36,7 @@ const path = require("node:path");
 const ROOT = path.join(__dirname, "..");
 const SELF = "check-guard-manifest.js";
 const MIN_WHY = 20;
-const KINDS = new Set(["guard", "manual", "tool", "library"]);
+const KINDS = new Set(["guard", "manual", "tool", "library", "smoke"]);
 
 // Every script the register can see, keyed the way the manifest keys it: the bare
 // name at the top level, and `<dir>/<name>` one level down.
@@ -142,6 +142,21 @@ function audit({ rootDir = ROOT, manifest, ciText } = {}) {
   const entries = manifestBody.scripts;
   const pinnedChecks = manifestBody.pinnedChecks ?? {};
   const ci = ciText ?? fs.readFileSync(ciPath, "utf8");
+  // A `smoke` entry names a workflow other than ci.yml and the step inside it, because a check
+  // that runs in an e2e flow is neither wired into the build nor manual: `guard` reads ci.yml and
+  // only ci.yml, so using it here would red UNWIRED_GUARD on a script that does run, and `manual`
+  // would say no machine runs it when one does. The kind is only worth having if its name is
+  // compared against the file it claims - a label nobody checks is the family this register exists
+  // to close - so the workflow and the step are both read, and a step that does not run this script
+  // is the same finding as UNWIRED_GUARD is for ci.yml.
+  const workflowText = (name) => {
+    if (!name) return null;
+    const file = path.join(rootDir, ".github/workflows", name);
+    return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
+  };
+  const smokeWorkflows = (entry) =>
+    Array.isArray(entry.workflow) ? entry.workflow : entry.workflow ? [entry.workflow] : [];
+
   const onDisk = scriptFiles(scriptsDir);
   const steps = ciSteps(ci);
   const jobs = ciJobs(ci);
@@ -160,6 +175,24 @@ function audit({ rootDir = ROOT, manifest, ciText } = {}) {
     if (!KINDS.has(entry.kind)) {
       add("UNKNOWN_KIND", script, `kind "${entry.kind}" is not one of ${[...KINDS].join(", ")}`);
       continue;
+    }
+    if (entry.kind === "smoke") {
+      const workflows = smokeWorkflows(entry);
+      if (workflows.length === 0) add("UNWIRED_SMOKE", script, "a smoke entry names the workflow (or workflows) it runs in");
+      if (!entry.step) add("UNWIRED_SMOKE", script, "a smoke entry names the workflow step that runs it");
+      for (const name of workflows) {
+        const text = workflowText(name);
+        if (text === null) {
+          add("UNWIRED_SMOKE", script, `no workflow file .github/workflows/${name}`);
+          continue;
+        }
+        const workflowSteps = ciSteps(text);
+        const step = entry.step ? workflowSteps.find((candidate) => candidate.name === entry.step) : null;
+        if (entry.step && !step) add("UNWIRED_SMOKE", script, `no ${name} step is named "${entry.step}"`);
+        else if (step && !step.body.includes(`scripts/${script}`)) {
+          add("UNWIRED_SMOKE", script, `the ${name} step "${entry.step}" does not run scripts/${script}`);
+        }
+      }
     }
     if (entry.kind === "guard") {
       // The inline gate names a job and the step inside it, because the gate is

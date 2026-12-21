@@ -110,9 +110,14 @@
       "why": "The decision the master alert workflow makes: .github/workflows/master-flows-alert.yml requires it and tests/unit/master-flows-alert.spec.ts drives it, so the alert path is proven without breaking master to manufacture a failing run. It is not a ci.yml step because it needs a run payload and the issues API, and the unit spec is where it runs on every build."
     },
     "check-open-cases-per-order.mjs": {
-      "kind": "manual",
+      "kind": "smoke",
       "documented": "DEPLOY.md",
-      "why": "A pre-deploy gate, not a ci.yml build check: it asks the database whether any order holds more than one open case, and the open-case index refuses to build until it passes. ci.yml has no database. The e2e flows run it as a SMOKE RUN before any spec writes: it proves the script executes, imports what it needs, and exits 2 rather than 0 when it cannot read the database - a deploy guard that quietly broke would otherwise stay broken until a deploy - but it measures an empty database, so its green is not a finding. The real measurement is DEPLOY.md step 5 against the release's database, where a listed order means something. The run cannot see suite-created state: the step sits before the specs, on a database that has just been pushed."
+      "why": "A pre-deploy gate, not a ci.yml build check: it asks the database whether any order holds more than one open case, and the open-case index refuses to build until it passes. ci.yml has no database. The e2e flows run it in their own step, named below, as a SMOKE RUN before any spec writes: it proves the script executes, imports what it needs, and exits 2 rather than 0 when it cannot read the database - a deploy guard that quietly broke would otherwise stay broken until a deploy - but it measures an empty database, so its green is not a finding. The real measurement is DEPLOY.md step 5 against the release's database, where a listed order means something. The run cannot see suite-created state: the step sits before the specs, on a database that has just been pushed.",
+      "workflow": [
+        "e2e.yml",
+        "ui-e2e.yml"
+      ],
+      "step": "The deploy's pre-checks for the open-case and ledger indexes (steps 5 and 6)"
     },
     "order-event-seq-duplicates.js": {
       "kind": "manual",
@@ -324,9 +329,14 @@
       "doesNotCover": "Any handle other than those two: a spec that opens a server, a socket or a timer of its own still has to close it, as row493 does with closeChatSockets. It cannot tell a client this file opened from one an earlier file in the same process left, and it leaves a never-dialled client alone on purpose."
     },
     "check-ledger-idempotency-duplicates.mjs": {
-      "kind": "manual",
+      "kind": "smoke",
       "documented": "DEPLOY.md",
-      "why": "A pre-deploy gate, not a ci.yml build check: it asks the database whether the unique index on ledger_entries(idempotencyKey) can build, which means reading a live ledger collection. ci.yml has no database. The e2e flows run it as a SMOKE RUN before any spec writes: it proves the script executes, imports what it needs, and exits 2 rather than 0 when it cannot read the database, but it measures an empty collection, so its green is not a finding. The real measurement is DEPLOY.md step 6 against the release's database, where a listed key means a shop may have been paid twice. The run cannot see suite-created state: the step sits before the specs, on a database that has just been pushed."
+      "why": "A pre-deploy gate, not a ci.yml build check: it asks the database whether the unique index on ledger_entries(idempotencyKey) can build, which means reading a live ledger collection. ci.yml has no database. The e2e flows run it in their own step, named below, as a SMOKE RUN before any spec writes: it proves the script executes, imports what it needs, and exits 2 rather than 0 when it cannot read the database, but it measures an empty collection, so its green is not a finding. The real measurement is DEPLOY.md step 6 against the release's database, where a listed key means a shop may have been paid twice. The run cannot see suite-created state: the step sits before the specs, on a database that has just been pushed.",
+      "workflow": [
+        "e2e.yml",
+        "ui-e2e.yml"
+      ],
+      "step": "The deploy's pre-checks for the open-case and ledger indexes (steps 5 and 6)"
     },
     "repair-refunded-minor.js": {
       "kind": "tool",
