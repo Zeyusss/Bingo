@@ -1,6 +1,11 @@
 import prisma from "@packages/libs/prisma";
 import { RETURN_WINDOW_MAX_DAYS, returnWindowDaysOf } from "@packages/utils/return-window";
-import { isDisputeReconciliation, type ReconciliationStamp } from "@packages/utils/reconciliation-reason";
+import {
+  isCancelledAfterPaymentReconciliation,
+  isDisputeReconciliation,
+  refundRecordedOnOrder,
+  type ReconciliationStamp,
+} from "@packages/utils/reconciliation-reason";
 import { EMPTY_BUYER_SUPPORT, type BuyerCaseState, type BuyerOrderSupport } from "@packages/utils/order-support";
 import type { DerivedOrderState } from "@packages/utils/order-state";
 import { refundStatusOf } from "@packages/utils/refund-status";
@@ -60,7 +65,18 @@ export const helpRequestRefusal = (order: ReconciliationStamp & {
   refundStatus?: string | null;
   needsReconciliationAt?: Date | null;
 }): string | null => {
-  if (order?.status === "Cancelled") return "This order was cancelled, so there is nothing to claim for.";
+  if (order?.status === "Cancelled") {
+    // A cancellation that took the buyer's money and has not given it back is the one cancelled
+    // order a buyer may still message about: the stamp the paid-intent webhook arm writes is what
+    // tells the two apart, and the case gate keeps the decision itself (case-rules.ts) because
+    // the reconciliation queue already owns that money. Everything else keeps the old sentence,
+    // which is true of it.
+    // A refund recorded after the stamp took the money back: the message door is not this
+    // buyer's problem any more, and the cancellation sentence is true of them again.
+    // The predicate is the shared one, so this gate and the case gate cannot drift apart.
+    if (isCancelledAfterPaymentReconciliation(order) && !refundRecordedOnOrder(order)) return null;
+    return "This order was cancelled, so there is nothing to claim for.";
+  }
   // Both sentences come from case-rules, which is where the reason that produces
   // them lives: this handler used to carry its own copy of "already refunded", so a
   // disputed order was told the same thing here as on the case-open path and neither

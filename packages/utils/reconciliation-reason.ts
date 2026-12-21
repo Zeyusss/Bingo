@@ -117,6 +117,18 @@ export const PROVIDER_UNREACHABLE_AT_EXPIRY_REASON =
 
 // Row 1189. Which of the facts a stamp is, as a value the row carries.
 //
+/**
+ * The sentence an order carries when a captured payment landed on it after it was cancelled.
+ *
+ * The webhook's paid-intent arm writes it on the orders it finds cancelled with nothing
+ * completed and no refund recorded, so the fact lives on the order a buyer and a seller can
+ * both read rather than only in the admin queue's Redis record. The buyer's support gates read
+ * the kind to tell this state from an ordinary cancellation: their money is with the platform
+ * and a person has been told to decide, which is not "nothing to claim for".
+ */
+export const CANCELLED_AFTER_PAYMENT_REASON =
+  "A payment was captured for this order after it was cancelled. Nothing was completed and nothing was refunded; a person decides whether to refund the buyer.";
+
 // Every reader that cares which sentence a row carries used to compare the sentence
 // itself, and each of them broke silently when a sentence was edited: the capture guard
 // stopped asking the provider for a capture state, the lost-chargeback close's
@@ -132,7 +144,11 @@ export type ReconciliationKind =
   // Row 1193: the expiry sweep's two refusals. Kinds rather than sentences, because a reader
   // that has to tell a money question from a vendor question must not compare prose.
   | "payment_unconfirmed_at_expiry"
-  | "provider_unreachable_at_expiry";
+  | "provider_unreachable_at_expiry"
+  // A payment that landed on an order already cancelled, with nothing completed and no refund
+  // recorded. Its own kind rather than `stranded_payment`, because the stock question that
+  // sentence answers was never asked here: the checkout was closed and the money arrived late.
+  | "cancelled_after_payment";
 
 export const RECONCILIATION_KINDS: readonly ReconciliationKind[] = [
   "stranded_payment",
@@ -141,6 +157,7 @@ export const RECONCILIATION_KINDS: readonly ReconciliationKind[] = [
   "completion_refused",
   "payment_unconfirmed_at_expiry",
   "provider_unreachable_at_expiry",
+  "cancelled_after_payment",
 ];
 
 /** The sentence each kind was written with. Read as history, and as the fallback. */
@@ -151,6 +168,7 @@ export const RECONCILIATION_REASON_BY_KIND: Record<ReconciliationKind, string> =
   completion_refused: COMPLETION_REFUSED_RECONCILIATION_REASON,
   payment_unconfirmed_at_expiry: PAYMENT_UNCONFIRMED_AT_EXPIRY_REASON,
   provider_unreachable_at_expiry: PROVIDER_UNREACHABLE_AT_EXPIRY_REASON,
+  cancelled_after_payment: CANCELLED_AFTER_PAYMENT_REASON,
 };
 
 const KIND_BY_SENTENCE = new Map<string, ReconciliationKind>(
@@ -197,6 +215,31 @@ export const isCompletionRefusedReconciliation = (
 
 export const isStrandedPaymentReconciliation = (stamp?: ReconciliationStamp | null): boolean =>
   reconciliationKindOf(stamp) === "stranded_payment";
+
+/**
+ * Whether a stamp says the buyer's money is with us on an order that was cancelled.
+ *
+ * The buyer's help-request and case gates read this to tell "cancelled, nothing to claim for"
+ * from "cancelled after the card was charged, and a person owes you an answer". A dispute is
+ * not this: the bank has the money, and its own sentence says so.
+ */
+export const isCancelledAfterPaymentReconciliation = (
+  stamp?: ReconciliationStamp | null,
+): boolean => reconciliationKindOf(stamp) === "cancelled_after_payment";
+
+/** The two fields that say whether an order's refund is on its record. */
+export type RefundRecordFacts = { refundStatus?: string | null; refundedMinor?: number | null };
+
+/**
+ * Whether a refund on this order is recorded: a refund status of any kind, or an amount.
+ *
+ * One function because two buyer gates ask the same question about the same money, and two copies
+ * of a money predicate drift apart on the next edit with both copies looking right on their own.
+ * What each status means is a separate question (a `failed` refund is not money that came back);
+ * this answers only "is there a refund on the record".
+ */
+export const refundRecordedOnOrder = (order?: RefundRecordFacts | null): boolean =>
+  Boolean(order?.refundStatus) || Number(order?.refundedMinor ?? 0) > 0;
 
 /**
  * The `where` that finds a stamp a chargeback wrote, for the two queries that match one: the

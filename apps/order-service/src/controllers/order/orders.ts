@@ -33,6 +33,7 @@ import {
 import prisma from "@packages/libs/prisma";
 import { adminRecipient } from "@packages/libs/notify/admins";
 import {
+  CANCELLED_AFTER_PAYMENT_REASON,
   DEFAULT_RECONCILIATION_REASON,
   LOST_CLAIM_RECONCILIATION_REASON,
 } from "@packages/utils/reconciliation-reason";
@@ -1232,6 +1233,37 @@ export const createOrder = async (
                 `Could not queue payment ${paymentIntent.id} for reconciliation: ${(queueError as Error)?.message}`
               );
             }
+            // The stamp, so the fact lives on the order and not only in the queue's Redis
+            // record. The buyer's support gates read it: a cancelled order whose money is
+            // with us is not "nothing to claim for", and without this the row they read is
+            // indistinguishable from a cancellation that took nothing. Conditional on the
+            // state this arm just read, so a refund recorded in between is not stamped over.
+            const stamped = await prisma.orders.updateMany({
+              where: {
+                id: { in: orderIds },
+                status: "Cancelled",
+                // Paired, not a bare null: on this schema a null matches only an explicit null,
+                // and this tree's own claims treat an absent refundStatus as a shape that exists
+                // (`unset("refundStatus")` is an arm of the delivery claim above). A row that
+                // never carried the field would otherwise be skipped - and skipped here means
+                // the buyer keeps reading "nothing to claim for" over their own money.
+                OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }],
+                refundedMinor: { not: { gt: 0 } },
+              },
+              data: {
+                needsReconciliationAt: new Date(),
+                reconciliationKind: "cancelled_after_payment",
+                reconciliationReason: CANCELLED_AFTER_PAYMENT_REASON,
+              },
+            });
+            // The count is read rather than dropped: zero means every row moved between the
+            // read above and this write, and the buyer's gate then still says "nothing to
+            // claim for" while the queue holds the money. That is a finding, not a no-op.
+            if (stamped.count !== orderIds.length) {
+              logger.error(
+                `Stamped ${stamped.count} of ${orderIds.length} cancelled order(s) for payment ${paymentIntent.id}; the rest moved before the write and need a person to check their buyer-facing state.`
+              );
+            }
             // Not "processed": this delivery found money with no order, and the
             // key says so, the same way the second-intent branch does.
             await redis.set(`stripe-event:${event.id}`, 'needs-reconciliation', 'EX', 86400);
@@ -1242,6 +1274,24 @@ export const createOrder = async (
           return res.status(200).json({ received: true });
         }
         logger.error(`No orders found for paid session ${sessionId} (paymentIntent ${paymentIntent.id}); answering 500 so Stripe retries.`);
+        // The retry is the first answer, not the only one: a payment with no order row is the
+        // one state no sweep here can find, so it is queued too. A record whose orders appear on
+        // a later delivery is overwritten by that delivery's own arm; a record whose orders never
+        // appear is the only pointer a person will have when Stripe stops retrying.
+        try {
+          await recordReconciliation({
+            eventId: event.id,
+            intentId: paymentIntent.id,
+            sessionId,
+            kind: "paid intent whose checkout session has no order rows",
+            amountMinor:
+              Number((paymentIntent as any).amount_received ?? (paymentIntent as any).amount ?? 0) || null,
+          });
+        } catch (queueError) {
+          logger.error(
+            `Could not queue the order-less payment ${paymentIntent.id} for reconciliation: ${(queueError as Error)?.message}`
+          );
+        }
         // Hand the claim back: Stripe's retry can arrive inside the minute the
         // claim would otherwise hold, and it has to be handled, not acked.
         await redis.del(eventKey);

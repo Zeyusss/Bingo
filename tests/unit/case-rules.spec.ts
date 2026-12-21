@@ -552,6 +552,9 @@ it("gives every eligibility reason a buyer sentence, and points at no support ro
     "funds_frozen",
     "no_estimate",
     "in_transit",
+    // A cancelled order whose card payment was captured and never refunded: its money is with
+    // the platform, so it has a sentence of its own rather than "nothing to claim for".
+    "order_cancelled_money_held",
   ] as const;
 
   for (const reason of reasons) {
