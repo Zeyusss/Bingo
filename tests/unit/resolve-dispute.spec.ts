@@ -921,3 +921,21 @@ const matches = (where: any, row: Record<string, any>): boolean => {
     },
   );
 });
+
+it("refuses the refund write when the order's total cannot be priced", async () => {
+  // Row 3441. The figure this arm records is the order's total in minor units, and an unpriceable
+  // total is not a figure: `refundedMinor` would hold NaN and `refundOwedMinor` would be priced from
+  // it, in the two columns every later decision reads as money. The write is refused with a reason
+  // rather than skipped, so the catch logs it, `refundRecorded` stays false and the alert that tells
+  // a person to write the refund down fires.
+  const { logger } = require("../../apps/order-service/src/controllers/order/shared");
+
+  await run("cancel-refund", { ...disputed, status: "Paid", paymentMethod: "card", total: Number.POSITIVE_INFINITY });
+
+  // The reason reaches the log with the figure that could not be priced in it.
+  const said = logger.error.mock.calls.map((call: any[]) => String(call[0])).join("\n");
+  expect(said).toContain("cannot be priced");
+  // And no refund record was written at all: not one carrying NaN, not one carrying a figure priced
+  // from a total that is not a number.
+  expect(refundRecordWrites()).toHaveLength(0);
+});

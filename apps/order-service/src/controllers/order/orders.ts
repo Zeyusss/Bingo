@@ -6143,12 +6143,24 @@ export const resolveDeliveryDispute = async (
       // order.
       if (refundOutcome !== "pending") {
         try {
+          // The figure this write records is the order's total in minor units, and a total that
+          // cannot be priced is not a figure: `refundedMinor` would hold NaN and `refundOwedMinor`
+          // would be priced from it, in the columns every later decision reads as money. Refused
+          // with a reason a person can act on rather than skipped - the catch below logs it,
+          // `refundRecorded` stays false, and `alertAdminsRefundNotRecorded` tells a person to write
+          // the refund down before anything else decides one on this order.
+          const totalMinorForRecord = orderTotalMinor(order.total);
+          if (!Number.isFinite(totalMinorForRecord)) {
+            throw new Error(
+              `its total cannot be priced (${String(order.total)}), and this write records the refunded figure from it`,
+            );
+          }
           const write = (client?: Pick<typeof prisma, "orders">) => recordRefundOnOrder(
             orderId,
             { refundedMinor: order.refundedMinor, refundSettledMinor: (order as any).refundSettledMinor },
             ({ refundedMinor, refundSettledMinor }) => ({
               refundStatus: refundOutcome,
-              refundedMinor: orderTotalMinor(order.total),
+              refundedMinor: totalMinorForRecord,
               refundNote:
                 refundOutcome === "manual"
                   ? refundMessage || "The payment provider did not send this refund."
@@ -6165,7 +6177,7 @@ export const resolveDeliveryDispute = async (
               refundOwedMinor:
                 refundOutcome === "refunded"
                   ? null
-                  : Math.max(0, orderTotalMinor(order.total) - refundedMinor),
+                  : Math.max(0, totalMinorForRecord - refundedMinor),
               ...(refundOutcome === "refunded" ? {} : { refundOwedSource: "cap" }),
               // Written with the cap and cleared with it: a base that outlives its cap
               // prices the next cap against a figure from an older obligation (row 1300).

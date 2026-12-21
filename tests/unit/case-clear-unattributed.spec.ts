@@ -295,6 +295,22 @@ describe("recording what the order still owes, on the same clear", () => {
   });
 });
 
+describe("an order whose total cannot be priced", () => {
+  it("refuses the figure, because there is no bound to check it against", async () => {
+    // The bound is `total - refunded - amount`, and with an unpriceable total it is NaN: every
+    // `owedMinor > NaN` is false, so the cap this route exists for would pass any figure through and
+    // clear the mark. The route refuses before the comparison instead, and writes nothing - a
+    // half-applied refusal would leave the row in a state neither the caller nor the queue can name.
+    db.orders.findUnique.mockResolvedValue({ ...marked, total: Number.POSITIVE_INFINITY, refundedMinor: 0 });
+
+    const res = await run({ amountMinor: 0, refundOwedMinor: 500 });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(tx.orders.updateMany).not.toHaveBeenCalled();
+    expect(tx.case_events.create).not.toHaveBeenCalled();
+  });
+});
+
 describe("the shop's side of a clear", () => {
   it("writes the seller's debit inside the same transaction, keyed by the event it just wrote", async () => {
     // Row 1789: this route paid the buyer back and wrote nothing on the seller's
