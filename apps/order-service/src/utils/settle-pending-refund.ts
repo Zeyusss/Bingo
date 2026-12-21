@@ -787,7 +787,15 @@ export const settlePendingRefund = async (
     // handed, and a claim built in a const and passed by name is a write that census cannot see.
     const marked = await db.$transaction(async (tx: Prisma.TransactionClient) => {
       const written = await tx.orders.updateMany({
-        where: { id: order.id, refundStatus: 'pending' },
+        // The figure the movement is measured from is pinned to what this pass read. Without it a
+        // writer that raises `refundedMinor` between the read above and this write has its figure
+        // replaced by the absolute total, while the event appended below claims `total - the stale
+        // read` - an overstatement, and nothing would red. The same guard the reconciliation clear
+        // and the cancel route state with `sameNumberAsRead`.
+        where: {
+          id: order.id,
+          AND: [{ refundStatus: 'pending' }, sameNumberAsRead('refundedMinor', order.refundedMinor)],
+        },
         // A person owes this money, so the order records the amount committed: a
         // case must not decide the same total again on top of it.
         data: {
@@ -1273,7 +1281,12 @@ export const settlePendingRefund = async (
     // handed, and a claim built in a const and passed by name is a write that census cannot see.
     const markedManual = await db.$transaction(async (tx: Prisma.TransactionClient) => {
       const written = await tx.orders.updateMany({
-        where: { id: order.id, AND: [refundableFrom('pending', 'unverified')] },
+        // Pinned for the same reason as the day-old arm: the movement is measured from this read,
+        // so the write must refuse if the column moved since.
+        where: {
+          id: order.id,
+          AND: [refundableFrom('pending', 'unverified'), sameNumberAsRead('refundedMinor', order.refundedMinor)],
+        },
         data: {
           refundStatus: 'manual',
           // The figure, when the total prices one. A commitment already on the row is NOT preserved

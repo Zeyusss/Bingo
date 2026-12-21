@@ -118,6 +118,38 @@ const cashOrder = (over: any = {}) => ({
 
 const committedEvents = (events: any[]) => events.filter((e) => e?.kind === "refund_committed");
 
+
+/**
+ * Whether a claim's `refundedMinor` pin matches the row, in both shapes `sameNumberAsRead` writes.
+ *
+ * A row that carried a figure is pinned to that number; a row that carried none is pinned to its
+ * ABSENCE - `unset("refundedMinor")`, which is `{ OR: [{ refundedMinor: null }, { refundedMinor: {
+ * isSet: false } }] }`. Both have to be evaluated here or the null-read branch of the pin is
+ * driven by nothing: a helper that only reads numbers answers "no pin" and lets every write through.
+ */
+const pinMatches = (where: any, store: { refundedMinor: number | null }): boolean => {
+  if (!where || typeof where !== "object") return true;
+  if (typeof where.refundedMinor === "number") return where.refundedMinor === store.refundedMinor;
+  if (Array.isArray(where.OR)) {
+    // The absence pin, as `unset` writes it: a row that carries a figure fails both arms.
+    const absencePin = where.OR.every((arm: any) => {
+      if (!arm || typeof arm !== "object" || !("refundedMinor" in arm)) return false;
+      const want = arm.refundedMinor;
+      if (want === null) return true;
+      return want && typeof want === "object" && want.isSet === false;
+    });
+    if (absencePin) return store.refundedMinor === null;
+  }
+  for (const value of Object.values(where)) {
+    if (Array.isArray(value)) {
+      if (!value.every((clause) => pinMatches(clause, store))) return false;
+    } else if (value && typeof value === "object") {
+      if (!pinMatches(value, store)) return false;
+    }
+  }
+  return true;
+};
+
 describe("a hand-off that commits a refund figure appends the event that says so", () => {
   beforeEach(() => jest.clearAllMocks());
 
@@ -155,6 +187,124 @@ describe("a hand-off that commits a refund figure appends the event that says so
     const committed = committedEvents(events);
     expect(committed).toHaveLength(1);
     expect(committed[0].data?.amountMinor).toBe(100_00);
+  });
+
+  it("refuses the write when another writer raises the figure in the window", async () => {
+    // The movement is measured from the figure this pass read, so the write has to refuse if that
+    // figure moved before it landed: otherwise the column takes the absolute total while the event
+    // claims `total - the stale read`, and the log overstates what went back. The double evaluates
+    // the pin the way the server would - a where that names a figure the row no longer holds
+    // matches nothing - and raises the row first, which is the other writer landing in the window.
+    const { deps, events, prisma } = makeDeps();
+    let store = { refundedMinor: 200_00 };
+    let first = true;
+    prisma.orders.updateMany.mockImplementation(async (args: any) => {
+      if (first) {
+        first = false;
+        // The other writer, between this pass's read and its write.
+        store = { refundedMinor: 250_00 };
+      }
+      if (!pinMatches(args?.where, store)) return { count: 0 };
+      if (typeof args?.data?.refundedMinor === "number") store = { refundedMinor: args.data.refundedMinor };
+      return { count: 1 };
+    });
+
+    const result = await settlePendingRefund(
+      cashOrder({ id: "order-raced", refundedMinor: 200_00, refundOwedMinor: 300_00, total: 300 }) as any,
+      deps,
+    );
+
+    // Refused, not written with a smaller number: the arm hands the row back to the next pass.
+    // Asserted as `skipped` rather than "not manual", because `refunded` is the state that says
+    // money moved and a negative assertion would pass on it.
+    expect(result.state).toBe("skipped");
+    expect(committedEvents(events)).toHaveLength(0);
+    expect(store.refundedMinor).toBe(250_00);
+  });
+
+  it("refuses the nothing-to-refund write when the figure moves in the window", async () => {
+    // The same race one arm over. This arm's predicate is the surprising one - a commitment already
+    // on the row is not preserved - so it is the arm where a stale read and a raised column diverge
+    // most, and its pin needs its own case rather than the day-old arm's.
+    const { deps, events, prisma } = makeDeps();
+    let store = { refundedMinor: 200_00 };
+    let first = true;
+    prisma.orders.updateMany.mockImplementation(async (args: any) => {
+      if (first) {
+        first = false;
+        store = { refundedMinor: 250_00 };
+      }
+      if (!pinMatches(args?.where, store)) return { count: 0 };
+      if (typeof args?.data?.refundedMinor === "number") store = { refundedMinor: args.data.refundedMinor };
+      return { count: 1 };
+    });
+
+    const result = await settlePendingRefund(
+      cashOrder({
+        id: "order-raced-cash",
+        updatedAt: new Date(Date.now() - 20 * 60 * 1000),
+        total: 500,
+        refundOwedMinor: 500_00,
+        refundedMinor: 200_00,
+      }) as any,
+      deps,
+    );
+
+    expect(result.state).toBe("skipped");
+    expect(committedEvents(events)).toHaveLength(0);
+    expect(store.refundedMinor).toBe(250_00);
+  });
+
+  it("refuses the day-old write when a row with no figure gains one in the window", async () => {
+    // The null-read branch of the pin. A row that carried no `refundedMinor` is pinned to its
+    // ABSENCE (`unset("refundedMinor")`), so a writer that sets a figure in the window makes the
+    // write miss. Without this case the absence pin is driven by nothing: a helper that read only
+    // numeric pins would answer "no pin" and let this write through.
+    const { deps, events, prisma } = makeDeps();
+    let store: { refundedMinor: number | null } = { refundedMinor: null };
+    let first = true;
+    prisma.orders.updateMany.mockImplementation(async (args: any) => {
+      if (first) {
+        first = false;
+        // The other writer, in the window, on a row that had carried nothing.
+        store = { refundedMinor: 50_00 };
+      }
+      if (!pinMatches(args?.where, store)) return { count: 0 };
+      if (typeof args?.data?.refundedMinor === "number") store = { refundedMinor: args.data.refundedMinor };
+      return { count: 1 };
+    });
+
+    const result = await settlePendingRefund(
+      cashOrder({ id: "order-null-read", refundedMinor: null, refundOwedMinor: 300_00, total: 300 }) as any,
+      deps,
+    );
+
+    expect(result.state).toBe("skipped");
+    expect(committedEvents(events)).toHaveLength(0);
+    expect(store.refundedMinor).toBe(50_00);
+  });
+
+  it("still writes a row that carried no figure, so the absence pin admits it", async () => {
+    // The other half of the absence pin, and the half that keeps it honest: a row with no
+    // `refundedMinor` must still be written when nothing moved. A pin of `{ refundedMinor: 0 }`
+    // instead of `unset(...)` would refuse every such row for good - Prisma does not match null
+    // against an absent field - so the refusal case above needs this control beside it.
+    const { deps, events, prisma } = makeDeps();
+    let store: { refundedMinor: number | null } = { refundedMinor: null };
+    prisma.orders.updateMany.mockImplementation(async (args: any) => {
+      if (!pinMatches(args?.where, store)) return { count: 0 };
+      if (typeof args?.data?.refundedMinor === "number") store = { refundedMinor: args.data.refundedMinor };
+      return { count: 1 };
+    });
+
+    const result = await settlePendingRefund(
+      cashOrder({ id: "order-null-healthy", refundedMinor: null, refundOwedMinor: 300_00, total: 300 }) as any,
+      deps,
+    );
+
+    expect(result.state).toBe("manual");
+    expect(store.refundedMinor).toBe(300_00);
+    expect(committedEvents(events)).toHaveLength(1);
   });
 
   it("appends nothing on the day-old arm when the row prices a commitment and not a cap", async () => {

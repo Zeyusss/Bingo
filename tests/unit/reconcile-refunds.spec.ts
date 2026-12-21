@@ -780,7 +780,9 @@ describe("settlePendingRefund", () => {
         // Keyed on "pending" alone. It was widened to the owed-and-unread row and narrowed back:
         // this arm's clock is `updatedAt`, which on that row was set by the cancellation rather than
         // by an attempt, so it handed a day-old row to a person with the provider never asked.
-        where: { id: "order-1", refundStatus: "pending" },
+        // The figure the movement is measured from is pinned to what this pass read, so a writer
+        // that raised `refundedMinor` in the window makes this write miss rather than overwrite it.
+        where: { id: "order-1", AND: [{ refundStatus: "pending" }, { refundedMinor: 10000 }] },
         data: {
           refundStatus: "manual",
           refundedMinor: 100_00,
@@ -950,7 +952,15 @@ describe("settlePendingRefund", () => {
     // have been taken. "No paymentIntentId on record" is not evidence the buyer never
     // paid - it is evidence this build cannot find out.
     const [cardWrite] = decisionWrites(deps);
-    expect(cardWrite.where).toEqual({ id: "order-1", AND: [{ OR: [{ refundStatus: { in: ["pending", "unverified"] } }, { AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }] }] }] });
+    // The claim now also pins the figure the movement is measured from, so a writer that raised
+    // `refundedMinor` in the window makes this write miss instead of overwriting it.
+    expect(cardWrite.where).toEqual({
+      id: "order-1",
+      AND: [
+        { OR: [{ refundStatus: { in: ["pending", "unverified"] } }, { AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }] }] },
+        { refundedMinor: 10000 },
+      ],
+    });
     expect(cardWrite.data).toMatchObject({
       refundStatus: "manual",
       refundNote:
