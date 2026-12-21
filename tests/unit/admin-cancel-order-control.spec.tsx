@@ -177,11 +177,15 @@ it("says nothing was owed when the route answers no refund at all", async () => 
   );
 });
 
-it("carries `manual` on both of the route's hand-refund arms, so the screen is not inferring it", () => {
+it("says `manual` only on the arm that actually queued a refund for a person", () => {
   // The arms at the two early returns answer `{ refunded, pending }` and return before the common
   // response that spreads `refundResult` - so `manual` was on the object at the top of the handler
   // and never in the answer. The screen then read `pending: true` and told the operator a job was
-  // watching a refund the route had just queued for a person. Both arms carry the flag now.
+  // watching a refund the route had queued for a person.
+  //
+  // The unattributable arm is the one that changed: it could not read the provider, so it queues
+  // nothing for a person and must not carry the flag. The refused arm still does, because a
+  // provider that refused permanently is exactly a refund a person has to send.
   const route = read("apps/order-service/src/controllers/order/orders.ts");
   const arm = (marker: string) => {
     const at = route.indexOf(marker);
@@ -189,7 +193,9 @@ it("carries `manual` on both of the route's hand-refund arms, so the screen is n
     return route.slice(at, at + 400);
   };
   expect(arm("refund: {\n            refunded: refusedNothingToSend")).toMatch(/manual: true/);
-  expect(arm("refund: {\n            refunded: nothingToSend")).toMatch(/manual: true/);
+  const unattributable = arm("refund: {\n            refunded: !carriesOwed");
+  expect(unattributable).toMatch(/pending: true/);
+  expect(unattributable).not.toMatch(/manual: true/);
 });
 
 it("shows the route's own refusal in the page when the cancel is refused", async () => {
