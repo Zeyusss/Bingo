@@ -3382,6 +3382,7 @@ describe("a person-priced owed figure with no status", () => {
     const where = db.orders.findMany.mock.calls[0][0].where;
     const arm = (where.OR as Record<string, any>[]).find((clause) => "refundOwedSource" in clause);
     expect(arm).toBeDefined();
+    if (!arm) throw new Error("the person-priced arm is not in the where the queue sent");
     // The absence of the column, not an explicit null: the person-priced writer leaves
     // `refundStatus` unwritten, and on the adapter `{ refundStatus: null }` matches an explicit
     // null while `{ isSet: false }` matches the unwritten column - the two are different rows.
@@ -3390,9 +3391,29 @@ describe("a person-priced owed figure with no status", () => {
       refundOwedSource: "person",
       refundOwedMinor: { gt: 0 },
     });
-    expect(JSON.stringify(arm)).not.toContain("\"refundStatus\":null");
-    expect(JSON.stringify(arm)).not.toContain("manual_pending");
-    expect(JSON.stringify(arm)).toContain("chargebackLost");
+    // The exclusion as the object the client is asked to accept, with the columns spelled here
+    // rather than taken from the same function production spreads in: a comparison against
+    // `chargebackLossAbsentWhere()` would agree with itself whatever it named. A search of the
+    // serialised arm for "chargebackLost" passes on any key that contains the word - it cannot tell
+    // `chargebackLostAt`, the column the marker is recorded in, from `chargebackLostMinor`.
+    expect(arm).toEqual(
+      expect.objectContaining({
+        AND: [
+          { OR: [{ chargebackLostAt: null }, { chargebackLostAt: { isSet: false } }] },
+          {
+            OR: [
+              { chargebackLostMinor: null },
+              { chargebackLostMinor: { isSet: false } },
+              { chargebackLostMinor: { lte: 0 } },
+            ],
+          },
+        ],
+      }),
+    );
+    // Exactly `{ isSet: false }`. An `in`, a `not` or an `equals` added to the same key would still
+    // satisfy the partial shape above, and would put a status back on an arm whose whole point is
+    // that the person-priced writer leaves none.
+    expect(arm.refundStatus).toEqual({ isSet: false });
 
     const row = body(res).orders[0];
     expect(row.refundOwedSource).toBe("person");
