@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 // A Redis double with the two shapes the code store uses: SET ... EX NX, which
 // writes only into an empty slot, and a TTL, so "a live code" here means a live
 // key and not a flag kept somewhere beside it.
@@ -116,6 +117,20 @@ import {
 
 const email = "a@b.c";
 
+// A code its owner is holding: the slot, plus the marker the send path writes once the
+// provider accepts the mail. Seeding only the slot is the claimed state - the mail is still
+// in flight - and a guess there is refused before any counter moves.
+const sha = (code: string) =>
+  createHash("sha256").update(code).digest("hex").slice(0, 16);
+const seedMailedCode = (scope: string, code: string, ttlSeconds?: number) => {
+  store.set(`otp:${scope}:${email}`, code);
+  store.set(`otp_mailed:${scope}:${email}:${sha(code)}`, "1");
+  if (ttlSeconds !== undefined) {
+    expiresAt.set(`otp:${scope}:${email}`, nowMs + ttlSeconds * 1000);
+    expiresAt.set(`otp_mailed:${scope}:${email}:${sha(code)}`, nowMs + ttlSeconds * 1000);
+  }
+};
+
 beforeEach(() => {
   store.clear();
   sets.clear();
@@ -133,13 +148,13 @@ describe("OTP", () => {
   });
 
   it("accepts the right code once", async () => {
-    store.set(`otp:default:${email}`, "123456");
+    seedMailedCode("default", "123456");
     await expect(verifyUserRegistrationOtp(email, "123456")).resolves.toBeUndefined();
     await expect(verifyUserRegistrationOtp(email, "123456")).rejects.toThrow("Invalid or expired OTP");
   });
 
   it("counts wrong tries and refuses at the cap without clearing the code", async () => {
-    store.set(`otp:default:${email}`, "123456");
+    seedMailedCode("default", "123456");
     // Two addresses, because one is now held to its own two wrong guesses and can no
     // longer walk the code's count to the cap on its own.
     await expect(verifyUserRegistrationOtp(email, "000000", "default", "1.2.3.4")).rejects.toThrow("2 attempts remaining");
@@ -159,7 +174,7 @@ describe("OTP", () => {
   });
 
   it("the verify lock blocks requesting a fresh code", async () => {
-    store.set(`otp:register:${email}`, "123456");
+    seedMailedCode("register", "123456");
     await expect(
       verifyUserRegistrationOtp(email, "000000", "register", "1.2.3.4"),
     ).rejects.toThrow("2 attempts remaining");
@@ -183,13 +198,58 @@ describe("OTP", () => {
     ).resolves.toBeUndefined();
   });
 
+  describe("a code its owner has not been given yet", () => {
+    // The send path writes the slot before it calls the provider, so a live slot with no
+    // mailed marker is a code whose mail has not been accepted. Every guess judged against
+    // it spends the allowance the owner is about to receive, and the ceiling makes that
+    // twenty guesses rather than three - but the window is real and nothing else says so.
+    it("refuses a guess before any counter moves, and answers as an invalid code", async () => {
+      store.set(`otp:register:${email}`, "123456");
+
+      await expect(
+        verifyUserRegistrationOtp(email, "000000", "register", "1.2.3.4"),
+      ).rejects.toThrow("Invalid or expired OTP");
+
+      // Nothing moved: not the code's own count, not the judged ceiling, not the set of
+      // addresses that guessed, and not this caller's allowance.
+      const generation = sha("123456");
+      expect(store.get(`otp_failed_attempts:register:${email}:${generation}`)).toBeUndefined();
+      expect(store.get(`otp_judged_guesses:register:${email}:${generation}`)).toBeUndefined();
+      expect(sets.get(`otp_guessers:register:${email}:${generation}`)).toBeUndefined();
+      expect(store.get(`otp_caller_attempts:register:${email}:1.2.3.4`)).toBeUndefined();
+
+      // The mail lands and the same guess is judged, so the refusal above was the marker
+      // and not something else about the code.
+      seedMailedCode("register", "123456");
+      await expect(
+        verifyUserRegistrationOtp(email, "000000", "register", "1.2.3.4"),
+      ).rejects.toThrow("2 attempts remaining");
+    });
+
+    it("an address carrying the lock is refused a guess, not only a request", async () => {
+      seedMailedCode("register", "123456");
+      store.set(`otp_guess_lock:register:${email}:1.2.3.4`, "locked");
+
+      await expect(
+        verifyUserRegistrationOtp(email, "000000", "register", "1.2.3.4"),
+      ).rejects.toThrow("after 30min");
+
+      // Refused before the code's count moved: the lock is about the address, not the code.
+      expect(store.get(`otp_failed_attempts:register:${email}:${sha("123456")}`)).toBeUndefined();
+      // And the person holding the code still gets in from an address that is not locked.
+      await expect(
+        verifyUserRegistrationOtp(email, "123456", "register", "9.9.9.9"),
+      ).resolves.toBeUndefined();
+    });
+  });
+
   describe("guesses at a live code", () => {
     // The code's counter carries no caller address, and the lock is written on the
     // guesser's own address key. What these pin is that neither of those lets a caller
     // who knows an address take the code away from the person holding it: the count
     // stops the guessing, and the code stays in its slot.
     it("one address cannot clear a live code, however many times it guesses", async () => {
-      store.set(`otp:register:${email}`, "123456");
+      seedMailedCode("register", "123456");
 
       for (const wrong of ["000000", "000001", "000002", "000003", "000004"]) {
         await expect(
@@ -205,7 +265,7 @@ describe("OTP", () => {
     });
 
     it("two addresses cannot clear a live code between them", async () => {
-      store.set(`otp:register:${email}`, "123456");
+      seedMailedCode("register", "123456");
 
       for (const wrong of ["000000", "000001", "000002", "000003"]) {
         await expect(
@@ -231,7 +291,7 @@ describe("OTP", () => {
       // The counter hung off the address and the clock once, so the code that replaced
       // a guessed-at one inherited the count and died on its first wrong guess. It hangs
       // off the code's own generation now.
-      store.set(`otp:register:${email}`, "123456");
+      seedMailedCode("register", "123456");
       await expect(
         verifyUserRegistrationOtp(email, "000000", "register", "1.2.3.4"),
       ).rejects.toThrow("2 attempts remaining");
@@ -245,7 +305,7 @@ describe("OTP", () => {
       // A fresh code, at an address that already guessed at the old one. Not 5.6.7.8:
       // the address that crossed the cap carries the thirty-minute guess lock, and the
       // next wrong guess from it is refused by that lock instead of being counted.
-      store.set(`otp:register:${email}`, "654321");
+      seedMailedCode("register", "654321");
       await expect(
         verifyUserRegistrationOtp(email, "000000", "register", "6.6.6.6"),
       ).rejects.toThrow("2 attempts remaining");
@@ -256,7 +316,7 @@ describe("OTP", () => {
       // SP 800-63B, Sec. 3.1.3.2: generating a new secret must not reset the failed
       // count. Otherwise an address clears its own allowance by forcing a resend, and
       // the send routes are unauthenticated.
-      store.set(`otp:register:${email}`, "123456");
+      seedMailedCode("register", "123456");
       await expect(
         verifyUserRegistrationOtp(email, "000000", "register", "1.2.3.4"),
       ).rejects.toThrow("2 attempts remaining");
@@ -265,7 +325,7 @@ describe("OTP", () => {
       ).rejects.toThrow("1 attempts remaining");
 
       // The code is gone and a new one was issued to the same address.
-      store.set(`otp:register:${email}`, "654321");
+      seedMailedCode("register", "654321");
       await expect(
         verifyUserRegistrationOtp(email, "000000", "register", "1.2.3.4"),
       ).rejects.toThrow("Too many incorrect attempts");
@@ -277,7 +337,7 @@ describe("OTP", () => {
     });
 
     it("one code answers only so many guesses in total, however many addresses ask", async () => {
-      store.set(`otp:register:${email}`, "123456");
+      seedMailedCode("register", "123456");
       const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
 
       // A fresh address each time, so neither the per-address allowance nor the shared
@@ -309,7 +369,7 @@ describe("OTP", () => {
     });
 
     it("the person holding the code still gets in at the ceiling", async () => {
-      store.set(`otp:register:${email}`, "123456");
+      seedMailedCode("register", "123456");
       const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
 
       const guesses = Math.min(MAX_JUDGED_GUESSES_PER_CODE + 1, 60);
@@ -331,7 +391,7 @@ describe("OTP", () => {
     });
 
     it("the address set stops at the ceiling, so a refused guess adds no member", async () => {
-      store.set(`otp:register:${email}`, "123456");
+      seedMailedCode("register", "123456");
       const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
       // This set was the one unbounded thing the guessing path wrote: one member per
       // guess, refused or not, for as long as the code lived, and nothing ever removed
@@ -369,7 +429,7 @@ describe("OTP", () => {
     });
 
     it("a correct code still works after this address mistyped twice", async () => {
-      store.set(`otp:register:${email}`, "123456");
+      seedMailedCode("register", "123456");
       await expect(
         verifyUserRegistrationOtp(email, "000000", "register", "1.2.3.4"),
       ).rejects.toThrow("2 attempts remaining");
@@ -389,7 +449,7 @@ describe("OTP", () => {
     // A password-reset code used to sit under a single otp:<email> key, so it
     // also passed at the registration endpoint and could create a seller
     // account on someone else's email.
-    store.set(`otp:password-reset:${email}`, "123456");
+    seedMailedCode("password-reset", "123456");
 
     await expect(
       verifyUserRegistrationOtp(email, "123456", "register", "1.2.3.4"),
@@ -402,7 +462,7 @@ describe("OTP", () => {
   });
 
   it("guessing at one purpose does not burn another purpose's code", async () => {
-    store.set(`otp:password-reset:${email}`, "123456");
+    seedMailedCode("password-reset", "123456");
 
     for (const wrong of ["000000", "000001", "000002"]) {
       await expect(
@@ -433,7 +493,7 @@ describe("OTP", () => {
 
     // Two addresses, because one cannot walk the shared count to its cap on its own.
     const exhaust = async () => {
-      store.set(`otp:register:${email}`, "123456");
+      seedMailedCode("register", "123456");
       await expect(
         verifyUserRegistrationOtp(email, "000000", "register", "1.2.3.4"),
       ).rejects.toThrow("2 attempts remaining");
@@ -499,8 +559,7 @@ describe("OTP", () => {
     it("keeps the marker no longer than the code it describes", async () => {
       // The code with the life a real send gives it, so the marker's expiry has something
       // to be measured against.
-      store.set(`otp:register:${email}`, "123456");
-      expiresAt.set(`otp:register:${email}`, nowMs + 300 * 1000);
+      seedMailedCode("register", "123456", 300);
       await expect(
         verifyUserRegistrationOtp(email, "000000", "register", "1.2.3.4"),
       ).rejects.toThrow("2 attempts remaining");
@@ -616,11 +675,12 @@ describe("OTP", () => {
       expect(store.has(`otp:register:${email}`)).toBe(false);
     });
 
-    it("a send whose mail fails leaves the code a later send wrote", async () => {
-      // The mail is handed over after the slot is written, so a slow provider and a
-      // caller who knows an address are enough: the first send's mail comes back failed
-      // after a second send has written and mailed a fresh code, and the failure used to
-      // take that fresh code with it.
+    it("a code whose mail is still in flight answers no guess, and a failed send leaves nothing behind", async () => {
+      // The mail is handed over after the slot is written, so between the two the slot holds
+      // a live code nobody has been given yet. It used to be guessable: three wrong guesses
+      // exhausted it and opened the slot for a second send, spending the allowance the owner
+      // was about to receive. It answers no guess now, and the send that failed takes back
+      // only its own code.
       let failFirst: (sent: boolean) => void = () => {};
       const firstMail = new Promise<boolean>((resolve) => {
         failFirst = resolve;
@@ -632,28 +692,26 @@ describe("OTP", () => {
       const firstCode = store.get(`otp:register:${email}`);
       expect(firstCode).toBeTruthy();
 
-      // The code the first send wrote is spent, so the slot may be replaced - and the
-      // second send's mail goes out.
+      // A caller who knows the address cannot spend the code's allowance before its owner
+      // has the code, and cannot open the slot by exhausting it.
       await expect(
         verifyUserRegistrationOtp(email, "000000", "register", "7.7.7.7"),
-      ).rejects.toThrow("2 attempts remaining");
-      await expect(
-        verifyUserRegistrationOtp(email, "000001", "register", "7.7.7.7"),
-      ).rejects.toThrow("1 attempts remaining");
-      await expect(
-        verifyUserRegistrationOtp(email, "000002", "register", "8.8.8.8"),
-      ).rejects.toThrow("still valid until it expires");
-      await expect(
-        sendOtp(email, "A", "tpl", "register", "9.9.9.9"),
-      ).resolves.toBe(true);
-      const secondCode = store.get(`otp:register:${email}`);
-      expect(secondCode).not.toBe(firstCode);
+      ).rejects.toThrow("Invalid or expired OTP");
+      expect(store.get(`otp:register:${email}`)).toBe(firstCode);
 
-      // Now the first send's mail fails. It takes back its own code, which is no longer
-      // in the slot, and not the code the owner was just mailed.
+      // A second send in the same window mails nothing: the first caller still owns the
+      // transition, and the owner is not told to expect two codes.
+      await expect(sendOtp(email, "A", "tpl", "register", "9.9.9.9")).resolves.toBe(false);
+      expect(store.get(`otp:register:${email}`)).toBe(firstCode);
+
+      // The first send's mail fails. Its release takes the code it wrote - still the one in
+      // the slot - and the owner's next request gets a code of its own.
       failFirst(false);
       await expect(first).rejects.toThrow("Failed to send OTP email");
-      expect(store.get(`otp:register:${email}`)).toBe(secondCode);
+      expect(store.has(`otp:register:${email}`)).toBe(false);
+      await expect(sendOtp(email, "A", "tpl", "register", "9.9.9.9")).resolves.toBe(true);
+      const secondCode = store.get(`otp:register:${email}`);
+      expect(secondCode).toBeTruthy();
       await expect(
         verifyUserRegistrationOtp(email, String(secondCode), "register", "1.1.1.1"),
       ).resolves.toBeUndefined();
@@ -691,7 +749,7 @@ describe("OTP", () => {
   });
 
   it("a wrong length code is just wrong", async () => {
-    store.set(`otp:default:${email}`, "123456");
+    seedMailedCode("default", "123456");
     await expect(verifyUserRegistrationOtp(email, "1234")).rejects.toThrow("Incorrect OTP");
   });
 
