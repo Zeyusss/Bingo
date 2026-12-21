@@ -167,9 +167,11 @@ const ROWS: Row[] = [
       partialRefundSentence("150 EGP", "500 EGP"),
       partialRefundNote,
     ],
-    // Line 2 only, and no sentence: the fold carries a money fact, so the status block above
-    // already states the refund in words, and this block owns the figures.
-    money: [`Total Paid: 500 EGP ${METHOD}`, "Refunded 150 EGP"],
+    // The figures, and no sentence: the fold carries a money fact, so the status block above already
+    // states the refund in words, and this block owns the figures. The third line is the remainder
+    // under the word that survives - "Remaining" is retired, and this row records no obligation to
+    // return the rest of the order.
+    money: [`Total Paid: 500 EGP ${METHOD}`, "Refunded 150 EGP", "Still with the shop 350 EGP"],
   },
   {
     moneyState: "refunded",

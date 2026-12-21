@@ -314,10 +314,11 @@ it("does not print the failed case sentence beside a partial figure the view nam
   route(cardOrder({ refundStatus: null, refundSettledMinor: 20000 }), "failed");
 
   render(<OrderPage />);
-  await noCaseLine(
-    refundLineFor("failed", "card"),
-    partialRefundSentence(formatEgp(200), formatEgp(500)),
-  );
+  // The view's money sentence is the block's now: the arithmetic moved onto the lines (200.00 under
+  // "Refunded", 300.00 under "Still with the shop") and the sentence under them is the state form,
+  // which names no figure. The case's sentence must stand down for that sentence, exactly as it did
+  // for the arithmetic one.
+  await noCaseLine(refundLineFor("failed", "card"), PART_REFUND_STATE_SENTENCE);
 });
 
 it("does not print the owed case sentence beside the view's settled figure", async () => {

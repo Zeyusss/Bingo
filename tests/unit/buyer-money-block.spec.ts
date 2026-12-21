@@ -203,6 +203,53 @@ it("does not claim money is owed when the commitment is already settled, and sti
   expect(block.lines.some((line) => line.kind === "owed")).toBe(false);
 });
 
+it("prints the figure a capped partial refund still owes, under the owed word", () => {
+  // THE TRAP, pinned where it is cheapest to read. `partly_refunded` is two situations that need
+  // opposite words: the buyer kept the rest of the goods (nothing owed, "Still with the shop"), and a
+  // decision capped a refund that has only partly settled (the rest owed). A narrowing that dropped
+  // this line whenever a person was not paying it would lose the buyer's answer to "how much is
+  // coming back" on exactly this row, so the line prints and the word names the debt.
+  const block = buyerMoneyBlockOf(
+    row({ refundStatus: "pending", refundedMinor: 40000, refundSettledMinor: 15000 }),
+    {
+      kind: "status",
+      status: "pending",
+      label: "Refund pending",
+      line: "We have not been able to confirm this refund yet.",
+      caveat: null,
+    },
+  );
+
+  expect(block.lines).toEqual([
+    { kind: "cost", label: "Total Paid:", value: "500.00 EGP", method: "Credit Card" },
+    { kind: "returned", label: BUYER_MONEY_LABEL.returned, value: "150.00 EGP" },
+    { kind: "remaining", label: BUYER_MONEY_LABEL.notYetBack, value: "350.00 EGP" },
+  ]);
+});
+
+it("says where the money is, and never that it is coming, when the row records no obligation", () => {
+  // The other half of the same pair: the same figures with no commitment behind them. "Remaining" is
+  // retired because it read as money still to come; the word that survives is true and promises
+  // nothing.
+  const block = buyerMoneyBlockOf(row({ refundSettledMinor: 15000 }), {
+    kind: "partial",
+    label: "Partially refunded",
+    amount: 150,
+    stateLine: PART_REFUND_STATE_SENTENCE,
+    line: null,
+    note: null,
+    caveat: null,
+  });
+
+  const remaining = block.lines.find((line) => line.kind === "remaining");
+  expect(remaining).toEqual({
+    kind: "remaining",
+    label: BUYER_MONEY_LABEL.remainingWithShop,
+    value: "350.00 EGP",
+  });
+  expect(JSON.stringify(block.lines)).not.toContain("Remaining");
+});
+
 it("leaves a settled view with no figure without a Refunded line", () => {
   // A record that says the whole payment came back and carries no amount: the sentence describes
   // it and no figure is invented for it.

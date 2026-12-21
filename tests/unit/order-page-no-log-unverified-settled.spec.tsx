@@ -77,11 +77,21 @@ it("prints the settled figure the row records, and no arithmetic remainder", asy
 
   // The money the row records, named as returned.
   expect(money).toContain("Refunded 200.00 EGP");
-  // The order total, not "Total Paid": the cost line moved because a figure says money came back.
-  expect(money.some((line) => line.startsWith("Order total 500.00 EGP"))).toBe(true);
-  // And the arithmetic difference is not printed at all, under any label.
+  // The cost line reads "Total Paid:", and this case used to assert the opposite. The old block kept
+  // its own version of that question - it relabelled the total to "Order total" the moment a figure
+  // said money came back - while `orderTotalLabel` answers the other way, from the same fact: a
+  // refund is proof the order took money, so its total reads "Total Paid:" whatever the status
+  // column says now. #2125 moved the question into the module, and this case now pins the module's
+  // answer rather than the block's old second rule.
+  expect(money.some((line) => line.startsWith("Total Paid: 500.00 EGP"))).toBe(true);
+  expect(money.some((line) => line.startsWith("Order total"))).toBe(false);
+  // And the arithmetic difference is not printed at all, under any label: "Not confirmed back" is
+  // retired with the rest of the label family, "Remaining" is retired because it promised money the
+  // row does not record, and this row records no obligation to return the rest, so "Still with the
+  // shop" - the word that survives - has nothing to print either.
   expect(money.some((line) => line.startsWith("Not confirmed back"))).toBe(false);
   expect(money.some((line) => line.startsWith("Remaining"))).toBe(false);
+  expect(money.some((line) => line.startsWith("Still with the shop"))).toBe(false);
   expect(money.some((line) => line.includes("300"))).toBe(false);
 });
 
@@ -93,10 +103,18 @@ it("leaves an unverified row with no settled figure alone", async () => {
   const money = lines("money-block");
   console.log("NO-MARKER money:", JSON.stringify(money));
 
-  // Nothing moved, so nothing may be printed as returned, and the whole order is the figure the
-  // row cannot confirm.
+  // Nothing moved, so nothing may be printed as returned - and nothing may be derived either. This
+  // case used to assert "Not confirmed back 500.00 EGP": a label the design removed, over a figure
+  // no column records, on a row whose sentence already says the provider could not be read. The
+  // restored truth is that the block prints no refund figure at all here, and the sentence carries
+  // the state. The cost line is the only paragraph that may carry money.
   expect(money.some((line) => line.startsWith("Refunded"))).toBe(false);
-  expect(money).toContain("Not confirmed back 500.00 EGP");
+  expect(money.some((line) => line.startsWith("Not confirmed back"))).toBe(false);
+  expect(money.some((line) => line.startsWith("Still with the shop"))).toBe(false);
+  expect(money.filter((line) => /[0-9]\.[0-9]{2} EGP/.test(line))).toEqual([
+    "Total Paid: 500.00 EGP (Credit Card)",
+  ]);
+  expect(money.join(" ")).toContain("We could not reach your payment provider");
 });
 
 it("leaves a readable status on the same shape alone", async () => {
@@ -108,9 +126,19 @@ it("leaves a readable status on the same shape alone", async () => {
   console.log("READABLE money:", JSON.stringify(money));
   console.log("READABLE status:", JSON.stringify(lines("status-block")));
 
-  // Unchanged from before this cut: the readable row's sentence carries the figures, so the money
-  // block does not repeat them - and it never printed an arithmetic remainder under a refund label.
-  expect(money.some((line) => line.startsWith("Refunded"))).toBe(false);
+  // The control, and it now sees something this file's first version did not: on a readable row the
+  // recorded figure prints as returned, and the remainder prints under "Still with the shop" because
+  // the row records no obligation to return it - the buyer kept the rest of the goods. The old
+  // expectation ("no Refunded line, no figure") was written when the block suppressed the recorded
+  // figure on every status row and called the remainder "Remaining"; both of those are gone.
+  expect(money).toContain("Refunded 200.00 EGP");
+  expect(money).toContain("Still with the shop 300.00 EGP");
+  expect(money.some((line) => line.startsWith("Remaining"))).toBe(false);
   expect(money.some((line) => line.startsWith("Not confirmed back"))).toBe(false);
-  expect(lines("status-block").concat(money).some((line) => line.includes("200.00 EGP of 500.00 EGP"))).toBe(true);
+  expect(money.some((line) => line.startsWith("Refund owed"))).toBe(false);
+  // The two figures are on the lines and nowhere else: the sentence under them is the view's state
+  // form, which names no figure. The old assertion looked for "200.00 EGP of 500.00 EGP" - the shape
+  // the block replaced, where one sentence carried both numbers and the lines carried none.
+  expect(money).toContain("Total Paid: 500.00 EGP (Credit Card)");
+  expect(money.some((line) => /EGP of .*EGP/.test(line))).toBe(false);
 });

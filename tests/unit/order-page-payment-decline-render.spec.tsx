@@ -124,8 +124,8 @@ it("prints a human status and does not say Paid while the order waits", async ()
 
   await waitFor(() => expect(screen.getByText("Waiting for payment")).toBeTruthy());
   expect(screen.queryByText("pending_payment")).toBeNull();
-  expect(screen.getByText("Order total")).toBeTruthy();
-  expect(screen.queryByText("Total Paid")).toBeNull();
+  expect(screen.getByText("Order total:")).toBeTruthy();
+  expect(screen.queryByText("Total Paid:")).toBeNull();
 });
 
 it("does not say Paid on a cash order before the cash is collected", async () => {
@@ -146,8 +146,8 @@ it("does not say Paid on a cash order before the cash is collected", async () =>
   render(<OrderPage />);
 
   await waitFor(() => expect(screen.getByText("Pending")).toBeTruthy());
-  expect(screen.getByText("Order total")).toBeTruthy();
-  expect(screen.queryByText("Total Paid")).toBeNull();
+  expect(screen.getByText("Order total:")).toBeTruthy();
+  expect(screen.queryByText("Total Paid:")).toBeNull();
   expect(screen.getByText("Pending").className).not.toContain("green");
 });
 
@@ -160,8 +160,8 @@ it("does not say Paid on an order the sweep closed, and does not print its token
 
   await waitFor(() => expect(screen.getByText("Closed without payment")).toBeTruthy());
   expect(screen.queryByText("abandoned")).toBeNull();
-  expect(screen.getByText("Order total")).toBeTruthy();
-  expect(screen.queryByText("Total Paid")).toBeNull();
+  expect(screen.getByText("Order total:")).toBeTruthy();
+  expect(screen.queryByText("Total Paid:")).toBeNull();
   expect(screen.getByText("Closed without payment").className).not.toContain("green");
 });
 
