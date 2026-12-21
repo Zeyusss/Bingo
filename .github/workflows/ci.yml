@@ -222,7 +222,7 @@ jobs:
         id: apps-scope
         run: |
           set +e
-          node --max-old-space-size=2048 scripts/typecheck-changed-apps.js --base "$(git merge-base origin/master HEAD)" --scope-only --specs-evidence "$RUNNER_TEMP/specs-compiled.json"
+          node --max-old-space-size=2048 scripts/typecheck-changed-apps.js --base "$(git merge-base origin/master HEAD)" --scope-only --specs-evidence "$RUNNER_TEMP/specs-compiled.json" --evidence-out "$RUNNER_TEMP/apps-scope.json"
           code=$?
           set -e
           if [ "$code" -eq 3 ]; then
@@ -234,7 +234,32 @@ jobs:
 
       - name: The apps a PR changes type-check
         if: steps.apps-scope.outputs.applicable != 'false'
-        run: node --max-old-space-size=2048 scripts/typecheck-changed-apps.js --base "$(git merge-base origin/master HEAD)" --specs-evidence "$RUNNER_TEMP/specs-compiled.json"
+        run: node --max-old-space-size=2048 scripts/typecheck-changed-apps.js --base "$(git merge-base origin/master HEAD)" --specs-evidence "$RUNNER_TEMP/specs-compiled.json" --evidence-out "$RUNNER_TEMP/apps-scope.json"
+
+      # The step above reports exit 3 as a notice, and the required `typecheck` check then reports
+      # success on a run that compiled nothing - four times in one evening, each landed. The notice
+      # lives in a log nobody opens; this step reads what the scope run decided and makes the
+      # absence a line in the merge view. It runs even when the scope step failed, because a
+      # missing file is itself the answer: nothing said what was measured.
+      - name: The apps type-check says what it measured
+        if: always()
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const file = process.argv[1];
+            if (!fs.existsSync(file)) {
+              console.error("::error title=The apps type-check::the scope step wrote no evidence, so nothing here says what was measured");
+              process.exit(1);
+            }
+            const e = JSON.parse(fs.readFileSync(file, "utf8"));
+            const allowed = ["measured", "no-changed-path", "no-importing-project"];
+            if (!allowed.includes(e.reason)) {
+              console.error(`::error title=The apps type-check::the scope step reported ${e.reason}, which this job does not allow`);
+              process.exit(1);
+            }
+            const named = e.apps.length > 0 ? `: ${e.apps.join(", ")}` : "";
+            console.log(`apps type-check: ${e.reason}, ${e.apps.length} project(s)${named}`);
+          ' "$RUNNER_TEMP/apps-scope.json"
 
       # Every backend service is type-checked here from its own tsconfig.app.json.
       # `nx build` runs the webpack service builds, which do not type-check the

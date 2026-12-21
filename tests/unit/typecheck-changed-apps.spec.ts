@@ -13,6 +13,7 @@
 // The fifth is the refusal: a changed path under apps/ that no project covers exits 2,
 // because an unmapped path is a gap in the script rather than a clean project.
 const {
+  absence,
   needsFullComparison,
   fullSpecsComparison,
   nothingToCheck,
@@ -27,6 +28,27 @@ const {
   coverageProblem,
   CannotRun,
 } = require("../../scripts/typecheck-changed-apps");
+
+describe("the absence this step reports", () => {
+  // The step's exit code is not visible in the merge view, so what it decided has to be a value a
+  // required job can read. These three are the whole mapping: one reds and two are allowed, and a
+  // green that names nothing is the defect this cut exists for.
+  it("calls an empty selector a broken invocation, not a diff with nothing to check", () => {
+    expect(absence([], new Set())).toBe("selector-empty");
+  });
+
+  it("names a diff with nothing under apps/ or packages/ as having no claim over this step", () => {
+    expect(absence(["docs/WORKFLOW.md"], new Set())).toBe("no-changed-path");
+  });
+
+  it("names a spec-only diff as compiled against no project, which is an answer and not a pass", () => {
+    // The shape that landed four times tonight with the required `typecheck` check reporting
+    // success: a spec changed, the changed-specs step compiled it, and no project owns what it
+    // imports. The absence is real; the point is that it is now named rather than inferred.
+    expect(absence(["tests/unit/a.spec.ts"], new Set(["tests/unit/a.spec.ts"]))).toBe("no-importing-project");
+    expect(nothingToCheck(["tests/unit/a.spec.ts"], new Set(["tests/unit/a.spec.ts"]))).toBe(3);
+  });
+});
 
 describe("typecheck-changed-apps", () => {
   const projects = plan();
