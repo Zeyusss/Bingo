@@ -240,6 +240,22 @@ describe("resolveDeliveryDispute", () => {
     expect(data.refundStatus).toBe("manual");
     expect(data.refundOwedMinor).toBe(250_00);
     expect(data.refundNote).toMatch(/cash is with the seller/i);
+  });
+
+  it("writes no cap it could not price, and says a person has to price it", async () => {
+    // `Math.max(0, NaN)` is NaN, and NaN in this column reads as "nothing owed" to every
+    // consumer (`Number(refundOwedMinor ?? 0) > 0` is false). So an order whose total could
+    // not be read silently claimed the buyer was owed nothing back. The figure is left empty
+    // rather than filled with a number nobody computed, and the note says a person prices it.
+    // No source is stamped without a figure to prove - the invariant
+    // refund-owed-source-writes.spec.ts counts - so the source is absent rather than "person".
+    await run("cancel-refund", { ...disputed, status: "Paid", total: null });
+
+    const data = db.orders.updateMany.mock.calls[0][0].data;
+    expect(data.refundStatus).toBe("manual");
+    expect("refundOwedMinor" in data).toBe(false);
+    expect("refundOwedSource" in data).toBe(false);
+    expect(String(data.refundNote)).toMatch(/could not be read/i);
     // And the sentence that status selects for the buyer. This path attempts no automatic refund -
     // there is no card payment to reverse, which is what the note says in words - so the line may
     // not open by claiming one did not go through.
