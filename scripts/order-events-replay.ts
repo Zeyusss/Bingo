@@ -7,12 +7,24 @@
 // a person sees it, and this prints it for whoever is asking about a row.
 //
 // Usage (DATABASE_URL is read by the Prisma client, as every other script here
-// does):
+// does). The flags are not decoration: without them the documented command does not run, two ways.
+// `npx ts-node scripts/order-events-replay.ts` exits 1 on TS2591/TS2584, because the root
+// `tsconfig.json` carries `files: []` and its ts-node block sets only `rootDir`, so nothing pulls in
+// the node types. With `TS_NODE_TRANSPILE_ONLY=1` alone it exits 1 on
+// `Cannot find module '@packages/utils/order-state'`, because the path aliases live in
+// `tsconfig.base.json` and nothing registers `tsconfig-paths` for ts-node. `env -u DATABASE_URL` is
+// there because an empty or unset value is what this script must not inherit: it exits 2 with the
+// Prisma client's own initialization error rather than pretending it read the database.
 //
-//   npx ts-node scripts/order-events-replay.ts                  # every order, oldest first
-//   npx ts-node scripts/order-events-replay.ts --limit 5000     # a bounded first pass
-//   npx ts-node scripts/order-events-replay.ts --order <id>     # one order, with its log
-//   npx ts-node scripts/order-events-replay.ts --json           # the findings as JSON
+//   env -u DATABASE_URL TS_NODE_TRANSPILE_ONLY=1 npx ts-node -r tsconfig-paths/register scripts/order-events-replay.ts                # every order, oldest first
+//   ... scripts/order-events-replay.ts --limit 5000     # a bounded first pass
+//   ... scripts/order-events-replay.ts --order <id>     # one order, with its log
+//   ... scripts/order-events-replay.ts --json           # the findings as JSON
+//
+// The full command, spelled out for each form:
+//
+//   env -u DATABASE_URL TS_NODE_TRANSPILE_ONLY=1 npx ts-node -r tsconfig-paths/register \
+//     scripts/order-events-replay.ts [--limit N | --order <id> | --json]
 //
 // Exit 0 means the columns agree with the logs, 1 means at least one order does
 // not and every disagreement is listed, 2 means the database could not be read,

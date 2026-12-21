@@ -515,10 +515,11 @@ export const recordOrderEvent = async (
   // order whose log and version were kept in step, which is every order this writer has
   // appended to - but a row seeded, back-filled, or written before this module existed can
   // carry a log that runs past its version, and the next append would then take a number the
-  // log already holds. Nothing refuses that: the index on (orderId, seq) is not unique, so the
-  // duplicate is written and the nightly read reports the chain it broke. So the writer takes
-  // the higher of the two, and when that is the log's number it moves `stateVersion` up to it
-  // in the same update - one number in the version, the stamp and the appended row.
+  // log already holds. The index on (orderId, seq) is unique (prisma/schema.prisma, @@unique), so
+  // the duplicate is refused rather than written - and it is refused as a key error the caller did
+  // not choose, in a transaction that then rolls back. So the writer takes the higher of the two,
+  // and when that is the log's number it moves `stateVersion` up to it in the same update - one
+  // number in the version, the stamp and the appended row.
   // What the row actually holds, kept apart from the number the stamp is computed from. A row
   // written before the column existed holds no version at all - `stateVersion` is not nullable
   // in the schema, so what it holds is nothing rather than zero, and a heal that pinned the

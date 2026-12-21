@@ -381,7 +381,9 @@ describe("the settled refund figure", () => {
     const pending = await findProjectionDrift(db([row({ stateVersion: 3 })], PAID_AND_SHIPPED));
     // `compared` first, because the absence below is only a test if the run looked at the row: a
     // detector that skipped every order reports no findings for the pending row and for the never-
-    // logged one, and the second assertion is what tells those two runs apart.
+    // logged one - the never-logged arm below is what catches that run - but a detector that
+    // compared another row and skipped this one leaves both of them satisfied, and this count is
+    // what refuses it.
     expect(pending.compared).toBe(1);
     expect(pending.findings).toHaveLength(0);
 
