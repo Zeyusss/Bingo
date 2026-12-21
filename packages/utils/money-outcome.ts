@@ -9,6 +9,8 @@
 //
 // This is that owner. One value, derived from the signals the buyer's payload actually
 // carries, and every reader on the card takes it rather than deciding for itself.
+import { stateOf } from "./refund-in-flight";
+
 export type MoneyOutcome =
   | { kind: "not_charged" }
   | { kind: "with_the_shop" }
@@ -78,7 +80,10 @@ export const moneyOutcomeOf = (input: {
   ) {
     return { kind: "taken_back_by_bank" };
   }
-  if (input.refundStatus === "disputed") return { kind: "disputed_open" };
+  // Read through the one normaliser: a padded "disputed " is the same dispute, and read raw it
+  // misses this arm and falls through to the money state, where a buyer whose bank is still
+  // deciding is told the money is owed to them.
+  if (stateOf(input.refundStatus) === "disputed") return { kind: "disputed_open" };
 
   switch (String(input.moneyState ?? "")) {
     case "unpaid":
