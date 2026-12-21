@@ -313,7 +313,7 @@ describe("the step that failed before any case ran", () => {
   it("says so when the log exists and names nothing", () => {
     const printed = capture(["--log", join(FIXTURES, "integration.log"), "--flavour", "flows"]);
     expect(printed).toEqual([
-      "::error::the flows step failed and its output named no failing case; read it as a harness failure rather than a test failure.",
+      "::error::the flows step failed and its output named no failing case; either the harness failed before the suite ran, or a case failed without printing a name this annotator can read - the step log has the reason.",
     ]);
   });
 

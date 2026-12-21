@@ -253,9 +253,13 @@ function main(argv) {
   const { lines, cases } = render(found);
   for (const line of lines) console.log(line);
   if (cases > 0) return 0;
-  // No case named. Either the log shows a run that passed - then there is nothing to say, and
-  // claiming "the step failed" would be a false statement about a green step - or it shows
-  // nothing at all, which is the harness failure this exists to make legible.
+  // No case named. The log can show a run that passed - then there is nothing to say, and claiming
+  // "the step failed" would be a false statement about a green step. It can show nothing at all,
+  // which is the harness failure this exists to make legible. And it can show a run that failed
+  // with output this annotator could not read a case name out of - a compile error, an unhandled
+  // rejection, a case that died before printing its own line. From here the last two look the same,
+  // so the annotation names both instead of choosing: a reader sent to the harness when the failure
+  // was inside a spec looks in the wrong place, and that is the only cost this sentence can cause.
   const summary = found.find((item) => item.kind === "summary");
   if (summary && summary.failed === 0) {
     console.log(
@@ -264,7 +268,7 @@ function main(argv) {
     return 0;
   }
   console.log(
-    `::error::the ${flavour} step failed and its output named no failing case; read it as a harness failure rather than a test failure.`,
+    `::error::the ${flavour} step failed and its output named no failing case; either the harness failed before the suite ran, or a case failed without printing a name this annotator can read - the step log has the reason.`,
   );
   return 0;
 }
