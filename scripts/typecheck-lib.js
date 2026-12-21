@@ -141,6 +141,29 @@ const problemsFor = ({ name, status, output, clientText }) => {
 };
 
 /**
+ * Whether the run can answer anything at all, asked before the first project is compiled.
+ *
+ * With no generated client every project reports the client's own absence as a compile error -
+ * `Module '"@prisma/client"' has no exported member 'PrismaClient'` - against files nobody
+ * touched, and the run closes with a count of failing projects. That is a verdict about the tree,
+ * and a reader cannot tell it apart from a real compile error; the lesson a lane takes away is
+ * that the gate's red is noise. So the run refuses before compiling anything and says why: no
+ * project verdicts at all is a smaller lie than fifteen.
+ *
+ * @param {{clientText?: string | null}} input the generated client's text, or null when absent
+ * @returns {{refuse: boolean, message: string}}
+ */
+const clientPrecondition = ({ clientText }) =>
+  clientText === null || clientText === undefined
+    ? {
+        refuse: true,
+        message:
+          `refusing to type-check: ${PRISMA_CLIENT} is missing, so every project would report the client's own absence as a compile error instead of anything about the code. ` +
+          `Run \`npx prisma generate\` (offline, under a second) and run this again. No project verdicts were produced.`,
+      }
+    : { refuse: false, message: "" };
+
+/**
  * The same question for one of the browser packages: did the project compile the
  * file CI asserts on?
  *
@@ -165,4 +188,5 @@ module.exports = {
   planFor,
   problemsFor,
   problemsForBrowserPackage,
+  clientPrecondition,
 };

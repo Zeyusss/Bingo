@@ -16,6 +16,8 @@ const {
   ASSERTIONS,
   UNCHECKED,
   SCHEMA_CANARY,
+  PRISMA_CLIENT,
+  clientPrecondition,
 } = require("../../scripts/typecheck-lib.js");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
@@ -241,5 +243,42 @@ describe("the local gate and CI run the same steps", () => {
     expect(script).not.toContain('execFileSync("npx"');
     expect(script).toContain("process.execPath");
     expect(script).toContain('require.resolve("typescript/package.json")');
+  });
+});
+
+// The precondition, which is a different question from `problemsFor`: that one asks what is wrong
+// with a run, this one asks whether a run can say anything at all. On a clean clone with no
+// generated client, `problemsFor` reports fifteen failing projects - each of them about
+// @prisma/client's own types rather than the code - and a reader cannot tell that red apart from a
+// compile error, so the gate refuses before it compiles anything.
+describe("the client precondition", () => {
+  it("refuses when there is no generated client, and names the missing step", () => {
+    for (const clientText of [null, undefined]) {
+      const verdict = clientPrecondition({ clientText });
+      expect(verdict.refuse).toBe(true);
+      // The sentence has to be actionable on its own: the file, the command, and the fact that no
+      // verdicts were produced, because "0 projects failed" and "no projects ran" look alike.
+      expect(verdict.message).toContain(PRISMA_CLIENT);
+      expect(verdict.message).toContain("npx prisma generate");
+      expect(verdict.message).toContain("No project verdicts");
+    }
+  });
+
+  it("lets the run proceed when the client is there, whatever its age", () => {
+    // Age is `problemsFor`'s question, through the schema canary: a stale client still exists, so
+    // this precondition passes and the per-project check is what reports it.
+    expect(clientPrecondition({ clientText: "export type PrismaClient = any" }).refuse).toBe(false);
+    expect(clientPrecondition({ clientText: "" }).refuse).toBe(false);
+  });
+
+  it("is asked before the first project is compiled, not after one fails", () => {
+    // The order is the point: a gate that printed fifteen verdicts and then explained them would
+    // still have taught the lane that the red is noise.
+    const script = read("scripts/typecheck.js");
+    const ask = script.indexOf("clientPrecondition({ clientText })");
+    const firstCompile = script.indexOf("runTsc(step.config)");
+    expect(ask).toBeGreaterThan(-1);
+    expect(firstCompile).toBeGreaterThan(-1);
+    expect(ask).toBeLessThan(firstCompile);
   });
 });
