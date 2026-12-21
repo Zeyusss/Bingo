@@ -131,7 +131,24 @@ const recordSettledRefund = async (
       // than the one refusal that does.
       where: {
         id: orderId,
-        refundStatus: { in: ["pending", "unverified"] },
+        // The statuses this write may move. `pending` and `unverified` are rows already in the
+        // machine; the third arm is the owed-and-unread row the sweep now selects - a cap with no
+        // status, which a cancel door writes when it could not read the provider. The destination is
+        // named by the caller's `data`, never inferred from the origin here: two origins that collapse
+        // into one destination is how a fourth status would arrive unnoticed.
+        // In an AND, not a top-level OR. `sameNumberAsRead` below answers an absent marker with
+        // its own `{ OR: [...] }`, and a second top-level OR key is replaced by it rather than
+        // merged - so the status compare-and-set disappeared on exactly the rows whose marker is
+        // null, which is every fresh one. Measured, not reasoned: with the OR at the top level a
+        // row another writer had moved to `refunded` took this write.
+        AND: [
+          {
+            OR: [
+              { refundStatus: { in: ["pending", "unverified"] } },
+              { AND: [unset("refundStatus")] },
+            ],
+          },
+        ],
         // The marker as this transaction read it. The movement this write appends names the figure
         // the marker stands at once it lands, priced from that read, so a marker that moved in
         // between would leave the entry naming a figure the row has already left. Pinned, that
@@ -530,24 +547,29 @@ export const settlePendingRefund = async (
   // conditional on the attempt count and the pending status, so two runners
   // cannot both act on the same order.
   const claimAttempt = async () => {
+    // One AND array, not two: a second top-level AND replaces the first, which is the defect this
+    // same file was carrying on the marking write. The first clause is the two origins this claim
+    // may take - a row already in the machine, and the owed-and-unread row the sweep now selects.
+    // Claiming that row is what enters it, and the write names `pending` in its data rather than
+    // inferring a status from the origin: every arm below pins `pending`, so a row that entered any
+    // other way would be selected, claimed, and then refused by every write that follows, which is
+    // the stuck queue this loop exists to end. The loss clause is here rather than left to the
+    // caller because the mover asks the loss itself: the sweep's where excludes a lost row and the
+    // CLI reads the same projection, but a guard at the thing that reads the row is what stops the
+    // next caller being written without one, and `chargebackLossAbsentWhere` is an AND of two OR
+    // clauses, so it belongs inside this same array.
     const claimed = await db.orders.updateMany({
       where: {
         id: order.id,
-        refundStatus: 'pending',
-        // The mover asks the loss itself rather than trusting each caller to have asked.
-        // The sweep's own where excludes a lost row and the CLI reads the same projection,
-        // but a guard at the thing that reads the row is what stops the next caller being
-        // written without one. `chargebackLossAbsentWhere` is an AND of two OR clauses, so
-        // it goes inside the same AND array as the attempt clause: a second top-level AND
-        // would replace the first.
         AND: [
+          { OR: [{ refundStatus: 'pending' }, { AND: [unset('refundStatus')] }] },
           ...(attempts === 0
             ? [unset('refundAttempts'), unset('refundLastAttemptAt')]
             : [{ refundAttempts: attempts }]),
           chargebackLossAbsentWhere(),
         ],
       },
-      data: { refundAttempts: attempts + 1, refundLastAttemptAt: new Date(now) },
+      data: { refundStatus: 'pending', refundAttempts: attempts + 1, refundLastAttemptAt: new Date(now) },
     });
     return claimed.count === 1;
   };

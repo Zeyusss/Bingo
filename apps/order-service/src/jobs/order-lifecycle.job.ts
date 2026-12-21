@@ -355,7 +355,16 @@ const handPayoutUndeclaredWhere = () => ({
  */
 export const pendingRefundSweepWhere = (checkAfter: Date) => ({
   status: 'Cancelled',
-  refundStatus: { in: ['pending', 'unverified'] },
+  // A row is swept when its status says a refund is in the machine, or when it carries a cap and no
+  // status at all. The second arm is the owed-and-unread shape: a cancel door that could not read the
+  // provider writes the figure and no status, because nothing there is an instruction to a person -
+  // and no queue lists a null status, so without this arm the money sits on the row and no run ever
+  // asks the provider about it. `gt: 0` rather than a sendable test: the sweep is the reader that can
+  // answer "is this sendable" by asking, and a cap it cannot send is a row a person still has to see.
+  OR: [
+    { refundStatus: { in: ['pending', 'unverified'] } },
+    { AND: [unset('refundStatus'), { refundOwedMinor: { gt: 0 } }] },
+  ],
   updatedAt: { lt: checkAfter },
   AND: [
     notAwaitingReconciliation(),
