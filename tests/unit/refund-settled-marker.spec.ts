@@ -171,7 +171,14 @@ describe("the settled marker on an order's refund", () => {
     // Inside the caller's transaction, the way both real callers run it: the release now appends
     // the movement it made, and the event writer refuses a client it cannot tell from a root one.
     const released = await tx.$transaction((handle: any) =>
-      releaseRefundedMinor({ tx: handle, orderId: state.row.id, amountMinor: 15_000 }),
+      releaseRefundedMinor({
+        tx: handle,
+        orderId: state.row.id,
+        amountMinor: 15_000,
+        // The release has to say what it is: a default key here would be a key nobody chose.
+        discriminator: "case-decision:case-1:released",
+        actorType: "admin",
+      }),
     );
 
     expect(released).toEqual({ ok: true, refundedTotal: 0, movementMinor: -15_000 });

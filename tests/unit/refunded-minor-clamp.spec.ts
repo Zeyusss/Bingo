@@ -15,7 +15,7 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 import { recordRefundedMinor, releaseRefundedMinor, reservationDelta } from "../../apps/order-service/src/utils/order-refund-record";
-import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+import { asTransactionClient, asTransactionHandle } from "../helpers/interactive-transaction-fixture";
 
 const row = (extra: Record<string, unknown> = {}) => ({
   refundedMinor: 0,
@@ -37,7 +37,7 @@ const txOf = (stored: Record<string, unknown>) => {
     // this spec drives appends the movement it made, and the writer refuses a client that is not an
     // interactive transaction. `stateVersion: 0` is the row these fixtures model, so the append
     // computes 1 and the shared double answers 1.
-    tx: asTransactionHandle({
+    tx: asTransactionClient(asTransactionHandle({
       orders: {
         findUnique: async () => ({ stateVersion: 0, stateProjection: null, lastEventAt: null, ...stored }),
         updateMany: async (args: any) => {
@@ -51,7 +51,7 @@ const txOf = (stored: Record<string, unknown>) => {
         findMany: async () => [],
       },
       $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
-    }),
+    })),
   };
 };
 
@@ -115,7 +115,7 @@ describe("the floor both movements meet", () => {
     // the marker rather than dropping to zero. Same floor, other direction.
     const { tx, written } = txOf(row({ refundedMinor: 30000, refundSettledMinor: 30000 }));
 
-    const released = await releaseRefundedMinor({ tx, orderId: "o-4", amountMinor: 30000 });
+    const released = await releaseRefundedMinor({ tx, orderId: "o-4", amountMinor: 30000, discriminator: "case-decision:case-4:released", actorType: "admin" });
 
     expect(released.ok).toBe(true);
     expect(released.ok && released.refundedTotal).toBe(30000);
@@ -167,6 +167,8 @@ describe("the floor both movements meet", () => {
         tx: release.tx,
         orderId: "o-table",
         amountMinor: Math.max(0, row.recorded),
+        discriminator: "case-decision:case-table:released",
+        actorType: "admin",
       });
       expect(released.ok && released.refundedTotal).toBe(marker);
 
