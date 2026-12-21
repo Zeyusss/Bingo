@@ -13,7 +13,7 @@
 //
 // Prints one JSON line per order: {"id":"...","state":"..."}.
 import { PrismaClient } from '@prisma/client';
-import { PENDING_REFUND_SELECT, settlePendingRefund } from '../utils/settle-pending-refund';
+import { PENDING_REFUND_SELECT, refundableFrom, settlePendingRefund } from '../utils/settle-pending-refund';
 import { processRefund, refundAlreadyIssued, refundAtProvider } from '../utils/processRefund';
 
 const ids = process.argv.slice(2);
@@ -27,7 +27,10 @@ const main = async () => {
   try {
     for (const id of ids) {
       const order = await prisma.orders.findFirst({
-        where: { id, refundStatus: 'pending', status: 'Cancelled' },
+        // The same two origins the sweep selects, so an operator pointing at an owed-and-unread row
+        // - a cap and no status - gets it settled rather than `not-pending`. The per-order step below
+        // takes both, so a narrower read here would be the only door that could not reach the row.
+        where: { id, status: 'Cancelled', AND: [refundableFrom('pending')] },
         // The same projection the cron job uses, so the two feeders cannot drift:
         // a field missing here reads as undefined and prices the row as though
         // nothing had gone back.

@@ -37,7 +37,7 @@ const REFUND_RETRY_BACKOFF_MS = [0, 30 * 60 * 1000, 2 * 60 * 60 * 1000, 6 * 60 *
  * Inside an AND, because `unset` answers an OR of its own and a second top-level OR key is replaced
  * by the marker pin beside it rather than merged.
  */
-const refundableFrom = (...statuses: string[]) => ({
+export const refundableFrom = (...statuses: string[]) => ({
   OR: [{ refundStatus: { in: statuses } }, { AND: [unset('refundStatus')] }],
 });
 
@@ -742,10 +742,17 @@ export const settlePendingRefund = async (
   // 2. Over a day with no confirmed refund: this is a person-with-keys job now.
   // "manual" is the dedupe marker, so the admin and the buyer are told once.
   //
-  // Deliberately still keyed on "pending" alone. An unverified row is a provider
-  // nobody could read, and "manual" is the state a person settles from - moving it
-  // here would turn "we could not ask" into "pay this by hand" after a day, which
-  // is the double pay this whole state exists to stop. Unverified has its own
+  // Deliberately keyed on "pending" alone, and that now has to be said about two rows rather than
+  // one. An unverified row is a provider nobody could read, and "manual" is the state a person
+  // settles from - moving it here would turn "we could not ask" into "pay this by hand" after a
+  // day, which is the double pay this whole state exists to stop. The owed-and-unread row is the
+  // same fact in a different column: no status means nobody has asked the provider yet, and this
+  // arm's clock is `updatedAt`, which on that row was set by the cancellation and not by an
+  // attempt. Taking that origin here handed the row to a person after a day with the provider
+  // never asked, and recorded the whole cap as a hand payout on a pass whose own note said the
+  // refund could not be confirmed - measured, not argued. The row is not stranded: the claim below
+  // writes `pending` in the same pass when the provider answers "not issued", and when it cannot be
+  // read the unread mark owns the row and escalates. Unverified has its own
   // escalation above, and it keeps the row retryable.
   if (order.updatedAt.getTime() < now - REFUND_MANUAL_AFTER_MS) {
     // Preserve a recorded commitment. A hand-off cannot infer one from the total.
@@ -754,8 +761,16 @@ export const settlePendingRefund = async (
     const capRecorded =
       owedMinor !== null && isSendableRefundMinor(owedMinor) &&
       (price.kind !== "commitment" || isSendableRefundMinor(totalMinor));
+    // `pending` alone, not `refundableFrom`, and that is the whole of this arm's safety. Its clock is
+    // `updatedAt`, and on an owed-and-unread row that timestamp was set by the cancellation, not by
+    // an attempt: taking that origin here would hand a row to a person after a day without the
+    // provider ever having been asked, and record the full cap as a hand payout on a pass whose own
+    // note says the refund could not be confirmed. "We could not ask" must not collapse into "pay
+    // this by hand". The row is not stranded by this: if the provider answers "not issued" the claim
+    // below writes `pending` in the same pass and this arm finds it on the next one, and if the
+    // provider cannot be read the unread mark owns the row and its own escalation puts a person on it.
     const marked = await db.orders.updateMany({
-      where: { id: order.id, AND: [refundableFrom('pending')] },
+      where: { id: order.id, refundStatus: 'pending' },
       // A person owes this money, so the order records the amount committed: a
       // case must not decide the same total again on top of it.
       data: {
@@ -787,10 +802,16 @@ export const settlePendingRefund = async (
               : 'The refund could not be confirmed with the payment provider for more than a day, so a person has to settle it.',
       },
     });
-    if (marked.count !== 1) return { state: 'skipped' };
-
-    deps.logger.error(
-      `[order-lifecycle] Order ${order.id} is Cancelled but its refund could not be confirmed for more than a day; marked refundStatus "manual".`,
+    if (marked.count !== 1) {
+      // A row that arrived with no status misses here by design, and that miss is not "another
+      // writer moved it": this arm is pinned to `pending`, and what enters such a row is the attempt
+      // claim further down. Returning skipped would leave it selected, refused and re-selected for
+      // ever - the loop this arm is narrowed to avoid creating. So only a row that arrived with a
+      // status is treated as having moved underneath this write.
+      if (order.refundStatus) return { state: 'skipped' };
+    } else {
+      deps.logger.error(
+        `[order-lifecycle] Order ${order.id} is Cancelled but its refund could not be confirmed for more than a day; marked refundStatus "manual".`,
     );
     await notifyAdminRefundNeedsManual(
       cash
@@ -799,8 +820,9 @@ export const settlePendingRefund = async (
       // This one does ask for a hand settlement, so it keeps the title that says so.
       'Cancelled order refund needs manual settling',
     );
-    await notifyBuyer('manual');
-    return { state: 'manual' };
+      await notifyBuyer('manual');
+      return { state: 'manual' };
+    }
   }
 
   // A live refund is never issued again, and nothing is written for it here: the
