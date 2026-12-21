@@ -916,14 +916,25 @@ model orders {
   // line where the reason should be. Nullable: a refund settled before this
   // existed reads as "no note recorded", which is the truth about it.
   refundNote              String?
-  // A provider refund was attempted, the provider answered, and it did not send the
-  // money. Written by the cancel door in the same update as the note above, because the
-  // note is prose and no reader can act on prose: the buyer's failure sentence was chosen
-  // from a CASE's refundStatus, so the door that makes the provider call with no case
-  // behind it left the buyer reading only that the money was owed, with nothing saying an
-  // attempt had been made. Only a refusal writes it - `no-provider` had nothing to ask and
-  // `provider-unreadable` was asked without an answer, and neither may claim an attempt
-  // failed. Cleared with the note, so a row that later refunds stops claiming it.
+  // AN ATTEMPT RECORD, NOT CURRENT STATE. A provider refund was attempted, the provider
+  // answered, and it did not send the money. Written by the cancel door in the same update
+  // as the note above, because the note is prose and no reader can act on prose: the
+  // buyer's failure sentence was chosen from a CASE's refundStatus, so the door that makes
+  // the provider call with no case behind it left the buyer reading only that the money was
+  // owed, with nothing saying an attempt had been made. Only a refusal writes it -
+  // `no-provider` had nothing to ask and `provider-unreadable` was asked without an answer,
+  // and neither may claim an attempt failed.
+  //
+  // It is NEVER CLEARED BY DESIGN. The settle writers do not touch it (measured: a
+  // `settle-pending-refund` pass over a stamped row writes `refundStatus: "refunded"` and no
+  // `refundProviderRefusedAt` key), and only the cancel door's own `refundRecord` clears it,
+  // on its non-refusal arms. So a refused row that was paid back afterwards still carries
+  // it, and the stamp says what happened, not what is true now.
+  //
+  // Read it through `providerRefusedRefund` in `packages/utils/refund-refusal.ts`, which
+  // pairs it with the `manual` status a refusal leaves behind. Naming the column directly
+  // gives history: on a refunded row it says the provider refused over money that has gone
+  // back.
   // Nullable: a row from before this existed reads as "no attempt recorded", which is the
   // truth about it.
   refundProviderRefusedAt DateTime?

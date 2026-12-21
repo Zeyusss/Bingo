@@ -23,6 +23,8 @@
  * admin "a person has to send it". So the sentence may say the money has not moved and that a
  * person has to pay it back; it may not say the refund will be retried, and it does not.
  */
+import { providerRefusedRefund } from "./refund-refusal";
+
 export const PROVIDER_REFUSED_REFUND_OPERATOR_LINE =
   "The provider refused the refund, so the money has not moved. No automatic retry will send it: a person has to pay it back by hand.";
 
@@ -37,10 +39,10 @@ export const PROVIDER_REFUSED_REFUND_OPERATOR_LINE =
  * chosen from the stamp alone would tell an operator the money has not moved over an order that
  * has been refunded.
  *
- * The fix is here rather than in the writers: the stamp is the record of something that happened,
- * and a settle that cleared it would destroy the history to correct a sentence. The sentence is
- * what is wrong, so the sentence also requires the status a refusal leaves behind. The lifecycle
- * of a field that reads as current state and is never cleared is a separate row.
+ * The fix is not in the writers: the stamp is the record of something that happened, and a settle
+ * that cleared it would destroy the history to correct a sentence. So the question is asked the one
+ * way that pairs the stamp with the status a refusal leaves behind - `providerRefusedRefund` in
+ * `refund-refusal.ts`, which is the only supported reader of that column.
  *
  * Absent, not falsy-checked loosely: a row that carries no refusal is the ordinary row and must
  * render nothing at all, because a line under every row is a column, and this is an exception.
@@ -48,6 +50,4 @@ export const PROVIDER_REFUSED_REFUND_OPERATOR_LINE =
 export const operatorRefundCaveatOf = (
   order: { refundProviderRefusedAt?: unknown; refundStatus?: unknown } | null | undefined,
 ): string | null =>
-  order?.refundProviderRefusedAt && String(order?.refundStatus ?? "") === "manual"
-    ? PROVIDER_REFUSED_REFUND_OPERATOR_LINE
-    : null;
+  providerRefusedRefund(order) ? PROVIDER_REFUSED_REFUND_OPERATOR_LINE : null;
