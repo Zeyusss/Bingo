@@ -35,7 +35,10 @@ jest.mock("@packages/libs/prisma", () => {
       create: jest.fn(async (args: any) => args?.data ?? {}),
     },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
-    order_cases: { findMany: jest.fn() },
+    // The settle notice counts the cases still waiting on a person, and that read is the
+    // both-types aggregation now: a typed `findMany` answers nothing for a case whose
+    // `orderId` holds a plain string, which is the miss the read exists to stop.
+    order_cases: { findMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
     notifications: { create: jest.fn() },
   };
   client.$transaction = jest.fn((fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(client)));
@@ -193,6 +196,7 @@ beforeEach(() => {
   db.users.findFirst.mockResolvedValue({ id: "admin-1" });
   db.notifications.create.mockResolvedValue({});
   db.order_cases.findMany.mockResolvedValue([]);
+  db.order_cases.aggregateRaw.mockResolvedValue([]);
   // The payload never carries `refunds`; the handler reads the charge once with
   // `expand: ['refunds']`. Tests that care about the list set it here.
   charges.retrieve.mockResolvedValue({ id: "ch_1", refunds: { data: [], has_more: false } });
@@ -278,7 +282,7 @@ describe("charge.refunded", () => {
     // refund marks the order "refunded" first. A notice that says only "marked
     // refunded and blocked from shipping" reads as finished, and the person who
     // reads it has no reason to go looking for the case behind it.
-    db.order_cases.findMany.mockResolvedValue([{ orderId: "o1" }]);
+    db.order_cases.aggregateRaw.mockResolvedValue([{ _id: { $oid: "case-1" }, orderId: "o1", refundStatus: "manual_pending", status: "decided" }]);
     charges.retrieve.mockResolvedValue({
       id: "ch_1",
       refunds: { data: [{ id: "re_1", amount: 25000, status: "succeeded", metadata: {} }], has_more: false },
@@ -286,10 +290,10 @@ describe("charge.refunded", () => {
 
     await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
 
-    expect(db.order_cases.findMany.mock.calls[0][0].where).toEqual({
-      orderId: { in: ["o1"] },
-      refundStatus: "manual_pending",
-      status: "decided",
+    // The match is the both-types arm for the order, and the case's own state is filtered
+    // here rather than in the pipeline. "o1" is not a 24-hex id, so it has one arm.
+    expect(db.order_cases.aggregateRaw.mock.calls[0][0].pipeline[0].$match).toEqual({
+      orderId: { $in: ["o1"] },
     });
     const message = db.notifications.create.mock.calls.map((c: any) => c[0].data.message).join(" ");
     expect(message).toContain("marked refunded");
@@ -306,7 +310,7 @@ describe("charge.refunded", () => {
 
   it("still records the refund when the case read fails, and logs what it could not read", async () => {
     // The refund record is worth more than the sentence describing it.
-    db.order_cases.findMany.mockRejectedValue(new Error("mongo gone"));
+    db.order_cases.aggregateRaw.mockRejectedValue(new Error("mongo gone"));
     charges.retrieve.mockResolvedValue({
       id: "ch_1",
       refunds: { data: [{ id: "re_1", amount: 25000, status: "succeeded", metadata: {} }], has_more: false },

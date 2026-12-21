@@ -29,7 +29,9 @@ jest.mock("@packages/libs/prisma", () => ({
     notifications: { create: jest.fn() },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     ledger_entries: { findFirst: jest.fn(), findMany: jest.fn() },
-    order_cases: { findFirst: jest.fn(), findMany: jest.fn(), aggregateRaw: jest.fn() },
+    // `aggregateRaw` answers the both-types case reads (order-case-rows.ts); `findFirst` and
+    // `findMany` stay on the double because the specs still assert what is NOT asked of them.
+    order_cases: { findFirst: jest.fn(), findMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
     help_requests: { findFirst: jest.fn() },
   },
 }));
@@ -452,20 +454,27 @@ describe("the order a buyer gets", () => {
     // reason is the seller's own field and is only true behind the current-loss check, so it
     // must not arrive here as a side effect of that projection - neither on the payload nor in
     // the case query the support read draws from.
-    db.order_cases.findFirst.mockResolvedValue({
-      refundStatus: "manual_settled",
-      decisionOutcome: "full_refund",
-      decidedAt: "2026-12-11T10:00:00.000Z",
-      reasonCode: "not_received",
-      refundCloseReason: "chargeback_closed_without_payout",
-    });
+    db.order_cases.aggregateRaw.mockResolvedValue([
+      {
+        _id: { $oid: "case-close-reason" },
+        orderId: ORDER_ID,
+        refundStatus: "manual_settled",
+        decisionOutcome: "full_refund",
+        decidedAt: { $date: "2026-12-11T10:00:00.000Z" },
+        reasonCode: "not_received",
+        refundCloseReason: "chargeback_closed_without_payout",
+      },
+    ]);
 
     const order = await runDetail("user");
 
     expect(order).not.toHaveProperty("refundCaseCloseReason");
     expect(JSON.stringify(order)).not.toContain("chargeback_closed_without_payout");
     expect(order.orderSupport).toBeDefined();
-    expect(db.order_cases.findFirst.mock.calls[0][0].select).not.toHaveProperty("refundCloseReason");
+    // The read is the both-types aggregation now, so the projection is its `$project`: the
+    // close reason is not in it, which is what keeps it off the buyer's payload.
+    const project = db.order_cases.aggregateRaw.mock.calls[0][0].pipeline.find((stage: any) => stage.$project);
+    expect(project?.$project ?? {}).not.toHaveProperty("refundCloseReason");
   });
 
   it("tells the buyer's page which refund-sweep guard has stopped the row", async () => {
@@ -478,9 +487,37 @@ describe("the order a buyer gets", () => {
     expect(order.refundSweepStopped).toBe("disputeStamp");
   });
 
+  it("sees a case whose order id is a plain string, which a typed read cannot", async () => {
+    // The double answers the pipeline it is handed, the way Mongo would: the row comes back only
+    // when the match asks for BOTH forms of the id. Narrow the read to `{ $oid: orderId }` and
+    // this case finds no case at all - which is the direction that matters, the buyer's page
+    // going silent about a live case rather than the read refusing something it should take.
+    db.order_cases.aggregateRaw.mockImplementation(async (args: any) => {
+      const asked: unknown[] = args?.pipeline?.[0]?.$match?.orderId?.$in ?? [];
+      const asksBothForms = asked.includes(ORDER_ID) && asked.some((value: any) => value?.$oid === ORDER_ID);
+      if (!asksBothForms) return null;
+      return [
+        {
+          _id: { $oid: "case-plain-string-key" },
+          orderId: ORDER_ID,
+          refundStatus: "failed",
+          decisionOutcome: "full_refund",
+          decidedAt: { $date: "2026-12-11T10:00:00.000Z" },
+          reasonCode: "not_received",
+        },
+      ];
+    });
+
+    const order = await runDetail("user");
+
+    expect(order.refundFailed).toBe(true);
+  });
+
   it("says the refund was cash when the settlement row exists, and that it failed when the case says so", async () => {
     db.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-1" });
-    db.order_cases.findFirst.mockResolvedValue({ refundStatus: "failed" });
+    db.order_cases.aggregateRaw.mockResolvedValue([
+      { _id: { $oid: "case-failed" }, orderId: ORDER_ID, refundStatus: "failed" },
+    ]);
 
     const order = await runDetail("user");
 
@@ -952,12 +989,13 @@ describe("the buyer's order list", () => {
     // The list's own row cannot say a case decided no refund - the decision writes
     // nothing on the order - so the row carries it when it exists. Without one the
     // key is absent rather than null, which keeps the list's shape its own.
-    db.order_cases.findMany.mockResolvedValue([
+    db.order_cases.aggregateRaw.mockResolvedValue([
       {
+        _id: { $oid: "case-no-refund" },
         orderId: ORDER_ID,
         refundStatus: "none",
         decisionOutcome: "no_refund",
-        decidedAt: new Date("2026-12-03T10:00:00.000Z"),
+        decidedAt: { $date: "2026-12-03T10:00:00.000Z" },
         reasonCode: "outside_window",
       },
     ]);
@@ -972,7 +1010,10 @@ describe("the buyer's order list", () => {
     // As on the detail, the mock returns the whole row whatever the select says, so
     // only the select itself can hold this projection: drop reasonCode from it and the
     // clause disappears from the list with every case here still green.
-    expect(db.order_cases.findMany.mock.calls[0][0].select).toMatchObject({ reasonCode: true });
+    // The projection is the aggregation's `$project` now: drop reasonCode from it and the
+    // clause disappears from the list with every case here still green.
+    const project = db.order_cases.aggregateRaw.mock.calls[0][0].pipeline.find((stage: any) => stage.$project);
+    expect(project?.$project).toMatchObject({ reasonCode: true });
   });
 
   it("leaves a row alone for a decision that needs no line on it", async () => {
@@ -981,12 +1022,13 @@ describe("the buyer's order list", () => {
     // partial one or a replacement is already described by the row's own refund status,
     // so the list has nothing to add, and the same field name therefore carries a
     // narrower shape on this endpoint than on the detail.
-    db.order_cases.findMany.mockResolvedValue([
+    db.order_cases.aggregateRaw.mockResolvedValue([
       {
+        _id: { $oid: "case-full-refund" },
         orderId: ORDER_ID,
         refundStatus: "refunded",
         decisionOutcome: "full_refund",
-        decidedAt: new Date("2026-12-03T10:00:00.000Z"),
+        decidedAt: { $date: "2026-12-03T10:00:00.000Z" },
         reasonCode: null,
       },
     ]);
@@ -1680,10 +1722,16 @@ describe("one order headline for the buyer detail and seller list", () => {
       where: { orderId: { in: [ORDER_ID, otherId] } },
       orderBy: { seq: "asc" },
     }));
-    for (const read of [db.order_cases.findMany, db.ledger_entries.findMany]) {
-      expect(read).toHaveBeenCalledTimes(1);
-      expect(read.mock.calls[0][0].where.orderId).toEqual({ in: [ORDER_ID, otherId] });
-    }
+    // The cases are the both-types aggregation: one read, and its match names both orders.
+    expect(db.order_cases.aggregateRaw).toHaveBeenCalledTimes(1);
+    expect(db.order_cases.aggregateRaw.mock.calls[0][0].pipeline[0].$match.orderId.$in).toEqual([
+      { $oid: ORDER_ID },
+      ORDER_ID,
+      { $oid: otherId },
+      otherId,
+    ]);
+    expect(db.ledger_entries.findMany).toHaveBeenCalledTimes(1);
+    expect(db.ledger_entries.findMany.mock.calls[0][0].where.orderId).toEqual({ in: [ORDER_ID, otherId] });
   });
 });
 

@@ -23,7 +23,7 @@ jest.mock("@packages/libs/prisma", () => {
   const db: any = {
     orders: { findMany: jest.fn(async () => []) },
     order_events: { findMany: jest.fn(async () => []) },
-    order_cases: { findMany: jest.fn(async () => []) },
+    order_cases: { findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []) },
     ledger_entries: { findMany: jest.fn(async () => []) },
     products: { findMany: jest.fn(async () => []) },
   };
@@ -88,7 +88,7 @@ const recentOnce = async (row: any, events: any[] = []) => {
   };
   db.orders.findMany.mockImplementation(projected);
   db.order_events.findMany.mockResolvedValue(events);
-  db.order_cases.findMany.mockResolvedValue([]);
+  db.order_cases.aggregateRaw.mockResolvedValue([]);
   db.ledger_entries.findMany.mockResolvedValue([]);
   db.products.findMany.mockResolvedValue([]);
   const res: any = { json: jest.fn(), status: jest.fn(() => res) };

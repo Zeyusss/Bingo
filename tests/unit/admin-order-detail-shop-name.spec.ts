@@ -26,7 +26,7 @@ jest.mock("@packages/libs/prisma", () => ({
     users: { findUnique: jest.fn() },
     shops: { findUnique: jest.fn() },
     ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },
-    order_cases: { findFirst: jest.fn().mockResolvedValue(null) },
+    order_cases: { findFirst: jest.fn().mockResolvedValue(null), aggregateRaw: jest.fn(async () => []) },
   },
 }));
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({

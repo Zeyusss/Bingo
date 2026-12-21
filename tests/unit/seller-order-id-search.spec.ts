@@ -24,7 +24,7 @@ jest.mock("@packages/libs/prisma", () => ({
     // The shop-scope read: orders keyed two ways. Nothing string-keyed in these fixtures.
     orders: { findMany: jest.fn(), count: jest.fn(), aggregateRaw: jest.fn(async () => []) },
     order_events: { findMany: jest.fn(async () => []) },
-    order_cases: { findMany: jest.fn(async () => []) },
+    order_cases: { findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []) },
     ledger_entries: { findMany: jest.fn(async () => []) },
   },
 }));

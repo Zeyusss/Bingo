@@ -23,7 +23,7 @@ jest.mock("@packages/libs/prisma", () => ({
     shops: { findUnique: jest.fn() },
     orders: { findMany: jest.fn(), count: jest.fn(), aggregateRaw: jest.fn() },
     order_events: { findMany: jest.fn(async () => []) },
-    order_cases: { findMany: jest.fn(async () => []) },
+    order_cases: { findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []) },
     ledger_entries: { findMany: jest.fn(async () => []) },
   },
 }));
@@ -186,7 +186,7 @@ describe("a seller's row whose refund a person is paying", () => {
       { orderId: "o-hand", seq: 1, kind: "placed", actorType: "buyer", at: new Date("2026-12-01T10:00:00Z"), data: { paymentTerms: "prepaid" } },
       { orderId: "o-hand", seq: 2, kind: "refund_committed", actorType: "admin", at: new Date("2026-12-02T10:00:00Z"), data: { amountMinor: 8000, window: "manual_pending" } },
     ]);
-    db.order_cases.findMany.mockResolvedValue([]);
+    db.order_cases.aggregateRaw.mockResolvedValue([]);
     db.ledger_entries.findMany.mockResolvedValue([]);
   });
 
