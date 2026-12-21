@@ -18,7 +18,7 @@ jest.mock("@packages/libs/auth/recent-reauth", () => ({
 import { recentAuthAt } from "@packages/libs/auth/recent-reauth";
 import { REFRESH_COOKIE_BY_ROLE } from "@packages/libs/auth/cookie-options";
 import { requireRecentReauth } from "@packages/middleware/requireRecentReauth";
-import { routesIn } from "../helpers/route-table";
+import { missingGuardReport, routesIn } from "../helpers/route-table";
 
 const ROOT = path.resolve(__dirname, "../..");
 const ROUTE_FILE = "apps/order-service/src/routes/order.routes.ts";
@@ -73,10 +73,14 @@ describe("the seller money routes carry a re-authentication guard", () => {
   });
 
   it("puts requireRecentReauth on every one of them", () => {
-    const missing = sellerMoneyWrites
-      .filter((route) => !route.chain.includes("requireRecentReauth"))
-      .map((route) => `${route.where} ${route.method}`);
-    expect(missing).toEqual([]);
+    // Matched as a handle, not as a substring: `chain.includes("requireRecentReauth")` also
+    // matched `requireRecentReauthSaying("...")`, which is a different guard, so a route that
+    // swapped one for the other read as carrying both. The report names the route and the
+    // handle it does carry, so the red says what is missing rather than only that a list is not
+    // empty.
+    expect(
+      missingGuardReport(sellerMoneyWrites, "requireRecentReauth", ["requireRecentReauthSaying"]),
+    ).toBe("every route carries requireRecentReauth");
   });
 
   it("names the delivery step among them, because Delivered starts the payout", () => {

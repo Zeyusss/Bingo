@@ -117,3 +117,56 @@ export const routesIn = (file: string, display = file): Route[] => {
   }
   return out;
 };
+
+/**
+ * The handles a route's chain actually names, as identifiers rather than as text.
+ *
+ * `chain.includes("requireRecentReauth")` matched `requireRecentReauthSaying("...")` - a
+ * different guard with a similar name - so a route that had lost the guard it was supposed to
+ * carry still read as carrying one, and the case built on it could not fail. Reading the
+ * identifiers and comparing them whole is the difference between "this name appears somewhere in
+ * the text" and "this route calls this guard".
+ */
+export const chainHandles = (chain: string): string[] => {
+  const handles = new Set<string>();
+  // A call: `guard(...)`.
+  for (const call of chain.matchAll(/([A-Za-z_$][\w$]*)\s*\(/g)) handles.add(call[1]);
+  // A bare reference passed as middleware: `router.post("/a", userCsrf, handler)`.
+  for (const bare of chain.matchAll(/(?:^|,)\s*([A-Za-z_$][\w$]*)\s*(?=,|\))/g)) handles.add(bare[1]);
+  // `router` itself is the registration, not a guard it carries.
+  handles.delete("router");
+  return [...handles];
+};
+
+/**
+ * The routes whose chain does not carry `guard`, or one of its `family`, as a handle of its own.
+ *
+ * The family is passed rather than implied, because two guards can be one guard: `requireRecentReauth`
+ * and `requireRecentReauthSaying` both call `checkRecentReauth`, the second only choosing the
+ * sentence it refuses in. Naming the family here keeps the rule visible - a third name has to be
+ * added deliberately rather than joining by sharing a prefix.
+ */
+export const routesMissingGuard = (routes: Route[], guard: string, family: string[] = []): Route[] => {
+  const accepted = [guard, ...family];
+  return routes.filter((route) => !chainHandles(route.chain).some((handle) => accepted.includes(handle)));
+};
+
+/**
+ * A sentence naming what is missing, for a failing case.
+ *
+ * The point is that the red says which route lost which guard, and which similarly-named handles
+ * are still there - a reader at 2am should not have to open this file to learn that the route
+ * carries `requireRecentReauthSaying` and the case wanted `requireRecentReauth`.
+ */
+export const missingGuardReport = (routes: Route[], guard: string, family: string[] = []): string => {
+  const missing = routesMissingGuard(routes, guard, family);
+  if (missing.length === 0) return `every route carries ${guard}`;
+  return missing
+    .map((route) => {
+      const near = chainHandles(route.chain).filter((handle) => handle.toLowerCase().includes(guard.toLowerCase().slice(0, 8)));
+      return `${route.where} ${route.method} ${route.path || "(no literal path)"} does not carry ${guard}${
+        near.length ? `; it carries ${near.join(", ")}` : "; its chain carries no handle like it"
+      }`;
+    })
+    .join("\n");
+};

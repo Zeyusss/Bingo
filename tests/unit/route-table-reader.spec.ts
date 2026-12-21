@@ -9,7 +9,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { registrationAt, routesIn } from "../helpers/route-table";
+import { chainHandles, missingGuardReport, registrationAt, routesIn, routesMissingGuard } from "../helpers/route-table";
 
 const chain = (text: string) => registrationAt(text, text.indexOf("router."));
 
@@ -127,5 +127,41 @@ describe("the table it returns", () => {
     ]);
     expect(routes[0].chain).not.toContain("requireRecentReauth");
     expect(routes[1].chain).toContain("requireRecentReauth");
+  });
+});
+
+describe("a guard is matched as a handle, not as a substring", () => {
+  const routes = (source: string) => {
+    const chain = registrationAt(source, source.indexOf('"/a"'));
+    return [{ where: "spec.ts:1", method: "POST", path: "/a", chain }];
+  };
+
+  it("does not accept a different guard whose name contains the wanted one", () => {
+    // The shape the police could not see: `chain.includes("requireRecentReauth")` matched
+    // `requireRecentReauthLater(...)`, so a route carrying a guard that is not the one the case
+    // asks for read as carrying it.
+    const [route] = routes('router.post("/a", requireRecentReauthLater, handler);');
+
+    expect(chainHandles(route.chain)).toContain("requireRecentReauthLater");
+    expect(routesMissingGuard([route], "requireRecentReauth")).toEqual([route]);
+    expect(missingGuardReport([route], "requireRecentReauth")).toBe(
+      "spec.ts:1 POST /a does not carry requireRecentReauth; it carries requireRecentReauthLater",
+    );
+  });
+
+  it("accepts a guard in the family it is given, and only that family", () => {
+    // `requireRecentReauthSaying` is the same guard with its own refusal sentence, so it counts -
+    // but only because the family names it. Without the family it is a different handle, which is
+    // what stops a third name joining by sharing a prefix.
+    const [route] = routes('router.post("/a", requireRecentReauthSaying("Type it again."), handler);');
+
+    expect(routesMissingGuard([route], "requireRecentReauth")).toEqual([route]);
+    expect(routesMissingGuard([route], "requireRecentReauth", ["requireRecentReauthSaying"])).toEqual([]);
+  });
+
+  it("reads a bare reference as a handle and the registration itself as not one", () => {
+    const [route] = routes('router.post("/a", isAuthenticated, userCsrf, handler);');
+
+    expect(chainHandles(route.chain).sort()).toEqual(["handler", "isAuthenticated", "post", "userCsrf"]);
   });
 });
