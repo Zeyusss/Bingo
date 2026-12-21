@@ -19,6 +19,7 @@ const { join, dirname } = require("node:path");
 
 const {
   PRISMA_CLIENT,
+  clientPrecondition,
   planFor,
   problemsFor,
   problemsForBrowserPackage,
@@ -40,6 +41,15 @@ const { checked, skipped } = planFor(services);
 
 const clientPath = join(root, PRISMA_CLIENT);
 const clientText = existsSync(clientPath) ? readFileSync(clientPath, "utf8") : null;
+
+// Asked before the first project is compiled, because the answer decides whether any project
+// verdict below would mean anything. A run with no client reports fifteen failing projects and
+// says nothing about the code; this says the one true thing instead.
+const precondition = clientPrecondition({ clientText });
+if (precondition.refuse) {
+  console.error(precondition.message);
+  process.exit(1);
+}
 
 let failed = 0;
 
