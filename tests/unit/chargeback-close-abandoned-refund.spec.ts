@@ -62,6 +62,22 @@ import { closeLostChargeback } from "../../apps/order-service/src/controllers/or
 import { DISPUTE_RECONCILIATION_REASON, disputeStampWhere } from "@packages/utils/reconciliation-reason";
 import { unset } from "@packages/libs/mongo/unset";
 import { caseRowsAggregateRaw } from "./helpers/order-case-rows-double";
+import { guardSharedDouble } from "../helpers/shared-double-guard";
+
+// The mocked client is created once at module load, so its members outlive a case. This file has no
+// beforeEach: every case arms what it needs through closeOnce, which installs a fresh answer on
+// orders.findUnique and a fresh implementation on $transaction for each call - so neither is watched,
+// and a member a case installs there cannot outlive it. The transaction handle itself is built inside
+// closeOnce, so it is per-case and needs no guard.
+guardSharedDouble("chargeback-close-abandoned client", prisma as any, [
+  "orders.updateMany",
+  "order_events.findMany",
+  "order_events.findUnique",
+  "order_events.create",
+  "audit_logs.create",
+  "order_cases.aggregateRaw",
+  "order_cases.count",
+]);
 
 const ORDER_ID = "5f2b8c1e9a7d4b0012ab34cd";
 
