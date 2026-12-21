@@ -131,6 +131,7 @@ describe("the state snapshot", () => {
         deliveryStatus: "Delivered",
         wasDelivered: true,
         wasCancelled: true,
+        committedMinor: null,
       }),
     );
     expect(db.order_events.findMany).toHaveBeenCalled();
@@ -375,5 +376,57 @@ describe("the replay check, with a snapshot on the row", () => {
 
     expect(result.findings).toEqual([]);
     expect(result.compared).toBe(1);
+  });
+});
+
+describe("the replay check watches the committed figure the fold now carries", () => {
+  it("names a snapshot whose committed figure disagrees with the log", async () => {
+    // The field is only watched because the comparison names it. A field the list omits is a field
+    // with no drift detection, and the snapshot is what a reader serves instead of folding.
+    const committed = { orderId: "order-1", seq: 2, kind: "refund_committed", actorType: "system", at: new Date("2026-12-02"), data: { amountMinor: 15_000 } };
+    const log = [placed, committed];
+    const honest = projectOrderState(null, committed as any, 2);
+    const snapshot = { ...honest, committedMinor: 9_000 };
+    const result = await findProjectionDrift(
+      replayDb(
+        [{ id: "order-1", sessionId: PRODUCT_SESSION, status: "pending_payment", deliveryStatus: "Packed", stateVersion: 2, stateProjection: snapshot }],
+        log,
+      ),
+      {},
+    );
+
+    const finding = result.findings.find(
+      (entry) => entry.kind === "projection-disagrees" && entry.detail.includes("committedMinor"),
+    );
+    expect(finding).toBeDefined();
+    expect(finding!.detail).toContain("9000");
+    expect(finding!.detail).toContain("15000");
+  });
+
+  it("counts that disagreement as a contradiction rather than as a structural finding", async () => {
+    // The line an operator reads splits findings three ways. A snapshot saying a different figure
+    // from the log is the drift this check exists for, so it belongs in the count that says so -
+    // otherwise the field is compared and the number in front of the sentence stays silent.
+    const { summariseReplayFindings } = require("../../apps/order-service/src/utils/order-events-replay");
+    const summary = summariseReplayFindings({
+      orders: 1,
+      compared: 1,
+      findings: [
+        {
+          orderId: "order-1",
+          kind: "projection-disagrees",
+          column: "9000",
+          derived: "15000",
+          detail: "the state snapshot says committedMinor 9000 and the log says 15000",
+          lastEvent: null,
+        },
+      ],
+      heals: 0,
+      excludedFixtures: 0,
+      excludedOver: 0,
+    } as any);
+
+    expect(summary.contradicting).toBe(1);
+    expect(summary.structural).toBe(0);
   });
 });

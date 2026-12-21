@@ -96,7 +96,13 @@ export const summariseReplayFindings = (
    */
 ): { contradicting: number; silent: number; structural: number; heals: number; summary: string } => {
   const { orders, compared, findings, heals, excludedFixtures, excludedOver } = replay;
-  const contradictingKinds = new Set(["status", "deliveryStatus", "refundSettledMinor"]);
+  // A snapshot that disagrees with the log it claims to have folded is a contradiction, not a
+  // structural finding: the snapshot is what a reader serves instead of folding, so the two saying
+  // different things is the drift this whole check exists to find. It used to be counted with the
+  // structural kinds, which meant a snapshot carrying a different figure from the log appeared in
+  // the line as something other than a contradiction - and the fields the comparison names are the
+  // whole of its coverage, so a field added there without this is watched and not counted.
+  const contradictingKinds = new Set(["status", "deliveryStatus", "refundSettledMinor", "projection-disagrees"]);
   const contradicting = findings.filter((finding) => contradictingKinds.has(finding.kind)).length;
   const silent = findings.filter((finding) => finding.kind === "log-silent").length;
   const structural = findings.length - contradicting - silent;
@@ -438,6 +444,12 @@ export const findProjectionDrift = async (db: any, options: ReplayOptions = {}):
             "moneyState",
             "paymentTerms",
             "refundedMinor",
+            // The figure a commitment states, now that the fold keeps it. A field the comparison
+            // does not name is a field with no drift detection at all, which is what this list
+            // exists to prevent - so a fold that stopped carrying it, or carried a different
+            // figure, would be a silent disagreement between the snapshot a reader serves and the
+            // log it claims to have folded.
+            "committedMinor",
             "problemOpen",
             "problemResolved",
             "caseOpen",

@@ -122,6 +122,7 @@ it("reads the log only for the rows whose snapshot cannot answer", async () => {
     caseOpen: false,
     wasDelivered: true,
     wasCancelled: false,
+    committedMinor: null,
     unknownKinds: [],
   };
   db.orders.findMany.mockResolvedValue([

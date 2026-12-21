@@ -152,6 +152,7 @@ const PAID: OrderStateFields = {
   caseOpen: false,
   wasDelivered: false,
   wasCancelled: false,
+  committedMinor: null,
   unknownKinds: [],
 };
 const EMPTY: OrderStateFields = { ...EMPTY_ORDER_STATE };
@@ -302,6 +303,7 @@ describe("what each kind means, written down rather than compared to itself", ()
       ...PAID,
       status: "Cancelled",
       wasCancelled: true,
+      committedMinor: null,
     });
     expect(
       applyOrderEvent({ ...PAID, problemOpen: true }, event("dispute_resolved", 1, { outcome: "cancelled" })),
@@ -311,6 +313,7 @@ describe("what each kind means, written down rather than compared to itself", ()
       problemResolved: true,
       status: "Cancelled",
       wasCancelled: true,
+      committedMinor: null,
     });
     // A settled amount is a figure from a payload, and a negative one is not a refund: the
     // arm clamps it rather than subtracting money from the order's total.

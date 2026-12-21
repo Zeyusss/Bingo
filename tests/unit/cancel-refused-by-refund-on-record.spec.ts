@@ -288,6 +288,7 @@ describe("a cancel on an order that has already had money back", () => {
           // and the reader folds the log instead, which is what this case's second assertion
           // forbids. The fixture is a current snapshot, so it carries every required field.
           wasCancelled: false,
+          committedMinor: null,
           unknownKinds: [],
         },
         events: [],
