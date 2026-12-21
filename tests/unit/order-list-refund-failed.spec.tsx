@@ -101,6 +101,29 @@ describe("the list payload's refundFailed flag", () => {
     expect(byId["o-settled"].refundFailed).toBe(false);
   });
 
+  it("reads a case's failed status through the normaliser, whitespace and all", async () => {
+    // The list's half of one order's two views. The fill is the single place the map is written,
+    // so it is where the column is read once; the detail's own flag reads the same column through
+    // the same accessor in the family cut that wraps it. Before that, both sides read it raw and
+    // both were wrong the same way - which is the state this pins so it cannot come back.
+    db.orders.findMany.mockResolvedValue([
+      { id: "o-padded", status: "Paid", paymentMethod: "card", total: 100, userId: "u1" },
+      { id: "o-plain", status: "Paid", paymentMethod: "card", total: 100, userId: "u1" },
+    ]);
+    db.order_cases.aggregateRaw.mockResolvedValue([
+      { _id: { $oid: "case-padded" }, orderId: "o-padded", refundStatus: "failed " },
+      { _id: { $oid: "case-plain" }, orderId: "o-plain", refundStatus: "failed" },
+    ]);
+    const res = makeRes();
+
+    await getUserOrders({ user: { id: "u1" }, query: {} } as any, res, jest.fn());
+
+    const payload = res.json.mock.calls[0][0];
+    const byId = Object.fromEntries(payload.orders.map((o: any) => [o.id, o]));
+    expect(byId["o-padded"].refundFailed).toBe(true);
+    expect(byId["o-plain"].refundFailed).toBe(true);
+  });
+
   it("asks once for the page's cases, not once per order", async () => {
     db.orders.findMany.mockResolvedValue([
       { id: "o-1", status: "Paid", paymentMethod: "card", total: 100, userId: "u1" },
