@@ -73,6 +73,8 @@ const SENTENCE_BY_KIND = {
     "The checkout window ended while the provider still reported this order's payment as open. The order was not closed and nothing automatic will touch it; a person confirms what the payment did.",
   provider_unreachable_at_expiry:
     "The checkout window ended and the provider could not be asked what this order's payment did. The order was not closed; a person checks the payment and decides.",
+  cancelled_after_payment:
+    "A payment was captured for this order after it was cancelled. Nothing was completed and nothing was refunded; a person decides whether to refund the buyer.",
 };
 
 const KIND_BY_SENTENCE = new Map(

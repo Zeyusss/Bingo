@@ -185,7 +185,11 @@ import { CASE_STATUSES, type CaseStatus } from "@packages/utils/case-status";
 // own transition table, and a bare `export ... from` does not put the name in scope.
 export { CASE_STATUSES, type CaseStatus };
 
-import { isDisputeReconciliation } from "@packages/utils/reconciliation-reason";
+import {
+  isCancelledAfterPaymentReconciliation,
+  isDisputeReconciliation,
+  refundRecordedOnOrder,
+} from "@packages/utils/reconciliation-reason";
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -224,7 +228,11 @@ export type EligibilityReason =
   | "case_already_decided"
   | "funds_frozen"
   | "no_estimate"
-  | "in_transit";
+  | "in_transit"
+  // A cancelled order whose card payment was captured and never refunded: the money is with
+  // the platform, so "nothing to claim for" is false. Not an open door to a case - one person
+  // already owns that money in the reconciliation queue - but a sentence that is true.
+  | "order_cancelled_money_held";
 
 /**
  * What the buyer is told about a refusal, kept next to the reason that produces
@@ -243,6 +251,12 @@ export const BUYER_REASON_SENTENCES: Record<EligibilityReason, string> = {
   past_refund_limit:
     "This order is past the 180 days in which a refund can be paid, so a case on it could not end in one.",
   order_cancelled: "This order was cancelled, so there is nothing to claim for.",
+  // The cancellation took money that has not come back. Saying "nothing to claim for" over it
+  // told the buyer the opposite of where their money is: it is with us, and the webhook that
+  // found it has already told a person to decide. The sentence says both facts and promises no
+  // route it cannot show, because the decision on this money is not a buyer's case.
+  order_cancelled_money_held:
+    "Your payment for this cancelled order is with us and has not been refunded. A person is reviewing it, so a case cannot be opened for it.",
   order_refunded: "This order was already refunded.",
   // A hand payout that is owed is not a refund that happened. The gate refuses the
   // second case either way - one refund decision per order is the rule - but a cash
@@ -415,6 +429,8 @@ export const caseEligibility = (input: {
     needsReconciliationAt?: Date | null;
     reconciliationReason?: string | null;
     reconciliationKind?: string | null;
+    /** Read by refundRecordedOnOrder: an amount is a refund on the record even with no status. */
+    refundedMinor?: number | null;
     fundsFrozenAt?: Date | null;
     estimatedDeliveryAt?: Date | null;
     deliveryStatus?: string | null;
@@ -466,7 +482,20 @@ export const caseEligibility = (input: {
 }): Eligibility => {
   const { order, helpRequest, now } = input;
   if (!helpRequest) return { allowed: false, reason: "no_help_request" };
-  if (order?.status === "Cancelled") return { allowed: false, reason: "order_cancelled" };
+  if (order?.status === "Cancelled") {
+    // Two different facts behind one status. A cancellation that took no money has nothing to
+    // claim; one whose card was captured and never refunded has the buyer's money with us, and
+    // the reconciliation queue already owns the decision, so the case gate still refuses - in
+    // words that are true of it (packages/utils/reconciliation-reason.ts, the stamp the paid
+    // -intent webhook arm writes).
+    // A refund recorded after the stamp is the money coming back, so the sentence that says it
+    // is still with us is no longer true of that row.
+    const moneyHeld = isCancelledAfterPaymentReconciliation(order) && !refundRecordedOnOrder(order);
+    return {
+      allowed: false,
+      reason: moneyHeld ? "order_cancelled_money_held" : "order_cancelled",
+    };
+  }
   // The refusal is the same for every refund state - a case cannot open on an order
   // whose refund is already decided, owed, in flight or taken back - but the words
   // cannot be. "Disputed" is the bank pulling the money out, which is the one state

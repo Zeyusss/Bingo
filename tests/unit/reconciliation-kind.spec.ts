@@ -28,6 +28,7 @@ describe("the kind a stamp carries", () => {
     // The table's composition is pinned, not just the loop below: a table that lost a row
     // would make every case under it pass over fewer kinds.
     expect([...RECONCILIATION_KINDS].sort()).toEqual([
+      "cancelled_after_payment",
       "completion_refused",
       "dispute",
       "lost_claim",
@@ -36,10 +37,10 @@ describe("the kind a stamp carries", () => {
       "stranded_payment",
     ]);
     expect(Object.keys(RECONCILIATION_REASON_BY_KIND).sort()).toEqual([...RECONCILIATION_KINDS].sort());
-    // The sentences are distinct - six of them, since row 1193 added the expiry pair. Two
+    // The sentences are distinct - seven of them, since the paid-intent arm added the cancelled-after-payment one. Two
     // kinds sharing one would make the sentence ambiguous on every row stamped before the
     // kind existed, which is the state the fallback exists for.
-    expect(new Set(Object.values(RECONCILIATION_REASON_BY_KIND)).size).toBe(6);
+    expect(new Set(Object.values(RECONCILIATION_REASON_BY_KIND)).size).toBe(7);
   });
 
   it("classifies each of the four sentences as itself", () => {
