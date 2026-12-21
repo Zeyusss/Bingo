@@ -4,7 +4,7 @@
 // on the money. This reads the route tables and fails on any admin write that does
 // not carry the fresh guard, so the next one cannot slip in unnoticed.
 import path from "path";
-import { routesIn } from "../helpers/route-table";
+import { missingGuardReport, routesIn, routesMissingGuard } from "../helpers/route-table";
 
 const ROUTE_FILES = [
   "apps/admin-service/src/routes/admin.routes.ts",
@@ -23,7 +23,9 @@ const WRITE_METHODS = ["POST", "PUT", "PATCH", "DELETE"];
 // slice past the route's own end whenever its chain contained a call, so a route that lost its
 // guard still read as guarded by the next registration's.
 const routes = ROUTE_FILES.flatMap((file) => routesIn(path.join(ROOT, file), file));
-const adminWrites = routes.filter((r) => WRITE_METHODS.includes(r.method) && r.chain.includes("isAdmin"));
+// `isAdmin` as a handle rather than as a substring: `chain.includes("isAdmin")` also matched a
+// chain that merely mentioned it, and the guard question is which handle the route calls.
+const adminWrites = routes.filter((r) => WRITE_METHODS.includes(r.method) && !routesMissingGuard([r], "isAdmin").length);
 
 it("reads a route table big enough to police", () => {
   expect(routes.length).toBeGreaterThan(80);
@@ -31,9 +33,9 @@ it("reads a route table big enough to police", () => {
 });
 
 it("gives every admin write a fresh session", () => {
-  const missing = adminWrites
-    .filter((r) => !r.chain.includes("isAuthenticatedFresh"))
-    .map((r) => `${r.where} ${r.method}`);
-
-  expect(missing).toEqual([]);
+  // The report names each route that lost the guard and the handle it carries instead, so a red
+  // here says which route and which near-miss guard rather than only that a list is not empty.
+  expect(missingGuardReport(adminWrites, "isAuthenticatedFresh")).toBe(
+    "every route carries isAuthenticatedFresh",
+  );
 });
