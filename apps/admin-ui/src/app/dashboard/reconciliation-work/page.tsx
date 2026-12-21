@@ -278,7 +278,7 @@ export const ReconciliationWorkQueue: React.FC<WorkQueueProps> = ({
                     <div className="font-medium text-gray-900">{item.subjectId}</div>
                     <div className="text-xs text-gray-500">
                       {item.order
-                        ? `${item.order.status} · ${item.order.total != null ? formatEgp(item.order.total) : "no total"} · ${item.order.user?.name ?? "unknown buyer"}`
+                        ? `${item.order.status} · ${item.order.total != null ? formatEgp(item.order.total) : "the total could not be read"} · ${item.order.user?.name ?? "unknown buyer"}`
                         : "the order row is gone; the queue row is the only record"}
                     </div>
                   </td>
