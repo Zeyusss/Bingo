@@ -365,6 +365,22 @@ export const verifyUserRegistrationOtp = async (
   // a code issued after this one starts at zero attempts. The address's allowance is
   // deliberately the other way round, for the reason given at otpCallerAttemptsKey.
   const generation = otpGeneration(cachedOtp);
+  // A code that is still in flight to its owner is not a code anyone can guess at. The send
+  // path writes the slot before the provider call (SET NX, then sendEmail), so between those
+  // two moments the slot holds a live code its owner has not been given - and every guess
+  // judged against it spends the shared allowance below, which the owner then receives
+  // already partly used. The marker is the state: absent means claimed, and a claimed code
+  // answers no guess.
+  //
+  // Answered as an invalid code rather than with a sentence of its own: a caller that could
+  // tell "not mailed yet" from "wrong guess" would learn when a send is in flight for an
+  // address it does not own. The owner is unaffected either way - the comparison above
+  // accepts the code whether or not the marker is there, so a marker that failed to write
+  // cannot lock anyone out of their own code.
+  if (!(await redis.get(otpMailedKey(scope, email, generation)))) {
+    throw new ValidationError("Invalid or expired OTP");
+  }
+
   const failedAttemptsKey = otpFailedAttemptsKey(scope, email, generation);
   const callerAttemptsKey = otpCallerAttemptsKey(scope, email, ip);
   // The code's own count lives as long as the code; the address's allowance spans
