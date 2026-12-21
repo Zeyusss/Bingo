@@ -77,15 +77,14 @@ describe("the type-check gate's checks", () => {
     expect(problems[0]).toContain("npx prisma generate");
   });
 
-  it("refuses a client generated from an older schema, which still has index.d.ts", () => {
-    const problems = problemsFor({
-      name: "order-service",
-      status: 0,
-      output: cleanOutput("order-service"),
-      clientText: "export type ordersWhereInput = { id?: string };",
-    });
-    expect(problems).toHaveLength(1);
-    expect(problems[0]).toContain("not generated from this schema");
+  it("does not carry the client's age itself: that is the precondition's question", () => {
+    // It used to, and only for projects that compiled clean - so the population where a stale
+    // client is the reason a project failed never heard the sentence. The refusal is asked once,
+    // before anything is compiled, and a per-project note that can only print for the clean ones
+    // is a second voice for one fact.
+    expect(
+      problemsFor({ name: "order-service", status: 0, output: cleanOutput("order-service") }),
+    ).toEqual([]);
   });
 
   it("reports type errors and nothing else when tsc failed", () => {
@@ -94,7 +93,6 @@ describe("the type-check gate's checks", () => {
         name: "order-service",
         status: 2,
         output: "apps/order-service/src/x.ts(1,2): error TS2339: Property 'items' does not exist",
-        clientText: generatedClient,
       }),
     ).toEqual(["order-service has type errors"]);
   });
@@ -267,11 +265,39 @@ describe("the client precondition", () => {
     }
   });
 
-  it("lets the run proceed when the client is there, whatever its age", () => {
-    // Age is `problemsFor`'s question, through the schema canary: a stale client still exists, so
-    // this precondition passes and the per-project check is what reports it.
-    expect(clientPrecondition({ clientText: "export type PrismaClient = any" }).refuse).toBe(false);
-    expect(clientPrecondition({ clientText: "" }).refuse).toBe(false);
+  it("refuses a client generated from an older schema, which still has index.d.ts", () => {
+    // A stale client exists, so the missing-file arm passes it - and every project that fails
+    // because of its age reports "has type errors", which is a sentence about the code. The age
+    // is asked here for that reason, not per project after a failure.
+    const verdict = clientPrecondition({ clientText: "export type ordersWhereInput = { id?: string };" });
+    expect(verdict.refuse).toBe(true);
+    expect(verdict.message).toContain(SCHEMA_CANARY);
+    expect(verdict.message).toContain("npx prisma generate");
+    expect(verdict.message).toContain("No project verdicts");
+  });
+
+  it("passes a client generated from this schema", () => {
+    expect(clientPrecondition({ clientText: generatedClient }).refuse).toBe(false);
+  });
+
+  it("refuses a stale client even when the projects it would compile also have type errors", () => {
+    // The case the gate could not produce before this cut. Measured in the row: a client older
+    // than `chargeback_disputes` reported 13 errors in files the tree had not touched, and every
+    // one of those projects reported "has type errors" - a verdict about the code - because the
+    // client was looked at after that return.
+    const stale = "export type ordersWhereInput = { id?: string };";
+    const projectWithErrors = problemsFor({
+      name: "order-service",
+      status: 2,
+      output:
+        "apps/order-service/src/x.ts(1,2): error TS2339: Property 'chargeback_disputes' does not exist",
+    });
+    expect(projectWithErrors).toEqual(["order-service has type errors"]);
+
+    // So the refusal is answered before any project is compiled, and it names the client.
+    const verdict = clientPrecondition({ clientText: stale });
+    expect(verdict.refuse).toBe(true);
+    expect(verdict.message).toContain("not generated from this schema");
   });
 
   it("is asked before the first project is compiled, not after one fails", () => {
