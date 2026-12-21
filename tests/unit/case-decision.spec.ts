@@ -67,6 +67,19 @@ jest.mock("@packages/libs/prisma", () => {
     // the same table by a different read: findFirst answers "was this order already paid
     // by hand", findMany answers "what did this order earn".
     ledger_entries: {
+      // The writer's insert is an upsert on the idempotency key: a row already under the key is
+      // matched instead of inserted, so no duplicate-key error is left to abort the caller's
+      // transaction. It delegates to this double's own create, so the assertions that read
+      // create.mock.calls keep asserting the key and the fields the write was actually given.
+      // It answers the QUERY it was handed, not just the payload: a call whose where does not name
+      // the idempotency key is not the idempotent insert this double is here for, and it throws
+      // rather than writing something plausible.
+      upsert: jest.fn(async (args: any) => {
+        if (typeof args?.where?.idempotencyKey !== "string" || !args.where.idempotencyKey) {
+          throw new Error("ledger_entries.upsert was called without a where on idempotencyKey");
+        }
+        return prisma.__tx.ledger_entries.create({ data: args.create });
+      }),
       create: jest.fn(),
       findMany: jest.fn(async () => []),
       findFirst: jest.fn(),
