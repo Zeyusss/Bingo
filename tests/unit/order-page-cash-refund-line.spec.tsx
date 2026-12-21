@@ -460,3 +460,88 @@ it("stands the headline's cash sentence down when the payload carries its code",
   // fact without it - is suppressed by the comparison the code makes possible.
   expect(screen.queryByText("You pay when it arrives.")).toBeNull();
 });
+
+// Whether the buyer's page prints "an automatic attempt was made and did not go through" is a question
+// about the fact it is given, and the pair below is what says so. The first row carries no fact at all:
+// a cash order, no stamp, no case decision, and money partly back - and the page must print nothing,
+// because on a cash order the view is silent at refund-status.ts:636 unless a case decided no refund,
+// so the only printer is the cash fallback and its input is false. The second carries a live fact - a
+// case whose refund status is failed - and must print, because that is a refusal that has not been
+// dealt with rather than a stamp that outlived its settlement.
+//
+// What this pair does not settle: a stamped row whose refund was settled. Both flag states were
+// measured there and the page printed nothing either way, so the flag and the stamp are
+// indistinguishable on that row from the page alone. The defect that makes them differ is upstream, in
+// the payload, and the cases for it are in order-detail-refund-failed-after-settle.spec.ts.
+it("prints no failure sentence on a cash row that carries no refusal at all", async () => {
+  route(
+    { ...cashOrder, status: "Paid", total: 500, refundSettledMinor: 20000 },
+    "missing",
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(getMock).toHaveBeenCalled());
+  await waitFor(() => expect(screen.queryByText(/We will arrange the refund with you\./)).toBeNull());
+});
+
+it("prints the failure sentence when a case says the refund failed", async () => {
+  route(
+    { ...cashOrder, status: "Paid", total: 500, refundSettledMinor: 20000 },
+    { id: "case-1", status: "decided", refundStatus: "failed" },
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/We will arrange the refund with you\./)).toBeTruthy());
+});
+
+// The live shape: a cash order the provider refused, the stamp on the row, and no case. The caveat
+// paragraph is rendered at :1599 and gated only on the paragraph being non-null - the money-fact
+// gate above it governs the refund LINE, not this paragraph, and conflating the two produced a false
+// negative on this cut. On this row the view is silent (refund-status.ts:636 short-circuits every
+// cash order), replacesRefusal is false, and the paragraph's only source is the cash fallback, which
+// reads the payload flag, which is built from the stamp.
+//
+// The sentence is the caveat's own, spelled out rather than imported: an earlier version of this case
+// asserted the refund line's wording and failed on a page that was rendering the caveat correctly.
+it("prints the caveat sentence on a refused cash row with no case", async () => {
+  route(
+    {
+      ...cashOrder,
+      status: "Paid",
+      total: 500,
+      refundProviderRefusedAt: new Date("2026-12-01T10:00:00Z").toISOString(),
+      refundFailed: true,
+    },
+    "missing",
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() =>
+    expect(screen.getByText(/The automatic refund did not go through\./)).toBeTruthy(),
+  );
+});
+
+it("prints no caveat sentence on the same row once the payload says the refund is dealt with", async () => {
+  // The other half: the same cash order, the stamp still on it, and the payload flag false - what the
+  // route sends after a hand settle. Nothing about a failed attempt belongs on this page.
+  route(
+    {
+      ...cashOrder,
+      status: "Paid",
+      total: 500,
+      refundProviderRefusedAt: new Date("2026-12-01T10:00:00Z").toISOString(),
+      refundFailed: false,
+    },
+    "missing",
+  );
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(getMock).toHaveBeenCalled());
+  await waitFor(() =>
+    expect(screen.queryByText(/The automatic refund did not go through\./)).toBeNull(),
+  );
+});
