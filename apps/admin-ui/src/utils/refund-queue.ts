@@ -213,7 +213,7 @@ export const settleConfirmText = (
       ? "A person recorded this amount as what the order still owes - a figure someone entered, not one the payment provider reports. Use \"Check provider refund\" first: it asks the provider and sends no money from here. Then record here only a payout you have already made by hand, with the reference that transfer carries; recording it marks the order refunded and takes the row off the queue."
       : canConfirmProvider === false
         ? "A person recorded this amount as what the order still owes - a figure someone entered, not one the payment provider reports. No provider check is available on this row. Record it only if you have already paid the buyer by hand, with the reference that transfer carries; recording it marks the order refunded and takes the row off the queue."
-        : "A person recorded this amount as what the order still owes - a figure someone entered, not one the payment provider reports. We could not tell whether a provider check applies to this row, so check the provider's dashboard before recording anything here. Record it only if you have already paid the buyer by hand, with the reference that transfer carries; recording it marks the order refunded and takes the row off the queue."
+        : "A person recorded this amount as what the order still owes - a figure someone entered, not one the payment provider reports. We could not tell whether a provider check applies to this row. This screen offers no way to ask; the provider's own records are where that question is answered. Record it only if you have already paid the buyer by hand, with the reference that transfer carries; recording it marks the order refunded and takes the row off the queue."
     : settleKind === "pay_by_hand"
     ? "Have you already refunded the buyer by hand? This marks the order refunded and takes it off the queue."
     : settleKind === "close_chargeback_loss"
@@ -435,12 +435,14 @@ export function refundReason(order: RefundQueueRow): string {
     // Three states, not two, because "we could not read the flag" is neither answer: the control
     // renders only when the flag is truthy, so a null row shows no "Check provider refund" and
     // naming one would point at a button that is not there - while saying there is no check would
-    // deny a check nobody has ruled out. Unknown says what it is and where to look instead.
+    // deny a check nobody has ruled out. Unknown says what it is and where the answer lives, and
+    // nothing about where the money is: a row that cannot tell whether a check applies cannot say
+    // the refund is with the provider, because that is the thing a check would establish.
     return order.canConfirmProvider === true
       ? `${figure} Use "Check provider refund" first: it asks the provider and sends no money from here. Then record here only a payout you have already made by hand.`
       : order.canConfirmProvider === false
         ? `${figure} No provider check is available on this row. Record it only if you have already paid the buyer by hand.`
-        : `${figure} We could not tell whether a provider check applies to this row, so check the provider's dashboard before recording anything here. Record it only if you have already paid the buyer by hand.`;
+        : `${figure} We could not tell whether a provider check applies to this row. This screen offers no way to ask; the provider's own records are where that question is answered. Record it only if you have already paid the buyer by hand.`;
   }
   if (order.settleKind === "confirm_provider_first") {
     // Two writers park a row here and neither knows what the provider did: a refund

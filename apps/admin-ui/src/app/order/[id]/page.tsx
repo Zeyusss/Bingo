@@ -994,7 +994,16 @@ const Page = () => {
                   )}
                 </div>
                 <div className='text-right'>
-                  <p className='text-lg font-bold text-blue-400'>{formatEgp(item.price)}</p>
+                  {/* The unit price, labelled. `item.price` is the price of one, and the order
+                      total is `sumLineAmounts` of `quantity * sale_price`, rounded once and taken
+                      after the shop discount - so a bare figure here read as the line's money and
+                      left an admin adding card figures to a sum that does not match the total
+                      below them (row 1356). "Each" is true on every order, discounted or not, and
+                      it stops the reader summing at all; a line amount would replace one mismatch
+                      with a smaller one on any discounted order. */}
+                  <p className='text-lg font-bold text-blue-400'>
+                    {formatEgp(item.price)} <span className='text-xs font-medium text-gray-400'>each</span>
+                  </p>
                 </div>
               </div>
             ))}
