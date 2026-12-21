@@ -65,6 +65,9 @@ jest.mock("@packages/middleware/authorizeRoles", () => ({
 jest.mock("@packages/middleware/requireRecentReauth", () => ({
   __esModule: true,
   requireRecentReauth: (_req: any, _res: any, next: any) => next(),
+  // The delivery route registers the guard through its sentence-taking form, so both shapes
+  // have to answer or the router cannot mount. This file measures the CSRF check's cost.
+  requireRecentReauthSaying: () => (_req: any, _res: any, next: any) => next(),
 }));
 jest.mock("@packages/middleware/csrf", () => ({
   __esModule: true,

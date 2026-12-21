@@ -1020,14 +1020,30 @@ export const REAUTH_WINDOW_MINUTES = 15;
  * with no marker is refused because the seller has not confirmed - not because there is no
  * way to.
  */
-export const reauthRefusal = (input: { lastAuthAt?: Date | string | null; now?: Date }): string | null => {
-  if (!input.lastAuthAt) return "Confirm your password before changing where your money is sent.";
+/** The destination routes' words for the refusal: this action decides where the money goes. */
+export const REAUTH_REFUSAL = "Confirm your password before changing where your money is sent.";
+
+/**
+ * The sentence a route refuses in.
+ *
+ * `sentence` exists for the one route the guard also protects that does not change where money
+ * is sent: the delivery step is what starts a shop's payout, so it asks for the password too,
+ * and a seller marking a parcel delivered must not be told they are changing a payout address
+ * they are not touching. Every other caller passes nothing and gets the sentence above.
+ */
+export const reauthRefusal = (input: {
+  lastAuthAt?: Date | string | null;
+  now?: Date;
+  sentence?: string;
+}): string | null => {
+  const sentence = input.sentence ?? REAUTH_REFUSAL;
+  if (!input.lastAuthAt) return sentence;
   const at = input.lastAuthAt instanceof Date ? input.lastAuthAt : new Date(input.lastAuthAt);
-  if (Number.isNaN(at.getTime())) return "Confirm your password before changing where your money is sent.";
+  if (Number.isNaN(at.getTime())) return sentence;
   const now = input.now ?? new Date();
   const minutes = (now.getTime() - at.getTime()) / (60 * 1000);
   if (minutes <= REAUTH_WINDOW_MINUTES) return null;
-  return "Confirm your password before changing where your money is sent.";
+  return sentence;
 };
 
 /** The audit actions a destination write can record. Append-only, one row per action. */

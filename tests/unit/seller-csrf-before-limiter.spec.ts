@@ -65,6 +65,9 @@ jest.mock("@packages/middleware/authorizeRoles", () => ({
 jest.mock("@packages/middleware/requireRecentReauth", () => ({
   __esModule: true,
   requireRecentReauth: (_req: any, _res: any, next: any) => next(),
+  // The delivery route registers the guard through its sentence-taking form; this file measures
+  // the order of the CSRF check and the limiter, so the guard passes on both shapes.
+  requireRecentReauthSaying: () => (_req: any, _res: any, next: any) => next(),
 }));
 // The CSRF check as a distinguishable refusal: the real one reads only cookies, so doubling
 // it changes nothing about the order this file measures.

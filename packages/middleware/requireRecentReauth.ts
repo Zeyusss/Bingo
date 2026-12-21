@@ -15,15 +15,21 @@
 //                                 code the seller screen acts on by asking for the password.
 //   the marker could not be read  Redis is down. 503, because "we could not check" is not
 //                                 "the seller re-authenticated".
+//
+// One route the guard protects does not change where the money is sent: the seller's delivery
+// step is what starts the shop's payout, so it asks for the same password, and it refuses in its
+// own words (requireRecentReauthSaying) rather than telling the seller they are changing a
+// destination they are not touching.
 import { Response, NextFunction } from "express";
 import { REFRESH_COOKIE_BY_ROLE } from "../libs/auth/cookie-options";
 import { recentAuthAt, sessionFromRefreshToken } from "../libs/auth/recent-reauth";
 import { reauthRefusal } from "../utils/seller-payout-destinations";
 
-export const requireRecentReauth = async (
+const checkRecentReauth = async (
   req: any,
   res: Response,
   next: NextFunction,
+  sentence?: string,
 ) => {
   const sellerId = req?.seller?.id;
   if (!sellerId) {
@@ -54,9 +60,24 @@ export const requireRecentReauth = async (
     }
   }
 
-  const refusal = reauthRefusal({ lastAuthAt });
+  const refusal = reauthRefusal(sentence ? { lastAuthAt, sentence } : { lastAuthAt });
   if (refusal) {
     return res.status(403).json({ message: refusal, code: "REAUTH_REQUIRED" });
   }
   return next();
 };
+
+/** The guard on the routes that move a seller's money. */
+export const requireRecentReauth = (req: any, res: Response, next: NextFunction) =>
+  checkRecentReauth(req, res, next);
+
+/**
+ * The same guard, refusing in the words of the action it guards.
+ *
+ * The delivery step asks for the same password for the same reason - it starts the shop's
+ * payout - but it changes no destination, so it must not say it does. The sentence belongs to
+ * the route: the guard knows the marker, the route knows the action in front of the seller.
+ */
+export const requireRecentReauthSaying =
+  (sentence: string) => (req: any, res: Response, next: NextFunction) =>
+    checkRecentReauth(req, res, next, sentence);

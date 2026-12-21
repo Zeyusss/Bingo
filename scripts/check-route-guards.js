@@ -118,6 +118,11 @@ const NON_GUARD_NAMES = new Set([
   // when the marker cannot be read), so a route carrying it without a session guard
   // is still a route with no session guard, which the mount and path rules catch.
   "requireRecentReauth",
+  // The same check where the route asks in its own words (requireRecentReauthSaying, the
+  // seller's delivery step: it starts the shop's payout but changes no destination, so the
+  // destination sentence would name an action the seller is not taking). A factory that
+  // returns the helper above, not a second guard.
+  "requireRecentReauthSaying",
   // The admin half of that check (packages/middleware/requireRecentAdminMfa.ts), on the six
   // admin routes that move money. Same reasoning: the session is established by
   // isAuthenticated and isAdmin, and this decides only whether that session entered an
