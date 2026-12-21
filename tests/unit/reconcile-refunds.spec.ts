@@ -192,15 +192,14 @@ const titles = (deps: any) =>
 const messages = (deps: any) =>
   deps.prisma.notifications.create.mock.calls.map((call: any[]) => call[0].data.message);
 
-// The attempt claim is a status write in this census: it names the status it takes, `pending`, on
-// the row it enters. Its where decides whether it lands, so a case that means "nothing moved the
-// row" names this entry and asserts that no decision follows it - the claim itself writing the
-// status the row already carries is not a movement, and the case where it moves a row with no
-// status is driven in recon-owed-and-unread-settles.spec.ts.
-const attemptClaim = () => ({
-  where: expect.any(Object),
-  data: { refundStatus: "pending", refundAttempts: 1, refundLastAttemptAt: expect.any(Date) },
-});
+
+// The census above is every write that names a status, and since this cut that includes the attempt
+// claim: it names `pending` on the row it enters. A case about a decision wants the write that
+// decides, so it asks for the entries that carry no attempt counter - the claim is the only one that
+// does. The claim's own landing, and the row leaving the population because of it, is driven in
+// recon-owed-and-unread-settles.spec.ts rather than asserted here by shape.
+const decisionWrites = (deps: any) =>
+  statusWrites(deps).filter((write: any) => !("refundAttempts" in (write.data || {})));
 
 const statusWrites = (deps: any) =>
   deps.prisma.orders.updateMany.mock.calls
@@ -225,12 +224,18 @@ describe("settlePendingRefund", () => {
       refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: [] }),
     });
     await settlePendingRefund(makeOrder(), deps);
-    expect(statusWrites(deps)).toEqual([
-      attemptClaim(),
+    expect(decisionWrites(deps)).toEqual([
       {
         where: {
           id: "order-1",
-          refundStatus: { in: ["pending", "unverified"] },
+          AND: [
+            {
+              OR: [
+                { refundStatus: { in: ["pending", "unverified"] } },
+                { AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }] },
+              ],
+            },
+          ],
           // The marker as the transaction read it: the movement this write appends names the figure
           // it lands on, so a marker that moved in between makes the write miss rather than leaving
           // an entry naming a figure the row has left.
@@ -552,12 +557,18 @@ describe("settlePendingRefund", () => {
     // The reservation and the note the cancellation claim wrote go with the
     // refund: a settled row that keeps "still with the provider" is a sentence
     // about a wait that is over.
-    expect(statusWrites(deps)).toEqual([
-      attemptClaim(),
+    expect(decisionWrites(deps)).toEqual([
       {
         where: {
           id: "order-1",
-          refundStatus: { in: ["pending", "unverified"] },
+          AND: [
+            {
+              OR: [
+                { refundStatus: { in: ["pending", "unverified"] } },
+                { AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }] },
+              ],
+            },
+          ],
           // The marker as the transaction read it: the movement this write appends names the figure
           // it lands on, so a marker that moved in between makes the write miss rather than leaving
           // an entry naming a figure the row has left.
@@ -609,7 +620,7 @@ describe("settlePendingRefund", () => {
     expect(claim.where.AND).toEqual(expect.arrayContaining([chargebackLossAbsentWhere()]));
     // A claim that matched nothing writes nothing, so no refund is sent on the row.
     expect(deps.processRefund).not.toHaveBeenCalled();
-    expect(statusWrites(deps)).toEqual([attemptClaim()]);
+    expect(decisionWrites(deps)).toEqual([]);
   });
 
   it("does not count an attempt or tell the buyer when the provider could not be read", async () => {
@@ -635,7 +646,7 @@ describe("settlePendingRefund", () => {
     // No claim, so no attempt counted: the one updateMany is the transition, and it
     // is pinned to a row still reading "pending".
     expect(deps.prisma.orders.updateMany).toHaveBeenCalledTimes(1);
-    expect(deps.prisma.orders.updateMany.mock.calls[0][0].where).toEqual({ id: "order-1", refundStatus: "pending" });
+    expect(deps.prisma.orders.updateMany.mock.calls[0][0].where).toEqual({ id: "order-1", AND: [{ OR: [{ refundStatus: { in: ["pending"] } }, { AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }] }] }] });
     expect(deps.prisma.orders.updateMany.mock.calls[0][0].data).toMatchObject({ refundStatus: "unverified" });
     expect(deps.prisma.notifications.create).not.toHaveBeenCalled();
     expect(deps.logger.warning).toHaveBeenCalledWith(expect.stringContaining("could not be read"));
@@ -670,7 +681,7 @@ describe("settlePendingRefund", () => {
 
     expect(result.state).toBe("pending");
     expect(deps.processRefund).not.toHaveBeenCalled();
-    expect(statusWrites(deps)).toEqual([attemptClaim()]);
+    expect(decisionWrites(deps)).toEqual([]);
     expect(titles(deps)).toEqual(["We are still confirming your refund"]);
   });
 
@@ -715,7 +726,7 @@ describe("settlePendingRefund", () => {
     const result = await settlePendingRefund(makeOrder(), deps);
 
     expect(result.state).toBe("pending");
-    expect(statusWrites(deps)).toEqual([attemptClaim()]);
+    expect(decisionWrites(deps)).toEqual([]);
     expect(titles(deps)).toEqual(["We are still confirming your refund"]);
 
     // The next attempt failing again does not send a second notice.
@@ -749,15 +760,14 @@ describe("settlePendingRefund", () => {
     expect(deps.processRefund).not.toHaveBeenCalled();
     // The queue row carries its reason: the write that says a person is needed
     // is the same write that says why.
-    expect(statusWrites(deps)).toEqual([
-      attemptClaim(),
+    expect(decisionWrites(deps)).toEqual([
       {
         // Keyed on "pending" alone, and that is the design: this write hands the row
         // to a person to settle by hand, and an unverified row is one nobody could
         // read. Accepting it here would turn "we could not ask" into "pay this by
         // hand" after a day, on money that may already be back. Unverified has its
         // own escalation and keeps being retried.
-        where: { id: "order-1", refundStatus: "pending" },
+        where: { id: "order-1", AND: [{ OR: [{ refundStatus: { in: ["pending"] } }, { AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }] }] }] },
         data: {
           refundStatus: "manual",
           refundedMinor: 100_00,
@@ -906,7 +916,7 @@ describe("settlePendingRefund", () => {
 
     expect(result.state).toBe("pending");
     expect(deps.processRefund).toHaveBeenCalledTimes(1);
-    expect(statusWrites(deps)).toEqual([attemptClaim()]);
+    expect(decisionWrites(deps)).toEqual([]);
     expect(titles(deps)).toEqual([]);
   });
 
@@ -926,8 +936,8 @@ describe("settlePendingRefund", () => {
     // and `refundOwedMinor`, which told the queue the buyer was owed money that may never
     // have been taken. "No paymentIntentId on record" is not evidence the buyer never
     // paid - it is evidence this build cannot find out.
-    const [cardWrite] = statusWrites(deps);
-    expect(cardWrite.where).toEqual({ id: "order-1", refundStatus: { in: ["pending", "unverified"] } });
+    const [cardWrite] = decisionWrites(deps);
+    expect(cardWrite.where).toEqual({ id: "order-1", AND: [{ OR: [{ refundStatus: { in: ["pending", "unverified"] } }, { AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }] }] }] });
     expect(cardWrite.data).toMatchObject({
       refundStatus: "manual",
       refundNote:
@@ -956,7 +966,7 @@ describe("settlePendingRefund", () => {
     });
     await settlePendingRefund(makeOrder({ paymentIntentId: null, refundedMinor: 40_00 }), deps);
 
-    const row = statusWrites(deps)[0];
+    const row = decisionWrites(deps)[0];
     expect(row.data).toMatchObject({ refundStatus: "manual" });
     expect(row.data).not.toHaveProperty("refundedMinor");
     expect(row.data).not.toHaveProperty("refundOwedMinor");
@@ -971,14 +981,14 @@ describe("settlePendingRefund", () => {
       processRefund: jest.fn().mockResolvedValue({ refunded: false, message: "COD order — no payment to refund." }),
     });
     await settlePendingRefund(makeOrder({ paymentMethod: "COD" }), cashDeps);
-    const cashRow = statusWrites(cashDeps)[0];
+    const cashRow = decisionWrites(cashDeps)[0];
     expect(cashRow.data).toMatchObject({ refundStatus: "manual", refundedMinor: 100_00, refundOwedMinor: 100_00 });
 
     const cardDeps = makeDeps({
       processRefund: jest.fn().mockResolvedValue({ refunded: false, message: "No paymentIntentId on record." }),
     });
     await settlePendingRefund(makeOrder({ paymentIntentId: null }), cardDeps);
-    const cardRow = statusWrites(cardDeps)[0];
+    const cardRow = decisionWrites(cardDeps)[0];
     expect(cardRow.data).toMatchObject({ refundStatus: "manual" });
     expect(cardRow.data).not.toHaveProperty("refundedMinor");
     expect(cardRow.data).not.toHaveProperty("refundOwedMinor");
@@ -996,7 +1006,7 @@ describe("settlePendingRefund", () => {
     const result = await settlePendingRefund(makeOrder(), deps);
 
     expect(result.state).toBe("pending");
-    expect(statusWrites(deps)).toEqual([attemptClaim()]);
+    expect(decisionWrites(deps)).toEqual([]);
     expect(titles(deps)).toEqual([]);
     expect(deps.processRefund).not.toHaveBeenCalled();
     // The log says what was seen. "In flight" is a fact about the money; the
@@ -1028,7 +1038,7 @@ describe("settlePendingRefund", () => {
     const result = await settlePendingRefund(makeOrder(), deps);
 
     expect(result.state).toBe("pending");
-    expect(statusWrites(deps)).toEqual([attemptClaim()]);
+    expect(decisionWrites(deps)).toEqual([]);
     expect(deps.processRefund).not.toHaveBeenCalled();
     // Nothing was learned, so nothing may be claimed: the message says the read
     // failed, not that the refund is in flight.
@@ -1139,8 +1149,7 @@ describe("an admin alert with no admin account to receive it", () => {
     // The order still ends up in the queue: a person owes the buyer that money
     // whether or not an admin notification went out.
     expect(result.state).toBe("manual");
-    expect(statusWrites(deps)).toEqual([
-      attemptClaim(),
+    expect(decisionWrites(deps)).toEqual([
       expect.objectContaining({ data: expect.objectContaining({ refundStatus: "manual" }) }),
     ]);
     // Neither notice is written now: the admin notice is the one that had nowhere to go,
@@ -1300,10 +1309,9 @@ describe("an unverified refund", () => {
     // The claim is the transition itself: "pending", not "pending or unverified".
     // A claim that also matched an already-unverified row would append the event on
     // every pass and move the clock the escalation reads.
-    expect(statusWrites(deps)).toEqual([
-      attemptClaim(),
+    expect(decisionWrites(deps)).toEqual([
       {
-        where: { id: "order-1", refundStatus: "pending" },
+        where: { id: "order-1", AND: [{ OR: [{ refundStatus: { in: ["pending"] } }, { AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }] }] }] },
         data: {
           refundStatus: "unverified",
           refundNote: UNVERIFIED_REFUND_NOTE,
@@ -1687,7 +1695,7 @@ describe("the pass that marks and the pass that speaks", () => {
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ kind: "refund_unverified" });
     expect(deps.prisma.notifications.create).not.toHaveBeenCalled();
-    expect(statusWrites(deps).map((w: any) => w.data.refundStatus)).toEqual(["unverified"]);
+    expect(decisionWrites(deps).map((w: any) => w.data.refundStatus)).toEqual(["unverified"]);
 
     // Pass two: the row now reads unverified, the log dates the transition, and the band is past.
     jest.clearAllMocks();

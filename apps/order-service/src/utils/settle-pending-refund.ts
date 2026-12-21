@@ -23,6 +23,24 @@ const REFUND_MANUAL_AFTER_MS = 24 * 60 * 60 * 1000;
 // ago. After the last value the order waits for the 24h manual cutoff.
 const REFUND_RETRY_BACKOFF_MS = [0, 30 * 60 * 1000, 2 * 60 * 60 * 1000, 6 * 60 * 60 * 1000];
 
+/**
+ * The statuses a settle write may move, as the origins a row can arrive in: a row already in the
+ * machine, or the owed-and-unread row the sweep now selects - a cap and no status, which a cancel
+ * door writes when it could not read the provider.
+ *
+ * It has to be here and not only on the marking write. Two arms run before the attempt claim, which
+ * is the write that names `pending` for a row that has none: the day-old hand-over and the unread
+ * provider's mark. Pinned to `pending` alone they miss that row, the row keeps no status, and the
+ * sweep selects it again on the next pass - selected, refused, re-selected for ever, which reads as
+ * a stuck queue rather than as a bug.
+ *
+ * Inside an AND, because `unset` answers an OR of its own and a second top-level OR key is replaced
+ * by the marker pin beside it rather than merged.
+ */
+const refundableFrom = (...statuses: string[]) => ({
+  OR: [{ refundStatus: { in: statuses } }, { AND: [unset('refundStatus')] }],
+});
+
 // The seller's side of a refund this job settles, in the same commit as the status.
 //
 // A delivered order refunded through the delivery-dispute route is left Cancelled with
@@ -737,7 +755,7 @@ export const settlePendingRefund = async (
       owedMinor !== null && isSendableRefundMinor(owedMinor) &&
       (price.kind !== "commitment" || isSendableRefundMinor(totalMinor));
     const marked = await db.orders.updateMany({
-      where: { id: order.id, refundStatus: 'pending' },
+      where: { id: order.id, AND: [refundableFrom('pending')] },
       // A person owes this money, so the order records the amount committed: a
       // case must not decide the same total again on top of it.
       data: {
@@ -874,7 +892,7 @@ export const settlePendingRefund = async (
         data: { amountMinor: owedMinor },
       },
       {
-        where: { id: order.id, refundStatus: 'pending' },
+        where: { id: order.id, AND: [refundableFrom('pending')] },
         data: { refundStatus: 'unverified', refundNote: UNVERIFIED_REFUND_NOTE },
       },
     );
@@ -962,7 +980,7 @@ export const settlePendingRefund = async (
   // The queue keeps the order until someone records a price. The order total is not that price.
   if (owedMinor === null) {
     const markedUnpriced = await db.orders.updateMany({
-      where: { id: order.id, refundStatus: { in: ['pending', 'unverified'] } },
+      where: { id: order.id, AND: [refundableFrom('pending', 'unverified')] },
       data: {
         refundStatus: 'manual',
         refundNote:
@@ -1185,7 +1203,7 @@ export const settlePendingRefund = async (
     // on top of a refund the buyer already has. Cash is different and stays as it was:
     // that money was collected at the door, so it is certainly owed.
     const markedManual = await db.orders.updateMany({
-      where: { id: order.id, refundStatus: { in: ['pending', 'unverified'] } },
+      where: { id: order.id, AND: [refundableFrom('pending', 'unverified')] },
       data: {
         refundStatus: 'manual',
         // Leave a commitment already on the row alone rather than reassigning a stale read.
