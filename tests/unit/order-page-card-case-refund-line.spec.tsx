@@ -447,3 +447,30 @@ it("does not double-account on a log that carries a settled figure with no colum
   expect(page.split(refundLineFor("failed", "card")).length - 1).toBe(0);
   expect(page.split("has been refunded to your payment method").length - 1).toBe(0);
 });
+
+// Row 2962: the two states the list left out, and the buyer's own sentence for each. The assertion
+// is the sentence the page prints, not the membership of the array - a state added to the list with
+// no sentence behind it would pass an array assertion and still tell the buyer nothing.
+it.each([
+  ["pending", REFUND_PENDING_SENTENCE],
+  ["disputed", refundLineFor("disputed", "card")],
+])("tells a card buyer whose case sits in %s", async (state, sentence) => {
+  route(cardOrder({ refundStatus: null, refundSettledMinor: 0 }), state);
+
+  render(<OrderPage />);
+  await waitFor(() =>
+    expect((document.body.textContent ?? "").replace(/\s+/g, " ")).toContain(sentence),
+  );
+
+  const page = (document.body.textContent ?? "").replace(/\s+/g, " ");
+  expect(page).toContain(`Refund: ${sentence}`);
+  // No rail assertion here, and the reason is worth the two lines rather than a check that looks
+  // like one: `refundLineFor` does not branch on `method` for either of these states, so
+  // `refundLineFor(state, "card")` and `refundLineFor(state, "cash")` are the same string and no
+  // assertion could tell them apart. What keeps the card voice from reaching a cash buyer is the
+  // page's own gate - `cardCaseState` is built behind `!cashOrder` (`page.tsx:346`), cash has its
+  // own line at `:355` and its own block below - and that gate is pinned by
+  // `tests/unit/order-page-cash-refund-line.spec.tsx`, which renders cash orders and reds two of its
+  // cases when the `!cashOrder` condition is removed. It is not pinned here: this file builds no cash
+  // order, so a reader who looks for the pin in this file finds nothing and concludes there is none.
+});
