@@ -9,6 +9,8 @@ Built 2026-12-06 09:59 EET at master `79b8ac6`, re-stamped to `ce03604` at 10:39
 **Already fixed and therefore absent:** 56, 178, 188, 189, 192, 193 (rows 108+/audit closed tonight, each with its sha in `/downloads/bingo-rows-108-plus.md`), and the audit's 22 closed rows. If a row you expected is missing, it is closed, not forgotten.
 
 
+**A pushed head with no PR is not a candidate:** it has no runs and never will until a PR exists, so it is not a wait and must not be offered as one.
+
 ## Measured and withdrawn
 
 - 218 - Cart "broken payment-methods image": **does not reproduce.** The asset is present and valid at `apps/user-ui/public/assets/AddToCart/payment-methods.webp` and is the only reference to that path; the file is a JPEG named `.webp`, which `next/image` decodes by content. The empty box was the scope's fixture with no `public` directory. Dropped.
