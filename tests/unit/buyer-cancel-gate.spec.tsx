@@ -48,7 +48,12 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
 import { REFUND_STATES } from "../../packages/utils/refund-copy";
 import { MONEY_OUTCOME_KINDS, type MoneyOutcome } from "../../packages/utils/money-outcome";
-import { cancelledInLogRefusesCancel, refundOnRecordRefusesCancel, refundStateRefusesCancel } from "../../packages/utils/cancel-refusal";
+import {
+  cancelledInLogRefusesCancel,
+  refundOnRecordRefusesCancel,
+  refundSettledRefusesCancel,
+  refundStateRefusesCancel,
+} from "../../packages/utils/cancel-refusal";
 
 const state = (over: Record<string, any> = {}) => ({
   status: "Paid",
@@ -97,6 +102,31 @@ afterEach(() => {
 
 it("offers the button on a paid order with no refund state", async () => {
   route(row());
+  render(<OrderPage />);
+  await waitFor(() => expect(screen.getByText(/Total Paid/)).toBeTruthy());
+  expect(button()).toBeTruthy();
+});
+
+// The trap this cut had to clear: a predicate that fails closed on a row it cannot price will
+// hide the button on EVERY order if it is hoisted into the card without its inputs. The ordinary
+// buyer is the case that reds when that happens - Paid, nothing settled, no money state, nothing
+// on the log - and it is asserted through the predicate and through the page, because a page-level
+// assertion alone would pass on a card that hides the button for another reason.
+it("offers the cancel on an order with nothing back, the row a hoisted predicate would take out", async () => {
+  expect(refundSettledRefusesCancel({ refundSettledMinor: 0, moneyState: "paid" })).toBe(false);
+  expect(refundSettledRefusesCancel({ refundSettledMinor: null, moneyState: null })).toBe(false);
+  expect(refundSettledRefusesCancel({})).toBe(false);
+  // The route's own question on the same row: it allows it, so the two agree here.
+  expect(
+    refundOnRecordRefusesCancel({
+      refundSettledMinor: 0,
+      moneyState: "paid",
+      totalMinor: 50000,
+      refundedMinor: 0,
+    }),
+  ).toBe(false);
+
+  route(row({ refundSettledMinor: 0, state: state({ moneyState: "paid" }) }));
   render(<OrderPage />);
   await waitFor(() => expect(screen.getByText(/Total Paid/)).toBeTruthy());
   expect(button()).toBeTruthy();
@@ -169,7 +199,7 @@ it("offers the button on a row whose last refund attempt failed", async () => {
 // door agree - and this is the pair that used to be backwards, with the button offered on the
 // settled partial and hidden on a pending one.
 it("hides the button on a row whose partial refund has settled", async () => {
-  expect(refundOnRecordRefusesCancel({ refundSettledMinor: 15000, moneyState: "partly_refunded" })).toBe(true);
+  expect(refundSettledRefusesCancel({ refundSettledMinor: 15000, moneyState: "partly_refunded" })).toBe(true);
 
   route(row({ refundSettledMinor: 15000, state: state({ moneyState: "partly_refunded" }) }));
   render(<OrderPage />);
@@ -194,7 +224,7 @@ it("hides the button on a row the route would now allow, because the page cannot
       refundedMinor: 30000,
     }),
   ).toBe(false);
-  expect(refundOnRecordRefusesCancel({ refundSettledMinor: 20000, moneyState: "partly_refunded" })).toBe(true);
+  expect(refundSettledRefusesCancel({ refundSettledMinor: 20000, moneyState: "partly_refunded" })).toBe(true);
 
   route(
     row({
@@ -318,7 +348,7 @@ it("hides the button when the row cannot price the remainder at all", async () =
   // The fail-closed arm: money came back and the page has no total to measure a remainder
   // against, so it cannot show that nothing is left. It refuses, which is the side that cannot
   // be wrong in the buyer's direction.
-  expect(refundOnRecordRefusesCancel({ refundSettledMinor: 20000, moneyState: "partly_refunded" })).toBe(true);
+  expect(refundSettledRefusesCancel({ refundSettledMinor: 20000, moneyState: "partly_refunded" })).toBe(true);
 
   route(row({ total: null, refundSettledMinor: 20000, state: state({ moneyState: "partly_refunded" }) }));
   render(<OrderPage />);
@@ -328,12 +358,12 @@ it("hides the button when the row cannot price the remainder at all", async () =
 
 it("hides the button on a row whose refund is recorded only in its log", async () => {
   // The amount is not on the row at all: the fold is the only thing that says money came back.
-  expect(refundOnRecordRefusesCancel({ refundSettledMinor: null, moneyState: "partly_refunded" })).toBe(true);
-  expect(refundOnRecordRefusesCancel({ refundSettledMinor: null, moneyState: "refunded" })).toBe(true);
+  expect(refundSettledRefusesCancel({ refundSettledMinor: null, moneyState: "partly_refunded" })).toBe(true);
+  expect(refundSettledRefusesCancel({ refundSettledMinor: null, moneyState: "refunded" })).toBe(true);
   // Not a guard against every row: the paid order with nothing back keeps its button, which is
   // the case at the top of this file.
-  expect(refundOnRecordRefusesCancel({ refundSettledMinor: 0, moneyState: "paid" })).toBe(false);
-  expect(refundOnRecordRefusesCancel({ refundSettledMinor: null, moneyState: null })).toBe(false);
+  expect(refundSettledRefusesCancel({ refundSettledMinor: 0, moneyState: "paid" })).toBe(false);
+  expect(refundSettledRefusesCancel({ refundSettledMinor: null, moneyState: null })).toBe(false);
 
   route(row({ state: state({ moneyState: "partly_refunded" }) }));
   render(<OrderPage />);

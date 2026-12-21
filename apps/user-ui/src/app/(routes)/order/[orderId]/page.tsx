@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { toast } from "react-hot-toast";
 import { formatEgp } from "@packages/utils/currency";
 import { orderReferenceOf } from "@packages/utils/order-number";
-import { refundOnRecordRefusesCancel, refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
+import { refundSettledRefusesCancel, refundStateRefusesCancel } from "@packages/utils/cancel-refusal";
 import { stateOf } from "@packages/utils/refund-in-flight";
 import {
   caseHandPayoutAnswer,
@@ -556,7 +556,11 @@ const page = () => {
     // The same rule asked of the money that has already gone back, where no status records it:
     // the settled figure and the fold of the order's own log. The route refuses that row with
     // the same predicate, so the button and the door cannot disagree about it.
-    !refundOnRecordRefusesCancel({
+    // The page's own question, not a half-filled call into the route's: this payload has no total
+    // and no committed figure, so the remainder cannot be priced here and a row that has money
+    // back is refused rather than offered. That used to be the same code by accident, through an
+    // arm the full predicate keeps for a caller that forgot its inputs.
+    !refundSettledRefusesCancel({
       refundSettledMinor: order?.refundSettledMinor,
       moneyState: order?.state?.moneyState,
     }) &&
@@ -609,11 +613,23 @@ const page = () => {
       // A retry keeps the failure on screen until the retry answers, so its button
       // stays where the buyer just clicked it; a success is what clears the panel.
       try {
+        // Quiet: this request's failure is already stated in the page's own panel, and the
+        // interceptor's 5xx toast said the same thing a second time - over a page that then
+        // loaded, because nothing dismissed it. One failure, one sentence, and it is the one
+        // that stays where the retry button is.
         const res = await axiosInstance.get(
-          `/order/api/get-order-details/${orderId}`
+          `/order/api/get-order-details/${orderId}`,
+          { quiet: true }
         );
         if (stale) return;
         const nextOrder = res.data.order;
+        // A toast raised by an earlier attempt (or by a request beside this one) does not outlive
+        // the page it was about: the buyer is looking at a loaded order, and a red sentence
+        // saying the order could not be loaded is now false on screen.
+        // Both chains are for the specs that mount this page and stub the toast library with only
+        // the methods the page used to call: the real module has `dismiss`, and a stub that does
+        // not must not fail a fetch that succeeded.
+        toast?.dismiss?.("server-maintenance-toast");
         setOrder(nextOrder);
         // Once the new read knows the request or a case exists, use the server view.
         if (["view_request", "view_case", "none"].includes(nextOrder?.orderSupport?.action)) {
@@ -703,7 +719,10 @@ const page = () => {
     );
   }
 
-  if (loadError === "failed" || (!order && !loading)) {
+  // "failed" is about a read, not about the order: a refetch that fails while the page already
+  // holds the order must not replace it with "we could not load this order". The other three
+  // arms are answers about the order itself (401, 403, 404) and stay terminal.
+  if ((loadError === "failed" && !order) || (!order && !loading)) {
     return (
       <div className="max-w-md mx-auto px-4 py-20 text-center" role="alert">
         <p className="text-lg font-semibold text-gray-900">We could not load this order</p>

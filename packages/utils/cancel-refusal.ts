@@ -117,17 +117,33 @@ export const cancelledInLogRefusesCancel = (
   state: { wasCancelled?: boolean | null } | null | undefined,
 ): boolean => state?.wasCancelled === true;
 
-export type CancelRefundRecord = {
+/**
+ * The two facts the buyer's page carries about the money that came back.
+ *
+ * Its payload has no total and no committed figure: `refundedMinor` counts a decision's
+ * reservation, and printing it on the buyer's page would read as money already returned
+ * (`order-detail-buyer-refund-view.spec.ts` pins that). So the page's question is this pair and
+ * nothing more, and it is a question of its own rather than a half-filled version of the route's.
+ */
+export type RefundSettledForThePage = {
   refundSettledMinor?: number | null;
   /** The money state the order's own log folds to, from `orderStateForScreen`. */
   moneyState?: string | null;
+};
+
+export type CancelRefundRecord = RefundSettledForThePage & {
   /**
    * The order's total in minor units, and what the row has already committed to refund. The
    * claim prices its remainder as the first less the second, so these two are what say whether
    * a remainder is left to price at all.
+   *
+   * Required, and that is the point: the buyer's page called this predicate with neither of them
+   * and was answered by the `!Number.isFinite` arm below - an arm written for a caller that
+   * forgot, doing duty as the page's whole answer. A caller that does not hold the row cannot
+   * call this at all now; the page asks `refundSettledRefusesCancel` instead.
    */
-  totalMinor?: number | null;
-  refundedMinor?: number | null;
+  totalMinor: number | null | undefined;
+  refundedMinor: number | null | undefined;
 };
 
 /**
@@ -151,17 +167,27 @@ export const nothingLeftToSend = (
   (order.refundStatus ?? null) === null &&
   (priced.owedMinor === null || !isSendableRefundMinor(priced.owedMinor));
 
+/**
+ * Whether money has already come back on this order, which the buyer's page can answer and the
+ * route's remainder question cannot.
+ *
+ * The page refuses on this answer, and the refusal is the one disagreement this rule tolerates:
+ * a card that hides a cancel the door would allow, because it cannot show the remainder is zero.
+ * It is named for what it asks rather than left as a call into the fuller predicate with half its
+ * inputs, which is what it was, and which worked only because that predicate fails closed.
+ */
+export const refundSettledRefusesCancel = (order: RefundSettledForThePage): boolean =>
+  Math.round(Number(order.refundSettledMinor ?? 0)) > 0 ||
+  order.moneyState === "partly_refunded" ||
+  order.moneyState === "refunded";
+
 export const refundOnRecordRefusesCancel = (order: CancelRefundRecord): boolean => {
-  const moneyCameBack =
-    Math.round(Number(order.refundSettledMinor ?? 0)) > 0 ||
-    order.moneyState === "partly_refunded" ||
-    order.moneyState === "refunded";
-  if (!moneyCameBack) return false;
+  if (!refundSettledRefusesCancel(order)) return false;
   const totalMinor = Math.round(Number(order.totalMinor ?? Number.NaN));
   const committedMinor = Math.round(Number(order.refundedMinor ?? 0));
-  // A reader that cannot say what the order totals cannot show the remainder is zero, so it
-  // refuses. Every caller in the codebase passes the total; this arm is for the one that
-  // forgets, and it fails closed.
+  // A row whose total cannot be priced cannot show the remainder is zero, so it refuses. That is
+  // about the row now, not about a caller: the type above makes a caller that holds no total
+  // unable to call this at all.
   if (!Number.isFinite(totalMinor)) return true;
   // Nothing left to send: the money that came back already covers the order, so a cancel here
   // would ask the provider for a refund of zero. That is not a cancellation this door performs.
