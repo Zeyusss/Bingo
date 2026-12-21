@@ -175,7 +175,19 @@ const verdict = ({ changed, errors, baseline }) => {
   const inScope = new Set(changed);
   const scoped = errors.filter((error) => inScope.has(error.file));
   const { added } = compare(scoped, baseline);
-  return { added, scoped, outside: errors.length - scoped.length };
+  // The files, not only their number. Both were already in hand here - an error carries its
+  // `file` - and only the count survived into the verdict line, so a reader was told that two
+  // errors sat somewhere they could not see and had no way to go and look. Naming them is a
+  // formatting change: it compares nothing further and changes no exit code.
+  const outsideByFile = new Map();
+  for (const error of errors) {
+    if (inScope.has(error.file)) continue;
+    outsideByFile.set(error.file, (outsideByFile.get(error.file) ?? 0) + 1);
+  }
+  const outsideFiles = [...outsideByFile.entries()]
+    .map(([file, count]) => ({ file, count }))
+    .sort((a, b) => a.file.localeCompare(b.file));
+  return { added, scoped, outside: errors.length - scoped.length, outsideFiles };
 };
 
 const loadBaseline = () => {
@@ -195,12 +207,19 @@ const loadBaseline = () => {
 // because failing on that debt would block every pull request. What it may not do is call itself
 // clean: a run whose only errors were in an imported file read as a pass, and that is how a cut
 // carrying a real TS2339 in the page its spec imports was signed.
-const verdictLine = ({ changedCount, scopedCount, outside }) => {
+const verdictLine = ({ changedCount, scopedCount, outside, outsideFiles = [] }) => {
   const compared = scopedCount === 0
     ? "no error in a changed file"
     : `${scopedCount} error(s) in changed file(s), every one recorded by the baseline`;
   if (outside > 0) {
-    return `${compared}; ${outside} error(s) in file(s) the changed specs import were not compared`;
+    // Named, because "two errors somewhere you cannot see" is a count a reader cannot act on.
+    // The exit code stays 0: this is legibility, not a gate. The trade above is deliberate - a
+    // run that failed on imported debt would block every pull request - and tightening it here
+    // would be a different decision, made somewhere else.
+    const named = outsideFiles.length
+      ? `: ${outsideFiles.map((entry) => `${entry.file} (${entry.count})`).join(", ")}`
+      : "";
+    return `${compared}; ${outside} error(s) in file(s) the changed specs import were not compared${named}`;
   }
   return `clean: ${changedCount} spec file(s), ${scopedCount === 0 ? "no error reported" : `${scopedCount} error(s) reported, every one recorded by the baseline`}`;
 };
@@ -240,13 +259,13 @@ const main = () => {
     throw new CannotRun("the compiler reported errors (exit 2) and printed no error line, so there is nothing to compare. Run it alone, with --max-old-space-size=2048.");
   }
 
-  const { added, scoped, outside } = verdict({ changed, errors, baseline: loadBaseline() });
+  const { added, scoped, outside, outsideFiles } = verdict({ changed, errors, baseline: loadBaseline() });
 
   // Errors in files the changed specs import are counted, never compared - the same stance the
   // whole-tree check takes about files outside the spec scopes. The verdict line carries the count
   // so the number is visible rather than silently dropped, and so the run cannot read as a pass.
   if (added.length === 0) {
-    console.log(verdictLine({ changedCount: changed.length, scopedCount: scoped.length, outside }));
+    console.log(verdictLine({ changedCount: changed.length, scopedCount: scoped.length, outside, outsideFiles }));
     return 0;
   }
   for (const entry of added) {

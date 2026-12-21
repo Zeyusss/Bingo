@@ -61,11 +61,12 @@ describe("typecheck-changed-specs", () => {
     // the reason the spec's own type-check cannot be trusted - and the line has to say so.
     const elsewhere = BASELINE.errors.find((entry: BaselineEntry) => entry.file === UNTOUCHED);
     const errors = parse(line(elsewhere.file, elsewhere.code, elsewhere.message));
-    const { added, scoped, outside } = verdict({ changed: [CHANGED], errors, baseline: BASELINE });
+    const { added, scoped, outside, outsideFiles } = verdict({ changed: [CHANGED], errors, baseline: BASELINE });
     expect(added).toEqual([]);
     expect(outside).toBe(1);
+    expect(outsideFiles).toEqual([{ file: elsewhere.file, count: 1 }]);
 
-    const printed = verdictLine({ changedCount: 1, scopedCount: scoped.length, outside });
+    const printed = verdictLine({ changedCount: 1, scopedCount: scoped.length, outside, outsideFiles });
     expect(printed).not.toContain("clean");
     expect(printed).toContain("no error in a changed file");
     expect(printed).toContain("1 error(s) in file(s) the changed specs import were not compared");
@@ -185,3 +186,27 @@ describe("typecheck-changed-specs", () => {
     expect(run.stderr).toContain("CANNOT RUN");
   }, 20000);
 });
+
+  it("names the files it did not compare, because a count is not something a reader can act on", () => {
+    // Row 3436. The count was printed and the names were dropped, at the one place both were in
+    // hand: an error carries its `file`. On two cuts the number was the last word a reader got,
+    // and the fallback - compiling those files directly - ran out of memory. The exit code does
+    // not move: naming is legibility, and the exit-0 trade for imported debt is deliberate.
+    const first = BASELINE.errors.find((entry: BaselineEntry) => entry.file === UNTOUCHED);
+    const second = BASELINE.errors.find((entry: BaselineEntry) => entry.file !== UNTOUCHED && entry.file !== CHANGED);
+    expect(first && second).toBeTruthy();
+    const errors = parse(
+      line(first.file, first.code, first.message),
+      line(first.file, first.code, first.message, 40),
+      line(second.file, second.code, second.message),
+    );
+
+    const { outside, outsideFiles } = verdict({ changed: [CHANGED], errors, baseline: BASELINE });
+    expect(outside).toBe(3);
+    const printed = verdictLine({ changedCount: 1, scopedCount: 0, outside, outsideFiles });
+    // Every file, with its own count, in the same line as the verdict.
+    expect(printed).toContain(`${first.file} (2)`);
+    expect(printed).toContain(`${second.file} (1)`);
+    // And the phrase the other cases read is still there, so naming did not replace the verdict.
+    expect(printed).toContain("3 error(s) in file(s) the changed specs import were not compared");
+  });
