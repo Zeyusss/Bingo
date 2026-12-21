@@ -3213,6 +3213,22 @@ describe("a case whose dispute the bank decided against the shop", () => {
     expect(release.where).toMatchObject({ id: ORDER_ID, refundedMinor: 80_00 });
     // Nothing was paid by hand, so no payout row.
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
+
+    // And the reservation coming off is a fact on the order's log, in this same transaction: the
+    // fold's committed figure is the sum of the commitments less every release, so a release the
+    // log never hears about leaves every reader of the fold reporting money the row no longer holds.
+    const releasedEvents = prisma.__tx.order_events.create.mock.calls
+      .map(([arg]: any) => arg.data)
+      .filter((row: any) => row.kind === "refund_released");
+    expect(releasedEvents).toHaveLength(1);
+    expect(releasedEvents[0]).toMatchObject({
+      kind: "refund_released",
+      actorType: "admin",
+      actorId: "admin-1",
+      data: { amountMinor: 80_00 },
+    });
+    // Keyed on the decision being closed, so a retried transaction finds its row.
+    expect(String(releasedEvents[0].idempotencyKey)).toContain(":released:lost");
   });
 
   it("refuses rather than releasing a pooled figure when another case on the order still holds money", async () => {
