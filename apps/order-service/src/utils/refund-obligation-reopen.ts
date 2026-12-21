@@ -3,6 +3,7 @@ import {
   refundCloseable,
 } from "./refund-obligations";
 import { caseStanding, noCaseHoldsTheMoney } from "./case-rules";
+import { readOrderCasesForOrders } from "@packages/utils/order-case-rows";
 
 // Row 1636. A loss can leave a refund with no path back, and this is the path.
 //
@@ -175,16 +176,16 @@ export const reopenRefundObligationForClearedLoss = async (
   // refund does not stand on its order, the refund is what settles it - so a session skipped
   // here for that reason was skipped for a reason that had stopped being true.
   const closeableIds = [...new Set([...closeableBySession.values()].flat())];
-  const standingIds = closeableIds.length
-    ? (
-        await db.order_cases.findMany({
-          where: { orderId: { in: closeableIds } },
-          select: { orderId: true, status: true, decisionOutcome: true },
-        })
-      )
-        .filter((row: any) => caseStanding(row).owns)
-        .map((row: any) => row.orderId)
-    : [];
+  // Both types of `orderId`, for the reason the drain beside it does it: a case the typed read
+  // cannot see is an order this re-opens as having nothing standing on it, and re-opening a
+  // session whose money a case still holds is the state this path exists to avoid.
+  const standingIds = (await readOrderCasesForOrders(db, closeableIds, {
+    orderId: 1,
+    status: 1,
+    decisionOutcome: 1,
+  }))
+    .filter((row: any) => caseStanding(row).owns)
+    .map((row: any) => row.orderId);
 
   // Which cleared orders belong to this session, so a session left alone says so about each of
   // them rather than about whichever id happened to be first.

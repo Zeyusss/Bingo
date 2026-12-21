@@ -47,6 +47,21 @@ export type CaseRowsClient = {
  */
 export const orderIdEitherType = (orderId: string) => ({ $in: [{ $oid: orderId }, orderId] });
 
+/**
+ * The same match for many orders at once: every id in both of the types the column holds.
+ *
+ * The `$oid` arm is emitted **only for ids that are 24-character hex**, because the pipeline
+ * rejects a malformed ObjectId with an error rather than matching nothing (`orderIdEitherType`
+ * documents that boundary). A single-id read can afford to fail closed on a bad id; a drain that
+ * reads cases for a whole session's orders cannot, because one bad id would take the read with
+ * it and the money would stay where it is. A non-hex string cannot be an ObjectId, so the arm
+ * left out could never have matched anything: dropping it loses no row and removes the throw.
+ */
+const BULK_OBJECT_ID_HEX = /^[0-9a-fA-F]{24}$/;
+export const orderIdsEitherType = (orderIds: readonly string[]) => ({
+  $in: orderIds.flatMap((id) => (BULK_OBJECT_ID_HEX.test(id) ? [{ $oid: id }, id] : [id])),
+});
+
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -132,6 +147,39 @@ export const readOrderCases = async (client: CaseRowsClient, orderId: string): P
   if (answer === null || answer === undefined) return [];
   if (!Array.isArray(answer)) {
     throw new Error(`order cases for order ${orderId}: the database reply was not a list of rows`);
+  }
+  return answer.map((row) => {
+    const parsed = parseMongoValue(row) as Record<string, any>;
+    if (parsed && parsed._id !== undefined && parsed.id === undefined) parsed.id = parsed._id;
+    return parsed;
+  });
+};
+
+/**
+ * Every case on any of these orders, whichever type each row's `orderId` holds.
+ *
+ * The bulk form of `readOrderCases`, for the readers that price a whole session or a whole page
+ * at once. It exists for the same reason: a typed `orderId: { in: ids }` answers nothing for a
+ * row that holds a plain string, and every caller of this one treats a miss as "this order has no
+ * case", which is the permissive direction. `$project` is optional because two of the three
+ * callers want three fields and one wants the row whole.
+ *
+ * Rows come back with `id` set from `_id` and their BSON values parsed, exactly as
+ * `readOrderCases` answers them; the order of the reply is not promised, so a caller that needs
+ * an order sorts for itself.
+ */
+export const readOrderCasesForOrders = async (
+  client: CaseRowsClient,
+  orderIds: readonly string[],
+  project?: Record<string, unknown>,
+): Promise<Record<string, any>[]> => {
+  if (orderIds.length === 0) return [];
+  const pipeline: unknown[] = [{ $match: { orderId: orderIdsEitherType(orderIds) } }];
+  if (project) pipeline.push({ $project: project });
+  const answer = await client.order_cases.aggregateRaw({ pipeline });
+  if (answer === null || answer === undefined) return [];
+  if (!Array.isArray(answer)) {
+    throw new Error(`order cases for ${orderIds.length} order(s): the database reply was not a list of rows`);
   }
   return answer.map((row) => {
     const parsed = parseMongoValue(row) as Record<string, any>;

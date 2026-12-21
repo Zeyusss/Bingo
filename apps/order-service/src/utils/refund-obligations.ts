@@ -33,6 +33,7 @@ import { caseStanding, noCaseHoldsTheMoney } from "./case-rules";
 import { REFUND_DECIDED_STATES } from "./reconciliation-money";
 import { recordOrderEventIn } from "./order-events";
 import type { Prisma } from "@prisma/client";
+import { readOrderCasesForOrders } from "@packages/utils/order-case-rows";
 
 // Row 1133. "unrecognised_status" is not a drain and not a hold: the obligation records a
 // status nobody has classified, so nothing may be read from it. It is separate from "held"
@@ -213,13 +214,20 @@ export const drainRefundObligationBySession = async (
   // `drained` with the refund never sent (row 726). `caseStanding` answers it once for this
   // drain, the cancel path and the reopen path: in flight owns, decided owns only when the
   // decision kept the money, and a row nobody has classified owns too.
-  const caseRows: Array<{ orderId: string; status?: string | null; decisionOutcome?: string | null }> =
-    candidateIds.length
-      ? await db.order_cases.findMany({
-          where: { orderId: { in: candidateIds } },
-          select: { orderId: true, status: true, decisionOutcome: true },
-        })
-      : [];
+  // Both types of `orderId`: a case on one of these orders whose own `orderId` is a plain string
+  // is invisible to a typed filter, and an order this drain cannot see a case on is one it closes
+  // and queues for a refund. That is the second payment the comment above the candidates names.
+  const caseRows = (
+    await readOrderCasesForOrders(db, candidateIds, {
+      orderId: 1,
+      status: 1,
+      decisionOutcome: 1,
+    })
+  ).map((row) => ({
+    orderId: String(row.orderId),
+    status: row.status as string | null | undefined,
+    decisionOutcome: row.decisionOutcome as string | null | undefined,
+  }));
   const standings = caseRows.map((row) => ({ orderId: String(row.orderId), ...caseStanding(row) }));
   const ownedByACase = new Set(standings.filter((s) => s.owns).map((s) => s.orderId));
   // A case nobody has classified stands between its order and this close, and this drain cannot

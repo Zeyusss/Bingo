@@ -1,3 +1,4 @@
+import { caseRowsAggregateRaw } from "./helpers/order-case-rows-double";
 // A chargeback used to be acknowledged and forgotten: the shipping guard only
 // looks at refundStatus, so the goods shipped while the money was pulled back.
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
@@ -62,7 +63,7 @@ jest.mock("@packages/libs/prisma", () => {
     // the cases opened on the eligible orders and claims the obligation row. Both are on the
     // double so the arm can run rather than fail into its catch and record a missed re-open.
     $transaction: jest.fn((fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(db))),
-    order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+    order_cases: { aggregateRaw: caseRowsAggregateRaw([]) },
     refund_obligations: { updateMany: jest.fn() },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     notifications: { create: jest.fn() },

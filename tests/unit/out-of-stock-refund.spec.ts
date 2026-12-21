@@ -1,3 +1,4 @@
+import { caseRowsAggregateRaw } from "./helpers/order-case-rows-double";
 // The webhook reaches the out-of-stock refund from two places: a session still
 // pending payment, and one the lifecycle cron had already abandoned but Stripe
 // charged anyway. Looking only for pending_payment in the abandoned case found
@@ -48,7 +49,7 @@ jest.mock("@packages/libs/prisma", () => {
       // double has to answer the claim and the stamp.
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
-    order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+    order_cases: { aggregateRaw: caseRowsAggregateRaw([]), findMany: jest.fn().mockResolvedValue([]) },
     notifications: { create: jest.fn() },
     // The give-back on the tracked path is one raw pipeline write on the product,
     // not a Prisma update: it has to treat an absent counter as zero and clear it
@@ -391,7 +392,7 @@ describe("handlePaidOrderCannotComplete", () => {
         findUnique: jest.fn().mockResolvedValue(null),
         create: jest.fn(async (args: any) => args?.data ?? {}),
       },
-      order_cases: { findMany: jest.fn(async () => []) },
+      order_cases: { aggregateRaw: caseRowsAggregateRaw([]), findMany: jest.fn(async () => []) },
     };
     db.$transaction.mockImplementation(async (fn: any) => {
       const before = JSON.stringify(obligation);

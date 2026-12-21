@@ -1,3 +1,4 @@
+import { caseRowsAggregateRaw } from "./helpers/order-case-rows-double";
 import { asTransactionHandle, asTransactionClient } from "../helpers/interactive-transaction-fixture";
 // A paid session that completion refused while a case held the money leaves an
 // obligation. The case's decision drains it. Every check here is on a named
@@ -46,7 +47,15 @@ const makeTx = (state: State = {}) => asTransactionClient(asTransactionHandle({
     create: jest.fn(async (args: any) => args?.data ?? {}),
   },
   order_cases: {
-    findMany: jest.fn(async () => (state.cased ?? []).map((orderId) => ({ orderId }))),
+    // Whole rows from the both-types reader: one case on each order this state says is cased,
+    // unclassified, which is the state `caseStanding` treats as owning its order.
+    aggregateRaw: caseRowsAggregateRaw(
+      (state.cased ?? []).map((orderId, i) => ({ id: `case-cased-${i + 1}`, orderId })),
+    ),
+    // The typed read this cut replaced, modelled rather than removed: Prisma casts an `orderId`
+    // filter to an ObjectId, so a row whose column holds a plain string is invisible to it. A
+    // case written against this double is a case the old read answered "no case" to.
+    findMany: jest.fn(async () => []),
   },
   refund_obligations: {
     findUnique: jest.fn().mockResolvedValue({ id: "ob-1", status: "held" }),
@@ -118,6 +127,23 @@ describe("draining a refund obligation", () => {
         data: expect.objectContaining({ status: "held", drainOutcome: "held" }),
       }),
     );
+  });
+
+  it("does not close an order whose only case holds a plain string orderId", async () => {
+    // The drain's own version of the defect: the typed read answers nothing for this row, so the
+    // order looked uncased and was closed and queued for a refund while a case still held it.
+    const tx = makeTx({ candidates: [{ id: "o3" }] });
+    // One open case on the order, holding a plain string `orderId`.
+    (tx.order_cases as any).aggregateRaw = caseRowsAggregateRaw([
+      { id: "case-s1", orderId: "o3", status: "open", decisionOutcome: null },
+    ]);
+    const r = await drainRefundObligation(tx, { ...base });
+
+    // Not "drained": that is what the old read answered, and it closed the order and queued a
+    // refund while a case still held the money.
+    expect(r.outcome).not.toBe("drained");
+    const closed = tx.orders.updateMany.mock.calls.map((call: any) => call[0]?.where?.id?.in ?? []);
+    expect(closed.flat()).not.toContain("o3");
   });
 
   it("never closes the order the decision decided, even when it refunded nothing", async () => {

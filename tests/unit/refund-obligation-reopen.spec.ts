@@ -1,3 +1,4 @@
+import { caseRowsAggregateRaw } from "./helpers/order-case-rows-double";
 import { readFileSync } from "fs";
 import { join } from "path";
 import { transactionView } from "../helpers/interactive-transaction-fixture";
@@ -124,14 +125,20 @@ const makeDb = (rows: OrderRow[], state: State = {}) => {
       })),
     },
     order_cases: {
-      findMany: jest.fn(async (args: any) => {
-        const wanted: string[] = args?.where?.orderId?.in ?? [];
-        const rowsIn = [
-          ...(state.casedRows ?? []),
-          ...(state.cases ?? []).map((orderId) => ({ orderId, status: "open", decisionOutcome: null })),
-        ];
-        return rowsIn.filter((row) => wanted.includes(row.orderId)).map((row) => pick(row, args?.select));
-      }),
+      // Whole rows from the both-types reader; the double applies the match itself, so the store
+      // is the row list and the projection the reader may send is not part of the contract.
+      // The typed read this cut replaced, modelled rather than removed: an `orderId` filter is
+      // cast to an ObjectId, so a row whose column holds a plain string is invisible to it.
+      findMany: jest.fn(async () => []),
+      aggregateRaw: caseRowsAggregateRaw([
+        ...(state.casedRows ?? []).map((row: any, i: number) => ({ id: row.id ?? `case-cased-${i + 1}`, ...row })),
+        ...(state.cases ?? []).map((orderId) => ({
+          id: `case-${orderId}`,
+          orderId,
+          status: "open",
+          decisionOutcome: null,
+        })),
+      ]),
     },
     refund_obligations: {
       // The drain's read, then its claim and its stamp.
@@ -397,6 +404,26 @@ describe("re-opening a refund obligation a reversed loss stranded", () => {
         why: "a case still stands on every order of this order's session that the drain could close, so their money is that case's to settle",
       },
     ]);
+  });
+
+  it("leaves alone a session whose only closeable order a case with a plain string orderId stands on", async () => {
+    // The reopen's own version: the typed read answers nothing for this row, so the session was
+    // re-opened and the drain then priced money a case still held.
+    const db = makeDb(
+      [
+        { id: "o-paid", sessionId: "sess-1", status: "paid", refundStatus: null, openCaseId: null, fundsFrozenAt: null },
+        { id: "o-open", sessionId: "sess-1", status: "pending_payment", refundStatus: null, openCaseId: null, fundsFrozenAt: null },
+      ],
+      { cases: ["o-open"] },
+    );
+
+    const r = await reopenRefundObligationForClearedLoss(db, {
+      orderIds: ["o-paid"],
+      disputeId: DISPUTE,
+    });
+
+    expect(db.refund_obligations.updateMany).not.toHaveBeenCalled();
+    expect(r.skipped.map((row: any) => row.orderId)).toEqual(["o-paid"]);
   });
 
   it("re-opens a session whose only closeable order a case decided to refund", async () => {
