@@ -32,12 +32,12 @@ export const CASE_PHOTO_URL_TTL_SECONDS = 10 * 60;
 /**
  * The retention the case-photo sweep holds a photo to.
  *
- * `scripts/purge-case-photos.mjs` enforces it: it takes the photos of a case that has been
- * decided or closed for longer than this, clears them out of the row in the same run, and
- * then collects the objects in the folder that no row references at all. The number is read
- * there as a literal because the script runs outside the TS build, and
- * `tests/unit/case-photo-sweep.spec.ts` asserts the two agree - so a change here that the
- * script does not follow is a red test rather than a policy that quietly stops applying.
+ * `apps/order-service/src/utils/case-photo-sweep-run.ts` enforces it: it takes the photos of a
+ * case that has been decided or closed for longer than this, clears them out of the row in the
+ * same run, and then collects the objects in the folder that no row references at all. The run
+ * reads this constant rather than repeating it, so a change here reaches the sweep, and
+ * `tests/unit/case-photo-sweep.spec.ts` asserts the plan applies it - a change that the plan
+ * stops honouring is a red test rather than a policy that quietly stops applying.
  *
  * The shape it follows is the one the repo already had twice:
  * scripts/purge-unreferenced-blog-images.mjs lists the ImageKit /blogs folder, collects

@@ -30,6 +30,7 @@ import './jobs/order-lifecycle.job';
 import './jobs/order-notifications.job';
 import './jobs/case-sweep.job';
 import './jobs/case-release-sweep.schedule';
+import './jobs/case-photo-sweep.schedule';
 import './jobs/seller-ledger-repair.schedule';
 import './jobs/order-events-replay.schedule';
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";

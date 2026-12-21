@@ -358,9 +358,9 @@
       "covers": "Every notifications.create call under apps and packages whose body names an order: directly (${order.id}, ${orderId}, ${ref}), through a helper listed in ORDER_HELPERS, or from a shorthand `message` variable read at its declaration nearest above the call. Each is reported as printing the short number or as open, with the identifier's provenance and, for a call to orderRef or sellerClosedWithoutRefundMessage with one argument, the silent fallback named. --check compares that list with scripts/notification-order-refs.register.json in both directions: an open body with no entry fails, and an entry whose body no longer matches fails.",
       "doesNotCover": "A body composed by a helper nobody has listed in ORDER_HELPERS - the reader does not follow imports, so a new helper is invisible until its name is added, and the register is a list of what is known rather than a proof that nothing else exists. It does not say whether the number a body prints is right, only that the sentence is built from one; and it does not fix anything, which is what the register's `needs` column is for."
     },
-    "purge-case-photos.mjs": {
+    "purge-case-photos.ts": {
       "kind": "tool",
-      "why": "A retention sweep for case photos and a collector for the objects no case row references. It needs a live bucket and a database, so it is run by hand and there is nothing to enforce on every build; the rules it applies are pinned by tests/unit/case-photo-sweep.spec.ts."
+      "why": "A retention sweep for case photos and a collector for the objects no case row references, run by hand for a dry look at what would go. It needs a live bucket and a database, so it is not a ci.yml step. It holds no rules of its own any more: the plan is apps/order-service/src/utils/case-photo-sweep.ts, the run is case-photo-sweep-run.ts, and the nightly schedule calls the same run - so a manual pass and a scheduled one cannot decide differently."
     },
     "check-write-conflict-one-way.js": {
       "kind": "guard",
@@ -486,10 +486,7 @@
       "kind": "tool",
       "why": "One-time backfill: record a dispute's opening on the order log for the disputes that are on the row and nowhere on the log. The plan lives in scripts/lib/chargeback-open-backfill.ts so a spec can drive it; this owns the argv, the client and the exit code. One-off against a live database, so it is not a ci.yml step."
     },
-    "lib/case-photo-sweep.js": {
-      "kind": "library",
-      "why": "Which case photos a sweep may delete, and why each one is on the list. Imported by the sweep and by tests/unit/case-photo-sweep.spec.ts, which requires it by relative path; it is not runnable alone."
-    },
+
     "lib/chargeback-open-backfill.ts": {
       "kind": "library",
       "why": "The plan for recording a dispute's opening on the order log, and the only place that decides which rows need one. Imported by scripts/backfill-chargeback-opens.ts and by tests/unit/chargeback-open-backfill.spec.ts."
