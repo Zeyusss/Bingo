@@ -212,7 +212,7 @@ const makeTx = (row: Row, options: { closedMiss?: boolean } = {}) => {
       // The version is the store's, not the fixture's: the append reads it, computes the next
       // number and the double answers that same number, so two appends in one transaction are
       // two different numbers rather than a refusal.
-      const held = { ...row, stateVersion: versionStore.versions.get(String(row.id)) ?? 0 };
+      const held: Row = { ...row, stateVersion: versionStore.versions.get(String(row.id)) ?? 0 };
       const select = args?.select;
       if (!select) return held;
       const picked: Row = {};

@@ -4581,7 +4581,7 @@ describe("a release never lowers a refunded row (row 2035)", () => {
       },
     };
 
-    const released = await releaseRefundedMinor({ tx, orderId: row.id, amountMinor: 8_000 });
+    const released = await releaseRefundedMinor({ tx, orderId: row.id, amountMinor: 8_000, discriminator: "case-decision:case-1:released", actorType: "admin" });
 
     expect(released).toEqual({ ok: false, reason: "conflict", refundStatus: "refunded" });
     expect(row.refundedMinor).toBe(80_000);
