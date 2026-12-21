@@ -1391,6 +1391,11 @@ describe("the admin order search", () => {
         // status column, so the word is decided here by the refund reader the buyer's
         // page prints from, and the screen prints what it was sent instead of the status.
         "paymentWord",
+        // The second line under that word, for a refund the provider refused: the money did not
+        // move, so the word stays "Paid" and the refusal has to be said under it or the row reads
+        // like no attempt at all. Derived on the server from the same payload, in the operator's
+        // own words rather than the buyer's.
+        "paymentCaveat",
         // The refusal a person has to settle, which the queue shows beside the
         // held order. Admin only: the buyer's and the seller's lists must not
         // carry it, and the specs below pin that.

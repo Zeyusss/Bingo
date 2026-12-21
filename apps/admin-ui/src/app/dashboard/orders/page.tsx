@@ -34,6 +34,17 @@ type OrdersApiResponse = {
 // only for a row that carries no word.
 const paymentWordOf = (order: any): string => order.paymentWord ?? order.status;
 
+// The second line under the pill, when the server sends one.
+//
+// The word above it is a claim about where the money is, and on a refund the provider refused it is
+// the refund reader's answer for the `manual` status a refusal writes - "Refund by hand", which
+// says nobody has paid this back yet and not why. That left the row with one pill and nothing else,
+// so a refused refund read exactly like no attempt at all on the screen of the person who has to
+// act on it. The line is the server's, from the operator's own copy module: the page does not
+// re-derive it, for the reason it does not re-derive the word. Null is the ordinary row, and an
+// ordinary row renders nothing.
+const paymentCaveatOf = (order: any): string | null => order.paymentCaveat ?? null;
+
 // The colour follows the word, not the column: "Paid" is green and a refund is amber in this
 // dashboard (the refunds queue's own banner), and painting "Refund issued" the Paid green would
 // undo the point of replacing the word.
@@ -394,6 +405,11 @@ const OrdersPage = () => {
                       >
                         {paymentWordOf(order)}
                       </span>
+                      {paymentCaveatOf(order) ? (
+                        <div className='mt-1 text-[11px] leading-snug text-amber-800'>
+                          {paymentCaveatOf(order)}
+                        </div>
+                      ) : null}
                     </TableCell>
                     <TableCell className="text-center">
                       <span
