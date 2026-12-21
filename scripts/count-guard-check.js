@@ -271,11 +271,11 @@ const ALLOW = [
     file: "apps/admin-service/src/controllers/admin/notifications.ts",
     fn: "markAllNotificationsAsRead",
     stmt:
-      "prisma.notifications.updateMany({ where: { receiverId: { in: adminUsers.map((admin) => admin.id) }, status: \"Unread\", }, data: { status: \"Read\" }, })",
+      "prisma.notifications.updateMany({ where: { receiverId: req.user.id, status: \"Unread\", }, data: { status: \"Read\" }, })",
     reason:
-      "Marks every admin's unread notifications read. Zero matches means there were none; the response says the same either way.",
-    fnHash: "2aa5c66583875368",
-    claimHash: "34eebc1656da3a87",
+      "Marks the reader's unread notifications read. Zero matches means there were none; the response says the same either way. Re-read on 2026-12-21 when the admin notifications list and its four actions were scoped to the reader instead of the admin set: this write is one of the four, and its where is now the reader's own rows - the same predicate the list shows and the same one the buyer and seller handlers in this file already used. The count stays unread for the same reason it always was: zero means this reader had nothing unread, and the response says the same either way.",
+    fnHash: "76f79d45c5ace885",
+    claimHash: "ebbe4d5cd051979e",
   },
   {
     rule: "A",
@@ -304,11 +304,11 @@ const ALLOW = [
     file: "apps/admin-service/src/controllers/admin/notifications.ts",
     fn: "deleteAllReadAdminNotifications",
     stmt:
-      "prisma.notifications.deleteMany({ where: { receiverId: { in: adminIds }, status: \"Read\", }, })",
+      "prisma.notifications.deleteMany({ where: { receiverId: req.user.id, status: \"Read\", }, })",
     reason:
-      "Deletes the read notifications of every admin. A miss means there were none.",
-    fnHash: "1c2ecba3155bbf3b",
-    claimHash: "1e203e9e401f0fb7",
+      "Deletes the reader's read notifications. A miss means there were none. Re-read on 2026-12-21 when the admin notifications list and its four actions were scoped to the reader instead of the admin set: this write is one of the four, and its where is now the reader's own rows rather than every admin's - one admin's click used to take every other admin's read copies off the collection. The count stays unread because a miss still means this reader had none, which is the same answer the response gives.",
+    fnHash: "0a93c6e3712f4f81",
+    claimHash: "be563aac82850d8d",
   },
   {
     rule: "A",
