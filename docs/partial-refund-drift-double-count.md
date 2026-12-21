@@ -27,8 +27,10 @@ There is no ordering key on it, so "an ordering rule on the movement's `seq`" wa
 the row that proposed it has been corrected.
 
 One more fact decides which movements can be matched by amount at all:
-`movementCandidatesByAmount` only considers entries whose `refundId` is null. A movement written with
-the provider's id is never an amount candidate, because it can be matched by identity. So this
+`movementCandidatesByAmount` only considers entries whose `refundId` is null, and that is driven
+rather than read - the spec hands it two movements of one amount, one named and one not, and gets one
+candidate back. A movement written with the provider's id is never an amount candidate, because it
+can be matched by identity. So this
 double count needs the **first** movement to have been counted from a figure rather than from a
 provider refund object, and the **second** report to carry a provider id. That is a narrower shape
 than "a partial refund", and it is the shape the first arm of the spec builds.
@@ -46,8 +48,26 @@ is the worse direction on the counting arm: an over-recorded refund blocks a fut
 can correct, while an under-recorded one lets the same money go out twice.
 
 Only the provider can settle the question, because only the provider knows how many refunds exist
-against a payment. Nothing on the order record does, and a count path that asked the provider on
-every partial would turn a local decision into a network round trip for a case that is rare.
+against a payment. Nothing on the order record does.
+
+**And a local identity cannot settle it either, which is the part worth writing down so nobody
+reopens this with the obvious idea.** The tree holds exactly one local refund identity - the
+`refund_obligations` row's `refundKey`, per session - and it belongs to the path that mints its own
+refund rather than counting one the provider reports. A local id minted when the money is counted
+cannot help here, because the second report is the provider's and cannot carry a handle we invented
+after the first. A local identity only helps if the drift is inside our own writes; this drift is the
+provider naming the same money differently, which is the one case where our id never travels.
+
+So the choice is not between the over-count and the price of a read. It is between two directions of
+error, and they are not equal:
+
+- **An over-count refuses a refund that was owed.** The buyer and an admin both see it - the figure
+  is on the page and the queue - and it can be undone by a person.
+- **An under-count pays a refund twice.** That is money out of the account, and it is not undoable.
+
+Over-count is the safe error and under-count is not, so the count stays as it is and the drift is
+accepted deliberately rather than for convenience. A provider read on the count path would also be a
+read that can fail, and an unreliable count on a money path is worse than a bounded over-count.
 
 ## The bound
 
@@ -56,9 +76,17 @@ every partial would turn a local decision into a network round trip for a case t
   third drifted report adds a third time, and the only ceiling is how many distinct ids the provider
   reports for one payment.
 - Below the order total the count is silent: no refusal, no log line, no case event.
-- At or past the order total the write is still recorded, and the caller logs a warning and creates
-  a case event naming the order, the amount and the figure it is now at. So the loud end of this is
-  visible to a person; the quiet end is a partial that a person has to notice for themselves.
+- At or past the order total the write is still recorded - driven: an order of 5,000 already carrying
+  4,000 takes a second 2,000 report to 6,000, with the increment the code actually writes, and the
+  outcome reports `overTotal`.
+- **The loud end is NOT measured, and this note must not be read as saying it works.**
+  `case-decision.ts:2618` has an `overTotal` branch whose body contains a warning and a
+  `refund_over_total` case event, but a drive on the running stack took a 60,000 decision against a
+  50,000 order and wrote **no** over-total event, before and after the settle. The branch exists;
+  whether it fires is not established, and the fix that makes the decision path refuse above the
+  remaining refundable total is `todo-01MAC6H2TKD2NZVVM9MJM3R1HX`. **This sentence is rewritten when
+  that fix has a shape, not before.** So today the loud end is intended and unproven, and the quiet
+  end is a partial that a person has to notice for themselves.
 
 ## What would close it properly
 
@@ -69,7 +97,9 @@ Either of these, and neither is in the record today:
 
 ## What this note is pinned by
 
-`tests/unit/partial-refund-drift-double-count.spec.ts` holds the three arms that make the decision
+`tests/unit/partial-refund-drift-double-count.spec.ts` holds the arms that make the decision
 checkable: a partial below the total with a single same-payment candidate stays `unproven`; the same
-shape at the full total proves by payment and is suppressed; and a report that carries the movement's
-own refund id proves by id and is suppressed. Delete the refusal and the first arm reds.
+shape at the full total proves by payment and is suppressed; a report that carries the movement's own
+refund id proves by id and is suppressed; the id-less report is pinned as never asked; and the two
+readings this note used to state are now driven - the amount arm ignoring named movements, and the
+money-moved write adding past the total with no clamp. Delete the refusal and the first arm reds.
