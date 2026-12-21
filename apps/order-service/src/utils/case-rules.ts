@@ -218,6 +218,7 @@ export type EligibilityReason =
   | "order_cancelled"
   | "order_refunded"
   | "order_refund_owed"
+  | "order_refund_in_flight"
   | "order_disputed"
   | "case_already_open"
   | "case_already_decided"
@@ -246,11 +247,22 @@ export const BUYER_REASON_SENTENCES: Record<EligibilityReason, string> = {
   // A hand payout that is owed is not a refund that happened. The gate refuses the
   // second case either way - one refund decision per order is the rule - but a cash
   // buyer waiting on a transfer that has not been sent was told "already refunded",
-  // which says the money came back when it has not. Only manual_pending gets these
-  // words: it is the one state that means "approved and not yet paid", and the other
-  // refund states keep the sentence that is true of them. Row 1460.
+  // which says the money came back when it has not. Row 1460 wrote these words for
+  // manual_pending and its comment here said the other refund states keep the sentence
+  // that is true of them. That was false, in this vocabulary's own words two files
+  // away: order-status.ts puts "manual" and "manual_pending" in one class, both being
+  // refunds "the provider would not send", so `manual` fell through to "already
+  // refunded" over money a person still has to send. Both states take these words now,
+  // and the two that are not a payout have sentences of their own.
   order_refund_owed:
     "This order already has a refund approved and it is being paid out by hand, so you cannot open another case.",
+  // The other state that is not an answer about the money. "pending" is a refund the
+  // job is retrying (order-status.ts): the provider has it and has not paid it out, so
+  // the money is neither back nor owed by hand. Saying "already refunded" over it told
+  // the buyer the money had come back while the same screen said how much was not yet
+  // back. It says what is happening and promises nothing the app cannot show.
+  order_refund_in_flight:
+    "A refund on this order is on its way back to you and has not arrived yet, so a case cannot be opened for it while it is being sent.",
   // A disputed order is not a refunded one: the buyer's bank is taking the payment
   // back, so there is nothing here for a case to claim and nothing of ours to wait
   // for. Saying "already refunded" over a chargeback told the buyer the opposite of
@@ -472,7 +484,15 @@ export const caseEligibility = (input: {
   // "already refunded" over it tells the buyer the opposite of where their money is.
   // Read by the value and not by "not refunded", so a refund state added later keeps
   // the sentence that is true of it until someone writes its own.
-  if (order?.refundStatus === "manual_pending") return { allowed: false, reason: "order_refund_owed" };
+  // `manual` is the same class as manual_pending - a refund the provider would not send,
+  // so a person sends it - and it said "already refunded" until this cut: one state was
+  // named and the general refusal below was left to cover the other, which is how a
+  // sentence that is false for two states came to be written for one of them.
+  if (order?.refundStatus === "manual_pending" || order?.refundStatus === "manual") {
+    return { allowed: false, reason: "order_refund_owed" };
+  }
+  // A refund the job is retrying: the provider has the money and has not paid it out.
+  if (order?.refundStatus === "pending") return { allowed: false, reason: "order_refund_in_flight" };
   if (order?.refundStatus) return { allowed: false, reason: "order_refunded" };
   // A running case speaks first: it is the state a buyer can still act on today.
   if (input.openCase) return { allowed: false, reason: "case_already_open" };
