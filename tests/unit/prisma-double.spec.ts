@@ -312,6 +312,56 @@ describe("a double that reads its argument", () => {
     expect(await ids({ refundStatus: { isSet: false } })).toEqual(["absent"]);
   });
 
+  it("negates a nested comparison, so `{ not: { gt: 0 } }` is not the same filter as no filter", async () => {
+    // Prisma's field-level `not` takes a filter as well as a value. The double read it as
+    // `value === c.not`, which is object identity: true for a scalar, never true for an operator
+    // map, so `{ not: { gt: 0 } }` fell through and matched every row. A case pinning a filter
+    // written that way was green whether or not the clause excluded anything.
+    const db = prismaDouble(SCHEMA, {
+      orders: [
+        { ...seed().orders[0], id: "spent", refundedMinor: 5000 },
+        { ...seed().orders[0], id: "clean", refundedMinor: 0 },
+      ],
+      order_events: [],
+    });
+    const ids = async (where: any) =>
+      (await db.client.orders.findMany({ where })).map((row: any) => row.id).sort();
+
+    expect(await ids({ refundedMinor: { gt: 0 } })).toEqual(["spent"]);
+    expect(await ids({ refundedMinor: { not: { gt: 0 } } })).toEqual(["clean"]);
+    // The negation of a comparison the row cannot answer is the comparison, not its absence.
+    expect(await ids({ refundedMinor: { not: { lt: 0 } } })).toEqual(["clean", "spent"]);
+  });
+
+  it("answers a `not` over an absent field the way the client does: it matches nothing", async () => {
+    // The absence rule sits above the operator block, so a recursive `not` inherits it rather than
+    // re-deriving it: a field the row never carried is refused before any operator is read, and a
+    // negation of a comparison against it selects nothing - which is what was measured on a fresh
+    // order carrying no refundStatus. A naive `not` that evaluated its operand against `undefined`
+    // would match that row instead, and every case relying on `unset()` would lose its arm.
+    const db = prismaDouble(SCHEMA, {
+      orders: [
+        { id: "absent", total: 100, shopId: "s1" },
+        { ...seed().orders[0], id: "pending", refundStatus: "pending" },
+      ],
+      order_events: [],
+    });
+    const ids = async (where: any) =>
+      (await db.client.orders.findMany({ where })).map((row: any) => row.id).sort();
+
+    expect(await ids({ refundStatus: { not: { equals: "refunded" } } })).toEqual(["pending"]);
+  });
+
+  it("refuses an operator it cannot evaluate inside a `not` operand", async () => {
+    // The operand is a filter, so it gets the same refusal a top-level clause gets. Reading only
+    // the top-level keys let a `not` wrapping an unimplemented operator through as a negation of
+    // nothing, which is the match-everything defect one level down.
+    const db = prismaDouble(SCHEMA, seed());
+    await expect(
+      db.client.orders.findMany({ where: { refundStatus: { not: { near: "pending" } } } }),
+    ).rejects.toThrow(/does not implement the `near` operator on `refundStatus`/);
+  });
+
   it("counts a write whose where is a list of clauses", async () => {
     // A guarded write puts its conditions in an AND list. The list is clauses, not
     // fields: reading its index as a field name refuses every such write, which is

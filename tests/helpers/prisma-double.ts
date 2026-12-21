@@ -455,6 +455,46 @@ export const prismaDouble = (
     }
   };
 
+  /** One operator name, refused the way the contract says: a filter it cannot evaluate throws. */
+  const assertOperator = (field: string, operator: string) => {
+    if ((RELATION_OPERATORS as readonly string[]).includes(operator)) {
+      fail(
+        `the double does not implement the relation filter \`${operator}\` on \`${field}\`; ` +
+          `relations are not resolved by this helper (see tests/helpers/README.md)`,
+      );
+    }
+    if ((SCALAR_MODIFIERS as readonly string[]).includes(operator)) return;
+    if (!(WHERE_OPERATORS as readonly string[]).includes(operator)) {
+      fail(
+        `the double does not implement the \`${operator}\` operator on \`${field}\`; ` +
+          `it refuses a filter it cannot evaluate rather than matching every row`,
+      );
+    }
+  };
+
+  /**
+   * Every key of a clause, including the keys inside a `not` operand.
+   *
+   * A field-level `not` takes a filter as well as a value, so its operand is a clause and gets the
+   * same refusal a top-level one gets. Reading only the top-level keys let a `not` wrapping an
+   * operator this double does not implement through as a negation of nothing, which matched every
+   * row - the defect this helper exists to remove, one level down.
+   */
+  const assertOperators = (field: string, c: any) => {
+    for (const operator of Object.keys(c)) {
+      assertOperator(field, operator);
+      if (operator !== "not") continue;
+      const operand: any = c.not;
+      if (Array.isArray(operand)) {
+        fail(
+          `the double does not implement a list operand for \`not\` on \`${field}\`: ` +
+            `Prisma's field-level \`not\` takes a value or a filter, and a list of clauses is the \`NOT\` combinator`,
+        );
+      }
+      if (operand && typeof operand === "object") assertOperators(field, operand);
+    }
+  };
+
   const matches = (row: Row, where: any): boolean => {
     if (!where || typeof where !== "object") return true;
     if (Array.isArray(where.AND) && !where.AND.every((w: any) => matches(row, w))) return false;
@@ -500,21 +540,7 @@ export const prismaDouble = (
         // helper exists to remove wearing the opposite face: the old fake answered
         // whatever the test handed it, and this one would answer "yes" to a query it
         // never evaluated - worse, because it looks like Prisma.
-        for (const operator of Object.keys(c)) {
-          if ((RELATION_OPERATORS as readonly string[]).includes(operator)) {
-            fail(
-              `the double does not implement the relation filter \`${operator}\` on \`${field}\`; ` +
-                `relations are not resolved by this helper (see tests/helpers/README.md)`,
-            );
-          }
-          if ((SCALAR_MODIFIERS as readonly string[]).includes(operator)) continue;
-          if (!(WHERE_OPERATORS as readonly string[]).includes(operator)) {
-            fail(
-              `the double does not implement the \`${operator}\` operator on \`${field}\`; ` +
-                `it refuses a filter it cannot evaluate rather than matching every row`,
-            );
-          }
-        }
+        assertOperators(field, c);
         // A field the row never carried is absent, not null, and the client answers almost
         // nothing about it: measured against a fresh order carrying no refundStatus, `{ notIn: [...] }`
         // and `{ not: x }` matched 0 rows (packages/libs/mongo/unset.ts records the same), and
@@ -565,7 +591,22 @@ export const prismaDouble = (
         if ("hasEvery" in c && !(Array.isArray(value) && (c.hasEvery as any[]).every((one) => value.includes(one))))
           return false;
         if ("isEmpty" in c && ((Array.isArray(value) ? value.length : 0) === 0) !== Boolean(c.isEmpty)) return false;
-        if ("not" in c && value === c.not) return false;
+        if ("not" in c) {
+          const operand: any = c.not;
+          // Prisma's field-level `not` takes a filter as well as a value. This read
+          // `value === c.not` - object identity, which is true for a scalar and never true for an
+          // operator map, so `{ not: { gt: 0 } }` fell through and matched every row. A case
+          // pinning a filter written that way was green whether or not the clause excluded
+          // anything: the defect this helper exists to remove, wearing the operator's own name.
+          //
+          // The operand is evaluated as the one-field clause it is. The row's absence was already
+          // refused above, so the negation never has to answer for a field the row does not
+          // carry - which is the rule a naive `not` gets wrong by negating `undefined` and
+          // matching the row the client leaves out.
+          if (operand && typeof operand === "object" && !Array.isArray(operand)) {
+            if (matches({ [field]: value } as Row, { [field]: operand })) return false;
+          } else if (value === operand) return false;
+        }
         if ("lt" in c && !(value < c.lt)) return false;
         if ("lte" in c && !(value <= c.lte)) return false;
         if ("gt" in c && !(value > c.gt)) return false;
