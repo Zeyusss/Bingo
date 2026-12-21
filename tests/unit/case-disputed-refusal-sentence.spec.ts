@@ -13,6 +13,7 @@ jest.mock("@packages/libs/imagekit/case-photos", () => ({
   deleteCasePhoto: jest.fn(async () => true),
 }));
 import { caseEligibility, buyerReasonSentence, BUYER_REASON_SENTENCES } from "../../apps/order-service/src/utils/case-rules";
+import { helpRequestRefusal } from "../../apps/order-service/src/utils/order-support";
 import {
   DISPUTE_RECONCILIATION_REASON,
   LOST_CLAIM_RECONCILIATION_REASON,
@@ -94,10 +95,11 @@ describe("a case refused on a disputed order", () => {
     });
   });
 
-  it("leaves a stamped order on the refunded sentence when the stamp is not a dispute", () => {
+  it("leaves a stamped order on its own refund state's sentence when the stamp is not a dispute", () => {
     // A released-stock stamp is a different decision with a different way out, and it is
     // not a clawback: reading it as one would put a bank's figure on an order no bank
-    // touched.
+    // touched. The words are the refund state's own - here the in-flight one, because the
+    // order's column says `pending` - and never the chargeback sentence.
     const stamped = {
       ...order("pending"),
       needsReconciliationAt: new Date("2026-12-07T00:00:00Z"),
@@ -105,21 +107,59 @@ describe("a case refused on a disputed order", () => {
     };
     expect(caseEligibility({ order: stamped, helpRequest, openCase: null, now })).toEqual({
       allowed: false,
-      reason: "order_refunded",
+      reason: "order_refund_in_flight",
     });
   });
 
-  it("leaves every other refund state on the refunded sentence", () => {
-    // The refusal is the same and the words are not: the chargeback is a different
-    // thing happening to the money, and so is a hand payout that is approved and not
-    // yet sent. Those two are named; everything else keeps the sentence that is true
-    // of it, which is that a refund already happened.
-    for (const state of ["refunded", "pending", "manual", "manual_settled", "failed"]) {
+  it("keeps the refunded sentence for the states it is true of", () => {
+    // The refusal is the same for every refund state and the words are not. This loop used to
+    // carry `pending` and `manual` as well, which is how the defect survived: a case asserting
+    // the wrong sentence for a state is a case enforcing it. `refunded` is the state the
+    // sentence is about; `manual_settled` and `failed` are case-row states that never reach this
+    // reader, and they fall through to the same words.
+    for (const state of ["refunded", "manual_settled", "failed"]) {
       expect(caseEligibility({ order: order(state), helpRequest, openCase: null, now })).toEqual({
         allowed: false,
         reason: "order_refunded",
       });
     }
+  });
+
+  it("tells a buyer whose refund the provider would not send that a person is sending it", () => {
+    // `manual` is the other half of the class order-status.ts calls refunds the provider would
+    // not send, and it was answering "This order was already refunded" - money the buyer has not
+    // got and a person still has to send. The refusal is unchanged; the words are the hand-payout
+    // ones manual_pending already had.
+    expect(caseEligibility({ order: order("manual"), helpRequest, openCase: null, now })).toEqual({
+      allowed: false,
+      reason: "order_refund_owed",
+    });
+    expect(buyerReasonSentence("order_refund_owed")).toBe(
+      "This order already has a refund approved and it is being paid out by hand, so you cannot open another case.",
+    );
+  });
+
+  it("tells a buyer whose refund is still being retried that it is on its way, not that it arrived", () => {
+    // `pending` is a refund the job is retrying: the provider has the money and has not paid it
+    // out. The screen that printed "This order was already refunded" over it also printed "Not
+    // yet back" three lines below, and both sentences were on the same page.
+    expect(caseEligibility({ order: order("pending"), helpRequest, openCase: null, now })).toEqual({
+      allowed: false,
+      reason: "order_refund_in_flight",
+    });
+    const sentence = buyerReasonSentence("order_refund_in_flight")!;
+    expect(sentence).toContain("on its way back to you");
+    expect(sentence).toContain("has not arrived yet");
+    expect(sentence).not.toContain("already refunded");
+  });
+
+  it("says the same two things on the help-request path, which reads the same sentences", () => {
+    // The second reader of the rule. Both paths name the state, so the page and the gate cannot
+    // disagree about what the buyer's money is doing.
+    expect(helpRequestRefusal({ refundStatus: "manual" })).toBe(BUYER_REASON_SENTENCES.order_refund_owed);
+    expect(helpRequestRefusal({ refundStatus: "pending" })).toBe(BUYER_REASON_SENTENCES.order_refund_in_flight);
+    expect(helpRequestRefusal({ refundStatus: "manual_pending" })).toBe(BUYER_REASON_SENTENCES.order_refund_owed);
+    expect(helpRequestRefusal({ refundStatus: "refunded" })).toBe(BUYER_REASON_SENTENCES.order_refunded);
   });
 
   it("tells a buyer whose hand payout is owed that it is owed, not that it was paid", () => {

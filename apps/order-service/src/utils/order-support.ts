@@ -75,7 +75,13 @@ export const helpRequestRefusal = (order: ReconciliationStamp & {
   // the words live: this path asks the same question as the case-open gate, and a
   // buyer who reached the ask instead of the open was being told their money had
   // come back (row 1460).
-  if (order?.refundStatus === "manual_pending") return BUYER_REASON_SENTENCES.order_refund_owed;
+  // The same two states the case-open gate names, from the same place: `manual` is the
+  // other half of the class order-status.ts calls refunds "the provider would not send",
+  // and `pending` is the one the job is retrying. Both used to answer "already refunded".
+  if (order?.refundStatus === "manual_pending" || order?.refundStatus === "manual") {
+    return BUYER_REASON_SENTENCES.order_refund_owed;
+  }
+  if (order?.refundStatus === "pending") return BUYER_REASON_SENTENCES.order_refund_in_flight;
   if (order?.refundStatus) return BUYER_REASON_SENTENCES.order_refunded;
   return null;
 };

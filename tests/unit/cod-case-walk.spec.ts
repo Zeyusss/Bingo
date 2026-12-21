@@ -468,11 +468,17 @@ describe("a cash on delivery order at the buyer's door", () => {
   it.each([
     ["refunded", "This order was already refunded."],
     ["manual_settled", "This order was already refunded."],
-    ["pending", "This order was already refunded."],
-  ])("keeps the refunded sentence for a %s order, because that one was paid", async (state, sentence) => {
-    // The owed words are for the state that means "approved, not sent". Every other
-    // refund state keeps the sentence that is true of it, which is the whole point of
-    // naming the one state rather than branching on "not refunded".
+    // `pending` used to sit in this table, which is how the false sentence survived: a case
+    // asserting it is a case enforcing it. A refund the job is retrying has not paid anyone.
+    [
+      "pending",
+      "A refund on this order is on its way back to you and has not arrived yet, so a case cannot be opened for it while it is being sent.",
+    ],
+  ])("answers a %s order with the sentence that is true of it", async (state, sentence) => {
+    // The owed words are for the states that mean "approved, not sent", the refunded words for
+    // the one that means it was paid, and the in-flight words for the one still being retried.
+    // Naming the states rather than branching on "not refunded" is what keeps each sentence
+    // answerable for the state it is printed over.
     seed({ orders: [cashOrder({ refundStatus: state })], help_requests: [ask()] });
     const res = makeRes();
 
