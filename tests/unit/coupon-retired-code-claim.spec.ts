@@ -85,7 +85,7 @@ const order = (over: Record<string, unknown> = {}) => ({
 });
 
 const complete = (candidate: any) =>
-  completeOrders([candidate], buyer, { status: "Paid", paymentIntentId: "pi_1" }, "Credit Card");
+  completeOrders([candidate], buyer, { status: "Paid", paymentIntentId: "pi_1" });
 
 beforeEach(() => {
   // The raw command's store lives as long as this file's mocked client, so it starts each case
@@ -228,9 +228,7 @@ it("gives each order in one batch its own claim's code when two carry the same r
   await completeOrders(
     [order({ id: "order-1", sessionId: "session-a" }), order({ id: "order-2", sessionId: "session-b" })],
     buyer,
-    { status: "Paid", paymentIntentId: "pi_1" },
-    "Credit Card",
-  );
+    { status: "Paid", paymentIntentId: "pi_1" });
 
   const written = db.coupon_redemptions.create.mock.calls.map((call: any) => call[0].data);
   expect(written).toEqual([

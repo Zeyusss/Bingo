@@ -16,7 +16,7 @@ import { formatEgp, toMinorUnits } from "./currency";
 import type { DerivedOrderState } from "./order-state";
 import type { BuyerCaseState } from "./order-support";
 import { CASE_STATUSES } from "./case-status";
-import { isCashOnDelivery } from "./payment-method";
+import { CHANNELS, channelOf, isCashOnDelivery } from "./payment-method";
 import { settledReachesTotal } from "./refund-copy";
 
 /**
@@ -143,6 +143,17 @@ export const PAYMENT_METHOD_LABEL = "Payment method";
 
 export const paymentMethodWordOf = (paymentMethod: string | null | undefined): string | null => {
   if (!paymentMethod) return null;
+  // Through the channel, not the raw label. The readers accept both spellings; the writers still store
+  // "Credit Card" and "Cash on Delivery", and they keep those until the four predicates that match
+  // them by exact literal move. A page that printed the stored value would show a row's spelling
+  // rather than the words the buyer met at checkout - and would have to be found and changed again on
+  // the day the writers do change.
+  const channel = channelOf({ paymentMethod });
+  if (channel === CHANNELS.COD) return "Cash on Delivery";
+  if (channel === CHANNELS.CARD) return "Credit Card";
+  if (channel === CHANNELS.PAYMOB) return "Paymob";
+  // A label no channel claims is still printed: it is a fact about the row, and hiding it would
+  // leave the buyer with no method line at all on an order that recorded one.
   return isCashOnDelivery(paymentMethod) ? "Cash on Delivery" : paymentMethod;
 };
 

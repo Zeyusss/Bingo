@@ -94,7 +94,7 @@ const couponRow = (state: { usedCount: number; maxUses: number | null; perUserLi
 };
 
 const complete = (candidate: any) =>
-  completeOrders([candidate], buyer, { status: "Paid", paymentIntentId: "pi_1" }, "Credit Card");
+  completeOrders([candidate], buyer, { status: "Paid", paymentIntentId: "pi_1" });
 
 beforeEach(() => {
   // The raw command's store lives as long as this file's mocked client, so it starts each case

@@ -705,7 +705,6 @@ export const clearReconciliation = async (
           reconciliationClearedBy: req.user.id,
           reconciliationClearedReason: reason.slice(0, 500),
         },
-        order.paymentMethod ?? "Credit Card",
         // A stamped order is abandoned or still pending_payment, and both are
         // this action's to complete. The list is the writer's own, so a status
         // the webhook starts stamping cannot go silently unclearable.

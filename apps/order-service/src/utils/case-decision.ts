@@ -1868,7 +1868,6 @@ export const completeTheOrderTheCaseKept = async (input: {
         // rail nobody knows, which is the answer this path is least entitled to guess.
         ...(fresh.paymentMethod ? { paymentMethod: fresh.paymentMethod } : {}),
       },
-      fresh.paymentMethod ?? "Credit Card",
     );
     if (completed.length === 1) return;
     // The claim matched nothing, so the order moved between the read above and

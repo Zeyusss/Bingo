@@ -848,7 +848,6 @@ export const completeOrders = async (
   candidateOrders: Array<any>,
   user: { id: string; name: string; email: string },
   orderUpdate: Prisma.ordersUpdateInput,
-  paymentMethodLabel: string,
   // The webhook reopens orders the lifecycle cron abandoned mid-payment; every
   // other path claims only orders still waiting for payment.
   claimFromStatuses: string[] = ["pending_payment"],

@@ -247,12 +247,11 @@ describe("clearing a row whose completion was refused", () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(completeOrders).toHaveBeenCalledTimes(1);
-    const [, , data, method, statuses, options] = completeOrders.mock.calls[0];
+    const [, , data, statuses, options] = completeOrders.mock.calls[0];
     expect(data.status).toBe("Paid");
     // The stamp is cleared in the same claim that takes the stock, and the caller is the one
     // allowed to claim a stamped order.
     expect(data.needsReconciliationAt).toBeNull();
-    expect(method).toBe("Credit Card");
     expect(statuses).toEqual(["pending_payment", "abandoned"]);
     expect(options).toEqual({ claimStampedOrder: true, stockOnly: true });
   });

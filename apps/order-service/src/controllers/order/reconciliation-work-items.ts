@@ -502,7 +502,6 @@ const completeStampedOrder = async (
         reconciliationClearedBy: context.actorId,
         reconciliationClearedReason: context.note.slice(0, 500),
       },
-      order.paymentMethod ?? "Credit Card",
       stampedOrderStatuses(),
       { claimStampedOrder: true, stockOnly: true },
     );

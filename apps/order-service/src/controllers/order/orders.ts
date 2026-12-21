@@ -114,7 +114,7 @@ import {
   UNVERIFIED_REFUND_PROVIDER_UNREADABLE,
   handPayoutReference,
 } from "@packages/utils/hand-payout-reference";
-import { isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
+import { CHANNELS, channelOf, isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import {
   caseHoldsTheMoney,
@@ -2008,9 +2008,10 @@ export const createOrder = async (
               // refund path only reached Stripe by falling through its default
               // branch. Same label the cash path writes ("Cash on Delivery"),
               // and the one the confirmation email uses.
+              // The legacy spelling, for the same reason as checkout's: the literal predicates that
+              // match this column have not moved yet.
               paymentMethod: "Credit Card",
             },
-            "Credit Card",
             stampedOrderStatuses(),
           );
         }
@@ -7340,7 +7341,11 @@ export const PROVIDER_REFUSED_SEND_NOTE =
 export const REFUND_QUEUE_STUCK_ATTEMPTS = 4;
 
 const hasRefundProviderToConfirm = (paymentMethod: string | null, paymentIntentId: string | null): boolean =>
-  Boolean(paymentIntentId) && !isCashOnDeliveryOrder(paymentMethod) && paymentMethod?.toLowerCase() !== "paymob";
+  Boolean(paymentIntentId) &&
+  !isCashOnDeliveryOrder(paymentMethod) &&
+  // A channel comparison, not a label test: "paymob" was a string this file spelled for itself,
+  // and the module that owns the mapping is the only place that should know a spelling.
+  channelOf({ paymentMethod }) !== CHANNELS.PAYMOB;
 
 export const getRefundsNeedingAttention = async (
   req: any,
