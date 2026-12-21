@@ -2084,6 +2084,15 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     const liveDecisions = earlierDecisions.filter((event) => {
       const reopenedAt = reopenedAtByCase.get(String(event.caseId));
       if (!reopenedAt) return true;
+      // The round the decision was written under, when it recorded one. Two clock reads can
+      // land in the same millisecond - a reopen and the decision it follows, or the decision it
+      // abandons - and a comparison of instants cannot tell those apart. The generation is the
+      // same number the refund key carries, and a decision records the one it was written
+      // under, so the two writes are compared as values rather than as two reads of a clock.
+      const recorded = (event.metadata as any)?.generation;
+      if (typeof recorded === "number") return recorded === caseGeneration(reopenedAt);
+      // Rows written before a decision recorded its generation: the clock is all there is, and
+      // this is the comparison they were written under.
       const decidedAt = event.at ? new Date(event.at).getTime() : 0;
       return decidedAt >= new Date(reopenedAt).getTime();
     });
@@ -2735,7 +2744,14 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           // the amount and the reason; this adds which lines and how the money
           // landed on them, so the allocation can be re-read years later without
           // recomputing it from an order that may have moved on.
-          metadata: decisionLines.length > 0 ? ({ lines: decisionLines } as any) : undefined,
+          // The round this decision belongs to, recorded with the decision: the generation the
+          // refund key is minted under, so a reader of the allocation can tell a decision made
+          // before a reopen from one made after it without comparing two clock reads that may
+          // share a millisecond. `lines` rides with it as before.
+          metadata: {
+            generation,
+            ...(decisionLines.length > 0 ? { lines: decisionLines } : {}),
+          } as any,
           reasonCode: input.reasonCode ?? null,
           note: lostChargeback
             ? `Not paid: the bank returned this payment to the buyer through a chargeback, so no refund was sent${
