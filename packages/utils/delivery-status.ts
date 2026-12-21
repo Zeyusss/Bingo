@@ -47,6 +47,20 @@ export const NON_CANCELLABLE_DELIVERY_STATUSES = ["Packed", "Shipped", "Out for 
 export const isCancellableDeliveryStatus = (deliveryStatus?: string | null): boolean =>
   !deliveryStatus || !(NON_CANCELLABLE_DELIVERY_STATUSES as readonly string[]).includes(deliveryStatus);
 
+/**
+ * The same rule for an operator's cancellation, which may stop an order that is packed but has
+ * not shipped. Packed is the last step whose units are still in the seller's hands, so stopping
+ * one is a cancellation rather than a return: nothing has left, and the stock goes back through
+ * the same claim the buyer's cancel uses. Shipped and beyond stay refused on this door too -
+ * once the parcel is with a carrier the honest door is a return, and returns are not built.
+ *
+ * It lives here, beside the buyer's rule, for the reason that comment above gives: the expiry
+ * decision cancels orders as well, and a second copy of the boundary is how one route ends up
+ * cancelling what another refuses.
+ */
+export const isCancellableDeliveryStatusByOperator = (deliveryStatus?: string | null): boolean =>
+  isCancellableDeliveryStatus(deliveryStatus) || deliveryStatus === "Packed";
+
 // The five steps a delivery walks through, in the order they happen. Cancelled
 // is a member of DeliveryStatus but not a step, which is exactly why the seller
 // page's stepper used to render nothing for it: the page held this list by hand
