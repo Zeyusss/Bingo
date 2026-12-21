@@ -10,6 +10,15 @@
 // literal invented at one site is a finding rather than a private dialect.
 import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
+// The tree's own comment reader: it blanks a comment's characters and keeps its length and line
+// numbers, so a sentence about the field is not a write to it and a reported line still lines up.
+//
+// Required rather than imported because the helper is plain JavaScript with no declaration file, and
+// the two specs that already read it carry a recorded TS7016 each. A third would be a new baseline
+// error for a spec that only reads text, which is the wrong thing to add to a ratchet.
+const { stripComments } = require("../../scripts/lib/strip-comments") as {
+  stripComments: (source: string) => string;
+};
 
 const ROOT = join(__dirname, "../..");
 
@@ -37,12 +46,7 @@ const SOURCES = ["apps", "packages"].flatMap((top) => {
 // Formatted to one line first, so a cap written in block style is still seen: the same lesson
 // refund-cap-base-writes.spec.ts records, where a two-line write slipped past a one-line regex.
 // Comments go before that, because a sentence about the field is not a write to it.
-const flat = (text: string) =>
-  text
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .replace(/^\s*\/\/.*$/gm, " ")
-    .replace(/\/\/.*$/gm, " ")
-    .replace(/\s+/g, " ");
+const flat = (text: string) => stripComments(text).replace(/\s+/g, " ");
 
 // A cap write is a figure, not a projection and not a clear: `refundOwedMinor: true` is a select,
 // `refundOwedMinor: { from, to }` is a metadata diff, `null` is the absence of a figure, and
@@ -198,10 +202,13 @@ export const countedStamps = (text: string) =>
   sourceStamps(text).filter((stamp) => !isFilterStamp(stamp.keys)).map((stamp) => stamp.text);
 
 /** What the tree carries, read straight off the files, to be compared against what the matcher walks. */
-const stampsIn = () => SOURCES.flatMap((file) => countedStamps(readFileSync(file, "utf8")));
+/** A file as the census reads it: comments blanked, so the count is about code. */
+const sourceOf = (file: string) => stripComments(readFileSync(file, "utf8"));
+
+const stampsIn = () => SOURCES.flatMap((file) => countedStamps(sourceOf(file)));
 
 /** What the matcher walks in the tree: the only figure that proves the walk is still looking. */
-const figuresWalked = () => SOURCES.flatMap((file) => capFigureWrites(readFileSync(file, "utf8")));
+const figuresWalked = () => SOURCES.flatMap((file) => capFigureWrites(sourceOf(file)));
 
 describe("every cap write in the tree records its source", () => {
   it("finds none unprovenced", () => {
@@ -257,6 +264,33 @@ describe("a stamp is a write stamp only where it is written", () => {
     // The shape condition: a filter is skipped for being a read, and a filter inside `data:` is not
     // a read of its own - it is the write's own clause, so it counts.
     expect(countedStamps(`db.orders.update({ where: { id }, data: { items: { deleteMany: { where: { refundOwedSource: "person" } } } } })`)).toHaveLength(1);
+  });
+
+  it("does not count a comment that mentions the field, so a sentence cannot add a stamp", () => {
+    // This pins the property going forward, and it does NOT red on the old reader: the regexes
+    // that preceded the comment reader blanked a comment wherever it started, so a comment never
+    // added a stamp under them either. It is here because the census is meant to answer "does
+    // every cap write record its source", and a reader that stopped blanking prose would answer it
+    // about sentences. The case below is the one that reds on the old reader.
+    const source = [
+      '// A writer records refundOwedSource: "cap" when the figure was priced by code.',
+      'db.orders.updateMany({ data: { refundOwedMinor: owed, refundOwedSource: "cap" } });',
+    ].join("\n");
+
+    expect(countedStamps(source)).toEqual(['refundOwedSource: "cap"']);
+    expect(capFigureWrites(source)).toHaveLength(1);
+    // A comment with no write under it is not a stamp at all.
+    expect(countedStamps('// refundOwedSource: "cap"\nconst unrelated = 1;')).toEqual([]);
+  });
+
+  it("does not let a string swallow the write beside it, which is what a line regex did", () => {
+    // The shape that separated the two readers: cutting a line at its first `//` also cuts a URL
+    // inside a string, and everything after it on that line - here, the write itself. The comment
+    // reader leaves strings alone, so the site is still seen.
+    const source = 'db.orders.updateMany({ where: { note: "https://example.com/x" }, data: { refundOwedMinor: owed, refundOwedSource: "cap" } });';
+
+    expect(countedStamps(source)).toEqual(['refundOwedSource: "cap"']);
+    expect(capFigureWrites(source)).toHaveLength(1);
   });
 
   it("counts a stamp it cannot place, rather than skipping it", () => {
