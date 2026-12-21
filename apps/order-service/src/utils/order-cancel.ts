@@ -210,7 +210,11 @@ export const refundCapThisCancelQueues = (order: {
   //
   // Told nothing, the caller keeps the commitment as its basis: the classification needs the column,
   // and a site that does not read it must not change shape because of this one.
-  const toldStatus = Object.prototype.hasOwnProperty.call(order, "refundStatus");
+  // `"refundStatus" in order` rather than `hasOwnProperty.call(order, ...)`: handing the whole row to
+  // a call is a shape the unread-input walk cannot follow, and it is right not to - a helper that
+  // takes the row can read anything on it. `in` asks the same question of a plain row object and
+  // reads the field itself through the access below, so the walk can see both.
+  const toldStatus = "refundStatus" in order;
   const carriesACarrier = toldStatus ? Boolean(String(order.refundStatus ?? "").trim()) : true;
   const basisMinor = carriesACarrier ? committedMinor : Math.min(committedMinor, settledMinor);
   return {
