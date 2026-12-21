@@ -221,6 +221,34 @@ it("keeps the cash line on the arm a cash order lands in, with no refund sentenc
   expect(block.sentence).toBeNull();
 });
 
+it("prints no refund figure on a row the fold calls refunded and the column says 0", () => {
+  // THE LIMIT, PINNED SO IT CANNOT BE QUIETLY REMOVED. The block reads the row's own figures and
+  // never the fold's, so a row whose log says the money came back and whose settled column is still
+  // 0 prints no "Refunded" line. That is deliberate: when the column and the log disagree, the
+  // disagreement is a writer problem, and a block that reached for the fold would make the page
+  // right while leaving the data wrong and invisible.
+  //
+  // This case is what reds the day someone "fixes" the missing figure by reading the projection.
+  // It is a limit and not a bug only while no production row is in this shape; if one is, the fix
+  // is the writer that did not set the column, not this block.
+  const block = buyerMoneyBlockOf(
+    row({ refundStatus: "refunded", refundedMinor: 50000, refundSettledMinor: 0, moneyState: "refunded" }),
+    {
+      kind: "status",
+      status: "refunded",
+      label: "Refund issued",
+      line: "The refund is complete: it has gone back to your payment method.",
+      caveat: null,
+    },
+  );
+
+  expect(block.lines.map((line) => line.kind)).toEqual(["cost"]);
+  expect(block.lines.some((line) => line.kind === "returned")).toBe(false);
+  // The sentence still says the money came back - that is the state's own line, and it is true of
+  // the log. What is missing is the figure, which the row has not recorded.
+  expect(block.sentence).toContain("The refund is complete");
+});
+
 it("carries a refusal with no figure at all", () => {
   const block = buyerMoneyBlockOf(row({ refundStatus: "pending" }), {
     kind: "refused",
