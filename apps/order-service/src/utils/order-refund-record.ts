@@ -26,7 +26,7 @@ import type { Prisma } from "@prisma/client";
 // decision's lifetime, and the chargeback close abandons one the bank made pointless. The fold
 // carries the same question beside its own: `committedMinor` is the sum of `refund_committed`
 // movements less every `refund_released` movement, while the fold's `refundedMinor` is money that
-// MOVED, which only `refund_settled` adds to (order-state.ts:678). So the column and the fold's
+// MOVED, which only `refund_settled` adds to (the `refund_settled` arm in `order-state.ts`). So the column and the fold's
 // `committedMinor` answer the same question and must agree, and the fold's `refundedMinor` answers a
 // different one.
 //
