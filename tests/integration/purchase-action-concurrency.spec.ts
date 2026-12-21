@@ -33,7 +33,6 @@ let completeOrders: (
   candidateOrders: any[],
   user: { id: string; name: string; email: string },
   orderUpdate: any,
-  paymentMethodLabel: string,
 ) => Promise<any[]>;
 
 const hexId = () =>
@@ -195,8 +194,8 @@ it("keeps both purchases when two orders for one buyer complete at once", async 
   ];
 
   await Promise.all([
-    completeOrders(order(firstOrder, firstProduct), buyer, { status: "paid" }, "cash on delivery"),
-    completeOrders(order(secondOrder, secondProduct), buyer, { status: "paid" }, "cash on delivery"),
+    completeOrders(order(firstOrder, firstProduct), buyer, { status: "paid" }),
+    completeOrders(order(secondOrder, secondProduct), buyer, { status: "paid" }),
   ]);
 
   // The harm this file is about: the later write replaced the array it read, so one

@@ -97,10 +97,8 @@ describe("completing an order that carries a reconciliation stamp", () => {
         reconciliationClearedBy: "admin-1",
         reconciliationClearedReason: "Seller restocked the units",
       },
-      "Credit Card",
       ["abandoned", "pending_payment"],
-      { claimStampedOrder: true, stockOnly: true },
-    );
+      { claimStampedOrder: true, stockOnly: true });
 
     // The claim: both statuses this action may complete from, and no stamp arm,
     // because this is the caller that clears it.
@@ -131,10 +129,8 @@ describe("completing an order that carries a reconciliation stamp", () => {
         [stamped],
         buyer,
         { status: "Paid", needsReconciliationAt: null },
-        "Credit Card",
         ["abandoned", "pending_payment"],
-        { claimStampedOrder: true, stockOnly: true },
-      ),
+        { claimStampedOrder: true, stockOnly: true }),
     ).rejects.toThrow(/Not enough stock for product p1/);
 
     // One attempt, on available stock, and never the reservedStock arm.
@@ -155,10 +151,8 @@ describe("completing an order that carries a reconciliation stamp", () => {
       [stamped],
       buyer,
       { status: "Paid" },
-      "Credit Card",
       ["abandoned", "pending_payment"],
-      { claimStampedOrder: true },
-    );
+      { claimStampedOrder: true });
 
     expect(db.products.updateMany).toHaveBeenNthCalledWith(2, {
       where: { id: "p1", reservedStock: { gte: 3 } },
@@ -170,7 +164,7 @@ describe("completing an order that carries a reconciliation stamp", () => {
   // Every other caller still carries the guard: the COD placement claims
   // pending_payment by default, and a stamped order is pending_payment.
   it("still refuses a stamped order for a caller that did not ask for it", async () => {
-    await completeOrders([stamped], buyer, { status: "Pending", paymentMethod: "Cash on Delivery" }, "Cash on Delivery");
+    await completeOrders([stamped], buyer, { status: "Pending", paymentMethod: "Cash on Delivery" });
 
     expect(db.orders.updateMany).toHaveBeenNthCalledWith(1, {
       where: {

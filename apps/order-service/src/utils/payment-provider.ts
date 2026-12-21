@@ -6,7 +6,7 @@
 // this order's money back") and answers with what actually happened, because the
 // caller has to record the difference: a refund that came back pending has not
 // moved the money, and one that failed moved nothing at all.
-import { isCashOnDelivery } from "./payment-method";
+import { CHANNELS, channelOf } from "./payment-method";
 // Type-only: processRefund builds a Stripe client at module load, so importing it for a
 // value would give a COD-only deployment a client it has no key for.
 import type { RefundManualReason } from "./processRefund";
@@ -208,7 +208,11 @@ export const stripeProvider: PaymentProvider = {
 
 export type ProviderLookup =
   | { ok: true; provider: PaymentProvider }
-  | { ok: false; reason: "unknown_method" | "not_configured"; message: string };
+  // `not_configured` used to sit beside `unknown_method` and nothing ever produced it: a provider
+  // that is registered but has no account answers by throwing `ProviderNotConfiguredError` from its
+  // own `refund`, not by being refused here. Carried over, it would invite a caller to handle an
+  // answer this function cannot give.
+  | { ok: false; reason: "unknown_method"; message: string };
 
 /**
  * Which provider owns an order's money. Cash is decided by the shared test the
@@ -216,16 +220,15 @@ export type ProviderLookup =
  * cash here.
  */
 export const resolveProvider = (paymentMethod: string | null | undefined): ProviderLookup => {
-  if (isCashOnDelivery(paymentMethod)) return { ok: true, provider: codProvider };
+  // The label is read once, by channelOf, and this function is a channel-to-provider registry. It
+  // used to spell "paymob", "stripe", "card" and "credit card" itself, which is a second answer to
+  // a question the shared module owns - and the reason a refund could take the cash arm in one file
+  // and the card arm in another.
+  const channel = channelOf({ paymentMethod });
+  if (channel === CHANNELS.COD) return { ok: true, provider: codProvider };
+  if (channel === CHANNELS.PAYMOB) return { ok: true, provider: paymobProvider };
+  if (channel === CHANNELS.CARD) return { ok: true, provider: stripeProvider };
   const method = String(paymentMethod ?? "").toLowerCase();
-  if (method === "paymob") return { ok: true, provider: paymobProvider };
-  // Stripe checkout writes "Credit Card" in the payment_intent.succeeded arm
-  // of controllers/order/orders.ts; controllers/order/checkout.ts writes
-  // "Cash on Delivery". Keep "stripe" (adapter name) and "card" (checkout
-  // option ID) as aliases, not as assumptions about what the order stores.
-  if (method === "stripe" || method === "card" || method === "credit card") {
-    return { ok: true, provider: stripeProvider };
-  }
   // No method recorded is not a card order: it is an order nobody can refund
   // through a provider, and sending it to Stripe would refund the wrong thing or
   // nothing at all while the case claimed it had.

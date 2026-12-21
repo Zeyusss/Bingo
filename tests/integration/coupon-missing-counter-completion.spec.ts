@@ -243,9 +243,7 @@ const complete = (order: any, userId: string) =>
   completeOrders(
     [order],
     { id: userId, name: "Buyer", email: "buyer@example.com" },
-    { status: "Paid", paymentIntentId: order.paymentIntentId } as any,
-    "Credit Card",
-  );
+    { status: "Paid", paymentIntentId: order.paymentIntentId } as any);
 
 const describeError = (e: any) =>
   `${e?.constructor?.name}: ${String(e?.message ?? e).replace(/\s+/g, " ")}`;

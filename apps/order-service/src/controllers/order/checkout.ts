@@ -245,8 +245,11 @@ export const confirmCashOnDelivery = async (
       completed = await completeOrders(
         orders,
         req.user,
+        // The legacy spelling, until the queries that match it move: four live predicates compare
+        // this column to exact literals (the undelivered digest, the awaiting-shipment reminder, the
+        // COD receipt sweep and the stranded-cash repair), and a canonical value here would stop
+        // every order placed after the deploy from matching any of them.
         { status: "Pending", paymentMethod: "Cash on Delivery" },
-        "Cash on Delivery",
       );
     } catch (error) {
       if (error instanceof OutOfStockError) {

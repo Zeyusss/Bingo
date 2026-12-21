@@ -8,10 +8,48 @@
 // This lives in the shared package so the service that writes the label and the
 // screens that read it cannot drift apart again: the order service re-exports
 // it, and user-ui and admin-ui import it from here.
-export const CASH_ON_DELIVERY = /cash[\s_-]*on[\s_-]*delivery|\bcod\b/i;
+// The pattern is private: the label-to-channel mapping is single, and `channelOf` is the only place
+// a label is spelled out. The cash test is still exported, because 45 call sites in 23 files ask it
+// directly - and the order service asks it under the alias `isCashOnDeliveryOrder` - and this cut
+// does not move any of them. They become `isCod(channelOf(...))` in the next one, and the export
+// goes with them; until then this comment is a statement about the mapping, not about the callers.
+const CASH_ON_DELIVERY = /cash[\s_-]*on[\s_-]*delivery|\bcod\b/i;
 
 export const isCashOnDelivery = (paymentMethod?: string | null): boolean =>
   CASH_ON_DELIVERY.test(paymentMethod ?? "");
+
+// The channels money can arrive through, named once. These are what a writer stores and what a
+// reader compares against: the label on a row is a legacy spelling of one of these, never a value
+// of its own.
+export const CHANNELS = { CARD: "card", COD: "cod", PAYMOB: "paymob" } as const;
+export type Channel = (typeof CHANNELS)[keyof typeof CHANNELS];
+
+// The card spellings the tree has written: the checkout option id, the label the paid-intent arm
+// writes, and the adapter name an older row can carry.
+const CARD_LABEL = /^credit[\s_-]*card$|^card$|^stripe$/i;
+const PAYMOB_LABEL = /^paymob$/i;
+
+/**
+ * The channel an order's payment method label names, or null when the label names none.
+ *
+ * Null is an answer, not a failure: a row with no method recorded, or one carrying a spelling this
+ * module does not know, is an order nobody can refund through a provider - and a default of `card`
+ * would send it to Stripe to refund something that was never charged there. The cash test is the
+ * shared one, so every spelling the tree has ever written for cash lands on `cod`.
+ */
+export const channelOf = (order: { paymentMethod?: string | null }): Channel | null => {
+  const label = order?.paymentMethod ?? "";
+  if (isCashOnDelivery(label)) return CHANNELS.COD;
+  if (PAYMOB_LABEL.test(label)) return CHANNELS.PAYMOB;
+  if (CARD_LABEL.test(label)) return CHANNELS.CARD;
+  return null;
+};
+
+/**
+ * Whether a channel is the cash one. `null` is deliberately false: an unreadable label must never
+ * take the cash arm implicitly, which is the arm that moves money without a provider.
+ */
+export const isCod = (channel: Channel | null): boolean => channel === CHANNELS.COD;
 
 // What checkout can actually take: a card through Stripe, or cash on delivery
 // (see the checkout page's two paths). The cart panel advertises these, so the

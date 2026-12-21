@@ -152,7 +152,7 @@ describe("clearing a reconciliation stamp", () => {
       include: { items: true },
     });
     expect(completeOrders).toHaveBeenCalledTimes(1);
-    const [orders, buyer, update, label, statuses, options] = completeOrders.mock.calls[0];
+    const [orders, buyer, update, statuses, options] = completeOrders.mock.calls[0];
     expect(orders.map((o: any) => o.id)).toEqual(["order-1"]);
     expect(buyer).toEqual({ id: "buyer-1", name: "Buyer", email: "b@example.com" });
     // Paid, with the stamp cleared in the same write: a cleared order that is not
@@ -166,7 +166,6 @@ describe("clearing a reconciliation stamp", () => {
         reconciliationClearedAt: expect.any(Date),
       }),
     );
-    expect(label).toBe("Credit Card");
     // The clearer passes the writer's own list, so the two cannot drift.
     expect(statuses).toEqual(["pending_payment", "abandoned"]);
     expect(options).toEqual({ claimStampedOrder: true, stockOnly: true });

@@ -145,7 +145,7 @@ describe("a paid session that is half pending and half abandoned", () => {
     await run();
 
     expect(completeOrders).toHaveBeenCalledTimes(1);
-    const [candidates, , , , statuses] = completeOrders.mock.calls[0];
+    const [candidates, , , statuses] = completeOrders.mock.calls[0];
     expect(candidates.map((o: any) => o.id)).toEqual(["o1", "o2"]);
     expect(statuses).toEqual(["pending_payment", "abandoned"]);
   });
