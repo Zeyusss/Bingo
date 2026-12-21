@@ -199,11 +199,46 @@ describe("getRefundsNeedingAttention", () => {
       if (value && typeof value === "object") {
         if ("isSet" in value) return value.isSet === (cell !== undefined && cell !== null);
         if ("lte" in value) return typeof cell === "number" && cell <= value.lte;
+        // The stuck-pending arm asks `gte`: a claimed row comes back to this queue only once the
+        // sweep has spent its attempts, and an evaluator that cannot answer the comparison reads
+        // that arm as never matching - which would make the case below pass for the wrong reason.
+        if ("gte" in value) return typeof cell === "number" && cell >= value.gte;
         if ("in" in value) return (value.in as unknown[]).includes(cell);
         if ("notIn" in value) return !(value.notIn as unknown[]).includes(cell);
       }
       return (cell ?? null) === value;
     });
+
+  it("hides a row claimed from the hand-pay arm until the sweep has spent its attempts, and shows it again at the count the arm asks for", async () => {
+    // Row 1980's stated residual. The guard claims a row carrying `manual` - the right call, the
+    // amount is held and the send is blocked - and the claim leaves it `pending` with the count at
+    // zero. The hand-pay arm asks for the status, the stuck arm asks for REFUND_QUEUE_STUCK_ATTEMPTS,
+    // so the row is in neither until the sweep has spent that many attempts on it.
+    //
+    // The return is the sweep's, one attempt per pass: the row does not come back to the hand-pay
+    // arm, it comes back here as a pending refund a person can work. What this pins is the
+    // boundary, against the route's own where, rather than the clause written as an object.
+    await call();
+    const where = db.orders.findMany.mock.calls[0][0].where;
+    const queued = (row: Record<string, any>) =>
+      where.isDeleted === (row.isDeleted ?? false) && where.OR.some((arm: any) => clauseMatches(arm, row));
+
+    const claimed = {
+      id: "claimed-from-manual",
+      isDeleted: false,
+      status: "Cancelled",
+      refundStatus: "pending",
+      refundAttempts: 0,
+    };
+
+    // Where it was, and where it goes: the hand-pay arm listed it, the claim's zero does not.
+    expect(queued({ ...claimed, refundStatus: "manual" })).toBe(true);
+    expect(queued(claimed)).toBe(false);
+    // One attempt short of the arm is still invisible, which is the part that made this a row.
+    expect(queued({ ...claimed, refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS - 1 })).toBe(false);
+    // At the count the arm asks for, the row is work for a person again.
+    expect(queued({ ...claimed, refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS })).toBe(true);
+  });
 
   it("leaves out an order whose loss is recorded as an amount with no marker", async () => {
     await call();
