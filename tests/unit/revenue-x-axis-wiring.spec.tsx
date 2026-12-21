@@ -192,3 +192,35 @@ describe("the revenue chart feeds its own width to the x axis", () => {
     expect(logged.mock.calls.map((call) => String(call[0]))).toEqual([]);
   });
 });
+
+// The first paint, which none of the cases above can see.
+//
+// Every fake above delivers its width inside `observe()`, so the width is set in the same flush as
+// the first render and the fallback is never on screen. A real ResizeObserver does not do that: it
+// delivers its first entry asynchronously, after layout, which on the live stack left eight
+// overlapping labels painted for 962ms. So this fake records the element and delivers nothing, and
+// the box is stubbed instead - the path the chart takes before the browser paints.
+//
+// With the width measured in a passive effect the first values handed to nivo are the fallback
+// eight; with it measured before paint they are the measured count. That difference is the case.
+it("measures the card before the first paint, so the fallback is never painted", () => {
+  class SilentResizeObserver {
+    constructor(_cb: (entries: any[]) => void) {}
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+  (globalThis as any).ResizeObserver = SilentResizeObserver;
+
+  const originalRect = Element.prototype.getBoundingClientRect;
+  Element.prototype.getBoundingClientRect = function () {
+    return { width: 250, height: 300, top: 0, left: 0, right: 250, bottom: 300, x: 0, y: 0, toJSON: () => ({}) } as DOMRect;
+  };
+  try {
+    render(<RevenueChart />);
+    // Three at 250px - the measured count, on the first values the chart gives nivo.
+    expect(tickLabels()).toEqual(["1 Dec", "11 Dec", "21 Dec"]);
+  } finally {
+    Element.prototype.getBoundingClientRect = originalRect;
+  }
+});
