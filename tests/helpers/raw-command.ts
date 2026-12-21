@@ -126,7 +126,13 @@ export const rawCommandDouble = (seed: Record<string, number> = {}) => {
           `ledger_entries.findAndModify sent availableAt as ${JSON.stringify(set.availableAt)}; a real write sends { $date: <iso> }`,
         );
       }
-      if (set?.orderId !== undefined && typeof set.orderId?.$oid !== "string") {
+            if (typeof set?.createdAt?.$date !== "string") {
+        throw new Error(`ledger_entries.findAndModify sent createdAt as ${JSON.stringify(set?.createdAt)}; the model defaults it, so a raw insert has to write { $date: <iso> }`);
+      }
+      if (typeof set?.currency !== "string") {
+        throw new Error(`ledger_entries.findAndModify sent currency as ${JSON.stringify(set?.currency)}; the model defaults it to "EGP" and a raw insert has to write it`);
+      }
+if (set?.orderId !== undefined && typeof set.orderId?.$oid !== "string") {
         throw new Error(`ledger_entries.findAndModify sent orderId as ${JSON.stringify(set.orderId)}; a real write sends { $oid: <id> }`);
       }
       // Extended JSON is what the command carries; the row a caller reads back is the document the
