@@ -641,6 +641,16 @@ const main = () => {
       return null;
     }
   })();
+  // An explicitly empty `--files` is the same fact as a base with nothing changed: the selector
+  // named nothing. It is caught here rather than inside `changedPaths` so the evidence is written
+  // on this path too - a case drives this one end to end, because a reason chosen at the call site
+  // is only proven by a run of the call site.
+  if (files !== null && files.length === 0) {
+    writeEvidence(evidenceOut, { base, head, apps: [], reason: "selector-empty" });
+    throw new CannotRun(
+      `--files was given with no paths, so this step was asked to measure nothing against ${base}. An empty selector is a broken invocation, not a diff with nothing to check.`,
+    );
+  }
   const changed = changedPaths({ base, files });
   // A selector that names nothing is a question with no subject, not a diff with nothing to check:
   // the harness asked this step to measure a set and handed it an empty one. It is the one of the

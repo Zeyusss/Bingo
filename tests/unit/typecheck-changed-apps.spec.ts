@@ -14,6 +14,7 @@
 // because an unmapped path is a gap in the script rather than a clean project.
 const {
   absence,
+  writeEvidence,
   needsFullComparison,
   fullSpecsComparison,
   nothingToCheck,
@@ -47,6 +48,79 @@ describe("the absence this step reports", () => {
     // imports. The absence is real; the point is that it is now named rather than inferred.
     expect(absence(["tests/unit/a.spec.ts"], new Set(["tests/unit/a.spec.ts"]))).toBe("no-importing-project");
     expect(nothingToCheck(["tests/unit/a.spec.ts"], new Set(["tests/unit/a.spec.ts"]))).toBe(3);
+  });
+});
+
+describe("what the step writes, and what the job reads back", () => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { readEvidence } = require("../../scripts/typecheck-apps-evidence");
+
+  const written = (payload: any) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apps-evidence-"));
+    const file = path.join(dir, "apps-scope.json");
+    writeEvidence(file, payload);
+    return { file, parsed: JSON.parse(fs.readFileSync(file, "utf8")) };
+  };
+
+  // The writer is driven, not the reason function: a case that pins `absence()` alone leaves the
+  // file free to say `measured` over an empty selection, which the reader then accepts - the exact
+  // green this cut exists to remove.
+  it("writes the reason it decided, for each of the four", () => {
+    for (const reason of ["measured", "no-changed-path", "no-importing-project", "selector-empty"]) {
+      const { parsed } = written({ base: "origin/master", head: "abc123", apps: [], reason });
+      expect(parsed).toEqual({ base: "origin/master", head: "abc123", apps: [], reason });
+    }
+  });
+
+  it("names the projects it compiled when it measured something", () => {
+    const { parsed } = written({ base: "origin/master", head: "abc123", apps: ["order-service"], reason: "measured" });
+    expect(parsed.apps).toEqual(["order-service"]);
+  });
+
+  it("lets the reader through on the three allowed reasons and names what it saw", () => {
+    for (const reason of ["measured", "no-changed-path", "no-importing-project"]) {
+      const { file } = written({ base: "origin/master", head: "abc123", apps: [], reason });
+      const answer = readEvidence(file);
+      expect(answer.ok).toBe(true);
+      expect(answer.line).toContain(reason);
+    }
+  });
+
+  it("reds the reader on an empty selector, which is the green this cut removes", () => {
+    const { file } = written({ base: "origin/master", head: "abc123", apps: [], reason: "selector-empty" });
+    const answer = readEvidence(file);
+    expect(answer.ok).toBe(false);
+    expect(answer.line).toMatch(/empty selector is a broken invocation/);
+  });
+
+  it("reds the reader when the scope step wrote nothing at all", () => {
+    const answer = readEvidence("/nonexistent/apps-scope.json");
+    expect(answer.ok).toBe(false);
+    expect(answer.line).toMatch(/wrote nothing/);
+  });
+
+  // The call site, driven end to end: a reason chosen inside `main()` is not proven by a case that
+  // calls the writer directly, and pinning the reason there leaves every case green.
+  it("writes selector-empty from the real call site, and the reader reds on what it wrote", () => {
+    const { spawnSync } = require("node:child_process");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apps-call-site-"));
+    const file = path.join(dir, "apps-scope.json");
+    const run = spawnSync(
+      process.execPath,
+      ["scripts/typecheck-changed-apps.js", "--files", "", "--evidence-out", file],
+      { cwd: path.resolve(__dirname, "../.."), encoding: "utf8" },
+    );
+    expect(run.status).not.toBe(0);
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(parsed.reason).toBe("selector-empty");
+    expect(readEvidence(file).ok).toBe(false);
+  });
+
+  it("reds the reader on a reason it does not know", () => {
+    const { file } = written({ base: "origin/master", head: "abc123", apps: [], reason: "skipped" });
+    expect(readEvidence(file).ok).toBe(false);
   });
 });
 
