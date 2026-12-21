@@ -14,7 +14,10 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     orders: { findUnique: jest.fn(), findFirst: jest.fn() },
-    order_cases: { findFirst: jest.fn().mockResolvedValue(null) },
+    // The shared accessor reads cases through `aggregateRaw`, so a double with only `findFirst`
+    // makes the read throw rather than answer - the fixture class this cut's own sweep could not
+    // see, because this spec landed after the cut's base.
+    order_cases: { findFirst: jest.fn().mockResolvedValue(null), aggregateRaw: jest.fn().mockResolvedValue([]) },
     order_events: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },
     ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },
     products: { findMany: jest.fn().mockResolvedValue([]) },
