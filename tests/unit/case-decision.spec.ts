@@ -1,3 +1,4 @@
+import { guardSharedDouble } from "../helpers/shared-double-guard";
 import { caseRefundCloseReasonOf } from "@packages/utils/case-refund-close-reason";
 import { refundedCashTitle } from "../../packages/utils/refund-copy";
 import { REFUND_OUTCOME_TITLES, refundOutcomeBody } from "../../apps/order-service/src/utils/refund-notifications";
@@ -323,6 +324,23 @@ beforeEach(() => {
   redis.eval.mockResolvedValue(1);
   provider(async () => ({ provider: "stripe", refunded: true, pending: false, message: "refunded" }));
 });
+
+// Every member of the shared double is put back the way this file's own beforeEach left it: a
+// case that installs an answer and walks away leaves it installed for every case after it, and
+// `jest.clearAllMocks()` does not touch implementations.
+// The three members this file installs once and never re-installs: the log's reads answer from the
+// factory and nothing puts them back, and `create` is only `mockClear`'d, which clears calls and
+// not the implementation.
+//
+// `order_cases.aggregateRaw` is deliberately NOT on this list, and its absence is not an omission
+// to fix: the file re-installs it in the same beforeEach that clears the calls, so it cannot leak
+// and watching it would only red cases doing the right thing. It is the shape the other three
+// should copy, not a member to add here.
+guardSharedDouble("case-decision", prisma as any, [
+  "__tx.order_events.findMany",
+  "__tx.order_events.findUnique",
+  "__tx.order_events.create",
+]);
 
 describe("a case is decided once", () => {
   it("refuses to settle a cash refund whose reservation is gone", async () => {
