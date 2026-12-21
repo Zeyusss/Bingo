@@ -122,6 +122,7 @@ import prisma from "@packages/libs/prisma";
 
 import router from "../../apps/order-service/src/routes/order.routes";
 import { sessionFor } from "../helpers/csrf-session";
+import { guardSharedDouble } from "../helpers/shared-double-guard";
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 
@@ -167,6 +168,42 @@ const cancel = (body: any = { reason: "buyer asked on WhatsApp" }, headers: Reco
     body: JSON.stringify(body),
   });
 
+// Two shared doubles, both created once and neither re-created per case: the module mock's client
+// and `tx`, the transaction handle the mock's `$transaction` hands the code under test. Both
+// outlive a case, so both are watched - and the four members the beforeEach below re-installs
+// (order_items.findMany, orders.findUnique, tx.orders.updateMany, tx.discount_codes.updateMany, and
+// tx.coupon_redemptions.findMany/deleteMany) are not, because a member put back every case cannot
+// leak. The last two were added to that reset because the guard found them leaking.
+guardSharedDouble("admin-cancel-order client", prisma as any, [
+  "$transaction",
+  "order_events.findMany",
+  "order_events.findUnique",
+  "order_events.create",
+  "orders.update",
+  "orders.updateMany",
+  "shops.findUnique",
+  "users.findFirst",
+  "notifications.create",
+  "audit_logs.create",
+  "order_cases.aggregateRaw",
+  "order_cases.findMany",
+  "ledger_entries.findFirst",
+]);
+guardSharedDouble("admin-cancel-order tx", tx as any, [
+  "order_events.findMany",
+  "order_events.findUnique",
+  "order_events.create",
+  "orders.findUnique",
+  "products.update",
+  "products.updateMany",
+  "coupon_redemptions.create",
+  "discount_codes.findUnique",
+  "coupon_user_usage.updateMany",
+  "order_cases.aggregateRaw",
+  "order_cases.findMany",
+  "ledger_entries.findFirst",
+]);
+
 beforeEach(() => {
   // The raw command's store lives as long as this file's mocked client, so it starts each case
   // where that case's row is: the writer refuses a reply that is not the number its own read computed.
@@ -176,6 +213,13 @@ beforeEach(() => {
   db.orders.findUnique.mockResolvedValue(paidOrder());
   tx.orders.updateMany.mockResolvedValue({ count: 1 });
   tx.discount_codes.updateMany.mockResolvedValue({ count: 1 });
+  // These two are armed by the coupon cases and nothing put them back, so a later case asking the
+  // redemptions read inherited the previous case's answer. The guard found it: both were watched,
+  // and it named them on the first case that followed the case that armed them.
+  tx.coupon_redemptions.findMany.mockReset();
+  tx.coupon_redemptions.findMany.mockResolvedValue([]);
+  tx.coupon_redemptions.deleteMany.mockReset();
+  tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 0 });
   processRefund.mockResolvedValue({ refunded: true, pending: false, message: "refunded" });
   refundAlreadyIssued.mockResolvedValue(false);
 });
