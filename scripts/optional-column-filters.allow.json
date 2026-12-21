@@ -3,8 +3,8 @@
     {
       "file": "apps/order-service/src/controllers/order/reconciliation.ts",
       "field": "needsReconciliationAt",
-      "fnHash": "4d3411e048adbbfe",
-      "reason": "The loss claim's compare-and-set, where the same transaction writes every column of the row above this clause, so needsReconciliationAt is present on that row - possibly as an explicit null - and matching an explicit null is the intent. It would be wrong if a row could reach this claim without the close having written that column: the claim would then match nothing and the loss would go unrecorded. Reviewing that means reading the close's write, not this line."
+      "fnHash": "20cdf3da92c3d2d7",
+      "reason": "The loss claim's compare-and-set, where the same transaction writes every column of the row above this clause, so needsReconciliationAt is present on that row - possibly as an explicit null - and matching an explicit null is the intent. It would be wrong if a row could reach this claim without the close having written that column: the claim would then match nothing and the loss would go unrecorded. Reviewing that means reading the close's write, not this line. Re-read on 2026-12-22, when the abandoned-refund arm in this function began appending the movement its release made to the order's log (`recordRefundMovementIn`) and the release began answering a signed `movementMinor`: that is a write on a different model, and a figure the close's own update carries instead of assigning, so the columns the close writes above this claim are the same set it wrote before - `needsReconciliationAt: null` at reconciliation.ts:1223 is still written by the same update that closed the row, still inside this transaction. The claim, its where and its empty data are untouched, so a zero match here still means the claim matched nothing and the loss was not written to the log - the state that throws below rather than answering 200 over a log nobody wrote."
     }
   ]
 }
