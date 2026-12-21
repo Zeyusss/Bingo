@@ -234,7 +234,7 @@ jobs:
 
       - name: The apps a PR changes type-check
         if: steps.apps-scope.outputs.applicable != 'false'
-        run: node --max-old-space-size=2048 scripts/typecheck-changed-apps.js --base "$(git merge-base origin/master HEAD)"
+        run: node --max-old-space-size=2048 scripts/typecheck-changed-apps.js --base "$(git merge-base origin/master HEAD)" --specs-evidence "$RUNNER_TEMP/specs-compiled.json"
 
       # Every backend service is type-checked here from its own tsconfig.app.json.
       # `nx build` runs the webpack service builds, which do not type-check the
