@@ -13,6 +13,11 @@
 // The fifth is the refusal: a changed path under apps/ that no project covers exits 2,
 // because an unmapped path is a gap in the script rather than a clean project.
 const {
+  needsFullComparison,
+  fullSpecsComparison,
+  nothingToCheck,
+  SPECS_CONFIG,
+  CannotRun: CannotRunFromModule,
   reExportedByIndex,
   projectsFor,
   describeSet,
@@ -204,3 +209,53 @@ function parse(...lines: string[]) {
   const { parseErrors } = require("../../scripts/typecheck-specs");
   return parseErrors(lines.join("\n"));
 }
+
+// The file that defines the measurement, measured.
+//
+// `tests/tsconfig.specs.json` decides how every spec in the tree resolves, and until this arm a diff
+// that changed it failed with CANNOT RUN - a changed file under tests/ in nobody's evidence. That is
+// a refusal, not a measurement: the instrument could be edited with nothing measuring the edit, and
+// the step that would have caught every other kind of blind spot was the one that could not look at
+// itself. These cases pin the arm in both directions, because a config change that quietly stopped
+// the refusal without running anything would read exactly like a pass.
+describe("a diff that changes the specs config", () => {
+  it("asks for the full comparison, and a spec-only diff does not", () => {
+    expect(needsFullComparison(["tests/tsconfig.specs.json"])).toBe(true);
+    expect(needsFullComparison(["tests/unit/something.spec.ts"])).toBe(false);
+    expect(SPECS_CONFIG).toBe("tests/tsconfig.specs.json");
+  });
+
+  it("counts the config as measured only when the comparison ran", () => {
+    // Measured: the config is not an unaccounted file, so a config-only diff is a pass with nothing
+    // for the slices to check.
+    expect(nothingToCheck([SPECS_CONFIG], new Set(), { configMeasured: true })).toBe(0);
+
+    // Not measured: the same diff is the shape the refusal was written for, and it must still throw
+    // rather than pass quietly. This is the assertion that reds if the arm is deleted.
+    expect(() => nothingToCheck([SPECS_CONFIG], new Set())).toThrow(CannotRunFromModule);
+  });
+
+  it("runs the whole-tree comparison through node with the heap cap the config documents", () => {
+    const calls: any[] = [];
+    const code = fullSpecsComparison((...args: any[]) => {
+      calls.push(args);
+      return { status: 0 };
+    });
+
+    expect(code).toBe(0);
+    expect(calls).toHaveLength(1);
+    const [command, argv] = calls[0];
+    expect(command).toBe(process.execPath);
+    expect(argv).toContain("--max-old-space-size=2048");
+    expect(argv).toContain("scripts/typecheck-specs.js");
+  });
+
+  it("carries the comparison's own failure out, and does not turn a killed run into a pass", () => {
+    // A non-zero status from the child is the answer: 1 for baseline drift, 2 for a run that could
+    // not be read. Neither may become 0 on the way through this wrapper.
+    expect(fullSpecsComparison(() => ({ status: 1 }))).toBe(1);
+    expect(fullSpecsComparison(() => ({ status: 2 }))).toBe(2);
+    expect(fullSpecsComparison(() => ({ error: new Error("no node") }))).toBe(2);
+    expect(fullSpecsComparison(() => ({ status: null }))).toBe(2);
+  });
+});
