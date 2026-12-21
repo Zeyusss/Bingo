@@ -514,6 +514,13 @@ describe("a reopened case and the lines its abandoned round took", () => {
     const seqs = store.order_events.filter((row: any) => row.kind === "refund_committed").map((row: any) => row.seq);
     expect(seqs).toEqual([1, 3]);
     expect(store.order_events.filter((row: any) => row.kind === "refund_released").map((row: any) => row.seq)).toEqual([2]);
+
+    // And the arithmetic survives the round trip, which is what this case is really for: two
+    // commitments and one release, and at the end the fold's committed figure is the figure the
+    // order row carries. Before the release was a fact on the log, the row said one thing and the
+    // fold said the sum of both commitments - the state a later decision caps itself against.
+    const folded = deriveOrderState(store.order_events.map((row: any) => ({ ...row })) as any);
+    expect(folded?.committedMinor).toBe(store.orders[0].refundedMinor);
   });
 
   it("still caps the reopened round at what the line actually holds", async () => {

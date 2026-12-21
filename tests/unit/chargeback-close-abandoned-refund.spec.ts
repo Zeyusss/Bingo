@@ -109,7 +109,7 @@ const closeOnce = async (order: any) => {
   // the store had already passed, and the writer refused it by name - which is the guard doing
   // its job on a fixture that did not model the row.
   const raw = require("../helpers/raw-command").rawCommandDouble({ [ORDER_ID]: 3 });
-  const txOrders = {
+  const txOrders: any = {
     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     findUnique: jest.fn(async () => ({ stateVersion: raw.versions.get(ORDER_ID) ?? 3 })),
   };
@@ -128,9 +128,14 @@ const closeOnce = async (order: any) => {
       order_cases: { aggregateRaw: caseRowsAggregateRaw([]), count: jest.fn().mockResolvedValue(0) },
       $runCommandRaw: raw,
       order_events: {
-      findMany: jest.fn(async () => [{ seq: 1, kind: "order_placed", actorType: "buyer", at: new Date(0), data: null }]),
+        findMany: jest.fn(async () => [{ seq: 1, kind: "order_placed", actorType: "buyer", at: new Date(0), data: null }]),
         findUnique: jest.fn(async () => null),
-        create: jest.fn(async (args: any) => args?.data ?? {}),
+        // What the close appends, kept so a case can read it: the log is the record, and these
+        // cases assert on it rather than on the columns alone.
+        create: jest.fn(async (args: any) => {
+          (txOrders.__events ??= []).push(args?.data ?? {});
+          return args?.data ?? {};
+        }),
       },
     })),
   );
@@ -164,11 +169,27 @@ describe("the lost chargeback close, on a queued refund", () => {
   });
 
   it("cancels the whole cap when nothing has gone back", async () => {
-    const { body } = await closeOnce(
+    const { body, txOrders } = await closeOnce(
       stampedOrder({ refundedMinor: 30000, refundSettledMinor: null }),
     );
     expect(body.refundAbandoned).toEqual({ amountMinor: 30000, status: "pending" });
     expect(body.message).toContain("300.00 EGP was cancelled and will not be sent");
+
+    // And the movement this arm made is a fact on the order's log, in the same commit. The arm
+    // assigns the marker over the committed figure - 30,000 down to nothing - so the fold has to
+    // hear about it, or it goes on reporting a commitment the row no longer carries.
+    const appended = (txOrders as any).__events ?? [];
+    expect(appended).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: "refund_released",
+          actorType: "admin",
+          actorId: "admin-1",
+          idempotencyKey: `refund_released:${ORDER_ID}:close:${ORDER_ID}:abandoned`,
+          data: { amountMinor: 30000 },
+        }),
+      ]),
+    );
   });
 
   it("prints no owed clause at zero when the money had already gone back", async () => {
