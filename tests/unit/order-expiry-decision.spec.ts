@@ -480,6 +480,11 @@ const fakeClient = (initial: { order?: any; row?: any; orderWriteCount?: number 
       inTransaction = true;
       try {
         return await fn(transactionView(client));
+      } catch (error) {
+        // Recorded so a case can tell a refusal thrown inside the transaction (which rolls it back)
+        // from one returned from it (which commits): the two read the same from the result alone.
+        state.transactionThrew = true;
+        throw error;
       } finally {
         inTransaction = false;
       }
@@ -596,6 +601,50 @@ describe("the applier writes the landing and the row in one transaction", () => 
     expect(result.arm).toBe("refused");
     expect(result.reason).toBe("case_holds_money");
     expect(releaseReservation).not.toHaveBeenCalled();
+    expect(writes(calls, "orders")).toHaveLength(0);
+  });
+
+  // The release used to run before the transaction was opened, so a case hold landing between the
+  // two found the units already returned and nothing left to refuse. It now runs inside the
+  // decision's own transaction, before the claim that takes the order out of pending_payment.
+  it("gives the units back inside the decision's own transaction, not before it", async () => {
+    const { client, calls } = fakeClient({ order: PENDING_STAMPED });
+
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "no_payment_taken" });
+
+    expect(result.arm).toBe("applied");
+    const [releaseArgs] = release.mock.calls[0];
+    // A transaction handle rather than the root client: the release joins the transaction that also
+    // writes the row and cancels the order, so the three land or fall back together.
+    expect(releaseArgs.tx).toBeDefined();
+    expect(releaseArgs.tx).not.toBe(client);
+    expect(releaseArgs.tx[Symbol.for("prisma.client.transaction.id")]).toEqual(expect.any(String));
+    // And the order inside that transaction: the row first, then the units, then the claim - the
+    // claim is what takes the order out of the status the release is keyed on, so it cannot go first.
+    // The row write it shares the transaction with, and the claim it must still come before: the
+    // claim is what takes the order out of the status the release is keyed on.
+    expect(writes(calls, "reconciliation_work_items")[0].inTransaction).toBe(true);
+    expect(release.mock.invocationCallOrder[0]).toBeLessThan(cancelClaim.mock.invocationCallOrder[0]);
+  });
+
+  it("refuses, and rolls the decision back, when the release cannot finish inside the transaction", async () => {
+    // A stuck release used to answer before anything was written. Inside the transaction it throws,
+    // so the row the decision had already written is rolled back with it rather than left recorded
+    // against an order whose units stayed held.
+    const { client, calls, state } = fakeClient({ order: PENDING_STAMPED });
+    release.mockResolvedValueOnce({ released: 0, stuck: 1 });
+
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "no_payment_taken" });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("reservation_stuck");
+    // Thrown, not returned: a refusal returned from inside the transaction body commits it, which
+    // would record a decision against an order whose units stayed held.
+    expect(state.transactionThrew).toBe(true);
+    expect(result.sentence).toBe(
+      "The units this order still holds could not be given back, so it was not cancelled: it keeps its stamp and this row stays open, and the next attempt retries the release. Nothing was recorded.",
+    );
+    expect(cancelClaim).not.toHaveBeenCalled();
     expect(writes(calls, "orders")).toHaveLength(0);
   });
 

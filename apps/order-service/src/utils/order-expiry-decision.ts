@@ -763,6 +763,16 @@ const orderWriteFor = (
 class OrderMovedDuringDecision extends Error {}
 
 /**
+ * The reservation could not be given back inside the decision's transaction.
+ *
+ * Thrown rather than returned: a refusal returned from inside the transaction body commits it, and
+ * a committed decision whose units stayed held is the shape this release exists to avoid. The throw
+ * rolls the row write, the order write and the release back together, and the caller turns it into
+ * the same refusal the release used to answer with before the transaction.
+ */
+class ReservationStuckDuringDecision extends Error {}
+
+/**
  * Gives a pending order's stock reservation back BEFORE the order leaves pending_payment.
  *
  * The order matters and the lifecycle job says why in its own words: marking the order gone first
@@ -775,6 +785,7 @@ class OrderMovedDuringDecision extends Error {}
  */
 const releaseReservationBeforeCancel = async (
   order: ExpiryOrderFacts,
+  tx?: Prisma.TransactionClient,
 ): Promise<{ ok: true } | { ok: false; sentence: string }> => {
   const items = Array.isArray(order.items)
     ? order.items.map((item: any) => ({ productId: String(item.productId), quantity: Number(item.quantity ?? 0) }))
@@ -784,6 +795,10 @@ const releaseReservationBeforeCancel = async (
     sessionId: order.sessionId ?? null,
     items,
     reason: `order ${order.id} cancelled by an expiry decision`,
+    // The decision's own transaction when there is one: the units and the decision to cancel them
+    // commit together, so a hold that lands between the read and this release cannot find them
+    // already returned - the case clause and the release are now the same transaction's.
+    tx,
   });
   const stuck = Number((released as { stuck?: number } | undefined)?.stuck ?? 0);
   if (stuck > 0) return { ok: false, sentence: RESERVATION_STUCK_SENTENCE };
@@ -888,9 +903,18 @@ const decideInTransaction = async (
   }
 
   if (write.kind === "cancel") {
-    // No items: an order that never completed has its units held in a reservation, which the caller
-    // releases before this runs. Handing the items here would restock units that release just put
-    // back - the sellable count would end above what it started at.
+    // The units go back inside this transaction, before the order leaves the status the release is
+    // keyed on. It used to run before the transaction was opened, which left a window: a case hold
+    // landing between that release and this claim found the units already returned and nothing left
+    // to refuse. Here a hold that arrives first makes the claim fail, and a release that cannot
+    // finish throws and takes the row and the order back with it.
+    if (stampedOrderStatuses().includes(String(fresh.status ?? ""))) {
+      const released = await releaseReservationBeforeCancel(fresh, tx);
+      if (!released.ok) throw new ReservationStuckDuringDecision();
+    }
+    // No items: an order that never completed has its units held in a reservation, which the release
+    // above has just put back. Handing the items here would restock them twice - the sellable count
+    // would end above what it started at.
     const claimed = await cancelOrderClaim(tx, fresh, [], {
       extraGuard: [{ needsReconciliationAt: { not: null } }],
       extraData: write.data,
@@ -1097,21 +1121,16 @@ export const applyExpiryDecision = async (
   // completion already ran for has no reservation left - it was consumed into the sale - so asking
   // would count a hold that does not exist. Which of the two this is follows from the status the
   // order is in, not from the landing: both cancel landings reach orders of either shape.
-  const unitsStillHeld = stampedOrderStatuses().includes(String(order.status ?? ""));
-  if (plan.arm === "applied" && unitsStillHeld && (plan.landing === "cancel" || plan.landing === "cancel_refunded")) {
-    // The row is read before the units move: a row someone else already decided must not release a
-    // reservation for an order that is staying open. The authoritative check is still the CAS inside
-    // the transaction; this one keeps the release off a row that is already gone.
+  // A row someone else already decided is refused before the transaction is opened at all. It is a
+  // courtesy read, not the guard: the row CAS inside the transaction is what decides, and the release
+  // below runs inside that same transaction so it cannot move units for a decision that then loses.
+  if (plan.arm === "applied" && (plan.landing === "cancel" || plan.landing === "cancel_refunded")) {
     const row = await deps.prisma.reconciliation_work_items.findUnique({
       where: { queue_subjectId: { queue: ORDER_EXPIRY_QUEUE, subjectId: input.orderId } },
       select: { decidedAt: true },
     });
     if (row?.decidedAt) {
       return refused("row_already_decided", ROW_DECIDED_SENTENCE, input.decision, order);
-    }
-    const released = await releaseReservationBeforeCancel(order);
-    if (!released.ok) {
-      return refused("reservation_stuck", released.sentence, input.decision, order);
     }
   }
 
@@ -1120,6 +1139,9 @@ export const applyExpiryDecision = async (
   } catch (error) {
     // The order CAS missed after the row was written: the throw rolled the row back, so nothing is
     // recorded and the person is told the order moved rather than that their decision landed.
+    if (error instanceof ReservationStuckDuringDecision) {
+      return refused("reservation_stuck", RESERVATION_STUCK_SENTENCE, input.decision, order);
+    }
     if (error instanceof OrderMovedDuringDecision) {
       return refused("order_moved", ORDER_MOVED_SINCE_READ_SENTENCE(order), input.decision, order);
     }
