@@ -17,6 +17,11 @@ jest.mock("@packages/libs/prisma", () => {
     case_events: { create: jest.fn() },
     withdrawal_requests: { findMany: jest.fn() },
     ledger_entries: { findFirst: jest.fn(), count: jest.fn(), findMany: jest.fn() },
+    // The order's log, for the movement a release appends inside this transaction, and the
+    // version move that append makes. The bundle below declares both, so a fixture that loses
+    // either is refused at construction rather than at the writer's first line.
+    order_events: { create: jest.fn(async (args: any) => args?.data ?? {}), findUnique: jest.fn(async () => null), findMany: jest.fn(async () => []) },
+    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
   };
   const prisma: any = {
     order_cases: { findUnique: jest.fn(), findFirst: jest.fn() },
@@ -24,12 +29,18 @@ jest.mock("@packages/libs/prisma", () => {
     orders: tx.orders,
     shops: { findUnique: jest.fn() },
     withdrawal_requests: tx.withdrawal_requests,
+    // The bundle declares the log for both carriers: the append is a write inside the
+    // transaction, and the root carries the model so the double's presence check passes.
+    order_events: tx.order_events,
   };
   // Wired through the shared double: the callback is handed the double's tx client, so a
   // write the product code makes on the root client while that transaction is open is
   // recorded and refused instead of landing in the same fake and looking like a write
   // inside the transaction.
-  const double = require("../helpers/transaction-double").transactionDouble(prisma, { tx, models: { orders: ["decrement"] } });
+  const double = require("../helpers/transaction-double").transactionDouble(prisma, {
+    tx,
+    models: { ...require("../helpers/transaction-double").MODELS.orderEvents, orders: ["decrement", "increment"] },
+  });
   prisma.$transaction = jest.fn(double.$transaction);
   (globalThis as any).__double = double;
   prisma.__tx = tx;
@@ -61,7 +72,12 @@ const {
 const NOW = new Date("2026-12-09T12:00:00Z");
 
 // Call counts are part of what these cases assert, so nothing carries over between them.
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => {
+  jest.clearAllMocks();
+  // The shared raw double keeps a version per order for the life of the file, and each case
+  // models a fresh row: without this the second case's append computes 1 while the store answers 2.
+  require("../helpers/raw-command").resetRawCommandDoubles();
+});
 
 const caseRow = (over: Record<string, any> = {}) => ({
   id: "case-1",
@@ -119,7 +135,7 @@ const refusalFor = async (
     : Array.from({ length: ledger.movements ?? 0 }, () => ({ caseId: null }));
   const keyedCaseIds = new Set((ledger.keyedCaseIds ?? []).map(String));
   const client: any = {
-    orders: { findUnique: jest.fn(async () => ({ ...order })) },
+    orders: { findUnique: jest.fn(async () => ({ stateVersion: 0, stateProjection: null, lastEventAt: null, ...order })) },
     withdrawal_requests: { findMany: jest.fn(async () => []) },
     ledger_entries: {
       findFirst: jest.fn(async (args: any) => {

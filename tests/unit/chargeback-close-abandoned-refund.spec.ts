@@ -103,9 +103,15 @@ const closeOnce = async (order: any) => {
   // The close's own write, and the projection write the event append makes after it: the
   // append folds the row's snapshot forward, so the transaction client needs a read and an
   // event collection as well as the conditional update.
+  // The version the row holds is the one the shared double last answered, because this close
+  // appends twice in one transaction (the abandoned movement, then the loss) and each append
+  // reads the row before it writes. A constant 3 here made the second append compute a number
+  // the store had already passed, and the writer refused it by name - which is the guard doing
+  // its job on a fixture that did not model the row.
+  const raw = require("../helpers/raw-command").rawCommandDouble({ [ORDER_ID]: 3 });
   const txOrders = {
     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-    findUnique: jest.fn(async () => ({ stateVersion: 3 })),
+    findUnique: jest.fn(async () => ({ stateVersion: raw.versions.get(ORDER_ID) ?? 3 })),
   };
   (prisma.orders.findUnique as jest.Mock).mockResolvedValue(order);
   (prisma.$transaction as jest.Mock).mockImplementation(async (fn: any) =>
@@ -120,7 +126,7 @@ const closeOnce = async (order: any) => {
       // assigns from the marker. No case rows here, so the count is zero and the guard
       // does not refuse; the refusing case lives in lost-chargeback-close.spec.ts.
       order_cases: { aggregateRaw: caseRowsAggregateRaw([]), count: jest.fn().mockResolvedValue(0) },
-      $runCommandRaw: require("../helpers/raw-command").rawCommandDouble({ "5f2b8c1e9a7d4b0012ab34cd": 3 }),
+      $runCommandRaw: raw,
       order_events: {
       findMany: jest.fn(async () => [{ seq: 1, kind: "order_placed", actorType: "buyer", at: new Date(0), data: null }]),
         findUnique: jest.fn(async () => null),
