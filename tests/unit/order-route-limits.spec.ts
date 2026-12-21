@@ -52,6 +52,14 @@ jest.mock("@packages/middleware/closed-account-order-reads", () => ({
 jest.mock("@packages/middleware/csrf", () => ({
   requireCsrf: () => (_req: any, _res: any, next: any) => next(),
 }));
+// The password re-entry on the money routes is not this file's subject - the ceiling is - so it
+// passes in both shapes and every case reaches the bucket it was written for. Its refusal is
+// proven on the real route in seller-delivery-reauth-route.spec.ts.
+jest.mock("@packages/middleware/requireRecentReauth", () => ({
+  __esModule: true,
+  requireRecentReauth: (_req: any, _res: any, next: any) => next(),
+  requireRecentReauthSaying: () => (_req: any, _res: any, next: any) => next(),
+}));
 jest.mock("@packages/middleware/authorizeRoles", () => ({
   isAdmin: (_req: any, _res: any, next: any) => next(),
   isSeller: (_req: any, _res: any, next: any) => next(),

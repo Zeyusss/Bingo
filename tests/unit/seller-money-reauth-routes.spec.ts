@@ -40,10 +40,12 @@ const routesIn = (file: string): Route[] => {
 };
 
 const routes = routesIn(ROUTE_FILE);
-// The seller routes whose subject is the money itself: where it is paid to, and asking for
-// it. sellerCsrf alone is not the selector - two other seller writes carry it and move no
-// money (answering a help request, moving a delivery's status).
-const MONEY_PATHS = ["/seller/payout-destinations", "/seller/withdrawals"];
+// The seller routes whose subject is the money itself: where it is paid to, asking for it, and
+// the delivery step that starts it. sellerCsrf alone is not the selector - another seller write
+// carries it and moves no money (answering a help request). Moving a delivery's status is on the
+// list because its last step, Delivered, is what starts the shop's payout into the wallet: the
+// route was the one seller door onto that transition without this guard.
+const MONEY_PATHS = ["/seller/payout-destinations", "/seller/withdrawals", "/update-status/"];
 const sellerMoneyWrites = routes.filter(
   (route) =>
     ["POST", "PUT", "PATCH", "DELETE"].includes(route.method) &&
@@ -73,7 +75,7 @@ beforeEach(() => jest.clearAllMocks());
 describe("the seller money routes carry a re-authentication guard", () => {
   it("reads a route table big enough to police", () => {
     expect(routes.length).toBeGreaterThan(40);
-    expect(sellerMoneyWrites.length).toBe(4);
+    expect(sellerMoneyWrites.length).toBe(5);
   });
 
   it("puts requireRecentReauth on every one of them", () => {
@@ -81,6 +83,15 @@ describe("the seller money routes carry a re-authentication guard", () => {
       .filter((route) => !route.chain.includes("requireRecentReauth"))
       .map((route) => `${route.where} ${route.method}`);
     expect(missing).toEqual([]);
+  });
+
+  it("names the delivery step among them, because Delivered starts the payout", () => {
+    const delivery = sellerMoneyWrites.filter((route) => route.chain.includes("/update-status/"));
+    expect(delivery).toHaveLength(1);
+    // The route refuses in its own words (requireRecentReauthSaying), which is why the match is
+    // the guard's name rather than an exact identifier.
+    expect(delivery[0].chain).toContain("requireRecentReauth");
+    expect(delivery[0].chain).toContain("updateDeliveryStatus");
   });
 
   it("names the withdrawal routes among them, so the body's claim is the code's", () => {

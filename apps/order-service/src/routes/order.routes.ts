@@ -70,7 +70,10 @@ import {
 } from "../controllers/order";
 import { hasUserAccount, isAdmin, isSeller } from "@packages/middleware/authorizeRoles";
 import { requireRecentAdminMfa } from "@packages/middleware/requireRecentAdminMfa";
-import { requireRecentReauth } from "@packages/middleware/requireRecentReauth";
+import {
+  requireRecentReauth,
+  requireRecentReauthSaying,
+} from "@packages/middleware/requireRecentReauth";
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import {
@@ -822,12 +825,24 @@ const sellerOrderStatusRateLimiter = rateLimit({
     retryAfter: 60,
   },
 });
+// The last step of this ladder is money. Delivered is what starts the shop's payout into the
+// wallet (the earning row updateDeliveryStatus writes after its claim), so the person the money
+// moves to is the person asserting the parcel arrived - a session minted by a password is not
+// enough to assert it, and this route was the one seller door onto that transition without the
+// password re-entry the four routes above carry (packages/middleware/requireRecentReauth.ts).
+// On the whole ladder rather than on the Delivered step alone: one route serves every step, and a
+// session that can walk a parcel up to the last click is the same session asking for the money.
+// Its own sentence, because this route changes no destination. The admin door on the same handler
+// carries requireRecentAdminMfa instead.
 router.put(
   "/update-status/:orderId",
   isAuthenticated,
   isSeller,
   sellerCsrf,
   sellerOrderStatusRateLimiter,
+  requireRecentReauthSaying(
+    "Confirm your password before marking an order delivered: the delivery is what releases this shop's money."
+  ),
   updateDeliveryStatus
 );
 // Admins move any shop's order. The seller route above refuses them ("You are
