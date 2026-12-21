@@ -224,8 +224,7 @@ const RefundsNeedingAttentionPage = () => {
         <div>
           <h1 className="text-2xl font-bold text-gray-900">Refunds to settle</h1>
           <p className="text-sm text-gray-600 mt-1">
-            Refunds the payment provider could not send, hand refunds that were started and not
-            finished, and refunds whose automatic retries have stopped helping. Oldest first.
+            Refunds that need a person to finish them, oldest first.
           </p>
         </div>
         <button
