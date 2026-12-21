@@ -50,7 +50,7 @@ jest.mock("@packages/libs/imagekit", () => ({
 }));
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   __esModule: true,
-  createLogger: () => ({ info: jest.fn(), warn: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
+  createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
 
 const routeFiles = (): string[] => {
