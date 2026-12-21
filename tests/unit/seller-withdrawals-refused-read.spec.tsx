@@ -437,22 +437,19 @@ it("names the state under the dash when the wallet read is paused, rather than l
   }
 });
 
-// The other arm of the same line: a read that answered and left no figure is an absence, which the
-// card may state - and it must not borrow the words the reading arm uses, because a seller with
-// nothing to withdraw and a seller whose balance has not been read are in different situations and
-// one of them can act.
+// The other arm of the same line: a read that ANSWERED and carried no figure. The card used to
+// print "Nothing is available to withdraw." here, on the reasoning that an answer with no figure is
+// a settled absence. That reading is reversed, and the reason is in the field: `availableMinor`
+// absent becomes `Number(undefined)`, which is NaN, so the sentence was drawn from a number nobody
+// sent - a statement about the seller's money made from the absence of a field. The absence is a
+// fact about the READ, and the card now says that. "Nothing is available to withdraw." belongs to a
+// settled zero, which is a figure the card can print, and the zero control below keeps it out of
+// this arm.
 //
-// WHAT THIS CASE ASSUMES, and no case in the tree had driven it before this one: that a wallet
-// answer carrying no availableMinor reaches the card as a settled read rather than as an error.
-// The page's own status helper decides that - data present is an answer whatever the fetch is
-// doing - so the assumption is checkable here rather than only arguable: the assertion below IS
-// the check. If the page treated a figureless answer as a failure, the arm would print the failed
-// sentence instead and this line would not be on the screen. A wrong assumption therefore reds
-// here rather than shipping a "Nothing is available to withdraw" onto a read that failed, which
-// would be a worse lie than the bare dash it replaces.
-//
-// Unexecuted in this lane - jest is not runnable here - so its first execution is CI's.
-it("says nothing is available when the wallet read answered with no figure, in words the reading arm does not use", async () => {
+// The fixture hands the wallet endpoint a payload with no `availableMinor` at all - not a zero, and
+// not a missing field replaced by one, because a zero passes under either guard and would prove
+// nothing about this arm.
+it("says the balance could not be read when the wallet answer carries no figure, and does not say nothing is available", async () => {
   http.get.mockImplementation((url: string) => {
     if (url.includes("/wallet")) return Promise.resolve({ data: {} });
     if (url.includes("/payout-destinations")) {
@@ -462,7 +459,28 @@ it("says nothing is available when the wallet read answered with no figure, in w
   });
   renderPage();
 
-  await waitFor(() => expect(screen.getByText(/Nothing is available to withdraw/)).toBeTruthy());
+  await waitFor(() => expect(screen.getByText(/Your balance could not be read/)).toBeTruthy());
+  // No figure, and no claim about the balance: this is the arm that used to make one.
+  expect(screen.getByTestId("available-balance-figure").textContent).toBe("\u2014");
+  expect(screen.queryByText(/Nothing is available to withdraw/)).toBeNull();
+  // And not the words of either read-state arm, which are about a read that has not happened.
   expect(screen.queryByText(/Your balance has not been read yet/)).toBeNull();
   expect(screen.queryByText(/Your balance is still being read/)).toBeNull();
+});
+
+// The control: a wallet answer that DOES carry a zero is a settled absence, and the card prints the
+// figure. This case exists so the arm above cannot be satisfied by moving every figureless answer
+// into one bucket: a zero must still print, and must not borrow the could-not-read line.
+it("still prints a settled zero as a figure, and does not say the balance could not be read", async () => {
+  http.get.mockImplementation((url: string) => {
+    if (url.includes("/wallet")) return Promise.resolve({ data: { availableMinor: 0 } });
+    if (url.includes("/payout-destinations")) {
+      return Promise.resolve({ data: { destinations: [], hasArchivedDestinations: false } });
+    }
+    return Promise.resolve({ data: { withdrawals: [] } });
+  });
+  renderPage();
+
+  await waitFor(() => expect(screen.getByTestId("available-balance-figure").textContent).toContain("0.00"));
+  expect(screen.queryByText(/Your balance could not be read/)).toBeNull();
 });

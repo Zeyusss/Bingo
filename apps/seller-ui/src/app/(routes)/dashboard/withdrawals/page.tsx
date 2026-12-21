@@ -1575,7 +1575,16 @@ const WithdrawalsPage = () => {
               state - so the state is named here, in a line rather than in the figure, because the
               figure's own type is the number's and a word set at that size changes the card's
               height at 390. Each arm is a different sentence: a settled absence is not a read that
-              has not happened, and neither is the amount line's "Reading your balance…" repeated. */}
+              has not happened, and neither is the amount line's "Reading your balance…" repeated.
+
+              Four arms, not three, and the fourth is the one this line used to get wrong. An answer
+              that carries no `availableMinor` is not a balance of nothing: it is an answer with no
+              figure in it, and `Number(undefined)` made it NaN, which the old guard read as "nothing
+              is available to withdraw" - a statement about the seller's money drawn from a field
+              nobody sent. The absence of a figure is a fact about the read, so it says that and
+              nothing about the balance. The words "Nothing is available to withdraw" belonged to a
+              settled zero, which is a figure the card can print, and a zero still prints as
+              "0.00 EGP" with no line under it. */}
           {walletState === "reading" ? (
             <p className="mt-1 text-sm text-gray-500">Your balance is still being read.</p>
           ) : walletState === "paused" ? (
@@ -1583,7 +1592,14 @@ const WithdrawalsPage = () => {
               Your balance has not been read yet. It is read again when the connection comes back.
             </p>
           ) : availableMinor === undefined || !Number.isFinite(availableMinor) ? (
-            <p className="mt-1 text-sm text-gray-500">Nothing is available to withdraw.</p>
+            // Answered, but with no figure. Not the zero arm: nothing here read the balance, so
+            // nothing here may say what it is - and nothing here re-reads it either. The wallet
+            // query carries `retry: false`, this app's client turns off refetch on focus and on
+            // mount, and the only refetch calls on this page follow a refusal or an action, so the
+            // sentence sends the reader to the one thing that does read again: a reload.
+            <p className="mt-1 text-sm text-gray-500">
+              Your balance could not be read. Reload the page to read it again.
+            </p>
           ) : null}
           {owedMinor > 0 ? (
             <p className="mt-2 text-sm leading-relaxed text-amber-700">
