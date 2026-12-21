@@ -129,8 +129,28 @@ const finishSettledOrder = async ({ prisma, order, settled, dryRun, log = consol
         : ", no payout row on the case so no settled marker"),
   );
   if (dryRun) return 0;
+  // The marker figures as this pass read them, pinned in the guard.
+  //
+  // Where the order carries no marker this write adds one, and the two writers that can land
+  // between the read and this write - the case settle and the queue settle - both record one. A
+  // guard that pinned the status alone would let this pass overwrite a figure and a stamp another
+  // writer measured, with the ones it measured before they existed: the row would then read as
+  // settled by an amount nothing proves. The pin is the absence this pass read, in the shape the
+  // optional columns need (an absent field is not null on this client - see
+  // packages/libs/mongo/unset.js for the same two arms).
+  //
+  // Where the order already carries a marker this pass writes none over it, so there is nothing to
+  // pin and the flip has to keep matching.
+  const markerPin = markerMissing(order?.refundSettledMinor)
+    ? {
+        AND: [
+          { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },
+          { OR: [{ refundSettledAt: null }, { refundSettledAt: { isSet: false } }] },
+        ],
+      }
+    : {};
   const closed = await prisma.orders.updateMany({
-    where: { id: order.id, refundStatus: "manual_pending" },
+    where: { id: order.id, refundStatus: "manual_pending", ...markerPin },
     data: {
       refundStatus: "refunded",
       refundOwedMinor: null,

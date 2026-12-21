@@ -90,7 +90,17 @@ describe("refund-owed: the flip itself", () => {
     expect(written).toBe(1);
     expect(fake.orders.updateMany).toHaveBeenCalledTimes(1);
     const [args] = (fake.orders.updateMany as jest.Mock).mock.calls[0];
-    expect(args.where).toEqual({ id: "order-1", refundStatus: "manual_pending" });
+    // The marker figures as the pass read them are in the guard, not only the status: a case settle
+    // or the queue settle landing between the read and this write records a marker, and a write that
+    // pinned the status alone would overwrite it with a figure measured before it existed.
+    expect(args.where).toEqual({
+      id: "order-1",
+      refundStatus: "manual_pending",
+      AND: [
+        { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },
+        { OR: [{ refundSettledAt: null }, { refundSettledAt: { isSet: false } }] },
+      ],
+    });
     expect(args.data).toEqual({
       refundStatus: "refunded",
       refundOwedMinor: null,
@@ -99,6 +109,22 @@ describe("refund-owed: the flip itself", () => {
       refundSettledMinor: 200_00,
       refundSettledAt: at,
     });
+  });
+
+  it("pins no marker when the order already carries one, so a marked row still flips", async () => {
+    // The pin is the absence this pass read. A row that already carries a marker is one this write
+    // adds nothing to, and pinning an absence there would make the guard match nothing - the flip
+    // would stop happening on exactly the rows it is meant to finish.
+    const fake = client();
+    await finishSettledOrder({
+      prisma: fake as any,
+      order: order({ refundSettledMinor: 50_00, refundSettledAt: at }),
+      settled: { id: "case-1" },
+      dryRun: false,
+      log: quiet,
+    });
+    const [args] = (fake.orders.updateMany as jest.Mock).mock.calls[0];
+    expect(args.where).toEqual({ id: "order-1", refundStatus: "manual_pending" });
   });
 
   it("clears the base with the cap, so a base cannot outlive the cap it was measured from", async () => {
