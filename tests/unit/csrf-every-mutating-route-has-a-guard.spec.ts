@@ -134,7 +134,7 @@ it("every mutating route in every service carries the CSRF guard", () => {
     try {
       mod = require(file);
     } catch (error: any) {
-      throw new Error(`${path.relative(ROOT, file)} could not be loaded: ${error?.message}`);
+      throw new Error(`${path.relative(ROOT, file)} could not be loaded: ${error?.message}`, { cause: error });
     }
     for (const value of Object.values(mod ?? {})) {
       if (typeof value === "function" && Array.isArray((value as any).stack)) {
