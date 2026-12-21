@@ -240,7 +240,7 @@ const UsersPage = () => {
     enabled: !!viewEntityType && !!viewEntityId,
   });
 
-  const { data, isLoading, isPending, isError, fetchStatus, refetch, error } = useQuery<{
+  const { data, isLoading, isPending, isError, fetchStatus, refetch } = useQuery<{
     users: any[];
     sellers: any[];
     meta: any;
@@ -636,18 +636,11 @@ const UsersPage = () => {
     }
   };
 
-  if (error) {
-    return (
-      <div className="p-6">
-        <div className="bg-red-50 border border-red-200 rounded-lg p-4">
-          <h3 className="text-red-800 font-medium">Error loading users</h3>
-          <p className="text-red-600 text-sm mt-1">
-            Please try refreshing the page
-          </p>
-        </div>
-      </div>
-    );
-  }
+  // No page-level error return here. It used to answer a failed read with "Error loading users /
+  // Please try refreshing the page", which is above the table and returns before it renders - so
+  // the table's own failed arm, the one that says this is not an empty list and offers a "Try
+  // again" that refetches, could never be reached for the failure it was written for. The arm
+  // below answers every read state the query reports; a second answer above it only competes.
 
   return (
     <div className="p-6 space-y-6">
