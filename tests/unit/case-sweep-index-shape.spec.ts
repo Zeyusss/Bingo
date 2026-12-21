@@ -32,8 +32,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { markedOrderWhere, staleFreezeWhere } from "../../apps/order-service/src/jobs/case-sweep.job";
 
+// The opener and the close are matched at any indent, and the whole block is read from the text
+// rather than from a `split` that assumes the model starts in column one. A model written with a
+// leading space - `prisma/schema.prisma` closes `model participant` with a single-space ` }` - would
+// otherwise split into nothing here, and a `[1]` that is `undefined` throws only if someone looks:
+// the failure this shape produces is an empty index list that passes.
 const ordersBlockOf = (schema: string): string => {
-  const block = schema.split(/^model orders \{/m)[1]?.split(/^\}/m)[0];
+  const block = /^\s*model orders\s*\{([\s\S]*?)^\s*\}/m.exec(schema)?.[1];
   if (!block) throw new Error("prisma/schema.prisma has no `model orders`; this suite reads it for the index list");
   return block;
 };
@@ -50,6 +55,19 @@ const ledBy = (indexes: string[][], column: string): string[][] =>
 const schema = readFileSync(join(__dirname, "../../prisma/schema.prisma"), "utf8");
 const orders = ordersBlockOf(schema);
 const indexes = indexesOf(orders);
+
+describe("the block reader", () => {
+  it("finds the model when its opener and its close are indented", () => {
+    // The shape that broke the prisma double's parse: an opener that does not start in column one,
+    // and a close that is ` }`. A reader that split on `^model` would answer undefined here, and
+    // the assertions that use it would then run over an empty list and pass.
+    const indented = `  model orders {\n    id String\n    @@index([openCaseId])\n }\nmodel after {\n  id String\n}`;
+    const block = ordersBlockOf(indented);
+    expect(block).toContain("@@index([openCaseId])");
+    expect(block).not.toContain("model after");
+    expect(indexesOf(block)).toEqual([["openCaseId"]]);
+  });
+});
 
 describe("the orders indexes the case sweep's marked reads need", () => {
   it("declares an index that leads with each column the sweep filters on", () => {
