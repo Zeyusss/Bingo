@@ -178,7 +178,7 @@ import {
   type ReinstatedWallet,
 } from "../../utils/chargeback-reinstated-notice";
 import { LEDGER_DIRECTION, earningKeyOf, refundEventIdOf } from "@packages/utils/seller-ledger";
-import { deliveryStepEventKind, recordOrderEvent, recordOrderEventIn, withOrderEvent, type OrderEventInput } from "../../utils/order-events";
+import { deliveryStepEventKind, recordOrderEvent, recordOrderEventIn, recordOrderEventOnly, withOrderEvent, type OrderEventInput } from "../../utils/order-events";
 import {
   newestDecidedCaseFirst,
   newestOpenedCaseFirst,
@@ -216,6 +216,94 @@ const REFUND_LIST_MAX_PAGES = 5;
 // This predicate stays stricter about failed and canceled refunds, which are not
 // money returned even though refundIsUnsettled treats those statuses as settled.
 const countsAsRefunded = (refund: any): boolean => refund?.status === "succeeded";
+
+// The provider-side close claims a row that carries no refund record at all.
+//
+// Not a list of states it refuses: `refundStatus` is a free String on this collection, so a
+// `notIn` over it is an allowlist for the thing it is meant to refuse, and every value nobody
+// thought of - `manual`, `manual_settled`, or a status added next month - becomes a permission.
+// Measured against a replica set with the old shape, `manual`, `manual_settled`, `pending`,
+// unset and an invented value all came back claimed, so the close overwrote rows in the very
+// states it exists to protect. The inverted test cannot fail open: any recorded status, known
+// or not, means a writer owns this row's refund, and this close records its fact on the log
+// instead of writing over it.
+//
+// `unset` is the shared filter for an optional column on this collection, because Prisma does
+// not match `{ refundStatus: null }` against a field that was never written.
+export const providerCloseNeedsNoRefundRecord = (): Record<string, any> => unset("refundStatus");
+
+/** Does this order carry a refund record this close must not write over? */
+export const orderCarriesARefundRecord = (order: any): boolean => {
+  const status = order?.refundStatus ?? null;
+  return status !== null && status !== undefined && String(status).trim() !== "";
+};
+
+/**
+ * The note a provider-side close leaves when the row's refund belongs to someone else.
+ *
+ * The provider has already sent the money back - that is what brought the handler here - so the
+ * close does not refuse the fact. It declines to write it over a figure a case or a person is
+ * holding, and records the fact on the order's log instead. Three things travel with it because
+ * reconciliation pairs them: the amount, the provider's refund id, and which arm yielded.
+ */
+export const providerRefundOwnedElsewhereNote = (input: {
+  orderId: string;
+  refunded: boolean;
+  amountMinor: number;
+  refundId: string | null;
+  eventId: string;
+  arm: "replaced-session" | "replaced-session-reclaim";
+  from: string;
+  refundStatusAsRead: string | null;
+}): OrderEventInput => ({
+  orderId: input.orderId,
+  kind: input.refunded ? "refund_settled" : "refund_committed",
+  actorType: "provider",
+  discriminator: `stripe:${input.eventId}:${input.arm}-owned-elsewhere`,
+  data: {
+    amountMinor: input.amountMinor,
+    refundId: input.refundId,
+    from: input.from,
+    cause: "session_replaced",
+    refundStatusAsRead: input.refundStatusAsRead,
+    note:
+      `Stripe refunded ${(input.amountMinor / 100).toFixed(2)} EGP for this replaced session ` +
+      `(refund ${input.refundId ?? "unknown"}), but this order's refund is ` +
+      `${input.refundStatusAsRead ?? "unset"}, which a case or another writer owns. ` +
+      `The row was left as it is and the provider's refund was recorded here instead.`,
+  },
+});
+
+/**
+ * Record the provider's refund on the order's log, leaving the row's own refund fields alone.
+ *
+ * Deliberately not swallowed: the row was not written, so the retry that a failed append asks
+ * for writes nothing twice - the discriminator names the provider event and the arm. A note
+ * that is silently dropped is the same drift, one layer down.
+ */
+export const noteProviderRefundOwnedElsewhere = async (input: {
+  order: any;
+  refunded: boolean;
+  refundId: string | null;
+  eventId: string;
+  arm: "replaced-session" | "replaced-session-reclaim";
+}): Promise<void> => {
+  const event = providerRefundOwnedElsewhereNote({
+    orderId: input.order.id,
+    refunded: input.refunded,
+    amountMinor: orderTotalMinor(input.order.total),
+    refundId: input.refundId,
+    eventId: input.eventId,
+    arm: input.arm,
+    from: String(input.order.status ?? "unknown"),
+    refundStatusAsRead: input.order.refundStatus ?? null,
+  });
+  await prisma.$transaction((tx: Prisma.TransactionClient) => recordOrderEventOnly(tx, event), {
+    maxWait: 5000,
+    timeout: 15000,
+  });
+};
+
 
 const asAllocatableRefund = (refund: any): AllocatableRefund => ({
   id: String(refund?.id ?? ""),
@@ -1481,7 +1569,12 @@ export const createOrder = async (
                 data: { refunded, from: order.status, cause: "session_replaced" },
               },
               {
-                where: { id: order.id, status: order.status },
+                where: {
+                  id: order.id,
+                  status: order.status,
+                  // The refund record below is not this arm's to write over a case's figure.
+                  AND: [providerCloseNeedsNoRefundRecord()],
+                },
                 data: {
                   status: "Cancelled",
                   // The provider answered for this order's money, so the marker goes
@@ -1495,7 +1588,21 @@ export const createOrder = async (
                 },
               },
             );
-            if (claimed.count !== 1) continue;
+            if (claimed.count !== 1) {
+              // Either the order moved, or its refund belongs to a case or a person. The
+              // second is the one that used to overwrite: the row keeps its own figure and
+              // the provider's refund is recorded on the log with the amount and the id.
+              if (claimed.count === 0 && orderCarriesARefundRecord(order)) {
+                await noteProviderRefundOwnedElsewhere({
+                  order,
+                  refunded,
+                  refundId: refundIdsForRecord?.[0] ?? refundId ?? null,
+                  eventId: event.id,
+                  arm: "replaced-session",
+                });
+              }
+              continue;
+            }
             claimedIds.push(order.id);
             // An abandoned order gave its stock back when the cron closed it
             // (the cron releases on that transition), so only a pending_payment
@@ -1535,7 +1642,9 @@ export const createOrder = async (
               where: {
                 id: order.id,
                 status: "abandoned",
-                AND: [unset("needsReconciliationAt")],
+                // The stamp is the reconciliation lock; the second arm is the refund a case or
+                // a person owns, which this close records on the log rather than over.
+                AND: [unset("needsReconciliationAt"), providerCloseNeedsNoRefundRecord()],
               },
               data: {
                 status: "Cancelled",
@@ -1548,6 +1657,15 @@ export const createOrder = async (
               },
             });
             if (reclaimed.count === 1) claimedIds.push(order.id);
+            else if (reclaimed.count === 0 && orderCarriesARefundRecord(order)) {
+              await noteProviderRefundOwnedElsewhere({
+                order,
+                refunded,
+                refundId: refundIdsForRecord?.[0] ?? refundId ?? null,
+                eventId: event.id,
+                arm: "replaced-session-reclaim",
+              });
+            }
           }
           for (const orderId of claimedIds) {
             await syncSellerLedgerQuietly(orderId, logger);
