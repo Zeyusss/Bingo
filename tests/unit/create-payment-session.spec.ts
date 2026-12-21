@@ -1,6 +1,6 @@
 // Starting a checkout: the reservation and the pending orders are one write.
 import { transactionView } from "../helpers/interactive-transaction-fixture";
-
+import { guardSharedDouble } from "../helpers/shared-double-guard";
 jest.mock("stripe", () => {
   return class StripeMock {
     webhooks = { constructEvent: jest.fn() };
@@ -118,6 +118,14 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+
+// Judged, and nothing here is watchable. order_number_counter.update is stateless - its answer is
+// 1000 plus the increment in the call, so it cannot carry a number between cases - and every other
+// member is either re-installed by this file's beforeEach or answers from orderVersions, the map
+// that same hook clears. The one member that looks watchable, orders.findUnique, has state no
+// assertion reads: removing the clear leaves all 55 cases green. So this call records the judgement
+// instead of leaving the file looking forgotten.
+guardSharedDouble("create-payment-session client", prisma as any, [], { expectNone: true });
 
 // recordOrderEvent moves the projection and appends the event in one transaction.
 (prisma as any).$transaction.mockImplementation(async (fn: any) => fn(transactionView(prisma)));

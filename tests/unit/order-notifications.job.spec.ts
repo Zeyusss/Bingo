@@ -41,6 +41,7 @@ import { acquireCronLock } from "@packages/libs/cron-lock";
 import { recordJobRun } from "@packages/libs/job-runs";
 import { sendEmail } from "@packages/mail";
 import prisma from "@packages/libs/prisma";
+import { guardSharedDouble } from "../helpers/shared-double-guard";
 import { runOrderNotifications } from "../../apps/order-service/src/jobs/order-notifications.job";
 import { giveUpWhere } from "../../apps/order-service/src/utils/order-notify-filters";
 
@@ -128,7 +129,25 @@ const makeDeps = (candidates: any[], rows: any[]) => {
 const loggedText = (deps: any) =>
   (deps.logger.error as jest.Mock).mock.calls.map((c: any) => String(c[0])).join(" ");
 
-beforeEach(() => jest.clearAllMocks());
+// The imported client is created once at module load and never re-created, and its members are bare
+// jest.fn() with no implementations - the mock's own comment says nothing runs until a case wires it.
+// Six cases read answers they never installed, so this is a leak, not a factory with implementations
+// to preserve: the implementations the sweep depends on live on makeDeps, the per-case double the
+// injected cases build. Every member is reset here, so the reset is the instrument and the call below
+// records that the file was judged rather than forgotten.
+beforeEach(() => {
+  jest.clearAllMocks();
+  (prisma as any).orders.findMany.mockReset();
+  (prisma as any).orders.updateMany.mockReset();
+  (prisma as any).users.findUnique.mockReset();
+  (prisma as any).users.findFirst.mockReset();
+  (prisma as any).shops.findMany.mockReset();
+  (prisma as any).products.findMany.mockReset();
+  (prisma as any).notifications.create.mockReset();
+});
+// Nothing to watch: every member is reset in the hook above, which is the stronger instrument.
+guardSharedDouble("order-notifications-job client", prisma as any, [], { expectNone: true });
+
 
 describe("order notifications sweep", () => {
   it("sends one email for a two-shop session and marks both orders", async () => {
