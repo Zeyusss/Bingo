@@ -1,11 +1,11 @@
-import { Request, Response, NextFunction } from "express";
+import { Response, NextFunction } from "express";
 import prisma from "@packages/libs/prisma";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { pathParam } from "@packages/middleware/params";
 
 //get all notifications
 export const getAllNotifications = async (
-  req: Request,
+  req: any,
   res: Response,
   next: NextFunction,
 ) => {
@@ -15,30 +15,20 @@ export const getAllNotifications = async (
     const status = req.query.status as string;
     const skip = (page - 1) * limit;
 
-    const whereClause: any = {};
-
-    const adminUsers = await prisma.users.findMany({
-      where: { role: "admin" },
-      select: { id: true },
-    });
-
-    const adminIds = adminUsers.map((admin) => admin.id);
-
-    if (adminIds.length > 0) {
-      whereClause.receiverId = { in: adminIds };
-    } else {
-      return res.status(200).json({
-        success: true,
-        data: [],
-        meta: {
-          totalNotifications: 0,
-          currentPage: page,
-          totalPages: 0,
-          unreadCount: 0,
-          readCount: 0,
-        },
-      });
-    }
+    // The reader's own rows, not the admin set's.
+    //
+    // The job writes one notice per admin, so a list scoped to `in: adminIds` showed every admin's
+    // copy of the same notice - eleven rows for one text on the morning this was measured - and the
+    // four actions below then let a reader mark or delete a copy that was not theirs. The buyer and
+    // seller handlers in this file already answer this question by reader (`receiverId: req.user.id`);
+    // this is the same question on the admin queue.
+    //
+    // #512 (`18260ba`) widened these writes to the admin set on purpose: a notice another admin's
+    // action had put on the operator's list answered 403 when they clicked it. That was right while
+    // the admin set held one member and wrong the moment it held two. This is that choice meeting a
+    // set with more than one member, not a reversal of it: every row stays in the collection, one
+    // per admin, and each reader now sees only their own.
+    const whereClause: any = { receiverId: req.user.id };
 
     if (typeof status === "string" && status && status !== "all") {
       whereClause.status = status;
@@ -67,7 +57,7 @@ export const getAllNotifications = async (
           status: "Unread",
         },
       }),
-      // The rows "Delete All Read" takes, counted the way the delete takes them: every admin's
+      // The rows "Delete All Read" takes, counted the way the delete takes them: the reader's own
       // rows whose status is exactly "Read", and outside the list's own filters, because the
       // button deletes the whole set rather than the filtered page.
       //
@@ -78,7 +68,7 @@ export const getAllNotifications = async (
       // the sentence and the delete can be about the same rows.
       prisma.notifications.count({
         where: {
-          receiverId: { in: adminIds },
+          receiverId: req.user.id,
           status: "Read",
         },
       }),
@@ -114,25 +104,17 @@ export const markNotificationAsRead = async (
     if (!/^[0-9a-fA-F]{24}$/.test(notificationId)) {
       return next(new ValidationError("Invalid notification ID format"));
     }
-    // The same rows the list shows: every admin's notifications. This used to
-    // compare against `req.user.id`, so a row another admin's action put on the
-    // operator's list answered 403 when they clicked it - while "mark all read"
-    // (which clears the whole admin set) and the delete both accepted it.
+    // The reader's own row, because that is the row the list showed them. A row another admin's
+    // action put on this reader's list cannot happen any more: the list is scoped to the reader, so
+    // the row they clicked is theirs.
     //
-    // 404, not 403, when nothing matched: a row that is not there and a row the
-    // operator may not touch are the same answer here, because both mean "this
-    // is not one of your notifications" and the admin UI has just shown them a
-    // list of their own.
-    const adminUsers = await prisma.users.findMany({
-      where: { role: "admin" },
-      select: { id: true },
-    });
-    const adminIds = adminUsers.map((admin) => admin.id);
-
+    // 404, not 403, when nothing matched: a row that is not there and a row that belongs to another
+    // admin are the same answer here, because both mean "this is not one of your notifications".
+    //
     // One conditional write, so a row deleted between a read and this line
     // cannot be resurrected into "marked read".
     const marked = await prisma.notifications.updateMany({
-      where: { id: notificationId, receiverId: { in: adminIds } },
+      where: { id: notificationId, receiverId: req.user.id },
       data: { status: "Read" },
     });
     if (marked.count === 0) {
@@ -155,7 +137,7 @@ export const markNotificationAsRead = async (
 
 // Delete notification (ADMIN ONLY)
 export const deleteNotification = async (
-  req: Request,
+  req: any,
   res: Response,
   next: NextFunction,
 ) => {
@@ -165,15 +147,12 @@ export const deleteNotification = async (
       return next(new ValidationError("Invalid notification ID format"));
     }
 
-    // Admins manage admin notifications; users delete their own elsewhere
-    const adminUsers = await prisma.users.findMany({
-      where: { role: "admin" },
-      select: { id: true },
-    });
+    // The reader's own row: deleting another admin's copy of a notice leaves them without one and
+    // is not a thing this screen offers. Users delete their own through the handlers below.
     const result = await prisma.notifications.deleteMany({
       where: {
         id: notificationId,
-        receiverId: { in: adminUsers.map((admin) => admin.id) },
+        receiverId: req.user.id,
       },
     });
     if (result.count === 0) {
@@ -196,20 +175,12 @@ export const markAllNotificationsAsRead = async (
   next: NextFunction,
 ) => {
   try {
-    // The rows this route marks have to be the rows the list shows. The admin
-    // list is every admin's notifications (getAllNotifications scopes to the
-    // admin ids, and so do both deletes), because a notification is written for
-    // one admin and the others still see it. This one scoped to `req.user.id`,
-    // so "mark all read" cleared one admin's unread count while the list it was
-    // pressed on kept showing the rest as unread.
-    const adminUsers = await prisma.users.findMany({
-      where: { role: "admin" },
-      select: { id: true },
-    });
-
+    // The rows this route marks are the rows the list shows, and the list shows the reader's own:
+    // "mark all read" clears this reader's unread count and nobody else's. It used to clear the
+    // whole admin set, which meant one admin's click marked every other admin's notices read.
     await prisma.notifications.updateMany({
       where: {
-        receiverId: { in: adminUsers.map((admin) => admin.id) },
+        receiverId: req.user.id,
         status: "Unread",
       },
       data: { status: "Read" },
@@ -418,26 +389,19 @@ export const deleteAllReadUserNotifications = async (
 
 // Delete all read admin notifications (ADMIN ONLY)
 export const deleteAllReadAdminNotifications = async (
-  req: Request,
+  req: any,
   res: Response,
   next: NextFunction,
 ) => {
   try {
-    const adminUsers = await prisma.users.findMany({
-      where: { role: "admin" },
-      select: { id: true },
+    // This reader's read rows, and only theirs: the button deletes the whole set rather than the
+    // filtered page, so it took every admin's read copies and left the others without them.
+    await prisma.notifications.deleteMany({
+      where: {
+        receiverId: req.user.id,
+        status: "Read",
+      },
     });
-
-    const adminIds = adminUsers.map((admin) => admin.id);
-
-    if (adminIds.length > 0) {
-      await prisma.notifications.deleteMany({
-        where: {
-          receiverId: { in: adminIds },
-          status: "Read",
-        },
-      });
-    }
 
     res.status(200).json({
       success: true,

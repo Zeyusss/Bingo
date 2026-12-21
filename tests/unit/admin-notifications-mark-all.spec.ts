@@ -85,7 +85,7 @@ beforeEach(() => {
   jest.clearAllMocks();
 });
 
-it("clears the unread rows the admin list shows, not only the operator's own", async () => {
+it("clears the reader's unread rows, and leaves another admin's alone", async () => {
   // admin-1 is acting. n2 belongs to admin-2 and is on the list admin-1 sees.
   const store = install([
     row("n1", "admin-1", "Unread", 3),
@@ -110,8 +110,11 @@ it("clears the unread rows the admin list shows, not only the operator's own", a
   );
   const payload = listRes.json.mock.calls[0][0];
   expect(payload.meta.unreadCount).toBe(0);
-  expect(payload.meta.totalNotifications).toBe(3);
-  expect(store.every((r) => r.status === "Read")).toBe(true);
+  expect(payload.meta.totalNotifications).toBe(1);
+  // The reader's own row is the one that moved; another admin's unread row is untouched, which is
+  // the whole point - one admin's click used to mark every other admin's notices read.
+  expect(store.find((r) => r.id === "n1")?.status).toBe("Read");
+  expect(store.find((r) => r.id === "n2")?.status).toBe("Unread");
 });
 
 it("does not mark a buyer's notification read", async () => {

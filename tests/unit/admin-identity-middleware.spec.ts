@@ -139,7 +139,7 @@ it("acts as the admin: the operator can mark their own notification read", async
   expect(db.notifications.updateMany).toHaveBeenCalledTimes(1);
   expect(db.notifications.updateMany.mock.calls[0][0].where).toEqual({
     id: notificationId,
-    receiverId: { in: ["admin-1", "admin-2"] },
+    receiverId: "admin-1",
   });
   expect(currentRow.status).toBe("Read");
 });

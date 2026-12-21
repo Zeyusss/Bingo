@@ -71,22 +71,30 @@ beforeEach(() => {
   jest.clearAllMocks();
 });
 
-it("marks a row another admin's action put on the list", async () => {
-  // admin-2's row, on the list admin-1 is looking at.
-  const store = install([{ id: notificationId, receiverId: "admin-2", status: "Unread" }]);
+it("marks the reader's own row and leaves a row another admin's action put on the list", async () => {
+  // admin-2's row: admin-1 is not shown it, so admin-1's click does not reach it.
+  const other = install([{ id: notificationId, receiverId: "admin-2", status: "Unread" }]);
 
-  const { res, next } = await call();
+  const refused = await call();
 
-  expect(next).not.toHaveBeenCalled();
-  expect(res.status).toHaveBeenCalledWith(200);
-  expect(store[0].status).toBe("Read");
+  expect(refused.next).toHaveBeenCalledTimes(1);
+  expect(refused.next.mock.calls[0][0]?.statusCode ?? refused.next.mock.calls[0][0]?.status).toBe(404);
+  expect(other[0].status).toBe("Unread");
 
-  // The where shape itself, because the 404 cases cannot tell "the filter
-  // excluded the buyer's row" from "the filter matched nothing" - both answer
-  // 404. Pinning it in the case that answers 200 is what makes the pair
-  // evidence: the write is scoped to the admin set the list is built from.
-  const where = db.notifications.updateMany.mock.calls[0][0].where;
-  expect(where).toEqual({ id: notificationId, receiverId: { in: ["admin-1", "admin-2"] } });
+  // admin-1's own row: marked, and the where shape pinned, because the 404 cases cannot tell
+  // "the filter excluded the row" from "the filter matched nothing" - both answer 404.
+  jest.clearAllMocks();
+  const own = install([{ id: notificationId, receiverId: "admin-1", status: "Unread" }]);
+
+  const marked = await call();
+
+  expect(marked.next).not.toHaveBeenCalled();
+  expect(marked.res.status).toHaveBeenCalledWith(200);
+  expect(own[0].status).toBe("Read");
+  expect(db.notifications.updateMany.mock.calls[0][0].where).toEqual({
+    id: notificationId,
+    receiverId: "admin-1",
+  });
 });
 
 it("answers 404, not 403, for a row that is not an admin notification", async () => {
