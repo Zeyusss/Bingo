@@ -18,6 +18,7 @@ import type { BuyerCaseState } from "./order-support";
 import { CASE_STATUSES } from "./case-status";
 import { CHANNELS, channelOf, isCashOnDelivery } from "./payment-method";
 import { settledReachesTotal } from "./refund-copy";
+import { stateOf } from "./refund-in-flight";
 
 /**
  * The refund state the buyer's page has already resolved, as much of it as this block reads.
@@ -504,7 +505,9 @@ export const paymentFiguresOf = ({
   // and the difference between it and the order total is not a refund of anything.
   const settledMarkerUnconfirmed =
     !state &&
-    String(refundStatus ?? "") === "unverified" &&
+    // Through the one normaliser: padded, "unverified" is not unverified, the row loses the
+    // "not confirmed back" label and names an outstanding figure its own status says cannot be read.
+    stateOf(refundStatus) === "unverified" &&
     rowSettled > 0;
 
   // The same predicate the sentence layer calls: the figure arbitrates where there is one, so
@@ -625,7 +628,7 @@ export const paymentFiguresOf = ({
   const refundRemainderUnconfirmed =
     Boolean(state) &&
     state?.moneyState === "partly_refunded" &&
-    String(refundStatus ?? "") === "unverified";
+    stateOf(refundStatus) === "unverified";
   const outstandingMinor =
     moneyOutcome?.kind === "taken_back_by_bank"
       ? typeof chargebackLostMinor === "number" && chargebackLostMinor > 0
