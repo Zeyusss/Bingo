@@ -245,7 +245,7 @@ class RequestManager {
 
     try {
      
-      const { default: configuredAxiosInstance } = await import('./axiosInstance');
+      const { default: configuredAxiosInstance } = await import('./axiosInstance.js');
       
       const requestPromise = configuredAxiosInstance.direct({
         url,
