@@ -207,6 +207,14 @@ const EXPECTED: Record<string, Expectation> = {
   case_closed: { from: { ...PAID, caseOpen: true }, to: { ...PAID, caseOpen: false } },
   case_decided: { from: { ...PAID, caseOpen: true }, to: { ...PAID, caseOpen: false } },
   refund_committed: { from: PAID, to: { ...PAID, moneyState: "refund_pending" } },
+  // The commitment coming back off, as a movement: the total drops by what the event carries and
+  // the money word is left where it stands, because a release moves no money and choosing between
+  // paid, unpaid and cancelled here would be a guess the arm cannot support.
+  refund_released: {
+    from: { ...PAID, moneyState: "refund_pending", committedMinor: 3000 },
+    data: { amountMinor: 1200 },
+    to: { ...PAID, moneyState: "refund_pending", committedMinor: 1800 },
+  },
   refund_settled: {
     from: PAID,
     data: { amountMinor: 25000, full: true },

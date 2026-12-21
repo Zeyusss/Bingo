@@ -1053,3 +1053,22 @@ export const caseGeneration = (reopenedAt?: Date | string | null): number => {
 /** When a silent seller's case is decided for the buyer. */
 export const adminRequestDueAt = (requestedAt: Date): Date =>
   new Date(requestedAt.getTime() + ADMIN_REQUEST_HOURS * HOUR);
+
+/**
+ * The event id a decision's own refund is written under, in the ledger and in the order log.
+ *
+ * One spelling because it is now asked for in three places that must agree: the reversal the
+ * decision writes inside its own transaction, the discriminator of the `refund_settled` event
+ * that says the money came back, and the quiet sync that runs after the commit (and, on the
+ * recovery path, after the money is recorded a second time). A second spelling of the same id is
+ * how one movement gets two names, and the ledger's index cannot see across writers to catch it.
+ *
+ * The generation is the decision's, not the case's: a reopened case decides again, and its refund
+ * has to be able to write its own reversal. At generation 0 the suffix is dropped, which is the
+ * shape the ids already in production carry - see the note on the hand-settled family below for
+ * why that one does the opposite. The claim key (`claimKey`, above) happens to spell the
+ * generation-0 form too, and they do not collide because they live in different stores: one is a
+ * Redis claim, the other a ledger and log id.
+ */
+export const caseDecisionRefundEventId = (caseId: string, generation: number): string =>
+  generation > 0 ? `case-decision:${caseId}:${generation}` : `case-decision:${caseId}`;

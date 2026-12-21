@@ -47,6 +47,7 @@ import { handPayableWithoutRead, resolveProvider } from "./payment-provider";
 import {
   allocateDecisionLines,
   canTransition,
+  caseDecisionRefundEventId,
   caseGeneration,
   caseRefundKey,
   takenMinorFromDecisions,
@@ -73,6 +74,7 @@ import {
   recordRefundedMinor,
   refundedMinorRefusal,
   refundStatusPromotion,
+  recordRefundMovementIn,
   settledMarkerFor,
 } from "./order-refund-record";
 import { drainRefundObligation } from "./refund-obligations";
@@ -497,24 +499,6 @@ export const setFundsFrozen = async (input: {
 export const ORDER_REFUND_UNATTRIBUTED_MESSAGE =
   "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Clear the unattributed refund on the order's case, which is what ends this state, or settle it at the payment provider.";
 
-/**
- * The event id a decision's own refund is written under, in the ledger and in the order log.
- *
- * One spelling because it is now asked for in three places that must agree: the reversal the
- * decision writes inside its own transaction, the discriminator of the `refund_settled` event
- * that says the money came back, and the quiet sync that runs after the commit (and, on the
- * recovery path, after the money is recorded a second time). A second spelling of the same id is
- * how one movement gets two names, and the ledger's index cannot see across writers to catch it.
- *
- * The generation is the decision's, not the case's: a reopened case decides again, and its refund
- * has to be able to write its own reversal. At generation 0 the suffix is dropped, which is the
- * shape the ids already in production carry - see the note on the hand-settled family below for
- * why that one does the opposite. The claim key (`claimKey`, above) happens to spell the
- * generation-0 form too, and they do not collide because they live in different stores: one is a
- * Redis claim, the other a ledger and log id.
- */
-const caseDecisionRefundEventId = (caseId: string, generation: number): string =>
-  generation > 0 ? `case-decision:${caseId}:${generation}` : `case-decision:${caseId}`;
 
 /**
  * The event id a hand-settled refund's shop-side reversal is written under.
@@ -966,6 +950,20 @@ export const settleManualRefund = async (input: {
           "the order this cash refund belongs to is no longer in the state the case recorded, so nothing was settled",
         );
       }
+      // The reservation came off, so the order's log says so: the fold's committed figure is the
+      // sum of the commitments less every release, and this is the release. The movement is what
+      // the write above actually took, not what the arm asked for - the floor at the marker can
+      // hold part of it back, and the log has to say what moved. Keyed on the decision, the same
+      // id the commit side wrote, so a retried transaction finds its row rather than appending a
+      // second release.
+      await recordRefundMovementIn({
+        tx,
+        orderId: orderCase.orderId,
+        movementMinor: committedAfterRelease - reserved,
+        discriminator: `${caseDecisionRefundEventId(input.caseId, generation)}:released:lost`,
+        actorType: "admin",
+        actorId: input.adminId ?? null,
+      });
       // The seller's loss, and this close is the only thing that can carry it. The
       // dispute handler leaves a queued refund's status alone, so it never marks this
       // order "disputed" and its own sync derives no chargeback movement from it; the
@@ -1554,6 +1552,19 @@ export const settleManualRefund = async (input: {
     // The retry is refused before it reaches here by the rearmed compare-and-set above, which throws
     // when the order is not waiting on a hand refund; that is what makes the second call a no-op
     // rather than a second settlement, and it is pinned by a case that settles twice.
+    // The part of the reservation the provider had already settled comes off here, and the order's
+    // log has to say so before the settle below says what moved: the column and the fold's
+    // committed figure are two accounts of one number, and this write is the one that lowers it
+    // without any other event carrying the drop. The movement is signed because the clamp can also
+    // raise the figure to the marker, and the writer picks the kind from the direction.
+    await recordRefundMovementIn({
+      tx,
+      orderId: orderCase.orderId,
+      movementMinor: committedAfterMinor - reserved,
+      discriminator: `${caseDecisionRefundEventId(input.caseId, generation)}:released:settled`,
+      actorType: "admin",
+      actorId: input.adminId ?? null,
+    });
     const settledInOrderLog = await recordOrderEventIn(
       tx,
       {
@@ -2591,6 +2602,17 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                   "the order this case reserved money on moved while the case was being closed, so nothing was written",
                 );
               }
+              // The reservation came off with no payout behind it, and the order's log says so:
+              // the movement is what the write above took, and the key is this decision's, so a
+              // retried transaction finds its row instead of appending a second release.
+              await recordRefundMovementIn({
+                tx,
+                orderId: existing.orderId,
+                movementMinor: Math.max(reserved - releaseMinor, movedMinor) - reserved,
+                discriminator: `${caseDecisionRefundEventId(input.caseId, generation)}:released:lost`,
+                actorType: "admin",
+                actorId: input.actorId ?? null,
+              });
             }
             // The order stops asking for a refund that will never be sent. Matched on
             // the value this transaction read rather than on the literal the gate trims
