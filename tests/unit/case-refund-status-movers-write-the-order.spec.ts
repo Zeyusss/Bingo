@@ -423,15 +423,6 @@ const ALLOWED_WITHOUT_ORDER_WRITE: Array<{
   reason: string;
 }> = [
   {
-    file: "apps/order-service/src/utils/case-decision.ts",
-    container: "settleManualRefund",
-    ordinal: 2,
-    signature: '"manual_settled"',
-    dominatedBy: 'fresh?.refundStatus === "refunded"',
-    reason:
-      "Already-settled close only: this branch is dominated by fresh?.refundStatus === \"refunded\" on the order read inside this same transaction (case-decision.ts:585-595,777), so the case update at :835 records manual_settled and its event without moving money or requiring an additional order-status write. The order-scoped platform COD debit at :793-803 selects the explanation after the gate; it is neither an alternate way in nor proof of which case or generation was paid. A real hand settle does atomically write its own COD debit plus refunded on the order (:997-1014,1069-1113), but that historical writer is not what makes this exception safe.",
-  },
-  {
     file: "apps/order-service/src/controllers/order/cases.ts",
     container: "reopenCase",
     ordinal: 1,
@@ -549,8 +540,13 @@ describe("the case writes that move refundStatus", () => {
     // be the condition of an `if` whose then-branch the mover sits in. A guard on another field,
     // or one from a sibling branch, does not satisfy this - which was measured, by swapping this
     // entry's claim for a line from the select above it.
+    // The list carries no dominance claim today. The one it had was the settle's
+    // already-settled close, and that branch now writes the order itself: the same close is
+    // reached by a provider refund recorded on the order's log, and a close that finds the money
+    // already back has to clear the marker, the reservation and the note the case was holding.
+    // The loop stays for the next entry that claims a guard, and the inventory test above is what
+    // keeps the mover set from changing quietly in the meantime.
     const claims = ALLOWED_WITHOUT_ORDER_WRITE.filter((entry) => entry.dominatedBy);
-    expect(claims.length).toBeGreaterThan(0);
     for (const entry of claims) {
       const site = SITES.find((candidate) => identityOf(candidate) === identityOf(entry));
       expect({ site: identityOf(entry), guards: site?.guards ?? [] }).toEqual({
