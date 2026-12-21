@@ -213,6 +213,16 @@ const STATE_NAME =
 
 // Deliberate discards. See "The allow-list" above for what an entry may say.
 const ALLOW = [
+  {
+    rule: "A",
+    file: "apps/order-service/src/utils/case-decision.ts",
+    fn: "settleManualRefund",
+    stmt: 'tx.orders.updateMany({ where: { id: orderCase.orderId, refundStatus: "manual_pending" }, data: { refundStatus: "refunded", refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null, refundNotifiedAt: null, }, })',
+    reason:
+      "The close that finds the provider has already paid this case in full. The count is deliberately dropped and the where is why: it pins the row to the status this settle read inside the same transaction, so a zero means the row moved off `manual_pending` between the read and this write - another route owns it now, and its own write is the one that should state the outcome. Throwing here would roll back the case row, its settle event and the buyer's notice for a status another writer already took, and leave the case unsettled on a row that is no longer its own. Nothing is left unexplained by a miss either: the money that moved is on the order's log and its marker, written by whoever took the row. The write is reachable only when the log carries a provider refund that reached the order's total, so it cannot run on a row whose money has not gone back.",
+    fnHash: "e4d3cc223f593f52",
+    claimHash: "d0554d8e558a0697",
+  },
   
   {
     rule: "A",

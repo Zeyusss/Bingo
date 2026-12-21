@@ -156,6 +156,14 @@ const ALLOW = [
   
   {
     rule: "RS1",
+    file: "apps/order-service/src/utils/case-decision.ts",
+    fn: "settleManualRefund",
+    stmt: "await tx.orders.updateMany({ where: { id: orderCase.orderId, refundStatus: \"manual_pending\" }, data: { refundStatus: \"refunded\", // The cap goes with its base, the way every other clear of this column does: a // base left behind prices a row that owes nothing, and the next cap written from it // would be measured from money that is already counted. refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null, refundNotifiedAt: null, }, });",
+    reason:
+      "A declared second writer of this word, and the reason it is not the first one. The other writer of `refundStatus: \"refunded\"` is the webhook's guarded updateMany in createOrder, and by design that one refuses a row whose case is working it - that refusal is this cut's first half, and it is what leaves the provider's money on the order's log instead of on the row. So the webhook cannot be called for the row this close exists to finish: it would write nothing at all. The close has to write inside the settle's own transaction, beside the case row and its settle event, so a row that moved under it rolls back with them instead of leaving a case closed on an order another route owns. The where is what keeps it to one row and one state: it pins `refundStatus: \"manual_pending\"`, the state the transaction read, so a row another route took matches nothing and this write states nothing about it. It is reachable only when the order's log carries a provider refund that reached the order's total, so it cannot state that money went back on a row where it did not.",
+  },
+  {
+    rule: "RS1",
     file: "apps/order-service/src/controllers/order/orders.ts",
     fn: "cancelOrder",
     stmt:
