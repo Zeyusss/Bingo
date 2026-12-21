@@ -347,3 +347,31 @@ it("keeps the row it had when a refresh answers with something that is not a row
   expect(caseRowOf(null) ?? current).toBe(current);
   expect(caseRowOf({ id: "case-1", status: "decided" }) ?? current).not.toBe(current);
 });
+
+describe("a case row that reaches the panel with its padding intact", () => {
+  // The panel reads the status in eight places - `grep -c 'row\.refundStatus'` over it returns 8,
+  // three comparisons and five that print it - and one comparison already trimmed while the one
+  // above it did not: a padded `manual_pending` missed the hand-payout arm,
+  // so the reference field and the "I paid this by hand" control were not drawn at all on a case
+  // whose buyer is being told the money will be paid by hand. Normalising where the row arrives is
+  // what makes every comparison and every printed word agree again.
+  it("keeps the hand-payout form on a padded manual_pending row", async () => {
+    for (const status of ["manual_pending", "  manual_pending  "]) {
+      getMock.mockResolvedValueOnce(
+        payload({
+          refundStatus: status,
+          status: "decided",
+          decisionAmountMinor: 125000,
+          decidedAt: new Date().toISOString(),
+        }),
+      );
+      render(<CaseRefundPanel orderId="order-1" orderRef="ORD-1" />);
+      await screen.findAllByText(/Refund by hand/i);
+      // The visible half and the real half: the word, and the control the operator records the
+      // payment with. A case asserting only the word would pass with the form still missing.
+      expect(screen.getByRole("button", { name: /I paid this by hand/i })).toBeTruthy();
+      expect(screen.getByPlaceholderText(/Bank, wallet or receipt it came from/i)).toBeTruthy();
+      cleanup();
+    }
+  });
+});

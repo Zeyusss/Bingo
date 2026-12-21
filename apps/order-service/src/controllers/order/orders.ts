@@ -6762,7 +6762,11 @@ export const getUserOrders = async (
       // Newest first, so the first row seen for an order is its latest case: the one that
       // decides the refund label and the headline alike.
       if (latestCaseRefund.has(row.orderId)) continue;
-      latestCaseRefund.set(row.orderId, row.refundStatus);
+      // Normalised where the map is filled, not where it is read: this map has exactly one
+      // reader below, and the detail's own flag reads the same column through the same
+      // accessor. A case row whose status carries whitespace made the detail say the refund
+      // failed and the list say it did not, on the same order.
+      latestCaseRefund.set(row.orderId, stateOf(row.refundStatus));
       casesByOrder.set(row.orderId, row);
       if (row.decisionOutcome === "no_refund") {
         latestCaseDecision.set(row.orderId, {

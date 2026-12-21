@@ -1,16 +1,17 @@
 'use client'
-import React, { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import Image from "next/image";
 import { CheckCircle2, Loader2 } from "lucide-react";
 import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
 import { stepUpPrompt, withStepUp } from '../../../utils/adminStepUp';
-import { formatEgp } from "@/utils/format-currency";
+import { formatEgp } from "../../../utils/format-currency";
 import { toMinorUnits } from "@packages/utils/currency";
 import { PAYOUT_NOTE_MIN_CHARS, payoutNoteIsASentence } from "@packages/utils/case-note";
 import { noRefundConfirmation, REOPEN_SENTENCE, REPLACEMENT_SENTENCE } from "../../../utils/case-close-copy";
 import { caseRefusalCopy, splitRefusalText } from "./case-refusal-copy";
 import { caseHandRefundPrice, type CaseHandRefundPrice } from "@packages/utils/order-status";
 import { casePanelRefundWord, caseStateWords as stateWords } from "../../../utils/order-refund-state";
+import { stateOf } from "@packages/utils/refund-in-flight";
 import {
   actorWords,
   ago,
@@ -116,7 +117,16 @@ export const caseRowOf = (payload: any): CaseRow | null => {
   // that the string belongs to a case: that is the brand's compile-time job and nothing here can
   // establish it at runtime.
   if (typeof id !== "string" || id.trim() === "") return null;
-  return { ...payload, id: asCaseId(id) };
+  // The status is normalised here, where the row arrives, and not at each comparison: this panel
+  // reads it in eight places, three of them comparisons and five that print it, and one of those
+  // comparisons already remembered to trim while the next one did not. A padded `manual_pending` missed the hand-payout arm, so the
+  // operator's reference field and "I paid this by hand" control disappeared from a case the buyer
+  // is still being told will be paid by hand. Reading it once means no comparison has to remember.
+  return {
+    ...payload,
+    id: asCaseId(id),
+    ...(typeof payload.refundStatus === "string" ? { refundStatus: stateOf(payload.refundStatus) } : {}),
+  };
 };
 
 export type CaseRow = {
