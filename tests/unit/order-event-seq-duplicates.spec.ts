@@ -159,3 +159,66 @@ describe("the exit code main() answers", () => {
     restore();
   });
 });
+
+// The one moment this scan matters is the moment it found something, and until this case existed
+// nothing proved the operator could read what it found. Every case above feeds plain strings as ids,
+// which is the one shape that never printed `[object Object]`: the driver hands the aggregation real
+// ObjectIds, whose `String()` is the hex and whose bare interpolation is `[object Object]`. So the
+// fix landed and nothing pinned it - a formatting regression would have come back green.
+describe("the ids an operator is told to go and look at", () => {
+  const clientAnswering = (reply: any) => ({ $runCommandRaw: jest.fn(async () => reply) });
+  // An ObjectId, as far as this script can see one: an object whose String() is the hex. A real
+  // driver id behaves the same way, and this is the shape that used to print [object Object].
+  const objectId = (hex: string) => ({ toString: () => hex });
+  const ORDER = "6512a1b2c3d4e5f6071829aa";
+  const FIRST = "6512a1b2c3d4e5f6071829bb";
+  const SECOND = "6512a1b2c3d4e5f6071829cc";
+  const reply = () => ({
+    ok: 1,
+    cursor: {
+      firstBatch: [
+        {
+          _id: { orderId: objectId(ORDER), seq: 7 },
+          count: 2,
+          ids: [objectId(FIRST), objectId(SECOND)],
+          kinds: ["order_placed", "payment_settled"],
+        },
+      ],
+    },
+  });
+
+  it("classifies ObjectId-shaped ids as the hex an operator can search for", () => {
+    const result = classifySeqScan(reply());
+
+    expect(result.status).toBe("duplicates");
+    const [pair] = (result as any).duplicates;
+    expect(pair.orderId).toBe(ORDER);
+    expect(pair.ids).toEqual([FIRST, SECOND]);
+    // The failure mode itself: a readable id is never this string.
+    expect(JSON.stringify(pair)).not.toContain("[object Object]");
+  });
+
+  it("prints the order and both event ids in the text an operator reads", async () => {
+    const { log, restore } = quiet();
+    await expect(main(clientAnswering(reply()), [])).resolves.toBe(1);
+    const printed = log.mock.calls.map((call: any[]) => String(call[0])).join("\n");
+
+    expect(printed).toContain(`order ${ORDER} seq 7 x2`);
+    expect(printed).toContain(`ids ${FIRST}, ${SECOND}`);
+    // The gate refuses the index on this output; an unreadable id is a refusal nobody can act on.
+    expect(printed).not.toContain("[object Object]");
+    restore();
+  });
+
+  it("prints them in the --json answer too, which is the arm a tool reads", async () => {
+    const { log, restore } = quiet();
+    await main(clientAnswering(reply()), ["--json"]);
+    const printed = String(log.mock.calls[0][0]);
+
+    expect(printed).not.toContain("[object Object]");
+    const parsed = JSON.parse(printed);
+    expect(parsed.duplicates[0].orderId).toBe(ORDER);
+    expect(parsed.duplicates[0].ids).toEqual([FIRST, SECOND]);
+    restore();
+  });
+});
