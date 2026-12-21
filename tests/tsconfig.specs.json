@@ -30,7 +30,23 @@
     "lib": ["es2022", "dom", "dom.iterable"],
     "types": ["jest", "node"],
     "rootDir": "..",
-    "allowJs": false
+    "allowJs": false,
+    // Resolve module specifiers the way the app builds do, not the way Node does.
+    //
+    // The base config pins `module`/`moduleResolution` to nodenext, which is right for the
+    // services and wrong for this tree: these specs import the browser apps' modules, and those
+    // are built by webpack and Next, which resolve an extensionless relative specifier to its
+    // `.ts`/`.tsx` source. Under nodenext the same specifier is TS2835 - "relative import paths
+    // need explicit file extensions" - so the specs config was reporting a module graph the
+    // product does not have. `requestManager.ts` is the file that surfaced it: every cut whose
+    // spec imports it reported an error it did not cause, which is how a real error in that file
+    // would have been read as the known noise.
+    //
+    // `bundler` is the resolution the apps actually use, and it keeps `paths` working, so the
+    // `@packages/*` and `apps/*` aliases behave as before. Nothing in the tree changes: this is
+    // the measurement matching the build rather than the code matching the measurement.
+    "module": "esnext",
+    "moduleResolution": "bundler"
   },
   // The integration specs are here for the same reason the unit specs are: nothing
  // else compiles them, ts-jest transpiles without diagnostics, and a spec the
