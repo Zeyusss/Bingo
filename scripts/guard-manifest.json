@@ -112,7 +112,7 @@
     "check-open-cases-per-order.mjs": {
       "kind": "manual",
       "documented": "DEPLOY.md",
-      "why": "A pre-deploy gate, not a build check: it asks the database whether any order holds more than one open case, and the open-case index refuses to build until it passes. It needs a live database, so it cannot run in CI."
+      "why": "A pre-deploy gate, not a ci.yml build check: it asks the database whether any order holds more than one open case, and the open-case index refuses to build until it passes. ci.yml has no database. The e2e flows run it as a SMOKE RUN before any spec writes: it proves the script executes, imports what it needs, and exits 2 rather than 0 when it cannot read the database - a deploy guard that quietly broke would otherwise stay broken until a deploy - but it measures an empty database, so its green is not a finding. The real measurement is DEPLOY.md step 5 against the release's database, where a listed order means something. The run cannot see suite-created state: the step sits before the specs, on a database that has just been pushed."
     },
     "order-event-seq-duplicates.js": {
       "kind": "manual",
@@ -141,7 +141,7 @@
     "check-shared-payout-references.mjs": {
       "kind": "manual",
       "documented": "DEPLOY.md",
-      "why": "A pre-deploy gate, not a build check: it asks the database whether any shop already carries one rail reference on two withdrawal requests, which is exactly what the partial unique index on (shopId, payoutReference) refuses to build over. It needs a live database, so it cannot be a ci.yml step, and DEPLOY.md step 7 says to run it before the index script. The e2e and ui-e2e flows run it because the order service will not start without the index.",
+      "why": "A pre-deploy gate, not a ci.yml build check: it asks the database whether any shop already carries one rail reference on two withdrawal requests, which is exactly what the partial unique index on (shopId, payoutReference) refuses to build over. ci.yml has no database. The e2e flows run it as a SMOKE RUN before any spec writes - the step also CREATES that index, because the order service refuses to boot without it, so there the run is the deploy step itself against an empty database. Its green proves the script executes and exits 2 rather than 0 when it cannot read the database, not that it found anything. The real measurement is DEPLOY.md step 7 against the release's database. The run cannot see suite-created state: the step sits before the specs, on a database that has just been pushed.",
       "covers": "Every withdrawal_requests row whose payoutReference is a non-empty string, grouped by (shopId, payoutReference): a group with more than one row is printed with each row's id, status, amount, settled amount, paid date and requested date, and the run exits 1 so a deploy stops before the index build can fail halfway.",
       "doesNotCover": "Whether a printed group is one transfer recorded twice or one transfer covering two requests; it prints the rows and a person decides which one the rail paid. It changes no row, so it does not fix what it finds. ci.yml has no step for it, because that job never starts a service; the two flows that do start the order service (e2e.yml and ui-e2e.yml) run it against their throwaway database right after prisma db push, before the services start, and a real deploy runs it by hand per DEPLOY.md step 7."
     },
@@ -326,7 +326,7 @@
     "check-ledger-idempotency-duplicates.mjs": {
       "kind": "manual",
       "documented": "DEPLOY.md",
-      "why": "A pre-deploy gate, not a build check: it asks the database whether the unique index on ledger_entries(idempotencyKey) can build, which means reading a live ledger collection. It cannot run in CI, where there is no such database. It reads only and exits 0 when the index will build."
+      "why": "A pre-deploy gate, not a ci.yml build check: it asks the database whether the unique index on ledger_entries(idempotencyKey) can build, which means reading a live ledger collection. ci.yml has no database. The e2e flows run it as a SMOKE RUN before any spec writes: it proves the script executes, imports what it needs, and exits 2 rather than 0 when it cannot read the database, but it measures an empty collection, so its green is not a finding. The real measurement is DEPLOY.md step 6 against the release's database, where a listed key means a shop may have been paid twice. The run cannot see suite-created state: the step sits before the specs, on a database that has just been pushed."
     },
     "repair-refunded-minor.js": {
       "kind": "tool",
