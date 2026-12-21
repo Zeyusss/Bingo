@@ -118,13 +118,11 @@ it("createSlider refuses an image URL on a host the storefront cannot render", a
   expect(db.sliders.create.mock.calls.length).toBe(before);
 });
 
-it("deleteNotification only touches notifications addressed to admins", async () => {
+it("deleteNotification only touches the reader's own notification", async () => {
   await deleteNotification(
-    { params: { notificationId: "64b7f0f0f0f0f0f0f0f0f0f0" } } as any,
+    { user: { id: "admin-1" }, params: { notificationId: "64b7f0f0f0f0f0f0f0f0f0f0" } } as any,
     makeRes(),
     next,
   );
-  expect(db.notifications.deleteMany.mock.calls[0][0].where.receiverId).toEqual({
-    in: ["admin-1"],
-  });
+  expect(db.notifications.deleteMany.mock.calls[0][0].where.receiverId).toEqual("admin-1");
 });

@@ -87,11 +87,11 @@ it("lets the operator mark their own notification read, not the buyer's", async 
 
   expect(res.status).toHaveBeenCalledWith(200);
   expect(db.notifications.updateMany).toHaveBeenCalledTimes(1);
-  // Scoped to the admin set the list is built from, which is what lets the
-  // operator click a row another admin's action put on it.
+  // Scoped to the reader's own row: the list shows the reader their own copy, so the
+  // row the click writes is the row the list showed.
   expect(db.notifications.updateMany.mock.calls[0][0].where).toEqual({
     id: req.params.notificationId,
-    receiverId: { in: ["admin-1", "admin-2"] },
+    receiverId: "admin-1",
   });
   expect(row.status).toBe("Read");
 });
