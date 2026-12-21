@@ -113,10 +113,11 @@ it("leaves an ordinary settled part alone: its remainder and its plain window", 
   expect(lines("status-block")).toContain(partialRefundSentence("200.00 EGP", "500.00 EGP"));
   expect(lines("status-block")).toContain(partialRefundNote);
   expect(lines("status-block")).not.toContain(partialRefundIssuedNote("200.00 EGP"));
-  // The remainder, under the word that survives: "Remaining" is retired because it read as money
-  // still to come, and this row records no obligation to return the rest - the buyer kept the goods.
-  expect(lines("money-block")).toContain("Still with the shop 300.00 EGP");
+  // No remainder at all: "Remaining" is retired, and the line now prints only for a debt the row
+  // records. This row records none - the buyer kept the rest of the goods - so the block prints what
+  // came back and stops there.
   expect(lines("money-block").some((line) => line.startsWith("Remaining"))).toBe(false);
+  expect(lines("money-block").some((line) => line.startsWith("Still with the shop"))).toBe(false);
 });
 
 // The page above builds its own status view, which is the fallback path. The page normally renders

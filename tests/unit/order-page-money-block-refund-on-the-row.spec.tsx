@@ -167,8 +167,8 @@ it("prints what came back on a part, and leaves the arithmetic sentence to the p
   expect(paragraphs("money-block")).toEqual([
     COST_LINE(),
     "Refunded 150 EGP",
-    // No obligation recorded on this row: nobody owes the rest, so the word says where it is.
-    "Still with the shop 350 EGP",
+    // No remainder line: this row records no obligation to return the rest of the order, and the
+    // block prints the remainder only for a debt the row records.
     `Refund: ${partialRefundStateLine()}`,
     partialRefundNote,
     DATE_LINE,
@@ -193,7 +193,7 @@ it("keeps Total Paid when the status and the settled figure disagree about a par
   // remainder prints under the word that promises nothing, since this row records no obligation.
   expect(money).toContain(COST_LINE());
   expect(money).toContain("Refunded 150 EGP");
-  expect(money).toContain("Still with the shop 350 EGP");
+  expect(money.some((line) => line.startsWith("Still with the shop"))).toBe(false);
   expect(money.some((line) => line.startsWith("Order total"))).toBe(false);
 });
 
@@ -346,7 +346,6 @@ it("says a part came back when the status says refunded over a settled figure sh
   expect(paragraphs("money-block")).toEqual([
     COST_LINE(),
     "Refunded 150 EGP",
-    "Still with the shop 350 EGP",
     `Refund: ${partialRefundStateLine()}`,
     partialRefundNote,
     DATE_LINE,
@@ -367,7 +366,6 @@ describe("a partial that came back by hand carries no statement window", () => {
     expect(paragraphs("money-block")).toEqual([
       COST_LINE(),
       "Refunded 150 EGP",
-      "Still with the shop 350 EGP",
       `Refund: ${partialRefundStateLine()}`,
       DATE_LINE,
     ]);
@@ -382,7 +380,6 @@ describe("a partial that came back by hand carries no statement window", () => {
     expect(paragraphs("money-block")).toEqual([
       COST_LINE(),
       "Refunded 150 EGP",
-      "Still with the shop 350 EGP",
       `Refund: ${partialRefundStateLine()}`,
       DATE_LINE,
     ]);
