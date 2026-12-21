@@ -6,7 +6,15 @@
 // refusal to "fix" the double count and the first arm reds, which is the point - the refusal is
 // there because two genuinely distinct partials on one payment are indistinguishable from a
 // re-report, and suppressing on that shape would drop real money off the books.
-import { countedMovementClaim } from "../../packages/utils/settled-refund-movement";
+// The writer imports prisma; nothing here reaches a database, so the client is doubled to a proxy
+// that answers null. The transaction double is the only thing the drive needs.
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: new Proxy({}, { get: () => new Proxy({}, { get: () => jest.fn(async () => null) }) }),
+}));
+
+import { countedMovementClaim, movementCandidatesByAmount } from "../../packages/utils/settled-refund-movement";
+import { recordRefundedMinor } from "../../apps/order-service/src/utils/order-refund-record";
 
 const PAYMENT = "pi_3PqExample";
 
@@ -99,4 +107,68 @@ it("counts a report with no id at all, which never reaches the claim", () => {
 
   expect(answer.arm).toBe("unproven");
   expect(answer).toMatchObject({ why: "amount_below_total" });
+});
+
+// Two readings the note used to state rather than drive. Both are driven here because a note that
+// describes what the code does has to have run the code, and the reviewer named both of these as
+// readings on the first version.
+describe("the note's two readings, driven", () => {
+  it("only ever considers movements with no refund id when matching by amount", () => {
+    // A movement that carries the provider's id is matchable by identity, so it is not an amount
+    // candidate: if it were, a row with a named movement would also be matched by any later report
+    // of the same amount, which is the direction that drops real money.
+    const candidates = movementCandidatesByAmount({
+      movements: [
+        { refundId: "re_named", amountMinor: 2000, landedMinor: 2000, paymentIntentId: PAYMENT },
+        { refundId: null, amountMinor: 2000, landedMinor: 2000, paymentIntentId: PAYMENT },
+      ],
+      amountMinor: 2000,
+    });
+
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]).toEqual({ amountMinor: 2000, landedMinor: 2000, paymentIntentId: PAYMENT });
+  });
+
+  it("adds the full amount past the order total, because nothing caps the money-moved arm", async () => {
+    // The ceiling the note states. Driven through the real writer with a transaction double, so it
+    // is the increment the code would write rather than an arithmetic anyone did on paper: an order
+    // of 5,000 already carrying 4,000 takes a second 2,000 report to 6,000, and the write is not
+    // clamped to the total.
+    let written: any = null;
+    const tx = {
+      orders: {
+        findUnique: async () => ({
+          refundedMinor: 4000,
+          refundStatus: "manual",
+          refundSettledMinor: 4000,
+          refundOwedMinor: null,
+          refundSettledBaseMinor: null,
+          refundSettledIds: ["re_first"],
+          refundFailedIds: [],
+          refundSettledMovements: [
+            { refundId: "re_first", amountMinor: 2000, landedMinor: 2000, paymentIntentId: PAYMENT },
+            { refundId: "re_second", amountMinor: 2000, landedMinor: 4000, paymentIntentId: PAYMENT },
+          ],
+        }),
+        updateMany: async (args: any) => {
+          written = args;
+          return { count: 1 };
+        },
+      },
+    };
+
+    const outcome = await recordRefundedMinor({
+      tx: tx as any,
+      orderId: "o1",
+      amountMinor: 2000,
+      orderTotalMinor: 5000,
+      moneyMoved: true,
+      // A third id, so the id arm matches nothing and the amount arm refuses below the total.
+      refundId: "re_third",
+      paymentIntentId: PAYMENT,
+    });
+
+    expect(outcome).toMatchObject({ ok: true, refundedTotal: 6000, overTotal: true });
+    expect(written.data.refundedMinor).toEqual({ increment: 2000 });
+  });
 });
