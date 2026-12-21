@@ -209,7 +209,11 @@ export const clearReconciliation = async (
     // The reading, not the flattened state: it carries why the provider could not answer
     // and, when the money came back in part, how much of it (rows 1190 and 1196). The
     // decision below is the same decision; what changes is that it can name the fact.
-    const { refundReadingAtProvider } = require("../../utils/processRefund");
+    // Typed, like every other require of this module since #1956: the compiler cannot see the
+    // shape of an untyped require, so a call written against the wrong one reads as nothing rather
+    // than as a type error - the cancel path asked the provider for 300.00 on a 50.00 refund that
+    // way. The cast is the same shape those five use, so a reader sees one pattern and not two.
+    const { refundReadingAtProvider } = require("../../utils/processRefund") as typeof import("../../utils/processRefund");
     const reading = await refundReadingAtProvider({
       id: order.id,
       paymentMethod: order.paymentMethod ?? null,
@@ -244,7 +248,18 @@ export const clearReconciliation = async (
         // The refunds this reading says moved. They go on the order's settled list, so a
         // refund the provider fails afterwards can take its money back off instead of
         // staying counted as settled for ever.
-        refundIds: reading.refundIds,
+        // Narrowed, because `refundIds` lives only on the arms that name refunds: read straight
+        // off the union it is `undefined` on a failed or unread answer, and the settled list would
+        // record "no ids" where the truth is "this answer cannot name one".
+        // The `[]` arm is believed unreachable today, and it is unobservable where it could be
+        // measured: `refundOutcome` answers `refused` for a failed or unread reading, so neither
+        // this write nor the append below runs on an arm that carries no ids, and every arm that
+        // does reach the write names them. At the writer an empty list is not written as an empty
+        // push either - `providerRefundWrite` omits `refundSettledIds` when it has none, measured
+        // against its own case - so `[]` and `undefined` reach the same row. It stays because `in`
+        // covers a future arm that carries ids without a second edit, and because the alternative,
+        // a state check, would silently drop them.
+        refundIds: "refundIds" in reading ? reading.refundIds : [],
         // What the row already counts, so a replayed clear pushes no duplicate. This route
         // must still MATCH a row that already carries one of these ids: refusing it is what
         // made the clear answer "reload" for ever on a queued row the charge.refunded
@@ -333,7 +348,10 @@ export const clearReconciliation = async (
           markerBeforeMinor: Number(order.refundSettledMinor ?? 0),
           markerAfterMinor: (money.data as any).refundSettledMinor ?? order.refundSettledMinor ?? 0,
           totalMinor: Number(refund.totalMinor ?? 0),
-          refundIds: reading.refundIds,
+          // Narrowed, because `refundIds` lives only on the arms that name refunds: read straight
+        // off the union it is `undefined` on a failed or unread answer, and the settled list would
+        // record "no ids" where the truth is "this answer cannot name one".
+        refundIds: "refundIds" in reading ? reading.refundIds : [],
         });
         closedQueueRow = await closeSupersededExpiryWorkItem(
           tx,
@@ -865,7 +883,7 @@ export const closeLostChargeback = async (
       // client at module load, and a deployment with no card key must still be able
       // to load this controller. Same pattern as the clear above.
       // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const { refundStateAtProvider } = require("../../utils/processRefund");
+      const { refundStateAtProvider } = require("../../utils/processRefund") as typeof import("../../utils/processRefund");
       const providerState = await refundStateAtProvider({
         id: order.id,
         paymentMethod: order.paymentMethod ?? null,
@@ -928,7 +946,7 @@ export const closeLostChargeback = async (
       });
       if (recorded?.state !== "lost") {
         // eslint-disable-next-line @typescript-eslint/no-var-requires
-        const { disputeStateAtProvider } = require("../../utils/processRefund");
+        const { disputeStateAtProvider } = require("../../utils/processRefund") as typeof import("../../utils/processRefund");
         const atProvider = await disputeStateAtProvider(disputeId);
         if (atProvider === "open") {
           return sendApiError(

@@ -112,6 +112,7 @@ describe("a provider-confirmed refund write", () => {
     expect(where).not.toContain("refundFailedIds");
   });
 
+
   it("refuses an id the provider already reported failed, so a failed refund is never recorded again", () => {
     // The clause this case exists for is the failed list, not the settled one: a refund the
     // provider failed must not be counted by a later write, and dropping that clause leaves every
