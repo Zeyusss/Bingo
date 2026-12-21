@@ -555,6 +555,30 @@ const caseSettledRefundEventId = (caseId: string, generation: number): string =>
  * the buyer short - which is why the marker is measured from the base the decision
  * recorded rather than from zero.
  */
+/**
+ * Whether the order's log carries a provider refund that reached the order's total.
+ *
+ * The charge.refunded guard refuses to stamp `refunded` on an order whose case a person is
+ * working, so for those rows the provider's money is on the order's log and nowhere on the row.
+ * The settle path reads it from there - the same `order_events` the webhook writes through
+ * `recordProviderRefundSettledEvent` - rather than asking the provider again on the click that
+ * records a payout.
+ *
+ * The question is the writer's own `full` flag, not a sum. `refund_settled` is appended by the
+ * hand-payout lanes too, with the money a person paid, so adding the amounts up would count a
+ * hand payout as the provider's money and close a case twice. `full` is set only where the
+ * provider's refund took the marker to the order's total, which is the one fact this needs.
+ * A partial provider refund carries `full: false` and leaves the case where it is: a remainder
+ * is still owed and a person still has to settle it.
+ */
+const providerRefundReachedTotalOnTheLog = async (tx: any, orderId: string): Promise<boolean> => {
+  const events = await tx.order_events.findMany({
+    where: { orderId, kind: "refund_settled" },
+    select: { data: true },
+  });
+  return (events ?? []).some((event: any) => event?.data?.full === true);
+};
+
 export const settleManualRefund = async (input: {
   caseId: string;
   adminId: string;
@@ -964,7 +988,15 @@ export const settleManualRefund = async (input: {
       };
       return;
     }
-    if (fresh?.refundStatus === "refunded") {
+    // The provider's own refund is evidence even when the row does not carry the stamp: the
+    // charge.refunded guard refuses to stamp a row whose case a person is working, so the money
+    // sits on the order's log and nowhere on the row. Read it from that log, and only when it
+    // covers the order in full - a partial provider refund leaves a remainder a person still has
+    // to settle, and closing on it would mark money paid that was not.
+    const providerPaidInFull =
+      fresh?.refundStatus !== "refunded" &&
+      (await providerRefundReachedTotalOnTheLog(tx, String(orderCase.orderId)));
+    if (fresh?.refundStatus === "refunded" || providerPaidInFull) {
       // The money is already back with the buyer, so a hand payout here would pay
       // them twice. The charge.refunded webhook closes a fully settled refund over a
       // case's row on purpose - the money is back, and leaving the row to the case
@@ -1003,6 +1035,25 @@ export const settleManualRefund = async (input: {
         }
       }
       closedWithoutPayout = paidByHand ? "hand_payout_recorded" : "provider_refund";
+      if (providerPaidInFull && !paidByHand) {
+        // The row still reads `manual_pending` because the webhook refused to clear a marker a
+        // person owns. The money is back, so this close is the write that says so: the marker,
+        // the reservation and the note go in the same write that closes the case, and
+        // `refundStatus` moves to `refunded` so every reader that asks the column gets the truth.
+        await tx.orders.updateMany({
+          where: { id: orderCase.orderId, refundStatus: "manual_pending" },
+          data: {
+            refundStatus: "refunded",
+            // The cap goes with its base, the way every other clear of this column does: a
+            // base left behind prices a row that owes nothing, and the next cap written from it
+            // would be measured from money that is already counted.
+            refundOwedMinor: null,
+            refundSettledBaseMinor: null,
+            refundNote: null,
+            refundNotifiedAt: null,
+          },
+        });
+      }
       // One sentence for the reference and the event, because for a seller the
       // reference is stripped out of the case while the events are not: the note is
       // the only place they read what closed it. A settled case also leaves the open
