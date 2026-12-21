@@ -3136,6 +3136,79 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               refundId: providerRefundId,
               paymentIntentId: order.paymentIntentId ?? null,
             });
+            // The order's log said nothing about the money this recovery had just recorded. The
+            // success path appends its event in the transaction that writes the columns; this arm
+            // wrote the ledger row, the figure and the status and appended nothing, so every reader
+            // that folds the log - the buyer's page, the seller's view, the reconciliation - read
+            // the order as not refunded while the ledger and the figure said the money was gone.
+            //
+            // The shape is the main path's, not a new one: the same kind for the same status, the
+            // same fields, and the same discriminator (this case and its generation), so a fold
+            // cannot tell this event from the one the winning path would have written. `full` is
+            // read off the running total this transaction just wrote, never assumed from this
+            // decision's own amount - the same rule the append above follows.
+            //
+            // Idempotent by construction, which is why it needs no marker of its own: the ledger
+            // row above is unique on this decision's refund key, so a replay of this decision
+            // conflicts there and rolls back before reaching this append, and the writer refuses a
+            // second event under the same key on its own.
+            if (recorded.ok) {
+              if (refundStatus === "refunded") {
+                const settledOnRecovery = await recordOrderEventIn(
+                  tx,
+                  {
+                    orderId: existing.orderId,
+                    kind: "refund_settled",
+                    actorType,
+                    actorId: input.actorId ?? null,
+                    discriminator: caseDecisionRefundEventId(input.caseId, generation),
+                    at: now,
+                    data: {
+                      amountMinor: check.amountMinor,
+                      full:
+                        orderTotalMinorOf(order.total) > 0 &&
+                        recorded.refundedTotal >= orderTotalMinorOf(order.total),
+                      caseId: input.caseId,
+                      refundKey: check.refunds ? refundKey : null,
+                    },
+                  },
+                  {
+                    // The columns are this recovery's own writes, above, in this transaction.
+                    where: { id: existing.orderId },
+                    data: {},
+                  },
+                );
+                if (settledOnRecovery.count !== 1) {
+                  // A claim that matched nothing is not a quiet success: it would commit the money
+                  // with no event, which is the defect this append exists to close.
+                  throw new Error(
+                    `the refund event for case ${input.caseId} could not be appended to order ${existing.orderId} on the recovery path: the row was not the one this recovery wrote, so nothing was committed`,
+                  );
+                }
+              } else if (refundStatus === "pending" || refundStatus === "manual_pending") {
+                await recordOrderEventIn(
+                  tx,
+                  {
+                    orderId: existing.orderId,
+                    kind: "refund_committed",
+                    actorType,
+                    actorId: input.actorId ?? null,
+                    discriminator: `${caseDecisionRefundEventId(input.caseId, generation)}:committed`,
+                    at: now,
+                    data: {
+                      amountMinor: check.amountMinor,
+                      caseId: input.caseId,
+                      // Which window: the provider has it and has not paid out, or a person owes it.
+                      window: refundStatus,
+                    },
+                  },
+                  {
+                    where: { id: existing.orderId },
+                    data: {},
+                  },
+                );
+              }
+            }
             // The write that moves the money writes the row that says so. Without this the
             // order sat at the committed figure with no status naming it, and every reader -
             // the buyer's page, the admin panel, the sweep - had to infer a refund from a

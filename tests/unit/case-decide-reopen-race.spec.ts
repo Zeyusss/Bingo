@@ -182,6 +182,54 @@ it("a decision that loses the row does not overwrite it, and records the money i
   expect(redis.eval).toHaveBeenCalled();
 });
 
+it("writes the refund into the order's log on the recovery path, with the fields the main path writes", async () => {
+  // The loser's provider call sent the whole order back and the recovery recorded it - the ledger
+  // row, the figure and the status. It appended no order event, so every reader that folds the log
+  // read the order as not refunded while the ledger said the money was gone. This is that event.
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 0 });
+
+  const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+  expect(result).toMatchObject({ ok: false, reason: "decided_elsewhere" });
+  const appended = prisma.__tx.order_events.create.mock.calls.map(([arg]: any[]) => arg.data);
+  const settled = appended.find((row: any) => row.kind === "refund_settled");
+  expect(settled).toBeTruthy();
+  // The main path's shape, value for value: the same kind, the same discriminator the winning
+  // decision would have used, and the same four fields in the data. A fold reading a differently
+  // shaped event would be a new disagreement rather than a fix.
+  expect(settled.orderId).toBe("order-1");
+  expect(settled.idempotencyKey).toBe("refund_settled:order-1:case-decision:case-1");
+  expect(settled.data).toMatchObject({
+    amountMinor: 80_00,
+    full: true,
+    caseId: "case-1",
+    refundKey: "case-refund-case-1",
+  });
+  // And the log's own fold is the one that says the money came back, not a column on the order.
+  expect(appended.some((row: any) => row.kind === "refund_committed")).toBe(false);
+});
+
+it("writes a commitment rather than a settlement when the recovery's refund is still with the provider", async () => {
+  // The same recovery arm, on the window the main path calls `refund_committed`: the provider took
+  // the refund and has not paid it out. Calling that settled would print a whole-order sentence over
+  // money that has not left.
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 0 });
+  resolveProvider.mockReturnValue({
+    ok: true,
+    provider: { name: "stripe", refund: async () => ({ provider: "stripe", refunded: false, pending: true, message: "pending" }) },
+  });
+
+  const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+  expect(result).toMatchObject({ ok: false, reason: "decided_elsewhere" });
+  const appended = prisma.__tx.order_events.create.mock.calls.map(([arg]: any[]) => arg.data);
+  const committed = appended.find((row: any) => row.kind === "refund_committed");
+  expect(committed).toBeTruthy();
+  expect(committed.idempotencyKey).toBe("refund_committed:order-1:case-decision:case-1:committed");
+  expect(committed.data).toMatchObject({ amountMinor: 80_00, caseId: "case-1", window: "pending" });
+  expect(appended.some((row: any) => row.kind === "refund_settled")).toBe(false);
+});
+
 it("a decision that loses to the same decision treats the duplicate as already recorded", async () => {
   prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 0 });
   prisma.__tx.ledger_entries.create.mockRejectedValueOnce(duplicateKey());
