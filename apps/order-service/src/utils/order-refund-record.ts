@@ -1,3 +1,4 @@
+import { stateOf } from "@packages/utils/refund-in-flight";
 import type { Prisma } from "@prisma/client";
 // What an order records about a refund, in one place.
 //
@@ -737,7 +738,7 @@ export const settledMinorOf = (order: {
   if (marker !== null && marker !== undefined) {
     return Math.max(0, Math.round(Number(marker)));
   }
-  if (order.refundStatus === "refunded") {
+  if (stateOf(order.refundStatus) === "refunded") {
     return Math.max(0, Math.round(Number(order.refundedMinor ?? 0)));
   }
   return 0;

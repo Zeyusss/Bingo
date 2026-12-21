@@ -18,6 +18,8 @@
 // here is orderMoneyOf(order) at the moment the money became the seller's, and
 // tests/integration/seller-wallet-ledger.spec.ts re-derives the whole ledger from
 // the orders to prove it.
+import { stateOf } from "@packages/utils/refund-in-flight";
+
 import prisma from "@packages/libs/prisma";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { bumpWalletLock } from "./wallet-lock";
@@ -581,7 +583,7 @@ export const syncSellerLedgerForOrder = async (
   // caller has watched the money move, the order is viewed with the status its
   // refund has earned: the same rule a full refund uses, not a second one.
   const settledViewOf = (subject: OrderForLedger): OrderForLedger => {
-    if (subject.refundStatus === "refunded") return subject;
+    if (stateOf(subject.refundStatus) === "refunded") return subject;
     if (options.refundSettledFromMarker) {
       const settled = Math.round(Number(subject.refundSettledMinor ?? 0));
       return settled > 0 ? { ...subject, refundStatus: "refunded", refundedMinor: settled } : subject;
@@ -990,7 +992,7 @@ export const syncSellerLedgerForOrder = async (
   // the provider's own word that the payment was pulled back. Any of the three, because a
   // dispute that took money nobody priced is still a loss the wallet was not the place for.
   const lossSaidSo =
-    recordedLossMinor > 0 || Boolean(order.chargebackLostAt) || order.refundStatus === "disputed";
+    recordedLossMinor > 0 || Boolean(order.chargebackLostAt) || stateOf(order.refundStatus) === "disputed";
   if (holder !== "platform" && lossSaidSo) {
     // One row per movement, keyed exactly as the debit above would have been: a redelivery
     // of the same dispute writes nothing new, and a second dispute on the same order is a
@@ -1036,7 +1038,7 @@ export const syncSellerLedgerForOrder = async (
   // refund settled on it moved the buyer's money back and the wallet cannot say what
   // share of it was the seller's, so the gap is recorded whether or not anything was
   // credited.
-  if (settledOrder.refundStatus === "refunded" && sellerEarningMinorOf(settledOrder) === null) {
+  if (stateOf(settledOrder.refundStatus) === "refunded" && sellerEarningMinorOf(settledOrder) === null) {
     refusals.push(
       await recordRefusal({
         orderId: order.id,
@@ -1058,7 +1060,7 @@ export const syncSellerLedgerForOrder = async (
       ? disputes
           .filter((dispute) => dispute.state !== "won")
           .map((dispute) => chargebackDisputeKeyOf(order.id, dispute.disputeId))
-      : order.refundStatus === "disputed"
+      : stateOf(order.refundStatus) === "disputed"
         ? [`order:${order.id}:chargeback`]
         : [];
     for (const movementKey of unknownKeys) {

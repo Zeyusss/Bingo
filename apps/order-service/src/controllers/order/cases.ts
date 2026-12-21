@@ -5,6 +5,8 @@
 // message: the error middleware logs it with the request, answers the client a
 // generic 500, and keeps Prisma's text (a file path, a code excerpt) on the
 // server. Answering error.message here put that text on an admin's screen.
+import { stateOf } from "@packages/utils/refund-in-flight";
+
 import { handPayoutBlockedByDispute } from "@packages/utils/reconciliation-chargeback";
 import { unclearedDriftWhere } from "@packages/utils/payment-drift";
 import { NextFunction, Request, Response } from "express";
@@ -1620,7 +1622,7 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       //
       // Read only on the shape the route refuses on: "refunded" is the status that branch runs in,
       // and both reads below are the ones that branch makes, in the same order.
-      if (!handPayoutBlocked && order?.refundStatus === "refunded") {
+      if (!handPayoutBlocked && stateOf(order?.refundStatus) === "refunded") {
         const paidByHandOnOrder = await handPayoutRecordedForOrder(prisma, String(orderCase.orderId));
         if (paidByHandOnOrder) {
           const settledElsewhere = await countOrderCasesWhere(prisma, String(orderCase.orderId), (row) =>
@@ -1966,7 +1968,7 @@ export const reopenRefusalOf = async (
   // settled column predates the refund or was never filled. It refuses on the same fact and
   // keeps its own arm anyway, because it carries no amount: the sentence above would read
   // "0 minor units settled" over the one row where the amount is what the row cannot say.
-  const refundedStatus = String(order?.refundStatus ?? "").trim() === "refunded";
+  const refundedStatus = stateOf(order?.refundStatus) === "refunded";
   if (refundedStatus) {
     return { detail: `order ${orderCase.orderId} is marked refunded and records no settled amount, so the refund cannot be priced`, code: "CASE_MONEY_OUT" };
   }

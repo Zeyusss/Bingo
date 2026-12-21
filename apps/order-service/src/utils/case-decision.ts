@@ -1,3 +1,4 @@
+import { stateOf } from "@packages/utils/refund-in-flight";
 import type { Prisma } from "@prisma/client";
 // Deciding a case, in one place, because three callers reach it: the admin route,
 // the sweep that decides a silent seller, and an admin overriding a decided case.
@@ -709,7 +710,7 @@ export const settleManualRefund = async (input: {
   // unreadable therefore meets this sentence first and the drift sentence after the provider
   // answers, which is pinned in payment-drift-holds-case.spec.ts so the order is a decision rather
   // than an accident of where the two reads live.
-  const providerPaidThisRefund = String(order.refundStatus ?? "").trim() === "refunded";
+  const providerPaidThisRefund = stateOf(order.refundStatus) === "refunded";
   if (order.paymentIntentId && !providerPaidThisRefund) {
     let providerState: "succeeded" | "inflight" | "none" | "unknown" = "unknown";
     try {
@@ -975,7 +976,7 @@ export const settleManualRefund = async (input: {
       await syncSellerLedgerInTransaction(orderCase.orderId, tx, { refundEventId: "chargeback-lost" });
       return;
     }
-    if (fresh?.refundStatus === "disputed") {
+    if (stateOf(fresh?.refundStatus) === "disputed") {
       // The dispute outranks this payout, and it outranks the reservation refusal
       // below: the cause is the bank taking the payment back, and a sentence about a
       // 0.00 remainder would name the effect instead. The guard above covers a
@@ -997,9 +998,9 @@ export const settleManualRefund = async (input: {
     // covers the order in full - a partial provider refund leaves a remainder a person still has
     // to settle, and closing on it would mark money paid that was not.
     const providerPaidInFull =
-      fresh?.refundStatus !== "refunded" &&
+      stateOf(fresh?.refundStatus) !== "refunded" &&
       (await providerRefundReachedTotalOnTheLog(tx, String(orderCase.orderId)));
-    if (fresh?.refundStatus === "refunded" || providerPaidInFull) {
+    if (stateOf(fresh?.refundStatus) === "refunded" || providerPaidInFull) {
       // The money is already back with the buyer, so a hand payout here would pay
       // them twice. The charge.refunded webhook closes a fully settled refund over a
       // case's row on purpose - the money is back, and leaving the row to the case
