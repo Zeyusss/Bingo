@@ -48,6 +48,8 @@ const raw = (command: any) => (prisma as any).$runCommandRaw(command);
 const seedOrder = async (id: string, shape: "empty" | "absent" | "null" | "one") => {
   const doc: any = {
     _id: { $oid: id },
+    // A raw insert is the one create site the schema default cannot reach.
+    stateVersion: 0,
     status: "Paid",
     isDeleted: false,
     chargebackLostMinor: 25000,

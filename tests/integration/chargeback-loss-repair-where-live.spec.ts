@@ -47,7 +47,7 @@ const raw = (command: any) => (prisma as any).$runCommandRaw(command);
 const seed = async (id: string, doc: Record<string, unknown>) => {
   await raw({
     insert: "orders",
-    documents: [{ _id: { $oid: id }, status: "Paid", isDeleted: false, ...doc }],
+    documents: [{ _id: { $oid: id }, stateVersion: 0, status: "Paid", isDeleted: false, ...doc }],
   });
 };
 

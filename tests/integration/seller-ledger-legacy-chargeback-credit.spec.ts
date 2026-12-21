@@ -63,7 +63,7 @@ const makeOrder = async (shopId: string, extra: Record<string, unknown> = {}) =>
   const orderId = hexId();
   const now = new Date();
   await insert("orders", {
-    _id: { $oid: orderId }, shopId: { $oid: shopId }, userId: { $oid: hexId() }, products: [],
+    _id: { $oid: orderId }, stateVersion: 0, shopId: { $oid: shopId }, userId: { $oid: hexId() }, products: [],
     total: 500, status: "Paid", paymentMethod: "Card", platformFeeMinor: 5000,
     fundsHeldBy: "platform", deliveryStatus: "Delivered", isDeleted: false,
     deliveredAt: { $date: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString() },

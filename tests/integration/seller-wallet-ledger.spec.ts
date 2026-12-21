@@ -221,6 +221,9 @@ const makeOrder = async (fixture: OrderFixture = {}) => {
   const now = new Date();
   const document: Record<string, unknown> = {
     _id: { $oid: id },
+    // The position a fixture order starts at: `orders.stateVersion` is a required `Int @default(0)`,
+    // and a default is not a write, so a raw insert that leaves it out writes a row no claim can pin.
+    stateVersion: 0,
     shopId: { $oid: fixture.shopId ?? shopId },
     userId: { $oid: hexId() },
     products: [],

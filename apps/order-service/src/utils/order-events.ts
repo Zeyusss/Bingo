@@ -148,10 +148,12 @@ const positionedEvent = <T extends { discriminator: string; position?: "rowVersi
  * a write that moves the columns and a write that moves the version cannot come apart,
  * and the event's `seq` is that value after the write. It only ever increments.
  *
- * A row that predates the column answers `undefined`, because Prisma does not apply a
- * schema default on read - and `$inc` starts such a row at 1. That is a real state and
- * it means position 0: an order with no events behind it. So the fallback is `?? 0`
- * and it is written at the call site's value, never left to the template string.
+ * A row that predates the column reads as `0`, not `undefined`: Prisma does apply the
+ * schema default on read, measured through the generated client - a full `findUnique`
+ * and a `select` both answer `0` for an absent field and for an explicit BSON null, and
+ * never `undefined`. So `0` is a real state and it means position 0: an order with no
+ * events behind it. The `?? 0` below is for a caller that has no version in hand, and it
+ * is written at the call site's value, never left to the template string.
  *
  * Everything else is checked rather than trusted. A value that is present but not a
  * finite non-negative integer is a caller defect, and keying on it would put

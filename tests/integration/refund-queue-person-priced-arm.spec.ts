@@ -49,7 +49,7 @@ const seedOrder = async (id: string, doc: Record<string, unknown>) => {
   await raw({
     insert: "orders",
     documents: [
-      { _id: { $oid: id }, status: "Paid", isDeleted: false, total: 400, userId: USER, shopId: SHOP, createdAt: { $date: new Date("2026-12-01T09:00:00.000Z").toISOString() }, updatedAt: { $date: new Date("2026-12-01T09:00:00.000Z").toISOString() }, ...doc },
+      { _id: { $oid: id }, stateVersion: 0, status: "Paid", isDeleted: false, total: 400, userId: USER, shopId: SHOP, createdAt: { $date: new Date("2026-12-01T09:00:00.000Z").toISOString() }, updatedAt: { $date: new Date("2026-12-01T09:00:00.000Z").toISOString() }, ...doc },
     ],
   });
 };

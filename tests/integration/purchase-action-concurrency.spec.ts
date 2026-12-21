@@ -54,7 +54,7 @@ const insert = async (collection: string, document: Record<string, unknown>) => 
 const insertOrder = async (userId: string, shopId: string, productId: string) => {
   const id = hexId();
   await insert("orders", {
-    _id: { $oid: id },
+    _id: { $oid: id }, stateVersion: 0,
     shopId: { $oid: shopId },
     userId: { $oid: userId },
     products: [{ $oid: productId }],

@@ -84,10 +84,11 @@ describe("positionedDiscriminator", () => {
   });
 
   it("keys a row that predates the column at position 0", () => {
-    // Prisma does not apply a schema default on read, so an order that predates cut 1
-    // answers undefined. That is position 0 - an order with no events behind it - and
-    // it must not become the string "vundefined", which is stable across every
-    // transition and would be this defect wearing a number.
+    // An order that predates the column reads as 0, not undefined: Prisma applies the schema
+    // default on read, measured through the generated client for an absent field and for an
+    // explicit BSON null alike. The undefined and null arms below are a caller with no version
+    // in hand, and they must land on position 0 rather than the string "vundefined", which is
+    // stable across every transition and would be this defect wearing a number.
     expect(positionedDiscriminator("from:Paid", undefined)).toBe("from:Paid:v0");
     expect(positionedDiscriminator("from:Paid", null)).toBe("from:Paid:v0");
   });

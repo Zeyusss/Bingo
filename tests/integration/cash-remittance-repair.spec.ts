@@ -123,7 +123,7 @@ const makeCashOrder = async (shopId: string, extra: Record<string, unknown> = {}
   const orderId = hexId();
   const now = new Date();
   await insert("orders", {
-    _id: { $oid: orderId }, shopId: { $oid: shopId }, userId: { $oid: hexId() }, products: [],
+    _id: { $oid: orderId }, stateVersion: 0, shopId: { $oid: shopId }, userId: { $oid: hexId() }, products: [],
     total: 500, status: "Paid", paymentMethod: "Cash on Delivery", platformFeeMinor: 5000,
     deliveryStatus: "Delivered", isDeleted: false,
     deliveredAt: { $date: "2026-11-25T10:00:00Z" },
@@ -138,7 +138,7 @@ const makeCardOrder = async (shopId: string, extra: Record<string, unknown> = {}
   const orderId = hexId();
   const now = new Date();
   await insert("orders", {
-    _id: { $oid: orderId }, shopId: { $oid: shopId }, userId: { $oid: hexId() }, products: [],
+    _id: { $oid: orderId }, stateVersion: 0, shopId: { $oid: shopId }, userId: { $oid: hexId() }, products: [],
     total: 500, status: "Paid", paymentMethod: "Card", platformFeeMinor: 5000,
     fundsHeldBy: "platform", deliveryStatus: "Delivered", isDeleted: false,
     deliveredAt: { $date: settled(5 * 24 * 60 * 60 * 1000) },
