@@ -34,7 +34,7 @@ import { paymentMethodWordOf } from "@packages/utils/payment-copy";
 import { REFUND_DECIDED_STATES, owedAgainstRecordedCapMinor } from "@packages/utils/order-status";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { formatEgp } from "@packages/utils/currency";
-import { stateOf } from "@packages/utils/refund-in-flight";
+import { isRefundState, stateOf } from "@packages/utils/refund-in-flight";
 import { assertNever } from "./assert-never";
 import type {
   RefundAnswerUnattributable,
@@ -209,7 +209,7 @@ const refundRecordOutcome = (
       settled > 0
         ? `${money(settled)} of that has settled; the rest is committed and has not moved.`
         : "No settled amount is recorded on it, so the figure is the amount committed rather than money known to have moved.";
-    if (status && status !== "refunded" && REFUND_DECIDED_STATES.includes(status)) {
+    if (status && status !== "refunded" && isRefundState(status, REFUND_DECIDED_STATES)) {
       return {
         kind: "refused",
         reason: "in_flight",
@@ -279,7 +279,7 @@ const refundRecordOutcome = (
   // The values the writers put on this column, named rather than assumed to be all of
   // them: the order records a refund decision, so the clear cannot close it on that
   // record alone.
-  if (status && REFUND_DECIDED_STATES.includes(status)) {
+  if (status && isRefundState(status, REFUND_DECIDED_STATES)) {
     return {
       kind: "refused",
       reason: "in_flight",

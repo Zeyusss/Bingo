@@ -21,6 +21,7 @@ import { clampPage } from "@packages/utils/list-page";
 import { formatEgp } from "@packages/utils/currency";
 import { CHARGEBACK_AMOUNT_HINT, chargebackAmountOf } from "@/utils/chargeback-amount";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
+import { isRefundState } from "@packages/utils/refund-in-flight";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import {
@@ -256,7 +257,9 @@ const rowMoney = (
     return total > 0 ? "full" : "onRecord";
   }
   if (committed > 0) return "committed";
-  if (REFUND_DECIDED_STATES.includes(status)) return "onRecord";
+  // Through the one normaliser, and the reason this arm is safe to type: the same membership test
+  // the server's `hasRefundOnRecord` asks, so a padded row reads the same on both sides.
+  if (isRefundState(status, REFUND_DECIDED_STATES)) return "onRecord";
   // An amount owed back is a refund on the record even with no committed figure, and the server's
   // own predicate reads it that way (hasRefundOnRecord, refund-on-record.ts:26-38). It is answered
   // before the arm below because it is a figure the row carries, while that arm answers the absence

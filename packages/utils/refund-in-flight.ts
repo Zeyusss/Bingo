@@ -24,6 +24,8 @@
  * The case's own state is read as well as the order's, because a hand payout is queued on the
  * case: `manual_pending` there is money a person has agreed to send and has not sent.
  */
+import type { RefundState } from "./refund-copy";
+
 const IN_FLIGHT_REFUND_STATES = ["manual_pending", "pending", "manual", "unverified"] as const;
 
 export type RefundInFlightInput = {
@@ -43,6 +45,18 @@ export type RefundInFlightInput = {
  * of them calls is what stops the next reader from forgetting it.
  */
 export const stateOf = (value: unknown): string => String(value ?? "").trim();
+
+/**
+ * Is this column one of `states`, read through `stateOf`?
+ *
+ * The pair, so no raw value meets a state list again. The trim stays visible in `stateOf` rather
+ * than being folded in here, and the list is typed to `RefundState`, so a list that names a word no
+ * writer produces is a compile error rather than a membership test that can never be true.
+ */
+export const isRefundState = (value: unknown, states: readonly RefundState[]): boolean =>
+  // The comparison is against strings because `value` is a raw column: the type is on the list, not
+  // on what the database handed us.
+  (states as readonly string[]).includes(stateOf(value));
 
 /**
  * The states that are a caution rather than a confirmation: the provider has not said the money

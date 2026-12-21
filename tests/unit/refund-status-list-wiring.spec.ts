@@ -87,7 +87,9 @@ describe("every list that enumerates refund statuses", () => {
 
   it("keeps unverified in the expiry decision's in-flight list", () => {
     const text = source("apps/order-service/src/utils/order-expiry-decision.ts");
-    const list = text.match(/REFUND_IN_FLIGHT_STATUSES = \[([^\]]*)\]/);
+    // The declaration now carries its type (`readonly RefundState[]`), so the pattern allows for
+    // it: the wiring this pins is the contents of the list, not its annotation.
+    const list = text.match(/REFUND_IN_FLIGHT_STATUSES[^=]*= \[([^\]]*)\]/);
     expect(list).not.toBeNull();
     expect(list![1]).toContain('"unverified"');
   });

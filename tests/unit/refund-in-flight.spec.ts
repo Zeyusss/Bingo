@@ -8,7 +8,8 @@
  * at it. Neither row had a payment committed and unpaid.
  */
 import { RESERVATION_REFUND_STATES } from "../../packages/utils/seller-ledger";
-import { IN_FLIGHT_REFUND_STATE_LIST, refundInFlight } from "../../packages/utils/refund-in-flight";
+import { IN_FLIGHT_REFUND_STATE_LIST, isRefundState, refundInFlight } from "../../packages/utils/refund-in-flight";
+import { HAND_PAYOUT_ARMS } from "../../packages/utils/refund-copy";
 
 describe("a refund that is committed and unpaid", () => {
   it("is true when the order's own state is a reservation", () => {
@@ -54,5 +55,35 @@ describe("the states themselves", () => {
     // Named again in the copy module rather than imported, because the page is a client component
     // and the ledger module is not. This is the pin that keeps the two lists the same four.
     expect([...IN_FLIGHT_REFUND_STATE_LIST].sort()).toEqual([...RESERVATION_REFUND_STATES].sort());
+  });
+});
+
+describe("isRefundState", () => {
+  it("tests membership of the list it is given, through the one normaliser", () => {
+    const states = ["manual", "manual_pending"] as const;
+
+    // In the list, and the padded spellings of the same state are in it too.
+    for (const value of ["manual", "manual ", " manual", "manual\t", "manual_pending  "]) {
+      expect({ value, answer: isRefundState(value, states) }).toEqual({ value, answer: true });
+    }
+    // A valid state that is NOT in the list: the case that tells a membership test from a
+    // function that answers true for any non-empty string.
+    expect(isRefundState("refunded", states)).toBe(false);
+    // And not a state at all.
+    expect(isRefundState("", states)).toBe(false);
+    expect(isRefundState(null, states)).toBe(false);
+    expect(isRefundState(undefined, states)).toBe(false);
+    expect(isRefundState("something else", states)).toBe(false);
+    expect(isRefundState("   ", states)).toBe(false);
+  });
+
+  it("is the same reading the hand-payout question was hand-writing", () => {
+    // `isHandPayoutStatus` was this function written out with a cast (refund-copy.ts:313). The two
+    // must answer together for every state, because one of them is now the other.
+    for (const value of HAND_PAYOUT_ARMS.states) {
+      expect(isRefundState(value, HAND_PAYOUT_ARMS.states)).toBe(true);
+    }
+    expect(isRefundState("refunded", HAND_PAYOUT_ARMS.states)).toBe(false);
+    expect(isRefundState(" manual ", HAND_PAYOUT_ARMS.states)).toBe(true);
   });
 });
