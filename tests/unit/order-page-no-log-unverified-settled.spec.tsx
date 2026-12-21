@@ -132,7 +132,9 @@ it("leaves a readable status on the same shape alone", async () => {
   // expectation ("no Refunded line, no figure") was written when the block suppressed the recorded
   // figure on every status row and called the remainder "Remaining"; both of those are gone.
   expect(money).toContain("Refunded 200.00 EGP");
-  expect(money).toContain("Still with the shop 300.00 EGP");
+  // No remainder: the row records no obligation to return the rest, and the line prints only for a
+  // debt the row records - on both arms.
+  expect(money.some((line) => line.startsWith("Still with the shop"))).toBe(false);
   expect(money.some((line) => line.startsWith("Remaining"))).toBe(false);
   expect(money.some((line) => line.startsWith("Not confirmed back"))).toBe(false);
   expect(money.some((line) => line.startsWith("Refund owed"))).toBe(false);

@@ -131,10 +131,13 @@ it("prints the arithmetic on a partly refunded order", async () => {
   expect(blockLines("Total Paid:")).toEqual([
     "Total Paid: 500 EGP (Credit Card)",
     "Refunded 150 EGP",
-    "Still with the shop 350 EGP",
     dateLine,
   ]);
   expect(screen.queryByText("Remaining")).toBeNull();
+  // No remainder: this row records no obligation to return the rest of the order, and the block
+  // prints that line only for a debt the row records - on both arms, so a part refund and a status
+  // row with the same economics cannot disagree.
+  expect(screen.queryByText(/Still with the shop/)).toBeNull();
 });
 
 it("says the money is still with the shop while a case is open, instead of the owed word", async () => {
@@ -224,7 +227,9 @@ it("keeps the owed word when the case is in a state the build cannot read", asyn
   expect(blockLines("Total Paid:")).toEqual([
     "Total Paid: 500 EGP (Credit Card)",
     "Refunded 150 EGP",
-    "Not yet back 350 EGP",
+    // The debt, not the order's remainder: 400.00 committed less 150.00 settled. The 100.00 the
+    // buyer kept is not money anyone owes.
+    "Not yet back 250 EGP",
     dateLine,
   ]);
   expect(screen.queryByText("Still with the shop")).toBeNull();
@@ -490,7 +495,6 @@ it("prints the remainder when the row records the amount that came back", async 
   expect(blockLines("Total Paid:")).toEqual([
     "Total Paid: 80 EGP (Credit Card)",
     "Refunded 30 EGP",
-    "Still with the shop 50 EGP",
     dateLine,
   ]);
 });

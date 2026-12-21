@@ -25,26 +25,35 @@
 // person still owes, what has not come back, what the buyer still owes, what state the refund is
 // in. Every contradiction found in this family was one line answering another line's question.
 //
-// THE LABEL ON THE REMAINDER, and why it is not the money state's. "Remaining" is retired. The
-// docblock that defended it was right about the fact and wrong about the reading: it said nobody
-// owes the remainder, and then put a word on it that a buyer who has just read "Refunded 200.00"
-// reads as "and 300.00 is still to come". A label may only promise money the row records as owed,
-// so the label is chosen from that record and from nothing else - not from the money state, and
-// not from the arm's name:
+// THE REMAINDER, and why "Remaining" is retired. The docblock that defended it was right about the
+// fact and wrong about the reading: it said nobody owes the remainder, and then put a word on it
+// that a buyer who has just read "Refunded 200.00" reads as "and 300.00 is still to come". So the
+// line prints only for a debt the row records - `refundedMinor` above the settled figure - and both
+// arms judge that the same way, because `partly_refunded` covers two situations that need opposite
+// words: the buyer kept the rest of the goods (nothing owed) and a decision capped a refund that has
+// only partly settled (the rest owed). Only the row's own figures can tell them apart.
 //
-//   - a commitment still outstanding - a cap a decision recorded, `refundedMinor` above what has
-//     settled - says "Refund owed", or "Not yet back" where the money is with the provider rather
-//     than a person;
-//   - a live case says "Still with the shop", as it did before, because that is also the buyer's
-//     answer to WHEN;
-//   - no obligation recorded says "Still with the shop" too: true, and it cannot be read as money
-//     promised back.
+// THE FIGURE FOLLOWS THE WORD, and that is the correction this rule needed most:
 //
-// The figure does not move with the word. `partly_refunded` is two situations that need opposite
-// words - the buyer kept the rest of the goods, nothing owed; and a decision capped a refund that
-// has only partly settled, the rest owed - and only the row's own figures can tell them apart, so
-// the narrowing that drops the figure has to key on the obligation rather than on the arm or on
-// whether a person is paying it.
+//   - a debt under a case with no decision yet (`open`, `awaiting_seller`) says "Still with the
+//     shop", and the figure is the order's remainder - the word promises nothing, so the extra
+//     money the buyer kept cannot be read as owed;
+//   - a debt with no case, or one that is `decided` or `closed`, says "Refund owed" - or "Not yet
+//     back" where the provider holds it - and the figure is the DEBT: `refundedMinor` less what has
+//     settled. A word that promises money may only print the money the row records as owed, and the
+//     order's remainder is not that quantity: on a 400.00 cap over 150.00 settled it is 350.00, of
+//     which 100.00 is the goods the buyer kept. That 100.00 is the one figure here a buyer would
+//     hold the shop to.
+//
+// `decided` reads the owed word, and the tree says why twice: the page maps `decided` and `closed`
+// to one sentence ("A decision has been made."), so the two cannot print two different money words,
+// and `case-status.ts` describes `decided` as "a decision is recorded; the money has been dealt with
+// or is owed". `closed` is not a case this build names, so it already takes the owed word.
+//
+// ONE PLACE THE CASE IS BYPASSED, deliberately: on a hand-payout row the owed line (line 3) fires
+// before any case is consulted, so `manual_pending` under an OPEN case prints "Refund owed" with the
+// debt. A person has already been told to send that money and the case may be about something else,
+// so the debt is the answer that cannot mislead; `order-page-outstanding-figure.spec.tsx` pins it.
 //
 // WHAT THE UNION MAKES UNREPRESENTABLE, because a rule that is only written down is a rule the
 // next caller can break:
@@ -98,6 +107,18 @@ import type { RefundView } from "./refund-status";
  * same rule the admin and seller consoles read, so a copy of the two labels here would be the
  * second producer this module exists to remove.
  */
+/**
+ * The case states that leave the money question open: a case exists and no decision is recorded.
+ *
+ * Derived from the shared list rather than retyped, so a status added to the case model has to be
+ * decided here instead of joining either word by default. `closed` is already off that list, and
+ * `decided` is taken off here: a decision is what turns the remainder from "where it is" into "what
+ * is owed", and the page describes `decided` and `closed` with one sentence.
+ */
+const CASE_STATES_WITHOUT_A_DECISION: readonly string[] = CASE_STATES_WITH_SHOP.filter(
+  (status) => status !== "decided",
+);
+
 export const BUYER_MONEY_LABEL = {
   returned: "Refunded",
   owed: "Refund owed",
@@ -270,38 +291,37 @@ export const buyerMoneyBlockOf = (row: BuyerMoneyRow, view: RefundView): BuyerMo
    * not answer about, and the sentence says so. Suppressed whenever an owed line printed, because
    * the two answer one question with two different quantities.
    */
-  const remainingLines = (
-    settled: number | null,
-    readable: boolean,
-    onlyWhenOwed = false,
-  ): BuyerMoneyLine[] => {
+  const remainingLines = (settled: number | null, readable: boolean): BuyerMoneyLine[] => {
     if (!readable) return [];
     const totalMinor = minorOf(row.total === null || row.total === undefined ? null : Math.round(Number(row.total) * 100));
     if (totalMinor === null || totalMinor <= 0) return [];
     if (settled === null || settled <= 0 || settled >= totalMinor) return [];
-    // What the row records as OWED decides the word. A commitment above what has settled is a debt
-    // the row carries, whether a decision capped it or a payout left it; a person pays those back by
-    // hand, and the provider holds the rest. With no such record there is no obligation, and the
-    // only true word is where the money is.
-    const caseOpen = row.caseState != null && CASE_STATES_WITH_SHOP.includes(String(row.caseState));
-    const obligationOutstanding = committedMinor !== null && committedMinor > settled;
-    // A status row adds this line only for a debt the row records: without one, the sentence and
-    // the returned figure have already said what there is to say, and the arithmetic would be the
-    // old "Remaining over money nobody owes" wearing a word that promises nothing.
-    if (onlyWhenOwed && !obligationOutstanding) return [];
+    // Only a debt the row records prints at all. `partly_refunded` is two situations - goods kept,
+    // nothing owed; and a cap that has only partly settled, the rest owed - and the arithmetic alone
+    // cannot tell them apart, so the obligation decides whether this line exists on either arm.
+    if (committedMinor === null || committedMinor <= settled) return [];
+    const caseUndecided =
+      row.caseState != null && CASE_STATES_WITHOUT_A_DECISION.includes(String(row.caseState));
+    // The figure follows the word. Under a case with no decision the word promises nothing, so the
+    // order's remainder is the honest figure; with no case, or a decided or closed one, the word
+    // names the debt and the figure is the debt.
+    if (caseUndecided) {
+      return [
+        {
+          kind: "remaining",
+          label: BUYER_MONEY_LABEL.remainingWithShop,
+          value: formatEgp((totalMinor - settled) / 100),
+        },
+      ];
+    }
     const owedWord = isHandPayoutStatus(row.refundStatus)
       ? BUYER_MONEY_LABEL.owed
       : BUYER_MONEY_LABEL.notYetBack;
-    const label = caseOpen
-      ? BUYER_MONEY_LABEL.remainingWithShop
-      : obligationOutstanding
-        ? owedWord
-        : BUYER_MONEY_LABEL.remainingWithShop;
     return [
       {
         kind: "remaining",
-        label,
-        value: formatEgp((totalMinor - settled) / 100),
+        label: owedWord,
+        value: formatEgp((committedMinor - settled) / 100),
       },
     ];
   };
@@ -377,20 +397,17 @@ export const buyerMoneyBlockOf = (row: BuyerMoneyRow, view: RefundView): BuyerMo
       // back: "unverified" is a statement about the remainder, not about money that already moved.
       // What is suppressed on those rows is the derived remainder, below.
       const owed = owedLines();
-      // The remainder prints here too, and the reason it used to be held back is the reason it now
-      // can: the subtraction is the buyer's answer to "how much is not back" wherever the row
-      // records both figures, and the label no longer promises a return nobody recorded. The old
-      // block printed it as "Remaining" over money the buyer owed nobody - the goods they kept -
-      // which is a label problem, not a figure problem. What still holds it back is the row the
-      // provider could not be read for: there the remainder is exactly the quantity nobody can
-      // confirm, and the sentence above says so.
+      // The remainder prints on this arm on the same rule the partial arm uses - a debt the row
+      // records - so the two arms cannot disagree about the same economics. What still holds it back
+      // is the row the provider could not be read for: there the remainder is exactly the quantity
+      // nobody can confirm, and the sentence above says so.
       const readable = String(view.status) !== "unverified";
       return {
         lines: [
           cost,
           ...returnedLines(settledMinor),
           ...owed,
-          ...(owed.length > 0 ? [] : remainingLines(settledMinor, readable, true)),
+          ...(owed.length > 0 ? [] : remainingLines(settledMinor, readable)),
         ],
         // The view's own line, always: on the status arms it is required, and the hand-over-partial
         // arm is where it names what came back and what the rest of the order is - the one place
