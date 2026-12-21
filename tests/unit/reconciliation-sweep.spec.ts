@@ -36,6 +36,14 @@ const makeCache = () => ({
   hgetall: jest.fn().mockResolvedValue({}),
   hdel: jest.fn(),
 });
+// The pass writes two kinds of record: the rotation stamp for every record it asks, and the
+// escalation stamp for the one it told an admin about. A case that means "nothing was escalated"
+// has to say which of the two it means now that the walk it took is stamped as it goes.
+const escalationStamps = (cache: any) =>
+  cache.hset.mock.calls
+    .map(([, , value]: any[]) => JSON.parse(value))
+    .filter((row: any) => row.lastEscalatedAt);
+
 const makeDb = () => ({
   notifications: { create: jest.fn().mockResolvedValue({}) },
   // The sweep reads the payment's orders to compare their settled markers against the
@@ -371,7 +379,7 @@ describe("escalateReconciliation", () => {
     expect(notice.message).toContain("pi_1");
     expect(notice.message).toContain("250.00 EGP");
     expect(notice.message).toContain("repeats daily");
-    const stamped = JSON.parse(cache.hset.mock.calls[0][2]);
+    const stamped = escalationStamps(cache)[0];
     expect(stamped.lastEscalatedAt).toBe(now.toISOString());
     expect(cache.hdel).not.toHaveBeenCalled();
   });
@@ -402,6 +410,113 @@ describe("escalateReconciliation", () => {
     expect(notice.message).not.toContain("case-refund-reprice-missed (");
   });
 
+  // A provider that never answers costs a record the intent read, the charge read and up to five
+  // refund pages, each with a five-second timeout. The pass used to walk the whole hash anyway, so
+  // it outlived the five-minute lock and the next hourly run started on top of it - two passes over
+  // the same records, then three, during exactly the outage that fills the queue.
+  it("stops taking records at its deadline, and says how many it left", async () => {
+    const cache = makeCache();
+    const five = ["a", "b", "c", "d", "e"].map((suffix) =>
+      record({ eventId: `evt_${suffix}`, intentId: `pi_${suffix}`, createdAt: hoursAgo(0.1) }),
+    );
+    queueWith(cache, ...five);
+    const db = makeDb();
+    const api = {
+      paymentIntents: { retrieve: jest.fn().mockRejectedValue(new Error("provider did not answer")) },
+      charges: { retrieve: jest.fn() },
+      refunds: { list: jest.fn() },
+    };
+    // The clock the deadline is measured against: the deadline is computed from its first answer,
+    // and the pass asks it once per record. Two records fit, the third is past the deadline.
+    let ticks = 0;
+    const clock = jest.fn((): number => {
+      ticks += 1;
+      return ticks <= 3 ? 0 : 10_000;
+    });
+
+    const result = await escalateReconciliation({
+      now,
+      redis: cache,
+      prisma: db,
+      stripe: api,
+      logger: makeLog(),
+      deadlineMs: 1_000,
+      clock,
+    });
+
+    // It stopped before taking the third: two reads at the provider, not five.
+    expect(api.paymentIntents.retrieve).toHaveBeenCalledTimes(2);
+    expect(result.checked).toBe(2);
+    // The three it never reached are still queued, and the run's own numbers say so rather than
+    // leaving a short pass looking like a quiet queue.
+    expect(result.waiting).toBe(5);
+  });
+
+  it("starts the next pass at the record after the last one it asked", async () => {
+    // The deadline is only safe because the walk rotates: a fixed order under a deadline starves
+    // everything past the cut for ever.
+    const stored = new Map<string, string>();
+    const cache: any = {
+      hset: jest.fn(async (_key: string, field: string, value: string) => {
+        stored.set(field, value);
+      }),
+      hget: jest.fn(async (_key: string, field: string) => stored.get(field) ?? null),
+      hgetall: jest.fn(async () => Object.fromEntries(stored)),
+      hdel: jest.fn(async (_key: string, field: string) => {
+        stored.delete(field);
+      }),
+    };
+    const five = ["a", "b", "c", "d", "e"].map((suffix, index) =>
+      record({
+        eventId: `evt_${suffix}`,
+        intentId: `pi_${suffix}`,
+        // Distinct clocks so the order the first pass takes is not a tie: a, b, c, d, e.
+        createdAt: new Date(now.getTime() - (5 - index) * 60 * 60 * 1000).toISOString(),
+      }),
+    );
+    for (const item of five) stored.set(item.eventId, JSON.stringify(item));
+    const api = {
+      paymentIntents: { retrieve: jest.fn().mockRejectedValue(new Error("provider did not answer")) },
+      charges: { retrieve: jest.fn() },
+      refunds: { list: jest.fn() },
+    };
+
+    // First pass: two records fit, the rest are deferred.
+    let firstTicks = 0;
+    const firstClock = jest.fn((): number => {
+      firstTicks += 1;
+      return firstTicks <= 3 ? 0 : 10_000;
+    });
+    await escalateReconciliation({
+      now,
+      redis: cache,
+      prisma: makeDb(),
+      stripe: api,
+      logger: makeLog(),
+      deadlineMs: 1_000,
+      clock: firstClock,
+    });
+    const askedFirst = api.paymentIntents.retrieve.mock.calls.map(([id]: any[]) => id);
+    expect(askedFirst).toEqual(["pi_a", "pi_b"]);
+    // And the two it asked are stamped, which is what the rotation orders on.
+    expect(JSON.parse(stored.get("evt_a")!).lastAskedAt).toBe(now.toISOString());
+    expect(JSON.parse(stored.get("evt_b")!).lastAskedAt).toBe(now.toISOString());
+
+    // Second pass, with time to spare: it starts at the record the first one stopped before.
+    api.paymentIntents.retrieve.mockClear();
+    const second = await escalateReconciliation({
+      now: new Date(now.getTime() + 60 * 60 * 1000),
+      redis: cache,
+      prisma: makeDb(),
+      stripe: api,
+      logger: makeLog(),
+      deadlineMs: 60_000,
+      clock: (): number => 0,
+    });
+    expect(api.paymentIntents.retrieve.mock.calls[0][0]).toBe("pi_c");
+    expect(second.checked).toBe(5);
+  });
+
   it("waits an hour before the first escalation", async () => {
     const cache = makeCache();
     queueWith(cache, record({ createdAt: hoursAgo(0.1) }));
@@ -412,7 +527,7 @@ describe("escalateReconciliation", () => {
     expect(result.waiting).toBe(1);
     expect(result.escalated).toEqual([]);
     expect(db.notifications.create).not.toHaveBeenCalled();
-    expect(cache.hset).not.toHaveBeenCalled();
+    expect(escalationStamps(cache)).toEqual([]);
   });
 
   it("escalates again a day later while the money is still held", async () => {
@@ -502,7 +617,7 @@ describe("escalateReconciliation", () => {
 
     expect(result.unreadable).toBe(1);
     expect(cache.hdel).not.toHaveBeenCalled();
-    expect(cache.hset).not.toHaveBeenCalled();
+    expect(escalationStamps(cache)).toEqual([]);
     // Still inside the hour, so it waits rather than escalating.
     expect(db.notifications.create).not.toHaveBeenCalled();
   });
@@ -582,7 +697,7 @@ describe("escalateReconciliation", () => {
     const result = await run(cache, db, makeApi(intentWith(heldCharge)));
 
     expect(result.escalated).toEqual([]);
-    expect(cache.hset).not.toHaveBeenCalled();
+    expect(escalationStamps(cache)).toEqual([]);
     expect(cache.hdel).not.toHaveBeenCalled();
   });
 
@@ -595,7 +710,7 @@ describe("escalateReconciliation", () => {
     const result = await run(cache, db, makeApi(intentWith(heldCharge)));
 
     expect(result.escalated).toEqual([]);
-    expect(cache.hset).not.toHaveBeenCalled();
+    expect(escalationStamps(cache)).toEqual([]);
     expect(db.notifications.create).not.toHaveBeenCalled();
   });
 });

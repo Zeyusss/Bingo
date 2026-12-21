@@ -40,6 +40,21 @@ const READ_TIMEOUT_MS = 5_000;
 const REFUND_PAGE_SIZE = 100;
 const REFUND_MAX_PAGES = 5;
 
+/**
+ * How long a pass may keep taking records, measured from the moment it starts.
+ *
+ * Below the sweep's five-minute cron lock (LOCK_MS in case-sweep.job.ts) on purpose: a pass
+ * that outlives its lock is a pass the next hourly run starts on top of, over the same
+ * records, so an unresponsive provider multiplies reads against itself instead of queueing
+ * behind them. A record against a provider that never answers costs the intent read plus the
+ * charge read plus up to five refund pages, each with a five-second timeout, so a handful of
+ * them is the whole budget.
+ *
+ * Stopping is only safe because the walk is a rotation: a deadline over a fixed order would
+ * starve everything past the cut for ever.
+ */
+export const PASS_DEADLINE_MS = 4 * 60 * 1000;
+
 export type ReconciliationRecord = {
   eventId: string;
   intentId: string | null;
@@ -60,6 +75,12 @@ export type ReconciliationRecord = {
   orderIds: string[];
   createdAt: string;
   lastEscalatedAt?: string;
+  /**
+   * When this pass last asked the provider about the payment. The pass walks the queue in
+   * ascending order of this stamp, so a run that stops at its deadline resumes at the record
+   * after the one it stopped on rather than starting the same head again.
+   */
+  lastAskedAt?: string;
 };
 
 /**
@@ -360,17 +381,50 @@ export const settledAheadOfProvider = (
 };
 
 export const escalateReconciliation = async (
-  input: { now?: Date; redis?: any; prisma?: any; stripe?: any; logger?: any } = {},
+  input: {
+    now?: Date;
+    redis?: any;
+    prisma?: any;
+    stripe?: any;
+    logger?: any;
+    /** How long this pass may keep taking records. Defaults to PASS_DEADLINE_MS. */
+    deadlineMs?: number;
+    /** The clock the deadline is measured against, so a case can drive it. */
+    clock?: () => number;
+  } = {},
 ): Promise<EscalationResult> => {
   const cache = input.redis ?? redis;
   const db = input.prisma ?? prisma;
   const api = input.stripe ?? stripeClient();
   const log = input.logger ?? logger;
   const now = input.now ?? new Date();
+  const clock = input.clock ?? Date.now;
+  const deadline = clock() + (input.deadlineMs ?? PASS_DEADLINE_MS);
   const result: EscalationResult = { checked: 0, settled: [], escalated: [], waiting: 0, unreadable: 0 };
 
-  const records = await listReconciliation(cache);
-  for (const record of records) {
+  // The rotation, and the reason a deadline is safe at all. Oldest ask first: a record the last
+  // pass stopped before is at the head of the next one, and a record this pass asks moves to the
+  // back by its own stamp. Ties fall back to the record's own clock and then its id, so two
+  // records created in the same millisecond still have one order rather than the hash's.
+  const records = [...(await listReconciliation(cache))].sort((a, b) => {
+    const asked = (a.lastAskedAt ? new Date(a.lastAskedAt).getTime() : 0) -
+      (b.lastAskedAt ? new Date(b.lastAskedAt).getTime() : 0);
+    if (asked !== 0) return asked;
+    const created = new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    if (created !== 0) return created;
+    return String(a.eventId).localeCompare(String(b.eventId));
+  });
+  // Records this pass did not take because it ran out of time. They stay queued, and the next
+  // pass starts at the first of them.
+  let deferred = 0;
+  for (let index = 0; index < records.length; index += 1) {
+    const record = records[index];
+    if (clock() >= deadline) {
+      // Stop taking new records, not mid-record: the record being read keeps its answer, and
+      // everything after it is the next pass's to start from.
+      deferred = records.length - index;
+      break;
+    }
     result.checked += 1;
 
     let state: MoneyState = "unknown";
@@ -410,6 +464,13 @@ export const escalateReconciliation = async (
       );
       continue;
     }
+
+    // The record is staying, so this pass has asked about it: stamp the rotation now, before the
+    // rest of the work, so a pass that dies mid-record still moves the next one past it instead of
+    // starting the same head again. Written on the record this loop already holds, so the daily
+    // escalation stamp below lands in the same field set rather than replacing it.
+    record.lastAskedAt = now.toISOString();
+    await cache.hset(RECONCILIATION_QUEUE_KEY, record.eventId, JSON.stringify(record));
 
     if (state === "unknown") result.unreadable += 1;
 
@@ -576,6 +637,16 @@ export const escalateReconciliation = async (
     result.escalated.push(record.eventId);
     log.warning(
       `[reconciliation] Payment ${record.intentId} (event ${record.eventId}) ${situation} for ${hours}h; escalated to an admin.`,
+    );
+  }
+
+  if (deferred > 0) {
+    // Said out loud, and counted where the run's own numbers are: a pass that leaves records
+    // behind is a pass that stopped early, and the only way a person can tell that from a quiet
+    // queue is if the result says so. `waiting` is the field that already means "still queued".
+    result.waiting += deferred;
+    log.warning(
+      `[reconciliation] The pass stopped at its ${Math.round((input.deadlineMs ?? PASS_DEADLINE_MS) / 1000)}s deadline with ${deferred} record(s) still to ask; the next pass starts at the first of them.`,
     );
   }
 
