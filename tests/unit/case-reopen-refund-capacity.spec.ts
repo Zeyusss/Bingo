@@ -508,8 +508,12 @@ describe("a reopened case and the lines its abandoned round took", () => {
     // the writer takes it from the findAndModify reply, so a double answering a canned 1 would give
     // both rows the same seq, and this is where that shows. The log's ordering and the nightly
     // invariant that seq equals the order's stateVersion both rest on that number moving.
+    // The second commitment is on 3, not 2, because the reopen between the two decisions appends
+    // the movement its release made and that row takes 2. So this assertion now holds two facts:
+    // the numbers move, and the release is a fact on the log with a number of its own.
     const seqs = store.order_events.filter((row: any) => row.kind === "refund_committed").map((row: any) => row.seq);
-    expect(seqs).toEqual([1, 2]);
+    expect(seqs).toEqual([1, 3]);
+    expect(store.order_events.filter((row: any) => row.kind === "refund_released").map((row: any) => row.seq)).toEqual([2]);
   });
 
   it("still caps the reopened round at what the line actually holds", async () => {

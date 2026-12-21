@@ -168,9 +168,13 @@ describe("the settled marker on an order's refund", () => {
     // carry one - a reservation on a "refunded" row is the state that must not be lowered.
     const { state, tx } = install(orderRow({ refundedMinor: 15_000, refundStatus: "manual_pending" }));
 
-    const released = await releaseRefundedMinor({ tx, orderId: state.row.id, amountMinor: 15_000 });
+    // Inside the caller's transaction, the way both real callers run it: the release now appends
+    // the movement it made, and the event writer refuses a client it cannot tell from a root one.
+    const released = await tx.$transaction((handle: any) =>
+      releaseRefundedMinor({ tx: handle, orderId: state.row.id, amountMinor: 15_000 }),
+    );
 
-    expect(released).toEqual({ ok: true, refundedTotal: 0 });
+    expect(released).toEqual({ ok: true, refundedTotal: 0, movementMinor: -15_000 });
     expect(state.row.refundedMinor).toBe(0);
     expect(state.row.refundSettledMinor).toBeNull();
     expect(netRevenueOf(state.row)).toBe(TOTAL);
