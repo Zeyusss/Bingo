@@ -1068,8 +1068,16 @@ describe("cancelOrder", () => {
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
     // The order really is cancelled, so the buyer is not told the cancel failed.
     expect(res.status).toHaveBeenCalledWith(200);
+    // `manual` is on the answer as well as on the row: the route queues this refund for a person
+    // to send, and a consumer reading only `pending` concluded a job was watching it. The message
+    // is asserted beside it because the sentence is the buyer's side of the same fact - the money
+    // is owed and a person pays it, not that a job will.
     expect(res.json).toHaveBeenCalledWith(
-      expect.objectContaining({ success: true, refund: { refunded: false, pending: true } }),
+      expect.objectContaining({
+        success: true,
+        refund: { refunded: false, pending: true, manual: true },
+        message: expect.stringContaining("Our team pays these back by hand"),
+      }),
     );
     // claimed once, never undone: nobody can say the money did not move
     expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);

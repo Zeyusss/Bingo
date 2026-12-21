@@ -5030,6 +5030,12 @@ export const getOrderDetails = async (
         // this word from `state`: the label carries the refund and delivery vocabulary, which the
         // raw fold status does not.
         orderHeadline: readHeadlineForOrder(order, state, refundCase, Boolean(refundLedgerRow), { cancelledBy, cancelledRefunded, cancelledCause }, audience === "buyer" ? "buyer" : "staff"),
+        // Why the cancel control cannot be used, in the route's own words, and only for the admin:
+        // it is a money fact a buyer or a seller has no use for, and the cancel route is an
+        // operator door. The sentence comes from the same function `cancelOrder` refuses with, so
+        // the disabled control and the route cannot disagree about what "held" means - a screen
+        // re-deriving the rule from `openCaseId` would be a second copy of it.
+        ...(audience === "admin" ? { cancelHeldByCase: caseHoldsTheMoney(order) } : {}),
         ...(audience === "buyer" ? { orderSupport } : {}),
         cancelledBy,
         // The seller's page is the only one whose sentence branches on the money, so the field
@@ -9144,7 +9150,15 @@ export const cancelOrder = async (
         return res.status(200).json({
           success: true,
           message: cancelledMessage(refusedNothingToSend ? "refunded" : "manual", order, by, refundMethodFor(order)),
-          refund: { refunded: refusedNothingToSend, pending: !refusedNothingToSend },
+          // `manual` travels with the answer, not only in the row: the status this arm just wrote
+          // is "manual" - a person sends this refund - and a consumer that reads only `pending`
+          // concludes a job is watching it, which no job is. Every arm that queues a hand refund
+          // says so here, so the screens do not have to infer it from a status they cannot see.
+          refund: {
+            refunded: refusedNothingToSend,
+            pending: !refusedNothingToSend,
+            ...(refusedNothingToSend ? {} : { manual: true, manualReason: "provider-refused-send" }),
+          },
         });
       } else if (
         refundAnswer === "partial" ||
@@ -9215,7 +9229,15 @@ export const cancelOrder = async (
         return res.status(200).json({
           success: true,
           message: cancelledMessage(nothingToSend ? "refunded" : "manual", order, by, refundMethodFor(order)),
-          refund: { refunded: nothingToSend, pending: !nothingToSend },
+          // Same rule as the arm above: the row is queued as a hand refund, so the answer says a
+          // person has it. `pending` stays for the reconciliation job's own reading - it re-asks
+          // on this arm because a second read can resolve an answer that could not be attributed -
+          // and the two facts are not in conflict: the job keeps checking and a person can send.
+          refund: {
+            refunded: nothingToSend,
+            pending: !nothingToSend,
+            ...(nothingToSend ? {} : { manual: true }),
+          },
         });
       } else if (refundAnswer === "not-issued") {
         // definitely no refund at the provider: undo the cancellation so the
