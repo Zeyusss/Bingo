@@ -38,7 +38,12 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
 
-const orderWith = (couponCode: any, discountAmount: number, couponCodeUsed: string | null = "SAVE20") => ({
+const orderWith = (
+  couponCode: any,
+  discountAmount: number,
+  couponCodeUsed: string | null = "SAVE20",
+  couponTerms: any = null,
+) => ({
   id: "64b7f0f0f0f0f0f0f0f0f0f0",
   status: "Paid",
   paymentMethod: "Credit Card",
@@ -46,6 +51,7 @@ const orderWith = (couponCode: any, discountAmount: number, couponCodeUsed: stri
   discountAmount,
   couponCode,
   couponCodeUsed,
+  couponTerms,
   items: [],
   createdAt: new Date("2026-12-01T10:00:00Z").toISOString(),
 });
@@ -103,4 +109,41 @@ it("says nothing about a coupon when the order carried none", async () => {
   await waitFor(() => expect(screen.getByText(/Date :/)).toBeTruthy());
   expect(screen.queryByText(/Coupon :/)).toBeNull();
   expect(screen.queryByText(/terms are not recorded/)).toBeNull();
+});
+
+// Cut 2: the terms the order recorded are the ones it prints, and a code edited after the sale
+// cannot reach them.
+it("prints the terms the order recorded, not the coupon row's current ones", async () => {
+  getMock.mockResolvedValue({
+    data: {
+      order: orderWith(
+        { discountType: "percentage", discountValue: 10, public_name: "Ten percent today" },
+        20,
+        "SAVE20",
+        { discountType: "percentage", discountValue: 20, code: "SAVE20" },
+      ),
+    },
+  });
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Discount Applied/)).toBeTruthy());
+  const line = screen.getByText(/Discount Applied/).closest("p")?.textContent ?? "";
+  expect(line).toContain("-20.00 EGP");
+  expect(line).toContain("(20% off)");
+  // The row says 10% today. The order says what it was sold at.
+  expect(line).not.toContain("10%");
+  expect(screen.queryByText(/terms are not recorded/)).toBeNull();
+});
+
+it("says the terms were not recorded only when the order has no snapshot", async () => {
+  getMock.mockResolvedValue({
+    data: { order: orderWith({ discountType: "percentage", discountValue: 10 }, 20, "SAVE20", null) },
+  });
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/terms are not recorded/)).toBeTruthy());
+  // And it does not reach for the row it can see.
+  expect(document.body.textContent).not.toContain("10%");
 });

@@ -634,6 +634,13 @@ model orders {
   shippingAddressId       String?
   shippingAddressSnapshot Json?
   discountAmount          Float?        @default(0)
+  // Row 1357: the coupon's terms as they were when this order was placed. The order stores the
+  // code string and the amount and nothing else, so a screen that reads the coupon row states the
+  // code's terms TODAY - a code edited after the sale makes an old order say a percentage it never
+  // took. This is the as-of record; a surface that states terms reads this field and never
+  // `discount_codes`. Absent on every order placed before it existed, which reads as "terms not
+  // recorded" - the terms were never stored and deriving them from the amount is inference.
+  couponSnapshot          Json?
   createdAt               DateTime      @default(now())
   updatedAt               DateTime      @updatedAt
   recoveryEmailSentAt     DateTime?

@@ -202,6 +202,11 @@ const BUYER_KEYS = [
   // the buyer's page needed a coupon fact that is true of the sale - the code row's terms are the
   // code's terms today, which stops being the sale's once a seller edits them.
   "couponCodeUsed",
+  // Row 1357, the second field: the coupon's terms as they were at the sale, shaped from the
+  // order's `couponSnapshot`. Null on an order placed before the snapshot existed, and null is
+  // "not recorded" - a surface must not fall back to `couponCode`, which still travels and is the
+  // code's terms today.
+  "couponTerms",
   // The state derived from the order's own history, and the two facts that go with
   // it: whether the log had anything to read, and who cancelled when it did. The
   // page renders its status from these rather than from `status`/`deliveryStatus`.
