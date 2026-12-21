@@ -127,6 +127,8 @@ jest.mock("@packages/libs/prisma", () => ({
   },
 }));
 
+import prisma from "@packages/libs/prisma";
+import { guardSharedDouble } from "../helpers/shared-double-guard";
 import { createWebSocketServer } from "../../apps/chatting-service/src/websocket";
 
 type Frame = { type: string; payload: { userId: string; isOnline: boolean } };
@@ -144,6 +146,17 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 let server: http.Server;
 let port: number;
+
+// The mocked client is created once at module load, so its members outlive a case; this file's
+// beforeEach clears the presence maps but installs no answers, so nothing here is put back. Watched:
+// the four members a case could arm. participant.findMany is not watched: it is a plain wrapper
+// around a local fixture function, not a double a case can install an answer on.
+guardSharedDouble("chat-presence-fanout client", prisma as any, [
+  "participant.updateMany",
+  "conversationGroup.findUnique",
+  "message.create",
+  "message.findMany",
+]);
 
 beforeEach(() => {
   leaseSets.clear();
