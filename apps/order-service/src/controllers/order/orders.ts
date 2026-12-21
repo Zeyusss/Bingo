@@ -2932,9 +2932,19 @@ export const createOrder = async (
             // route is what settles it. This list used to be the first two, so a provider refund
             // that settled in full raised the figure, stamped "refunded" and cleared the case's
             // reservation and its note from a webhook that never read the case.
-            if (status && (REFUND_SETTLED_ELSEWHERE as readonly string[]).includes(status)) {
+            if (status && status !== "manual_pending" && (REFUND_SETTLED_ELSEWHERE as readonly string[]).includes(status)) {
               return { count: 0 };
             }
+            // A case owns a `manual_pending` row: it recorded the amount a person is about to
+            // pay, and its settle route is what closes it. This webhook writes none of the three
+            // things that belong to that claim - the status, the reservation, the note - but it
+            // does record the money that moved, because the money is a fact about the payment and
+            // not a claim about the case. Without that record a provider refund on a row a person
+            // was working left no trace at all: the row said a hand payout was owed, the log said
+            // nothing had settled, and the case could be neither closed nor audited. The raise
+            // below writes the marker and appends the `refund_settled` event, whose `full` flag is
+            // what the settle route reads to find out the provider has already paid.
+            const caseOwnsTheRow = status === "manual_pending";
             const raised = await raiseRefundedMinorToTotal({
               tx,
               orderId: order.id,
@@ -2948,12 +2958,15 @@ export const createOrder = async (
               refundIds: movedRefundIds,
             });
             if (!raised.ok) return { count: 0 };
+            // The money is on the log and the marker. The claim stays with the case, so the
+            // status write below is the one thing skipped here.
+            if (caseOwnsTheRow) return { count: 1 };
             const marked = await tx.orders.updateMany({
               where: {
                 id: order.id,
                 AND: [{
                   OR: [
-                    { refundStatus: { notIn: REFUND_SETTLED_ELSEWHERE } },
+                    { refundStatus: { notIn: [...REFUND_SETTLED_ELSEWHERE] } },
                     { refundStatus: { isSet: false } },
                   ],
                 }],

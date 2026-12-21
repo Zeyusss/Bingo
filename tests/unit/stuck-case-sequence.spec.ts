@@ -344,12 +344,21 @@ describe("a case the provider paid while a person was working it", () => {
     await createOrder({ headers: { "stripe-signature": "sig" }, rawBody: Buffer.from("{}") } as any, res, jest.fn());
 
     const orderAfterEvent = store.orders.find((row: any) => row.id === "order-1");
-    // The provider paid the money, so the order says so - and the reservation and
-    // the note that belonged to the hand refund are gone with it.
-    expect(orderAfterEvent.refundStatus).toBe("refunded");
+    // The webhook records the money and leaves the claim alone. The row still reads
+    // `manual_pending` - the case owns that state, and rewriting it from a webhook that
+    // never read the case is what left this case unsettleable - so the reservation and
+    // the note that belong to the hand refund are still there for the person working it.
+    expect(orderAfterEvent.refundStatus).toBe("manual_pending");
     expect(orderAfterEvent.refundedMinor).toBe(500_00);
-    expect(orderAfterEvent.refundOwedMinor).toBeNull();
-    expect(orderAfterEvent.refundNote).toBeNull();
+    expect(orderAfterEvent.refundOwedMinor).toBe(500_00);
+    expect(orderAfterEvent.refundNote).toEqual(expect.any(String));
+    // What the webhook did write is the money: the marker counts it, and the log entry says
+    // the provider's refund reached this order's total. That pair is the whole evidence the
+    // settle below has, and without it the case had nothing to close on.
+    expect(orderAfterEvent.refundSettledMinor).toBe(500_00);
+    const settledOnTheLog = store.order_events.filter((row: any) => row.kind === "refund_settled");
+    expect(settledOnTheLog).toHaveLength(1);
+    expect(settledOnTheLog[0].data).toMatchObject({ amountMinor: 500_00, full: true });
 
     // 3. The person working the case clicks settle, knowing nothing of the event.
     const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
@@ -357,6 +366,13 @@ describe("a case the provider paid while a person was working it", () => {
 
     const caseAfterSettle = store.order_cases.find((row: any) => row.id === "case-1");
     expect(caseAfterSettle.refundStatus).toBe("manual_settled");
+    // The settle is the write that ends the manual state, and it ends all of it: the marker,
+    // the reservation and the note go with the case's close, in the same transaction.
+    const orderAfterSettle = store.orders.find((row: any) => row.id === "order-1");
+    expect(orderAfterSettle.refundStatus).toBe("refunded");
+    expect(orderAfterSettle.refundOwedMinor).toBeNull();
+    expect(orderAfterSettle.refundNote).toBeNull();
+    expect(orderAfterSettle.refundNotifiedAt).toBeNull();
     expect(caseAfterSettle.refundReference).toMatch(/paid by the payment provider, not by hand/);
     expect(store.case_events.some((row: any) => row.kind === "refund_settled")).toBe(true);
 
@@ -395,6 +411,40 @@ describe("a case the provider paid while a person was working it", () => {
       "Cancelled order refund needs manual settling",
       "Refund recorded",
     ]);
+  });
+
+  // The other side of the same read. A provider refund that covers part of the order is not a
+  // reason to close: a remainder is still owed, and a case closed on a part payment tells the
+  // buyer the money is back and takes the row off the queue while it is still owed. The settle
+  // refuses for the ordinary reason - no reference, because a person has to pay the rest - and
+  // the case stays exactly where the decision left it.
+  it("does not close on a provider refund that covered part of the order", async () => {
+    const decided = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(decided).toMatchObject({ ok: true });
+
+    // The provider's part payment, recorded on the log the way the webhook records one: it
+    // moved 200.00 of the order's 500.00, so it is not the money this case is waiting on.
+    store.order_events.push({
+      id: "event-partial",
+      orderId: "order-1",
+      kind: "refund_settled",
+      actorType: "system",
+      at: new Date("2026-12-02T00:00:00Z"),
+      data: { amountMinor: 200_00, full: false, caseId: null, refundKey: "re_partial" },
+    });
+
+    const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+    expect(settled).toMatchObject({ ok: false });
+
+    const caseAfterSettle = store.order_cases.find((row: any) => row.id === "case-1");
+    expect(caseAfterSettle.refundStatus).toBe("manual_pending");
+    const orderAfterSettle = store.orders.find((row: any) => row.id === "order-1");
+    expect(orderAfterSettle.refundStatus).toBe("manual_pending");
+    expect(orderAfterSettle.refundOwedMinor).toBe(500_00);
+    // Nothing was paid by hand and nothing was closed on the part payment: the ledger has no
+    // row and the case has no settle event.
+    expect(store.ledger_entries).toHaveLength(0);
+    expect(store.case_events.some((row: any) => row.kind === "refund_settled")).toBe(false);
   });
 });
 
