@@ -28,16 +28,31 @@ import prisma from "@packages/libs/prisma";
 import { netRevenueOf, reportedRevenueOf, atRiskOf, refundOwedOf, refundStillOwedMinor, countsAsSale, netSaleOrderWhere, NET_MONEY_SELECT } from "@packages/utils/order-status";
 import { fetchShopRevenueData, fetchShopStats } from "../../apps/seller-service/src/utils/dashboardData";
 import { fetchRevenueData } from "../../apps/admin-service/src/utils/dashboardData";
+import { guardSharedDouble } from "../helpers/shared-double-guard";
 
 const db = prisma as any;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  db.orders.count.mockReset();
+  db.products.count.mockReset();
+  db.shopAnalytics.findUnique.mockReset();
+  db.shops.findUnique.mockReset();
+  db.orders.findMany.mockReset();
   // The shop scope's raw read: this shop's orders are all keyed as ObjectId, so the anomalous
   // set is empty. What a shop keyed both ways does is pinned in
   // seller-dashboard-both-shop-key-types.spec.ts.
   db.orders.aggregateRaw.mockResolvedValue([]);
 });
+// The mocked client is created once at module load and never re-created, so its members outlive a
+// case. This call sits after the file's own beforeEach so the guard compares the state a case
+// actually starts from; orders.aggregateRaw is put back there and is not watched.
+guardSharedDouble("net-revenue client", prisma as any, [
+  "payment_drifts.findMany",
+  "orders.aggregate",
+  "order_items.findMany",
+  "products.findMany",
+]);
 
 describe("netRevenueOf", () => {
   it("keeps an untouched sale at its total", () => {
