@@ -169,7 +169,14 @@ describe("the refund-status check", () => {
     // it used to write no status at all, so it was not in this census, and it now names `pending`
     // in its data when it takes an owed-and-unread row into the machine. The number moves because
     // the write genuinely writes one, not because the rule was widened.
-    expect(declared).toBe(28);
+    // The twenty-ninth is the case settle's close onto the order: a provider refund that reached
+    // the order's total while a person was working the case leaves the row `manual_pending` - the
+    // webhook refuses it by design - so the settle is the write that says the money is back, and it
+    // has to write inside its own transaction beside the case row and its settle event. It is a
+    // declared second writer rather than a re-key, and the entry in the script carries why the
+    // existing writer cannot be called there. The number moves because the tree genuinely writes
+    // one more `refundStatus`, not because the rule was widened.
+    expect(declared).toBe(29);
     const doubled = ALLOW.filter((entry: any) => entry.count);
     expect(doubled).toHaveLength(1);
     expect(doubled[0].fn).toBe("closeLostChargeback");
