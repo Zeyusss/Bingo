@@ -23,13 +23,60 @@
 //
 // Nothing here deletes anything. It answers "what would go, and under which rule", so the
 // CLI can run dry by default and so a spec can prove both conditions without a bucket.
+//
+// This module used to be `scripts/lib/case-photo-sweep.js`, a plain-JS file only the script and
+// its spec could read. The executor that runs the sweep in the service could not import it - the
+// service image ships no `scripts/` directory - so it spawned the script by a path resolved from
+// the working directory, which is a path the deploy does not have. The rules live here now, in the
+// service's own build, imported by the runner the job calls and by the CLI: one copy, two callers.
+
+export type StoredPhoto = { fileId: string | null; path: string | null };
+export type CaseRowForSweep = {
+  id: string;
+  orderId?: string | null;
+  status?: string | null;
+  decidedAt?: Date | string | null;
+  photos?: unknown;
+};
+export type FolderFile = {
+  fileId?: string | null;
+  filePath?: string | null;
+  path?: string | null;
+  size?: number | null;
+  createdAt?: Date | string | null;
+};
+export type RetentionCandidate = StoredPhoto & { caseId: string; reason: string };
+export type HeldCase = {
+  caseId: string;
+  orderId?: string | null;
+  photos: number;
+  decidedAt: string;
+  reason: string;
+};
+export type UndatedCase = { caseId: string; photos: number };
+export type OrphanCandidate = {
+  fileId: string | null;
+  path: string | null;
+  size: number | null;
+  createdAt: string;
+  reason: string;
+};
+export type LeftAlone = { fileId: string | null; path: string | null; reason: string };
+export type SweepPlan = {
+  retention: RetentionCandidate[];
+  undatedCases: UndatedCase[];
+  heldCases: HeldCase[];
+  cutoff: Date;
+  orphans: OrphanCandidate[];
+  tooNew: LeftAlone[];
+};
 
 /** A photo as a case row stores it: `[{ fileId, path }]` in `order_cases.photos`. */
-const storedPhotos = (row) => {
+export const storedPhotos = (row: CaseRowForSweep | null | undefined): StoredPhoto[] => {
   const raw = row?.photos;
   if (!Array.isArray(raw)) return [];
   return raw
-    .filter((photo) => photo && typeof photo === "object")
+    .filter((photo): photo is Record<string, unknown> => Boolean(photo) && typeof photo === "object")
     .map((photo) => ({
       fileId: typeof photo.fileId === "string" ? photo.fileId : null,
       path: typeof photo.path === "string" ? photo.path : null,
@@ -38,7 +85,8 @@ const storedPhotos = (row) => {
 };
 
 /** The statuses whose photos the retention rule may take. */
-const SETTLED_STATUSES = ["decided", "closed"];
+export const CASE_PHOTO_SWEEP_STATUSES = ["decided", "closed"] as const;
+const SETTLED_STATUSES: readonly string[] = CASE_PHOTO_SWEEP_STATUSES;
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
@@ -49,7 +97,7 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
  * file in the folder that no row points at yet. A day is far longer than any upload-to-create
  * window and costs only a day on a file that was already stranded.
  */
-const ORPHAN_MIN_AGE_HOURS = 24;
+export const ORPHAN_MIN_AGE_HOURS = 24;
 
 /**
  * Whether a live chargeback holds this case's photos.
@@ -63,8 +111,10 @@ const ORPHAN_MIN_AGE_HOURS = 24;
  * own word for it - open, won, lost, closed_other - and only `open` is a question still being
  * asked.
  */
-const heldByDispute = (row, heldOrderIds) =>
-  Boolean(row?.orderId) && Boolean(heldOrderIds && heldOrderIds.has(row.orderId));
+export const heldByDispute = (
+  row: CaseRowForSweep | null | undefined,
+  heldOrderIds: ReadonlySet<string> | null | undefined
+): boolean => Boolean(row?.orderId) && Boolean(heldOrderIds && heldOrderIds.has(String(row?.orderId)));
 
 /**
  * Photos of cases decided or closed longer ago than `retentionDays`.
@@ -76,13 +126,18 @@ const heldByDispute = (row, heldOrderIds) =>
  * hold is visible in the run's output instead of looking like a case that was never old
  * enough to delete.
  */
-const retentionCandidates = (cases, now, retentionDays, heldOrderIds = new Set()) => {
+export const retentionCandidates = (
+  cases: readonly CaseRowForSweep[],
+  now: Date,
+  retentionDays: number,
+  heldOrderIds: ReadonlySet<string> = new Set()
+): { photos: RetentionCandidate[]; undatedCases: UndatedCase[]; heldCases: HeldCase[]; cutoff: Date } => {
   const cutoff = new Date(now.getTime() - retentionDays * MS_PER_DAY);
-  const picked = [];
-  const undated = [];
-  const held = [];
+  const picked: RetentionCandidate[] = [];
+  const undated: UndatedCase[] = [];
+  const held: HeldCase[] = [];
   for (const row of cases) {
-    if (!SETTLED_STATUSES.includes(row?.status)) continue;
+    if (!SETTLED_STATUSES.includes(String(row?.status ?? ""))) continue;
     const photos = storedPhotos(row);
     if (photos.length === 0) continue;
     const decidedAt = row?.decidedAt ? new Date(row.decidedAt) : null;
@@ -109,9 +164,9 @@ const retentionCandidates = (cases, now, retentionDays, heldOrderIds = new Set()
 };
 
 /** Every fileId and path any case row still references, whatever its status. */
-const referencedPhotos = (cases) => {
-  const fileIds = new Set();
-  const paths = new Set();
+export const referencedPhotos = (cases: readonly CaseRowForSweep[]) => {
+  const fileIds = new Set<string>();
+  const paths = new Set<string>();
   for (const row of cases) {
     for (const photo of storedPhotos(row)) {
       if (photo.fileId) fileIds.add(photo.fileId);
@@ -129,10 +184,15 @@ const referencedPhotos = (cases) => {
  * still names the old path, and matching on the id alone would delete a file a reader can
  * still be shown.
  */
-const orphanCandidates = (files, referenced, now, minimumAgeHours = ORPHAN_MIN_AGE_HOURS) => {
+export const orphanCandidates = (
+  files: readonly FolderFile[],
+  referenced: { fileIds: ReadonlySet<string>; paths: ReadonlySet<string> },
+  now: Date,
+  minimumAgeHours: number = ORPHAN_MIN_AGE_HOURS
+): { orphans: OrphanCandidate[]; tooNew: LeftAlone[]; cutoff: Date } => {
   const cutoff = new Date(now.getTime() - minimumAgeHours * 60 * 60 * 1000);
-  const orphans = [];
-  const tooNew = [];
+  const orphans: OrphanCandidate[] = [];
+  const tooNew: LeftAlone[] = [];
   for (const file of files) {
     const id = file?.fileId ?? null;
     const path = file?.filePath ?? file?.path ?? null;
@@ -164,15 +224,27 @@ const orphanCandidates = (files, referenced, now, minimumAgeHours = ORPHAN_MIN_A
  * before the orphan pass, so a file that only an expired case referenced is reported once,
  * under retention, rather than twice.
  */
-const planSweep = ({ cases, files, now, retentionDays, heldOrderIds = new Set() }) => {
+export const planSweep = ({
+  cases,
+  files,
+  now,
+  retentionDays,
+  heldOrderIds = new Set(),
+}: {
+  cases: readonly CaseRowForSweep[];
+  files: readonly FolderFile[];
+  now: Date;
+  retentionDays: number;
+  heldOrderIds?: ReadonlySet<string>;
+}): SweepPlan => {
   const retention = retentionCandidates(cases, now, retentionDays, heldOrderIds);
   const referenced = referencedPhotos(cases);
 
   // A photo already on the retention list is reported once, under retention. It is still
   // referenced by the row that is about to go, so the orphan pass would not pick it up
   // anyway - this filter is what keeps that true if the reference read ever changes.
-  const expiring = new Set(retention.photos.map((photo) => photo.fileId).filter(Boolean));
-  const expiringPaths = new Set(retention.photos.map((photo) => photo.path).filter(Boolean));
+  const expiring = new Set(retention.photos.map((photo) => photo.fileId).filter(Boolean) as string[]);
+  const expiringPaths = new Set(retention.photos.map((photo) => photo.path).filter(Boolean) as string[]);
   const orphanPass = orphanCandidates(files, referenced, now);
   const orphans = orphanPass.orphans.filter(
     (file) => !(file.fileId && expiring.has(file.fileId)) && !(file.path && expiringPaths.has(file.path)),
@@ -196,19 +268,11 @@ const planSweep = ({ cases, files, now, retentionDays, heldOrderIds = new Set() 
  * file that no longer exists - so the case page signs a URL for nothing and the buyer sees a
  * broken photo, from the sweep meant to tidy up.
  */
-const remainingPhotos = (photos, deletedKeys) => {
-  const keys = new Set(deletedKeys.filter(Boolean));
-  return storedPhotos({ photos }).filter((photo) => !keys.has(photo.fileId) && !keys.has(photo.path));
+export const remainingPhotos = (photos: unknown, deletedKeys: readonly (string | null | undefined)[]): StoredPhoto[] => {
+  const keys = new Set(deletedKeys.filter(Boolean) as string[]);
+  return storedPhotos({ id: "", photos } as CaseRowForSweep).filter(
+    (photo) => !(photo.fileId && keys.has(photo.fileId)) && !(photo.path && keys.has(photo.path))
+  );
 };
 
-module.exports = {
-  CASE_PHOTO_SWEEP_STATUSES: SETTLED_STATUSES,
-  heldByDispute,
-  storedPhotos,
-  retentionCandidates,
-  referencedPhotos,
-  orphanCandidates,
-  planSweep,
-  remainingPhotos,
-  ORPHAN_MIN_AGE_HOURS,
-};
+

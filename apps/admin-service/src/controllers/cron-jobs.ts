@@ -45,6 +45,13 @@ const JOB_DISPLAY: Record<string, JobDisplay> = {
     frequency: "Daily at 03:00 UTC",
     category: "Order Lifecycle",
   },
+  case_photo_sweep: {
+    name: "Case Photo Retention Sweep",
+    description:
+      "Deletes case photos past retention and objects no case row references, holding any case whose order has an open chargeback",
+    frequency: "Daily at 03:00 Cairo",
+    category: "Data Retention",
+  },
   order_confirm_delivered: {
     name: "Delivered Receipt Confirmation",
     description: "Confirms orders the carrier reports delivered and opens the review window",

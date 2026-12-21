@@ -11,7 +11,7 @@ const {
   remainingPhotos,
   storedPhotos,
   ORPHAN_MIN_AGE_HOURS,
-} = require("../../scripts/lib/case-photo-sweep");
+} = require("../../apps/order-service/src/utils/case-photo-sweep");
 const { CASE_PHOTO_FOLDER, CASE_PHOTO_RETENTION_DAYS } = require("../../packages/libs/imagekit/case-photos");
 
 const NOW = new Date("2026-12-13T00:00:00.000Z");
@@ -225,14 +225,15 @@ describe("a chargeback the retention window does not account for", () => {
 });
 
 describe("the hold selects what is not an answer, and the run says how much it held", () => {
-  // The script itself is not imported by any case - it opens a Prisma client and an ImageKit
-  // client at module scope - so these two read its source. That is the whole of what pins the
-  // CLI's application of the rule: the cases above prove `planSweep`, not the run.
+  // The run is a module now, not a script: the executor spawns nothing, so what used to be pinned
+  // by reading the CLI's source is pinned by reading the modules the job imports.
   const fs = require("node:fs");
   const path = require("node:path");
-  const script = fs.readFileSync(path.join(__dirname, "../../scripts/purge-case-photos.mjs"), "utf8");
-  // Read rather than imported: that module constructs a PrismaClient at module scope, so importing
-  // it here would need a DATABASE_URL to open a connection this case never uses.
+  const job = fs.readFileSync(path.join(__dirname, "../../apps/order-service/src/jobs/case-photo-sweep.job.ts"), "utf8");
+  const run = fs.readFileSync(
+    path.join(__dirname, "../../apps/order-service/src/utils/case-photo-sweep-run.ts"),
+    "utf8",
+  );
   const sweepSource = fs.readFileSync(
     path.join(__dirname, "../../apps/order-service/src/utils/chargeback-writes-sweep.ts"),
     "utf8",
@@ -247,23 +248,21 @@ describe("the hold selects what is not an answer, and the run says how much it h
     // `state: "open"` would treat any state this tree does not write - a backfill, a hand fix, a
     // future arm - as decided, and delete the photos of a dispute that may still be live. The
     // direction has to be the other one: only an answer releases the hold.
-    expect(script).toContain("state: { notIn: DISPUTE_DECIDED_STATES }");
-    // The query form, not the phrase: the comment above the query names `state: "open"` to explain
-    // why it is not that.
-    expect(script).not.toContain('where: { state: "open" }');
+    expect(job).toContain("state: { notIn: DISPUTE_DECIDED_STATES");
+    expect(job).not.toContain('where: { state: "open" }');
   });
 
-  it("keeps its copy of the decided states equal to the one the sweep selects on", () => {
-    // Two literals, one meaning: the script runs outside the TS build, so the copy is a copy, and
-    // a state added to one and not the other is a hold that stops holding for that state.
+  it("declares no second copy of the decided states: it imports the one the sweep selects on", () => {
+    // The script kept its own literal because it ran outside the build. The job is inside it, so
+    // there is one list, and a state added to it is a state this hold follows.
     expect(declaredIn(sweepSource)).toEqual(["won", "lost", "closed_other"]);
-    expect(declaredIn(script)).toEqual(declaredIn(sweepSource));
+    expect(job).toContain("import { DISPUTE_DECIDED_STATES }");
+    // And it declares none of its own: a literal here would be the second copy this cut removed.
+    expect(job).not.toMatch(/DISPUTE_DECIDED_STATES = \[/);
   });
 
   it("prints the held count in the totals line, not only in its own section", () => {
     // A run that holds forty cases and deletes two must not read as a two-file run at the top.
-    const totals = script.split("\n").find((line: string) => line.includes("Deleted ${deleted} of ${total}"));
-    expect(totals).toBeDefined();
-    expect(script).toMatch(/Deleted \$\{deleted\} of \$\{total\}[\s\S]{0,400}Held by an open chargeback: \$\{held\}/);
+    expect(run).toMatch(/Deleted \$\{report\.deleted\} of \$\{total\} file\(s\)\.[\s\S]{0,200}Held by an open chargeback: \$\{report\.held\}/);
   });
 });

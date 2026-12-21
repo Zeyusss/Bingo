@@ -771,7 +771,8 @@ const CASE_PHOTOS_MAX = 5;
  * that fails is logged rather than turned into a 500. What it leaves behind is a private
  * object with no row pointing at it. Unreachable is not gone: the object is private with
  * no expiry, so it sits in the provider until something removes it. What removes it is
- * `scripts/purge-case-photos.mjs`, which collects the objects in /case_photos that no case
+ * `apps/order-service/src/utils/case-photo-sweep-run.ts`, which collects the objects in
+ * /case_photos that no case
  * row references and, separately, deletes the photos of a case decided or closed past
  * CASE_PHOTO_RETENTION_DAYS. This log line is what a person reads to know one is out there.
  */
