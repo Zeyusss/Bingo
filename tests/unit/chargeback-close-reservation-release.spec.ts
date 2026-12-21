@@ -201,15 +201,22 @@ let ledgerRows: Array<{ idempotencyKey: string; amountMinor: number; direction: 
  * way a row that moved between the read and the transaction does.
  */
 const makeTx = (row: Row, options: { closedMiss?: boolean } = {}) => {
+  // One store per transaction, so the version the row reports is the one the last append landed
+  // on. Read by `orders.findUnique` and written by the shared double's findAndModify answer.
+  const versionStore = require("../helpers/raw-command").rawCommandDouble();
   const orders = {
     // The close asks the guard as a read before it releases anything, so the double answers
     // it the way the database would: the row matches the where or it does not.
     count: jest.fn(async (args: any = {}) => (matches(args?.where ?? {}, row) ? 1 : 0)),
     findUnique: jest.fn(async (args: any = {}) => {
+      // The version is the store's, not the fixture's: the append reads it, computes the next
+      // number and the double answers that same number, so two appends in one transaction are
+      // two different numbers rather than a refusal.
+      const held = { ...row, stateVersion: versionStore.versions.get(String(row.id)) ?? 0 };
       const select = args?.select;
-      if (!select) return { ...row };
+      if (!select) return held;
       const picked: Row = {};
-      for (const key of Object.keys(select)) picked[key] = row[key] ?? null;
+      for (const key of Object.keys(select)) picked[key] = held[key] ?? null;
       return picked;
     }),
     updateMany: jest.fn(async (args: any) => {
@@ -223,13 +230,11 @@ const makeTx = (row: Row, options: { closedMiss?: boolean } = {}) => {
   };
   const tx: any = {
     // The version move is a raw command on this handle, like every other write the close makes.
-    // The append's version move, answered as the row these fixtures model: they carry no
-    // `stateVersion`, so every append computes 1 and the reply has to be that same 1 - the shared
-    // `rawCommandDouble` climbs instead, and with two appends in one transaction (the release, then
-    // the close's own event) the second one is refused for a number the log does not hold. Canned on
-    // purpose and named here: these cases are about the columns, and the version and seq are
-    // modelled against a real row store in the release-movement spec.
-    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 1 }, cursor: { firstBatch: [] }, ok: 1 })),
+    // This close appends twice in one transaction - the release, then its own loss event - so the
+    // row's version has to be the one the shared double last answered: with a constant, the second
+    // append computed a number the store had already passed and `advanceVersion` refused it by
+    // name. The store lives on `versionStore`, which `orders.findUnique` reads below.
+    $runCommandRaw: versionStore,
     orders,
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
     // The abandoned arm's holding-cases read, answered by the pipeline double: no case rows
