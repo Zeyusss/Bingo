@@ -1068,15 +1068,16 @@ describe("cancelOrder", () => {
     const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
     // The order really is cancelled, so the buyer is not told the cancel failed.
     expect(res.status).toHaveBeenCalledWith(200);
-    // `manual` is on the answer as well as on the row: the route queues this refund for a person
-    // to send, and a consumer reading only `pending` concluded a job was watching it. The message
-    // is asserted beside it because the sentence is the buyer's side of the same fact - the money
-    // is owed and a person pays it, not that a job will.
+    // The answer carries the money, not an instruction. This arm could not attribute the provider's
+    // answer, so nothing on the row tells a person to send - and the sentence is the pending one
+    // with `unreadable`, which says the refund has not been confirmed and promises no one will send
+    // it. `manual: true` used to be here because the row was queued for a person; that was true of a
+    // row that instructed someone, and this one no longer does.
     expect(res.json).toHaveBeenCalledWith(
       expect.objectContaining({
         success: true,
-        refund: { refunded: false, pending: true, manual: true },
-        message: expect.stringContaining("Our team pays these back by hand"),
+        refund: { refunded: false, pending: true },
+        message: expect.stringContaining("We have not been able to confirm this refund yet"),
       }),
     );
     // claimed once, never undone: nobody can say the money did not move
@@ -1228,7 +1229,7 @@ describe("cancelOrder", () => {
       // manual sentence. It used to read the pending one, and the order used to be written
       // `pending` - which the reconcile sweep retries four times and then abandons, and which the
       // refund queue never lists. A row on no clock, telling the buyer the machine was watching it.
-      unattributable: `${oidText} You will still be refunded; our team has been told and will review it. Our team pays these back by hand rather than through your payment method.`,
+      unattributable: `${oidText} We have not been able to confirm this refund yet. We are still watching it, and if we cannot confirm it, our team takes it over.`,
       manual: `${oidText} You will still be refunded; our team has been told and will review it. Our team pays these back by hand rather than through your payment method.`,
       none: `${oidText} Nothing was paid online, so there is nothing to refund and nothing to pay on delivery.`,
     } as const;
@@ -1263,13 +1264,15 @@ describe("cancelOrder", () => {
       // What the buyer is told, and the same sentence in the toast.
       expect(buyer.message).toBe(expected[state]);
       if (state === "unattributable") {
-        // And the row itself, in the status the queue reads: this is the assertion that cannot
-        // pass while the arm writes `pending`, which is the defect the sentence change is part of.
+        // And the row itself carries no instruction: the arm could not read the provider, so it
+        // writes no queue word at all. It carries the owed figure instead, which is what keeps the
+        // money visible without telling a person to pay it.
         const written = db.orders.updateMany.mock.calls
           .map((c: any[]) => c[0].data)
-          .find((d: any) => d && "refundStatus" in d && d.refundStatus === "manual");
+          .find((d: any) => d && "refundStatus" in d);
         expect(written).toBeDefined();
-        expect(REFUND_QUEUE_STATUSES).toContain(written.refundStatus);
+        expect(written.refundStatus).toBeNull();
+        expect(REFUND_QUEUE_STATUSES).not.toContain(written.refundStatus);
       }
       expect(res.json.mock.calls[0][0].message).toBe(expected[state]);
       // And nothing it cannot keep.

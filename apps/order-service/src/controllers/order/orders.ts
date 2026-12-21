@@ -9221,7 +9221,20 @@ export const cancelOrder = async (
         // copy of that one.
         logger.error(`Could not attribute the provider's refund state for order ${order.id} (${refundAnswer}); it stays Cancelled with the refund queued for a person to send.`);
         const queued = refundCapThisCancelQueues(order);
-        const nothingToSend = nothingLeftToSend(order, queued);
+        // Two questions, and this arm may only answer the first. "How much is owed" is arithmetic
+        // and the cap answers it. "May a person be told to send it" is a question about what we
+        // know, and on this arm we know nothing: the provider's answer could not be attributed.
+        //
+        // The arm used to be chosen by `nothingLeftToSend`, which is true only when the cap is null
+        // or unsendable - so a row whose commitment had no carrier, once the cap started covering it,
+        // silently turned into an instruction to a person to pay money nobody had read the provider
+        // for. That is the double-pay shape this arm exists to avoid, arrived at by arithmetic.
+        //
+        // So the status stays null here whatever the cap says: nothing in this row tells a person to
+        // send anything. The owed figure is still carried when the cap prices one - the money is
+        // owed, and dropping the figure is the other failure - and the note says which of the two
+        // facts a reader is looking at.
+        const carriesOwed = queued.owedMinor !== null && isSendableRefundMinor(queued.owedMinor);
         await prisma.orders.updateMany({
           where: refundRecordWhere({
             orderId: order.id,
@@ -9229,37 +9242,48 @@ export const cancelOrder = async (
             refundedMinor: order.refundedMinor ?? null,
             refundSettledMinor: (order as any).refundSettledMinor ?? null,
           }),
-          data: nothingToSend
-            ? nothingOwedRecord()
-            : {
-                refundStatus: "manual",
-                ...(queued.owedMinor === null || !isSendableRefundMinor(queued.owedMinor)
-                  ? { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null }
-                  : {
-                      refundOwedMinor: queued.owedMinor,
-                      refundOwedSource: "cap",
-                      refundSettledBaseMinor: queued.baseMinor,
-                    }),
-                refundNote:
-                  "The payment provider's answer for this order could not be attributed to it, so the refund needs a person: check the provider before sending anything.",
-              },
+          data: {
+            refundStatus: null,
+            ...(carriesOwed
+              ? {
+                  refundOwedMinor: queued.owedMinor,
+                  refundOwedSource: "cap",
+                  refundSettledBaseMinor: queued.baseMinor,
+                }
+              : { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null }),
+            refundNote: carriesOwed
+              ? "The payment provider's answer for this order could not be attributed to it, so nothing here is an instruction to send: a person has to read the provider first. The figure recorded is what is owed on the order if the provider shows nothing has gone back."
+              : "The payment provider's answer for this order could not be attributed to it, and nothing is owed on this cancellation: the order had already had the whole payment returned.",
+          },
         });
         // The cancellation itself stands: the stock is back and the buyer's
         // order is closed. Both sides are told, and the response says what is
         // true - the order is cancelled, the refund is with a person - so the
         // buyer is not told the cancel failed when it did not.
-        await notifyCancellation(order, req.user.id, nothingToSend ? "refunded" : "manual", by);
+        // The buyer's sentence follows the money, not the instruction. "refunded" is only true when
+        // nothing is owed. When the cap prices something, the money is owed and the provider was
+        // not read - which is the state this vocabulary already has a word for: the pending arm
+        // with `unreadable`, the same pair the refused arm passes below. It says the provider could
+        // not be reached and does not promise who pays or when, because nobody has been told to.
+        await notifyCancellation(
+          order,
+          req.user.id,
+          carriesOwed ? "pending" : "refunded",
+          by,
+          false,
+          carriesOwed,
+        );
         return res.status(200).json({
           success: true,
-          message: cancelledMessage(nothingToSend ? "refunded" : "manual", order, by, refundMethodFor(order)),
-          // Same rule as the arm above: the row is queued as a hand refund, so the answer says a
-          // person has it. `pending` stays for the reconciliation job's own reading - it re-asks
-          // on this arm because a second read can resolve an answer that could not be attributed -
-          // and the two facts are not in conflict: the job keeps checking and a person can send.
+          message: cancelledMessage(carriesOwed ? "pending" : "refunded", order, by, refundMethodFor(order), false, carriesOwed),
+          // The answer follows the money the same way the sentence does. `pending` is true
+          // whenever anything is owed, because the reconciliation job re-asks on this arm and a
+          // second read can resolve an answer that could not be attributed. `manual` is not said
+          // here: this row instructs nobody, and the answer must not promise a person who has not
+          // been asked.
           refund: {
-            refunded: nothingToSend,
-            pending: !nothingToSend,
-            ...(nothingToSend ? {} : { manual: true }),
+            refunded: !carriesOwed,
+            ...(carriesOwed ? { pending: true } : {}),
           },
         });
       } else if (refundAnswer === "not-issued") {

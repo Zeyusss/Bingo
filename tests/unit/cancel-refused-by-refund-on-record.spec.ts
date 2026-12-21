@@ -252,14 +252,16 @@ describe("a cancel on an order that has already had money back", () => {
       expect.objectContaining({ total: 300 }),
       expect.objectContaining({ amountMinor: 10000 }),
     );
-    // The cap the claim prices is 0: the whole order was already committed, so there is no hand
-    // payout left to get wrong, and the sweep has nothing to send. This is the figure the
-    // narrowing is about, read off the claim's own write rather than the record write that
+    // The cap the claim prices, read off the claim's own write rather than the record write that
     // follows it.
     const claimWrite = mdb.orders.updateMany.mock.calls
       .map((call: any[]) => call[0]?.data)
       .find((data: any) => data && data.status === "Cancelled");
-    expect(claimWrite.refundOwedMinor).toBe(0);
+    // 100.00, not 0: the commitment is 300.00, 200.00 of it settled, and the row carries no refund
+    // status - so nothing is going to pay the other 100 and it reverts to owed. This is the same
+    // figure the request above asks the provider for, which is what makes the record add up: 200
+    // settled plus this 100 is the whole order.
+    expect(claimWrite.refundOwedMinor).toBe(10000);
     // The record write then marks the whole order refunded, and that is only true because the
     // request above was the remainder: 200.00 already settled plus the 100.00 this send asks for
     // is the whole 300.00. The write records the order's total on purpose - the sum is what makes

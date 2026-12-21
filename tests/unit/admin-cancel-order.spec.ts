@@ -439,12 +439,16 @@ it("says the provider could not be read, not that a person must settle it", asyn
   db.orders.updateMany.mockClear();
   const again = await cancel();
   expect(again.status).toBe(200);
-  // The row is queued in the word the refund queue reads, and the write is pinned to the state the
-  // handler read: a settlement that lands between the read and this write makes the update match
-  // nothing rather than overwrite it.
+  // The write is pinned to the state the handler read: a settlement that lands between the read and
+  // this write makes the update match nothing rather than overwrite it.
   expect(db.orders.updateMany).toHaveBeenCalledTimes(1);
   const queuedWrite = db.orders.updateMany.mock.calls[0][0];
-  expect(queuedWrite.data.refundStatus).toBe("manual");
+  // And it does not name the refund queue's word. This arm could not attribute the provider's
+  // answer, so nothing on this row is an instruction to a person to send money - that was the
+  // coupling this cut broke: the arm used to be chosen by whether the cap priced anything, so a row
+  // whose owed figure started being carried turned into a hand-payout instruction nobody had read
+  // the provider for. The owed figure is still carried beside it; the instruction is not.
+  expect(queuedWrite.data.refundStatus).toBeNull();
   // The where is the pin, and this is the case for it: the write matches the row only while it
   // still reads what this handler read. Unpinned - `{ id }` - a settlement that lands between the
   // read and this write is overwritten instead of missed, and the money it moved is lost from the
@@ -469,9 +473,13 @@ it("says the provider could not be read, not that a person must settle it", asyn
     /could not read the refund state/i,
   );
 
-  // A row whose payment has already been returned in full, with no refund status on it: the door
-  // cancels and writes no refund record at all. The refund record routes money to a person, and a
-  // record with no money in it teaches the queue that rows with nothing to do are normal.
+  // A row carrying a commitment with no carrier - 100.00 committed on a 100.00 order, nothing
+  // settled, no refund status - on an arm where the provider could not be read. This is the case
+  // the ruling asked for: a positive cap and an unread provider, and the two questions stay apart.
+  //
+  // The money is owed, so the figure is carried: pricing it out is how 100.00 came to sit in no cap
+  // and no queue. The instruction is not, whatever the cap says: nothing on this row tells a person
+  // to send money nobody has read the provider for, and the arm must not become one by arithmetic.
   db.orders.findUnique.mockResolvedValue(paidOrder({ refundedMinor: 10000, refundStatus: null }));
   refundAlreadyIssued.mockResolvedValue("unattributable");
   db.orders.updateMany.mockClear();
@@ -479,13 +487,15 @@ it("says the provider could not be read, not that a person must settle it", asyn
   expect(covered.status).toBe(200);
   const coveredWrite = db.orders.updateMany.mock.calls[0][0];
   expect(coveredWrite.data.refundStatus).toBeNull();
-  expect(coveredWrite.data.refundOwedMinor).toBeNull();
-  // The note stays: a cancelled order with no refund and no reason is the state the chargeback
-  // arm went out of its way to avoid.
-  expect(String(coveredWrite.data.refundNote)).toMatch(/Nothing is owed/i);
-  // And the buyer is told the money is back, not that a person will send it.
+  expect(coveredWrite.data.refundOwedMinor).toBe(10000);
+  expect(coveredWrite.data.refundOwedSource).toBe("cap");
+  // The note says which of the two facts a reader is looking at: a figure is recorded, and reading
+  // the provider comes first.
+  expect(String(coveredWrite.data.refundNote)).toMatch(/could not be attributed/i);
+  expect(String(coveredWrite.data.refundNote)).toMatch(/nothing here is an instruction to send/i);
+  // And the buyer is told the money is not back, not that a person has been asked to send it.
   expect(await covered.json()).toEqual(
-    expect.objectContaining({ success: true, refund: { refunded: true, pending: false } }),
+    expect.objectContaining({ success: true, refund: { refunded: false, pending: true } }),
   );
 
 });

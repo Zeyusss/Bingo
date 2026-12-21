@@ -172,6 +172,15 @@ export const refundCapThisCancelQueues = (order: {
   total?: number | null;
   refundedMinor?: number | null;
   refundSettledMinor?: number | null;
+  /**
+   * The row's own refund status, when the caller read one. It decides whether an unsettled
+   * commitment still has something that will pay it, which is what makes a commitment count
+   * against this cap - see the basis below.
+   *
+   * Absent means "not told", not "none": a caller that does not read the column keeps the
+   * commitment as its basis, so a site this cut does not touch prices exactly as it did.
+   */
+  refundStatus?: string | null;
 }): { owedMinor: number | null; baseMinor: number } => {
   const totalMinor = orderTotalMinor(order.total);
   // A total that cannot be priced leaves no cap. `orderTotalMinor` multiplies by a hundred, so a
@@ -187,13 +196,30 @@ export const refundCapThisCancelQueues = (order: {
   // and the only non-finite answer is Infinity. A stored zero or a negative is already clamped by
   // the `Math.max` below, so neither is what this test catches.
   if (!Number.isFinite(totalMinor)) return { owedMinor: null, baseMinor: 0 };
+  const committedMinor = Math.max(0, Math.round(Number(order.refundedMinor ?? 0)));
+  const settledMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
+  // A commitment counts against this cap only while something is still going to pay it: a refund
+  // the job is retrying, a hand payout a person owes, or a refund already decided. Money something
+  // will still pay is not money this queue owes, so pricing it out of the cap is right and pricing
+  // it in would queue the same refund twice.
+  //
+  // A commitment with no status at all is the other shape: nothing carries it. The case that
+  // committed it is over and no job and no person is going to send it, so it reverts to owed and
+  // this cap has to cover it. Pricing that row off the commitment is what left 250.00 committed and
+  // unsettled on a 300.00 order with a cap of 50.00 and nothing anywhere carrying the difference.
+  //
+  // Told nothing, the caller keeps the commitment as its basis: the classification needs the column,
+  // and a site that does not read it must not change shape because of this one.
+  const toldStatus = Object.prototype.hasOwnProperty.call(order, "refundStatus");
+  const carriesACarrier = toldStatus ? Boolean(String(order.refundStatus ?? "").trim()) : true;
+  const basisMinor = carriesACarrier ? committedMinor : Math.min(committedMinor, settledMinor);
   return {
     // What a person would owe if the retries stop helping.
-    owedMinor: Math.max(0, totalMinor - Math.round(Number(order.refundedMinor ?? 0))),
+    owedMinor: Math.max(0, totalMinor - basisMinor),
     // The marker this cap is measured from, from the same row the cap's refundedMinor came
     // from, so the two figures are from one instant. A cap without a base is priced as though
     // the whole order's history settled against it (row 1300).
-    baseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))),
+    baseMinor: settledMinor,
   };
 };
 
