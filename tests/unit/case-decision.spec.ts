@@ -2240,6 +2240,52 @@ describe("a refunding decision refuses money that already moved outside the case
     );
   });
 
+  it("releases the reservation a lost chargeback made pointless, and says so on the log", async () => {
+    // The shape: a decision reserved 80.00 on the order and left it manual_pending, then the bank
+    // returned the buyer's money and the loss was recorded. A refunding decision now closes the
+    // case without a payout, so the reservation it was holding has to come back off - and the
+    // order's log has to say so, or the fold goes on reporting a commitment the row no longer
+    // carries. `manual_pending` is deliberately not in the guard's blocked list: it is the
+    // reservation this lane writes, which is why the release arm is reachable here at all.
+    // The case still carries the amount an earlier decision reserved: that figure is what the arm
+    // releases, and it is the reason the arm exists - the reservation is the earlier decision's,
+    // and this decision is the one that finds it pointless.
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, decisionAmountMinor: 80_00 });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 80_00,
+      refundStatus: "manual_pending",
+      chargebackLostAt: new Date("2026-12-09T10:00:00Z"),
+      chargebackLostMinor: 80_00,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 80_00,
+      refundStatus: "manual_pending",
+      chargebackLostAt: new Date("2026-12-09T10:00:00Z"),
+      chargebackLostMinor: 80_00,
+      stateVersion: 0,
+    });
+    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: true });
+    // The column came off by this case's decision amount.
+    const release = prisma.__tx.orders.updateMany.mock.calls
+      .map(([arg]: any) => arg)
+      .find((arg: any) => "refundedMinor" in (arg?.data ?? {}) && arg.data.refundedMinor === 0);
+    expect(release).toBeTruthy();
+    // And the movement is a fact on the log, under the decision's key, so a retried transaction
+    // finds its row rather than appending a second release.
+    const released = prisma.__tx.order_events.create.mock.calls
+      .map(([arg]: any) => arg.data)
+      .filter((row: any) => row.kind === "refund_released");
+    expect(released).toHaveLength(1);
+    expect(released[0]).toMatchObject({ actorType: "admin", actorId: "admin-1", data: { amountMinor: 80_00 } });
+    expect(String(released[0].idempotencyKey)).toContain(":released:lost");
+  });
+
   it("refuses when a refund on the order's payment could not be attributed to an order", async () => {
     // A partial refund at the provider on a payment covering several orders moves
     // money without saying whose. Deciding a refund on top would pay twice.
