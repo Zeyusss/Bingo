@@ -29,7 +29,7 @@ jest.mock("@packages/libs/prisma", () => ({
     users: { findUnique: (...a: any[]) => findUser(...a) },
     sellers: { findUnique: (...a: any[]) => findSeller(...a) },
     orders: { findMany: jest.fn(), findUnique: jest.fn() },
-    order_cases: { findMany: jest.fn().mockResolvedValue([]) },
+    order_cases: { findMany: jest.fn().mockResolvedValue([]), aggregateRaw: jest.fn(async () => []) },
     // The list's rows now carry the order's headline, folded from its log, so the read asks
     // for the page's events (already mocked above) and for the cash rows that name a hand
     // payout.

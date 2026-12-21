@@ -54,6 +54,23 @@ import {
   readHeadlineForOrder,
   storedHeadlineEvent,
 } from "../../utils/order-headline";
+
+/**
+ * A headline case row as the readers below project it: the four fields the card reads, plus the
+ * id the hand-payout lookup names the case by (the admin's read asks for it; the buyer's does
+ * not). The rows now arrive from `order-case-rows`, which answers whole parsed documents, so the
+ * projection is done here with `pickFields` and this is the type it produces.
+ */
+type HeadlineCaseRow = {
+  id?: string;
+  // The key the row was matched on, as the accessor answers it: `$oid` decoded to a string, so
+  // this is a string whichever type the stored column holds.
+  orderId: string;
+  refundStatus: string | null;
+  decisionOutcome: string | null;
+  decidedAt: Date | null;
+  reasonCode: string | null;
+};
 import { ORDER_HEADLINE_UNAVAILABLE } from "@packages/utils/order-headline";
 import { readBuyerOrderSupport, widestReturnWindowDays } from "../../utils/order-support";
 import { handPayoutRecordedForCase } from "../../utils/case-hand-payout";
@@ -160,7 +177,14 @@ import {
 } from "../../utils/chargeback-reinstated-notice";
 import { LEDGER_DIRECTION, earningKeyOf, refundEventIdOf } from "@packages/utils/seller-ledger";
 import { deliveryStepEventKind, recordOrderEvent, recordOrderEventIn, withOrderEvent, type OrderEventInput } from "../../utils/order-events";
-import { orderIdsEitherType, parseMongoValue } from "@packages/utils/order-case-rows";
+import {
+  newestDecidedCaseFirst,
+  newestOpenedCaseFirst,
+  orderIdsEitherType,
+  parseMongoValue,
+  readOrderCases,
+  readOrderCasesForOrders,
+} from "@packages/utils/order-case-rows";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { bumpWalletLock } from "../../utils/wallet-lock";
 import { driftStampFor, unclearedDriftWhere } from "@packages/utils/payment-drift";
@@ -3527,14 +3551,17 @@ export const createOrder = async (
       let casesStillOpen = 0;
       if (settledInFull) {
         try {
-          const waiting = await prisma.order_cases.findMany({
-            where: {
-              orderId: { in: refundedOrders.map((order: any) => String(order.id)) },
-              refundStatus: "manual_pending",
-              status: "decided",
-            },
-            select: { orderId: true },
-          });
+          // Both id types: a case whose `orderId` holds a plain string is a case still waiting,
+          // and the typed read answered it as absent - so the notice said the refund finished
+          // while the case behind it still needed a person. The predicate is this reader's own
+          // (a decided case still pending a manual refund), which is why it stays here.
+          const waiting = (
+            await readOrderCasesForOrders(
+              prisma,
+              refundedOrders.map((order: any) => String(order.id)),
+              { orderId: 1 },
+            )
+          ).filter((row: any) => row.refundStatus === "manual_pending" && row.status === "decided");
           casesStillOpen = new Set(waiting.map((row: any) => String(row.orderId))).size;
         } catch (readError: any) {
           // The refund record is worth more than the sentence describing it: a read
@@ -4193,11 +4220,11 @@ export const getSellerOrders = async (
       .map((order) => order.id);
     const [eventRows, caseRows, handPaidRows] = await Promise.all([
       historyIds.length ? readOrderLog(prisma, historyIds) : [],
-      orderIds.length ? prisma.order_cases.findMany({
-        where: { orderId: { in: orderIds } },
-        orderBy: [{ openedAt: "desc" }, { id: "desc" }],
-        select: { orderId: true, ...HEADLINE_CASE_SELECT },
-      }) : [],
+      orderIds.length
+        ? readOrderCasesForOrders(prisma, orderIds, { orderId: 1, ...HEADLINE_CASE_SELECT }).then(
+            (rows) => rows.sort(newestOpenedCaseFirst) as HeadlineCaseRow[],
+          )
+        : [],
       orderIds.length ? prisma.ledger_entries.findMany({
         where: { orderId: { in: orderIds }, entryType: HEADLINE_CASH_ENTRY },
         select: { orderId: true },
@@ -4210,7 +4237,7 @@ export const getSellerOrders = async (
       if (events) events.push(event);
       else eventsByOrder.set(row.orderId, [event]);
     }
-    const casesByOrder = new Map<string, (typeof caseRows)[number]>();
+    const casesByOrder = new Map<string, HeadlineCaseRow>();
     for (const row of caseRows) {
       if (!casesByOrder.has(row.orderId)) casesByOrder.set(row.orderId, row);
     }
@@ -4904,13 +4931,13 @@ export const getOrderDetails = async (
           })
         : Promise.resolve(null),
       audience === "buyer"
-        ? prisma.order_cases.findFirst({
-            where: { orderId },
-            orderBy: [{ openedAt: "desc" }, { id: "desc" }],
-            select: HEADLINE_CASE_SELECT,
-          })
+        // Both id types: a case whose `orderId` holds a plain string is the newest case on this
+        // order as much as an ObjectId one is, and the typed read answered it as no case at all.
+        ? readOrderCases(prisma, orderId)
+            .then((rows) => rows.sort(newestOpenedCaseFirst))
+            .then((rows) => (rows.length ? (pickFields(rows[0], HEADLINE_CASE_SELECT) as HeadlineCaseRow) : null))
         : audience === "admin"
-          ? prisma.order_cases.findFirst({
+          ? readOrderCases(prisma, orderId)
               // Not the newest case: the one carrying the refund evidence. An order with an
               // older case decided with a refund and a newer case still open answers the
               // buyer's question with the newer one - "has this been answered" - and the
@@ -4926,13 +4953,32 @@ export const getOrderDetails = async (
               // a value there, and a null check kept every one of them. REFUND_STATES is the
               // same list the card's own guard reads, so the read and the row cannot disagree
               // about what counts as a refund.
-              where: { orderId, refundStatus: { in: [...REFUND_STATES] } },
-              orderBy: { decidedAt: "desc" },
-              // The id as well, because the ledger row that records a hand payout is scoped to the
-              // case rather than to the order: an order can carry more than one case, and the card
-              // speaks for the case that carries the refund evidence.
-              select: { id: true, refundStatus: true, decisionOutcome: true, decidedAt: true, reasonCode: true },
-            })
+              //
+              // Both id types, for the same reason: a case holding a string `orderId` answered
+              // as no case, so the header stayed silent on exactly the orders a case is the
+              // evidence for. The predicate stays at this call site because it is this reader's
+              // own question. Ordered by the decision first - the key this read named - and ties
+              // now resolve by `openedAt` and then `_id` rather than by whatever the engine
+              // answered, which is the one behaviour change in this read.
+              .then((rows) =>
+                rows
+                  .filter((row: any) => [...REFUND_STATES].includes(row.refundStatus))
+                  .sort(newestDecidedCaseFirst),
+              )
+              .then((rows) =>
+                rows.length
+                  ? pickFields(rows[0], {
+                      // The id as well, because the ledger row that records a hand payout is scoped
+                      // to the case rather than to the order: an order can carry more than one case,
+                      // and the card speaks for the case that carries the refund evidence.
+                      id: true,
+                      refundStatus: true,
+                      decisionOutcome: true,
+                      decidedAt: true,
+                      reasonCode: true,
+                    }) as HeadlineCaseRow
+                  : null,
+              )
               // The read sits inside the handler's Promise.all, so a rejection here used to
               // reject the whole detail and answer with no JSON at all - an admin opening one
               // order got a 500 where the page had rendered before this read existed. A case
@@ -4947,17 +4993,29 @@ export const getOrderDetails = async (
               })
           : Promise.resolve(null),
       audience === "seller" && chargebackLossRecorded(order)
-        ? prisma.order_cases.findFirst({
-            // The order must still record the bank loss; an old close reference is
-            // not evidence that the bank kept the money after a reinstatement.
-            // Pick the latest refund case before classifying its reason. Searching
-            // for the chargeback first could put an old case over a newer refund.
-            where: { orderId, shopId: order.shopId, refundStatus: { in: [...REFUND_STATES] } },
-            orderBy: [{ decidedAt: "desc" }, { openedAt: "desc" }, { id: "desc" }],
-            // The structured close reason, not the reference: the reference is the admin's
-            // prose and this payload must not be able to carry it at all.
-            select: { refundStatus: true, refundCloseReason: true },
-          }).catch((err: unknown) => {
+        ? readOrderCases(prisma, orderId)
+            .then((rows) =>
+              rows
+                // The order must still record the bank loss; an old close reference is
+                // not evidence that the bank kept the money after a reinstatement.
+                // Pick the latest refund case before classifying its reason. Searching
+                // for the chargeback first could put an old case over a newer refund.
+                .filter(
+                  (row: any) =>
+                    row.shopId === order.shopId && [...REFUND_STATES].includes(row.refundStatus),
+                )
+                // The three-key ordering this read always asked for, by name: two cases decided
+                // in the same millisecond are told apart by when they opened, then by creation.
+                .sort(newestDecidedCaseFirst),
+            )
+            .then((rows) =>
+              rows.length
+                ? // The structured close reason, not the reference: the reference is the admin's
+                  // prose and this payload must not be able to carry it at all.
+                  pickFields(rows[0], { refundStatus: true, refundCloseReason: true })
+                : null,
+            )
+            .catch((err: unknown) => {
             logger.warning(`seller order detail: refund case read failed for order ${orderId}: ${(err as Error)?.message ?? String(err)}`);
             return null;
           })
@@ -4973,7 +5031,7 @@ export const getOrderDetails = async (
     // word for "the payer is not known", and a false answer would make it claim the ledger was asked
     // and held nothing.
     let refundCaseHandPayout: boolean | undefined;
-    if (audience === "admin" && refundCase && "id" in refundCase) {
+    if (audience === "admin" && refundCase && "id" in refundCase && typeof refundCase.id === "string") {
       refundCaseHandPayout = await handPayoutRecordedForCase(refundCase.id).catch((err: unknown) => {
         logger.warning(
           `admin order detail: hand payout lookup failed for order ${orderId}: ${(err as Error)?.message ?? String(err)}`,
@@ -6466,11 +6524,9 @@ export const getUserOrders = async (
       .map((order: any) => order.id);
     const [caseRows, eventRows, handPaidRows] = await Promise.all([
       orderIds.length
-        ? prisma.order_cases.findMany({
-            where: { orderId: { in: orderIds } },
-            orderBy: [{ openedAt: "desc" }, { id: "desc" }],
-            select: { orderId: true, ...HEADLINE_CASE_SELECT },
-          })
+        ? readOrderCasesForOrders(prisma, orderIds, { orderId: 1, ...HEADLINE_CASE_SELECT }).then(
+            (rows) => rows.sort(newestOpenedCaseFirst) as HeadlineCaseRow[],
+          )
         : [],
       historyIds.length
         ? readOrderLog(prisma, historyIds)
@@ -6482,7 +6538,7 @@ export const getUserOrders = async (
           })
         : [],
     ]);
-    const casesByOrder = new Map<string, (typeof caseRows)[number]>();
+    const casesByOrder = new Map<string, HeadlineCaseRow>();
     for (const row of caseRows) {
       // Newest first, so the first row seen for an order is its latest case: the one that
       // decides the refund label and the headline alike.
@@ -6614,11 +6670,9 @@ export const getRecentOrders = async (
     const [recentEventRows, recentCaseRows, recentHandPaidRows] = await Promise.all([
       recentHistoryIds.length ? readOrderLog(prisma, recentHistoryIds) : [],
       recentOrderIds.length
-        ? prisma.order_cases.findMany({
-            where: { orderId: { in: recentOrderIds } },
-            orderBy: [{ openedAt: "desc" }, { id: "desc" }],
-            select: { orderId: true, ...HEADLINE_CASE_SELECT },
-          })
+        ? readOrderCasesForOrders(prisma, recentOrderIds, { orderId: 1, ...HEADLINE_CASE_SELECT }).then(
+            (rows) => rows.sort(newestOpenedCaseFirst) as HeadlineCaseRow[],
+          )
         : [],
       recentOrderIds.length
         ? prisma.ledger_entries.findMany({
@@ -6634,7 +6688,7 @@ export const getRecentOrders = async (
       if (events) events.push(event);
       else recentEventsByOrder.set(row.orderId, [event]);
     }
-    const recentCasesByOrder = new Map<string, (typeof recentCaseRows)[number]>();
+    const recentCasesByOrder = new Map<string, HeadlineCaseRow>();
     for (const row of recentCaseRows) {
       if (!recentCasesByOrder.has(row.orderId)) recentCasesByOrder.set(row.orderId, row);
     }

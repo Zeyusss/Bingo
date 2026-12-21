@@ -137,7 +137,11 @@ export const parseMongoValue = (value: unknown): unknown => {
  * would be a defect no test would catch, because both reads answer something plausible.
  * A caller inside a transaction passes `tx`; a caller outside passes the module client.
  */
-export const readOrderCases = async (client: CaseRowsClient, orderId: string): Promise<Record<string, any>[]> => {
+export const readOrderCases = async (
+  client: CaseRowsClient,
+  orderId: string,
+  counter?: CaseRowMatchCounter,
+): Promise<Record<string, any>[]> => {
   const answer = await client.order_cases.aggregateRaw({
     pipeline: [{ $match: { orderId: orderIdEitherType(orderId) } }, { $sort: { _id: -1 } }],
   });
@@ -148,6 +152,7 @@ export const readOrderCases = async (client: CaseRowsClient, orderId: string): P
   if (!Array.isArray(answer)) {
     throw new Error(`order cases for order ${orderId}: the database reply was not a list of rows`);
   }
+  countStringKeyedRows(answer as Record<string, any>[], counter);
   return answer.map((row) => {
     const parsed = parseMongoValue(row) as Record<string, any>;
     if (parsed && parsed._id !== undefined && parsed.id === undefined) parsed.id = parsed._id;
@@ -166,12 +171,14 @@ export const readOrderCases = async (client: CaseRowsClient, orderId: string): P
  *
  * Rows come back with `id` set from `_id` and their BSON values parsed, exactly as
  * `readOrderCases` answers them; the order of the reply is not promised, so a caller that needs
- * an order sorts for itself.
+ * an order sorts for itself with `newestOpenedCaseFirst` or `newestDecidedCaseFirst`, by name,
+ * rather than with a comparator written at the call site.
  */
 export const readOrderCasesForOrders = async (
   client: CaseRowsClient,
   orderIds: readonly string[],
   project?: Record<string, unknown>,
+  counter?: CaseRowMatchCounter,
 ): Promise<Record<string, any>[]> => {
   if (orderIds.length === 0) return [];
   const pipeline: unknown[] = [{ $match: { orderId: orderIdsEitherType(orderIds) } }];
@@ -181,6 +188,7 @@ export const readOrderCasesForOrders = async (
   if (!Array.isArray(answer)) {
     throw new Error(`order cases for ${orderIds.length} order(s): the database reply was not a list of rows`);
   }
+  countStringKeyedRows(answer as Record<string, any>[], counter);
   return answer.map((row) => {
     const parsed = parseMongoValue(row) as Record<string, any>;
     if (parsed && parsed._id !== undefined && parsed.id === undefined) parsed.id = parsed._id;
@@ -337,4 +345,73 @@ export const readWaitingCaseIds = async (
     );
   }
   return answer.map((row) => caseIdFromProjectedRow(row, orderId));
+};
+
+/**
+ * A tally of matched rows whose `orderId` holds a plain string.
+ *
+ * A caller that wants to know how often the string-keyed population shows up passes one of
+ * these in; the accessor stays pure and imports nothing, which is what lets it be tested
+ * without a harness. What it measures is **how often a string row is matched** - the
+ * population - and not how often one of those rows decided a hold, because that is a fact
+ * about what the caller did with the row afterwards and a counter cannot see it. Read the
+ * number as the input to that question, not as its answer.
+ */
+export type CaseRowMatchCounter = { stringKeyed: number };
+
+/** Count the string-keyed rows in a matched set, when the caller asked for a count. */
+export const countStringKeyedRows = (
+  rows: readonly Record<string, any>[],
+  counter?: CaseRowMatchCounter,
+): void => {
+  if (!counter) return;
+  // Counted on the engine's own encoding, before `parseMongoValue` runs. That is not a detail:
+  // the parser decodes `{ $oid }` into a string, so after it every row's `orderId` is a string
+  // and a count taken there would answer "all of them" whatever the column holds.
+  for (const row of rows) if (typeof row?.orderId === "string") counter.stringKeyed += 1;
+};
+
+const fieldMillis = (row: Record<string, any> | null | undefined, field: string): number | null => {
+  const value = row?.[field];
+  if (value === null || value === undefined) return null;
+  const millis = value instanceof Date ? value.getTime() : new Date(value).getTime();
+  return Number.isNaN(millis) ? null : millis;
+};
+
+const newestFirst = (left: number | null, right: number | null): number => {
+  if (left === right) return 0;
+  if (left === null) return 1;
+  if (right === null) return -1;
+  return right - left;
+};
+
+const idDescending = (a: Record<string, any>, b: Record<string, any>): number =>
+  String(b?._id ?? b?.id ?? "").localeCompare(String(a?._id ?? a?.id ?? ""));
+
+/**
+ * Newest-opened first: `openedAt` descending, then `_id` descending.
+ *
+ * One of two named comparators rather than one that takes a key. The call site names the
+ * ordering it wants, so a site that means "the case the seller is looking at" and a site that
+ * means "the case the refund evidence is on" cannot be swapped by a mistyped string: a wrong
+ * key would sort stably and plausibly, and on a money read that is a wrong answer with no red.
+ */
+export const newestOpenedCaseFirst = (a: Record<string, any>, b: Record<string, any>): number => {
+  const byOpened = newestFirst(fieldMillis(a, "openedAt"), fieldMillis(b, "openedAt"));
+  return byOpened !== 0 ? byOpened : idDescending(a, b);
+};
+
+/**
+ * Newest-decided first: `decidedAt` descending, then `openedAt` descending, then `_id`
+ * descending.
+ *
+ * The three-key ordering, which is what the reads it replaces asked the database for. The
+ * middle key is not decoration: two cases decided in the same millisecond are told apart by
+ * when they opened, and only then by creation order.
+ */
+export const newestDecidedCaseFirst = (a: Record<string, any>, b: Record<string, any>): number => {
+  const byDecided = newestFirst(fieldMillis(a, "decidedAt"), fieldMillis(b, "decidedAt"));
+  if (byDecided !== 0) return byDecided;
+  const byOpened = newestFirst(fieldMillis(a, "openedAt"), fieldMillis(b, "openedAt"));
+  return byOpened !== 0 ? byOpened : idDescending(a, b);
 };

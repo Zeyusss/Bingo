@@ -27,7 +27,7 @@ jest.mock("@packages/libs/prisma", () => {
     orders: { findMany: jest.fn(async () => []), count: jest.fn(async () => 0) },
     products: { findMany: jest.fn(async () => []) },
     order_events: { findMany: jest.fn(async () => []) },
-    order_cases: { findMany: jest.fn(async () => []) },
+    order_cases: { findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []) },
     ledger_entries: { findMany: jest.fn(async () => []) },
   };
   return { __esModule: true, default: db };
@@ -87,15 +87,15 @@ it("reads the fold in three queries for the whole widget, not one set per row", 
   ]);
   db.products.findMany.mockResolvedValue([]);
   db.order_events.findMany.mockResolvedValue([]);
-  db.order_cases.findMany.mockResolvedValue([]);
+  db.order_cases.aggregateRaw.mockResolvedValue([]);
   db.ledger_entries.findMany.mockResolvedValue([]);
   const res = makeRes();
   await getRecentOrders({ query: {} } as any, res, jest.fn());
 
   expect(db.order_events.findMany).toHaveBeenCalledTimes(1);
-  expect(db.order_cases.findMany).toHaveBeenCalledTimes(1);
+  expect(db.order_cases.aggregateRaw).toHaveBeenCalledTimes(1);
   expect(db.ledger_entries.findMany).toHaveBeenCalledTimes(1);
-  expect(db.order_cases.findMany.mock.calls[0][0].where.orderId.in).toEqual(["ord-1", "ord-2", "ord-3"]);
+  expect(db.order_cases.aggregateRaw.mock.calls[0][0].pipeline[0].$match.orderId.$in).toEqual(["ord-1", "ord-2", "ord-3"]);
   expect(res.json.mock.calls[0][0].orders).toHaveLength(3);
 });
 
@@ -132,7 +132,7 @@ it("reads the log only for the rows whose snapshot cannot answer", async () => {
   ]);
   db.products.findMany.mockResolvedValue([]);
   db.order_events.findMany.mockResolvedValue([]);
-  db.order_cases.findMany.mockResolvedValue([]);
+  db.order_cases.aggregateRaw.mockResolvedValue([]);
   db.ledger_entries.findMany.mockResolvedValue([]);
 
   await getRecentOrders({ query: {} } as any, makeRes(), jest.fn());
@@ -142,6 +142,6 @@ it("reads the log only for the rows whose snapshot cannot answer", async () => {
   expect(db.order_events.findMany).toHaveBeenCalledTimes(1);
   expect(db.order_events.findMany.mock.calls[0][0].where.orderId).toEqual({ in: ["ord-stale", "ord-cancelled"] });
   // The other two are keyed on the widget's own take, so the fresh row is in both.
-  expect(db.order_cases.findMany.mock.calls[0][0].where.orderId.in).toEqual(["ord-fresh", "ord-stale", "ord-cancelled"]);
+  expect(db.order_cases.aggregateRaw.mock.calls[0][0].pipeline[0].$match.orderId.$in).toEqual(["ord-fresh", "ord-stale", "ord-cancelled"]);
   expect(db.ledger_entries.findMany.mock.calls[0][0].where.orderId.in).toEqual(["ord-fresh", "ord-stale", "ord-cancelled"]);
 });

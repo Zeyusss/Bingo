@@ -11,9 +11,12 @@ jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
 import {
   caseIdFromProjectedRow,
   countOrderCasesWhere,
+  newestDecidedCaseFirst,
+  newestOpenedCaseFirst,
   orderIdEitherType,
   parseMongoValue,
   readOrderCases,
+  readOrderCasesForOrders,
   readWaitingCaseIds,
 } from "../../apps/order-service/src/utils/order-case-rows";
 import { caseRowsAggregateRaw, waitingCasesAggregateRaw, type CaseRowFixture } from "./helpers/order-case-rows-double";
@@ -259,4 +262,87 @@ it("rejects a row whose id the typed client cannot use, instead of stringifying 
       /not an ObjectId the typed client can use/,
     );
   }
+});
+
+// The two orderings, by name.
+//
+// The call site says which one it wants, so a site that means "the case the seller is looking
+// at" and one that means "the case the refund evidence is on" cannot be swapped by a mistyped
+// key string: a wrong key sorts stably and plausibly, and on a money read that is a wrong
+// answer with no red anywhere.
+describe("the orderings a caller sorts with", () => {
+  it("newest-opened first, with the id breaking a tie", () => {
+    const rows = [
+      { id: "a", openedAt: new Date("2026-12-01T10:00:00Z") },
+      { id: "c", openedAt: new Date("2026-12-03T10:00:00Z") },
+      { id: "b", openedAt: new Date("2026-12-03T10:00:00Z") },
+      // No opened date sorts last: a row without the field cannot be the newest of anything.
+      { id: "d", openedAt: null },
+    ];
+    expect([...rows].sort(newestOpenedCaseFirst).map((row) => row.id)).toEqual(["c", "b", "a", "d"]);
+  });
+
+  it("newest-decided first, then opened, then the id", () => {
+    const rows = [
+      // Decided later than everything else, opened before it: the decision is the first key.
+      { id: "new-decision", decidedAt: new Date("2026-12-04T10:00:00Z"), openedAt: new Date("2026-11-01T10:00:00Z") },
+      // Same millisecond as the row above, opened earlier: the second key decides.
+      { id: "same-ms-older-case", decidedAt: new Date("2026-12-04T10:00:00Z"), openedAt: new Date("2026-10-01T10:00:00Z") },
+      // Decided before both, opened after both: still last, because the decision comes first.
+      { id: "old-decision", decidedAt: new Date("2026-12-01T10:00:00Z"), openedAt: new Date("2026-12-05T10:00:00Z") },
+    ];
+    expect([...rows].sort(newestDecidedCaseFirst).map((row) => row.id)).toEqual([
+      "new-decision",
+      "same-ms-older-case",
+      "old-decision",
+    ]);
+  });
+
+  it("sorts the same rows the same way whatever order they arrive in", () => {
+    const rows = [
+      { id: "a", decidedAt: new Date("2026-12-02T10:00:00Z"), openedAt: new Date("2026-12-01T10:00:00Z") },
+      { id: "b", decidedAt: new Date("2026-12-02T10:00:00Z"), openedAt: new Date("2026-12-01T10:00:00Z") },
+      { id: "c", decidedAt: new Date("2026-12-02T10:00:00Z"), openedAt: new Date("2026-12-01T10:00:00Z") },
+    ];
+    const once = [...rows].sort(newestDecidedCaseFirst).map((row) => row.id);
+    const twice = [...rows].reverse().sort(newestDecidedCaseFirst).map((row) => row.id);
+    expect(once).toEqual(["c", "b", "a"]);
+    expect(twice).toEqual(once);
+  });
+});
+
+describe("the counter a caller may pass in", () => {
+  // The shared double normalises `$oid` back to a string, which is what makes it a good double
+  // for a read and a bad one for counting the stored form: these cases hand the accessor the
+  // engine's own encoding, so the difference between a string row and an ObjectId row survives.
+  const rawClient = (rows: any[]) => ({ order_cases: { aggregateRaw: jest.fn(async () => rows) } }) as any;
+
+  it("counts the string-keyed rows it matched, on the single-id read", async () => {
+    const counter = { stringKeyed: 0 };
+    const rows = await readOrderCases(
+      rawClient([
+        { id: "case-a", orderId: "order-1" },
+        { id: "case-b", orderId: { $oid: "order-1" } },
+        { id: "case-c", orderId: "order-1" },
+      ]),
+      "order-1",
+      counter,
+    );
+    expect(rows).toHaveLength(3);
+    // Two of the three hold a plain string: the population, not the consequence.
+    expect(counter.stringKeyed).toBe(2);
+  });
+
+  it("counts them on the bulk read too, and stays pure when nobody asked", async () => {
+    const rows = [
+      { id: "case-a", orderId: "order-1" },
+      { id: "case-b", orderId: { $oid: "order-2" } },
+    ];
+    const counter = { stringKeyed: 0 };
+    await readOrderCasesForOrders(rawClient(rows), ["order-1", "order-2"], undefined, counter);
+    expect(counter.stringKeyed).toBe(1);
+    // No counter, no throw: the accessor keeps its signature and its purity.
+    await expect(readOrderCasesForOrders(rawClient(rows), ["order-1", "order-2"])).resolves.toHaveLength(2);
+    await expect(readOrderCases(rawClient(rows), "order-1")).resolves.toHaveLength(2);
+  });
 });
