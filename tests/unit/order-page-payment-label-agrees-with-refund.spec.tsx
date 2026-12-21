@@ -77,8 +77,12 @@ const paymentWord = () =>
 
 // The line the block prints on a row with no log and no refund word: what the payload knows
 // about the payment, which is the method.
+// How the buyer paid, read off the cost line, which is where it rides now: the block prints the
+// method on every row instead of on the one branch that used to have a line for it.
 const methodLine = () =>
-  screen.getByText("Payment method").parentElement?.textContent?.replace("Payment method", "").trim();
+  screen
+    .getByText(/^(Total Paid:|Order total:)/)
+    .parentElement?.textContent?.match(/\(([^)]+)\)/)?.[1] ?? null;
 
 afterEach(cleanup);
 
@@ -118,21 +122,26 @@ it("keeps the paid answer when the refund attempt failed, because the money did 
   // The paid answer is the total line's own label now that the block prints the method
   // rather than the order's status word. What must not happen is the failed attempt being
   // spoken as money on its way back.
-  await waitFor(() => expect(screen.getByText("Total Paid")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
   expect(methodLine()).toBe("Credit Card");
   expect(document.body.textContent).not.toMatch(/Checking your refund|Refunded in full|has been refunded/i);
 });
 
 it("leaves a cancelled order's line alone, because it claims nothing about the money", async () => {
   // The guard replaces a claim, not a status. "Cancelled" is about the order and is not a
-  // payment word, so the refund view must not speak here: the block states the method, the
-  // total line reads "Order total" because nothing arrived, and the refund line under it is
-  // a second fact rather than a second answer.
+  // payment word, so the refund view must not speak here: the cost line carries the method, and
+  // the refund line under it is a second fact rather than a second answer.
+  //
+  // The label reads "Total Paid:" and not "Order total:", which is `orderTotalLabel`'s answer and
+  // not this block's: a refund fact on the row means the order took money, whatever the status
+  // column says now. The block used to keep its own version of that question and answered it the
+  // other way here; #2125 moved the question into the module, and a second rule beside it is the
+  // drift this cut removes.
   route(row({ status: "Cancelled", refundStatus: "unverified" }));
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Order total")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
   expect(methodLine()).toBe("Credit Card");
   expect(document.body.textContent).not.toMatch(/Checking your refund/);
 });

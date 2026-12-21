@@ -1070,6 +1070,10 @@ const page = () => {
           refundedMinor: order.refundedMinor ?? null,
           refundSettledMinor: order.refundSettledMinor ?? null,
           moneyState: order.state?.moneyState ?? null,
+          // A live case moves the remainder's word from "Remaining" to "Still with the shop": the
+          // money is not late, it is with the shop while the case is open, and that is the only
+          // place on the page that answers "when".
+          caseState: support.caseState ?? null,
           // Did this order ever take money. The fold answers it when the order has a log and the
           // status column when it does not - the same split `orderTotalLabel` documents.
           paid: moneyArrived,

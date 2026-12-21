@@ -42,6 +42,18 @@
 // that returns something. A seventh kind added to `RefundView` reds the build here rather than
 // printing nothing at the buyer's order page.
 //
+// THE RULE FOR WHAT PRINTS, in the words the reviewer used when this block got it wrong once:
+//
+//   print what the row records; suppress what the block derives from a figure the row cannot
+//   confirm; say in words what neither can state.
+//
+// The middle clause is the one that is easy to get backwards. "Unverified" says the REMAINDER cannot
+// be confirmed - it does not say the settled figure never moved, so suppressing that figure tells the
+// buyer less than the row knows. What is suppressed there is the derived remainder, not the recorded
+// money. The third clause is what a removed label leaves behind: a label can be answering "when" or
+// "who" rather than "how much", and deleting it without checking leaves that question with no answer
+// anywhere on the page.
+//
 // WHAT THIS MODULE READS, and what it deliberately does not. The window and every figure come
 // from the order row - `refundStatus`, `refundedMinor` (the commitment), `refundSettledMinor`
 // (the money that moved), `total` - because those are the columns the writers maintain and the
@@ -52,7 +64,7 @@
 
 import { formatEgp } from "./currency";
 import { orderTotalLabel, type OrderTotalLabel } from "./order-total-label";
-import { paymentMethodWordOf } from "./payment-copy";
+import { CASE_STATES_WITH_SHOP, paymentMethodWordOf } from "./payment-copy";
 import { isHandPayoutStatus } from "./refund-copy";
 import type { RefundView } from "./refund-status";
 
@@ -66,6 +78,20 @@ import type { RefundView } from "./refund-status";
 export const BUYER_MONEY_LABEL = {
   returned: "Refunded",
   owed: "Refund owed",
+  /**
+   * The order's money that has not come back, where both figures are recorded and the row can be
+   * read: the buyer's direct answer to "how much is coming back", so they do not have to subtract.
+   *
+   * Only when no owed line prints. The two answer one question with two quantities - the commitment
+   * less what moved, and the order less what moved - and printing both is the "one number under
+   * three labels" shape this block exists to remove, with two numbers instead of one.
+   */
+  remaining: "Remaining",
+  /**
+   * The same figure on a row a live case is holding. It answers "when", which no arithmetic can:
+   * the money is not late, it is with the shop while the case is open.
+   */
+  remainingWithShop: "Still with the shop",
   /**
    * The value a hand-payout line carries when nobody has priced the commitment.
    *
@@ -91,6 +117,11 @@ export type BuyerMoneyLine =
   | { kind: "cost"; label: OrderTotalLabel; value: string; method: string | null }
   | { kind: "returned"; label: typeof BUYER_MONEY_LABEL.returned; value: string }
   | { kind: "owed"; label: typeof BUYER_MONEY_LABEL.owed; value: string }
+  | {
+      kind: "remaining";
+      label: typeof BUYER_MONEY_LABEL.remaining | typeof BUYER_MONEY_LABEL.remainingWithShop;
+      value: string;
+    }
   | { kind: "cash"; sentence: string };
 
 export type BuyerMoneyBlock = {
@@ -132,6 +163,8 @@ export type BuyerMoneyRow = {
   refundSettledMinor?: number | null;
   /** The fold's money state, read for the unpriced-commitment rule only. */
   moneyState?: string | null;
+  /** The buyer's case state, when one exists: it decides whether a remainder says who holds it. */
+  caseState?: string | null;
   paid: boolean;
   /** What a cash-on-delivery buyer still hands over, from `cashOwedLineFor`, when anything. */
   cashOwed?: string | null;
@@ -198,6 +231,28 @@ export const buyerMoneyBlockOf = (row: BuyerMoneyRow, view: RefundView): BuyerMo
       : [];
   };
 
+  /**
+   * The order's money that has not come back, when the row records both figures and can be read.
+   *
+   * Suppressed on an unverified row: there the remainder is exactly the quantity the provider could
+   * not answer about, and the sentence says so. Suppressed whenever an owed line printed, because
+   * the two answer one question with two different quantities.
+   */
+  const remainingLines = (settled: number | null, readable: boolean): BuyerMoneyLine[] => {
+    if (!readable) return [];
+    const totalMinor = minorOf(row.total === null || row.total === undefined ? null : Math.round(Number(row.total) * 100));
+    if (totalMinor === null || totalMinor <= 0) return [];
+    if (settled === null || settled <= 0 || settled >= totalMinor) return [];
+    const caseOpen = row.caseState != null && CASE_STATES_WITH_SHOP.includes(String(row.caseState));
+    return [
+      {
+        kind: "remaining",
+        label: caseOpen ? BUYER_MONEY_LABEL.remainingWithShop : BUYER_MONEY_LABEL.remaining,
+        value: formatEgp((totalMinor - settled) / 100),
+      },
+    ];
+  };
+
   /** Line 4: the cash a delivery buyer still hands over, on the one arm it can print. */
   const cashLines = (): BuyerMoneyLine[] =>
     row.cashOwed ? [{ kind: "cash", sentence: row.cashOwed }] : [];
@@ -239,8 +294,16 @@ export const buyerMoneyBlockOf = (row: BuyerMoneyRow, view: RefundView): BuyerMo
       // line at all, because its figures are on the lines above. That is the split the two fields
       // already make, used rather than re-decided here.
       const amountMinor = Math.round(Number(view.amount) * 100);
+      const owed = owedLines();
       return {
-        lines: [cost, ...returnedLines(amountMinor), ...owedLines()],
+        lines: [
+          cost,
+          ...returnedLines(amountMinor),
+          ...owed,
+          // A partial is a readable row by construction: it is built from a settled figure and a
+          // status that does not contradict it. The remainder prints only when no owed line did.
+          ...(owed.length > 0 ? [] : remainingLines(amountMinor, true)),
+        ],
         sentence: view.line ?? view.stateLine,
         note: view.note,
       };
@@ -257,9 +320,17 @@ export const buyerMoneyBlockOf = (row: BuyerMoneyRow, view: RefundView): BuyerMo
       // block that printed "Refunded" only there would leave every order the service serves with
       // its figure missing. The two words are the copy module's own list of states whose sentence
       // says the money came back, so this cannot claim money returned on a state that does not.
-      const moneyBack = view.status === "refunded" || view.status === "manual_settled";
+      // The recorded figure prints on every status, not only the two whose words say the money is
+      // back: "unverified" is a statement about the remainder, not about money that already moved.
+      // What is suppressed on those rows is the derived remainder, below.
+      const owed = owedLines();
+      // No remainder line on a status row. "The rest of the order has not come back" is only a
+      // statement about money still due where the view says a part of the payment came back; on a
+      // hand row whose commitment is already paid, the same subtraction would print "Remaining"
+      // over money nobody owes - the goods the buyer kept. That is the line's own docblock's rule
+      // (it belongs to a part refund), and the readable partial arm below is where it prints.
       return {
-        lines: [cost, ...(moneyBack ? returnedLines(settledMinor) : []), ...owedLines()],
+        lines: [cost, ...returnedLines(settledMinor), ...owed],
         // The view's own line, always: on the status arms it is required, and the hand-over-partial
         // arm is where it names what came back and what the rest of the order is - the one place
         // the outstanding amount appears when the row carries no commitment to price it from.

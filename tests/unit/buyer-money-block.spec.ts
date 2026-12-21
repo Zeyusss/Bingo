@@ -80,10 +80,10 @@ it("puts the settled figure under Refunded and the rest of the commitment under 
   expect(block.sentence).toBe(PART_REFUND_HAND_STATE_SENTENCE);
 });
 
-it("prints no Refunded line on a row whose sentence says the refund cannot be confirmed", () => {
-  // C2. The label and the sentence used to be chosen in two places, so this row could read
-  // "Refunded 30.00 EGP" under "We could not reach your payment provider". One switch arm
-  // produces both, so there is no second place to disagree.
+it("prints the recorded figure on an unverified row and not the remainder it cannot confirm", () => {
+  // C2, as the reviewer corrected it: "unverified" says the REMAINDER cannot be confirmed - it does
+  // not say the 30.00 EGP that settled never moved. So the recorded figure prints and the derived
+  // remainder does not; suppressing both would tell the buyer less than the row knows.
   const block = buyerMoneyBlockOf(
     row({ refundStatus: "unverified", refundedMinor: 8000, refundSettledMinor: 3000, moneyState: "refund_unverified" }),
     {
@@ -95,11 +95,16 @@ it("prints no Refunded line on a row whose sentence says the refund cannot be co
     },
   );
 
-  // No owed line either: `unverified` is not a hand arm, so nothing here may say a person owes
-  // it. The sentence is the whole answer, and the figure it does not name is the one the
-  // provider has not answered about.
-  expect(block.lines.map((line) => line.kind)).toEqual(["cost"]);
-  expect(block.lines.some((line) => line.kind === "returned")).toBe(false);
+  // No owed line: `unverified` is not a hand arm, so nothing here may say a person owes it. No
+  // remainder either: that is the quantity the provider could not answer about. What prints is the
+  // one figure the row records.
+  expect(block.lines.map((line) => line.kind)).toEqual(["cost", "returned"]);
+  expect(block.lines.find((line) => line.kind === "returned")).toEqual({
+    kind: "returned",
+    label: BUYER_MONEY_LABEL.returned,
+    value: "30.00 EGP",
+  });
+  expect(block.lines.some((line) => line.kind === "remaining")).toBe(false);
   expect(block.sentence).toBe(UNVERIFIED_DISPUTE_STAMP);
   expect(block.sentence).not.toBe(REFUND_UNVERIFIED_SENTENCE);
 });
@@ -180,7 +185,7 @@ it("prints no owed line for an unpriced commitment the fold does not call pendin
   expect(block.sentence).toBe(HAND_REFUND_OWED_SENTENCE);
 });
 
-it("does not claim money is owed when the commitment is already settled", () => {
+it("does not claim money is owed when the commitment is already settled, and still shows what moved", () => {
   const block = buyerMoneyBlockOf(
     row({ refundStatus: "manual_pending", refundedMinor: 3000, refundSettledMinor: 3000 }),
     {
@@ -192,7 +197,10 @@ it("does not claim money is owed when the commitment is already settled", () => 
     },
   );
 
-  expect(block.lines.map((line) => line.kind)).toEqual(["cost"]);
+  // The commitment is paid, so no owed line; the 30.00 that moved is still the row's own figure
+  // and prints as returned. Nothing is derived from it.
+  expect(block.lines.map((line) => line.kind)).toEqual(["cost", "returned"]);
+  expect(block.lines.some((line) => line.kind === "owed")).toBe(false);
 });
 
 it("leaves a settled view with no figure without a Refunded line", () => {
@@ -231,6 +239,12 @@ it("prints no refund figure on a row the fold calls refunded and the column says
   // This case is what reds the day someone "fixes" the missing figure by reading the projection.
   // It is a limit and not a bug only while no production row is in this shape; if one is, the fix
   // is the writer that did not set the column, not this block.
+  //
+  // It asserts an ABSENCE, and the absence is only honest because the fact is not missing from the
+  // screen: the sentence below still tells the buyer the money came back, in the state's own words.
+  // A reader who finds the figure gone should look one line down rather than conclude the block
+  // dropped it - and a future author who deletes the sentence has now made this case assert
+  // silence, which is the red this comment is here to make legible.
   const block = buyerMoneyBlockOf(
     row({ refundStatus: "refunded", refundedMinor: 50000, refundSettledMinor: 0, moneyState: "refunded" }),
     {

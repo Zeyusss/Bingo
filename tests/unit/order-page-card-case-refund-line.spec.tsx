@@ -34,6 +34,7 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
 import {
+  PART_REFUND_STATE_SENTENCE,
   REFUND_PENDING_SENTENCE,
   REFUND_UNVERIFIED_SENTENCE,
   partialRefundSentence,
@@ -128,7 +129,11 @@ it("stands the case caution down when the view carries a money sentence", async 
   await new Promise((resolve) => setTimeout(resolve, 40));
 
   const page = (document.body.textContent ?? "").replace(/\s+/g, " ");
-  expect(page).toContain(partialRefundSentence(formatEgp(200), formatEgp(500)));
+  // The figures and the sentence come from the block now: "Refunded 200.00 EGP" is the line, and
+  // the sentence under it is the view's state form. What this case is for has not moved - the
+  // case's unverified caution is not printed beside a settled figure.
+  expect(page).toContain("Refunded 200.00 EGP");
+  expect(page).toContain(PART_REFUND_STATE_SENTENCE);
   expect(page).not.toContain(REFUND_UNVERIFIED_SENTENCE);
   expect(screen.queryByTestId("refund-finishing")).toBeNull();
 });

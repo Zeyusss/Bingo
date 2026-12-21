@@ -60,9 +60,12 @@ it("prints both figures in the page's own money format", async () => {
 
   render(<OrderPage />);
 
-  await waitFor(() =>
-    expect(screen.getByText("150.00 EGP of 500.00 EGP has been refunded.")).toBeTruthy(),
-  );
+  // The two figures are the block's lines now, each printed once: the settled amount under
+  // "Refunded" and the order's total under the cost line. The sentence under them is the view's
+  // state form, which names no figure - so the two numbers on the screen are the two lines.
+  await waitFor(() => expect(screen.getByText("Refunded")).toBeTruthy());
+  expect(screen.getByText("150.00 EGP")).toBeTruthy();
+  expect(screen.getByText("Part of this order has been refunded.")).toBeTruthy();
   // The line under it carries no figure at all, so it cannot disagree with these two.
   expect(
     screen.getByText(
