@@ -54,13 +54,23 @@ const listFolder = async () => {
 // Every case row, whatever its status: a photo referenced by a case that is still open is
 // referenced, and the orphan pass must not take it. Only the fields the sweep reads.
 const loadCases = () =>
-  prisma.order_cases.findMany({ select: { id: true, status: true, decidedAt: true, photos: true } });
+  prisma.order_cases.findMany({ select: { id: true, orderId: true, status: true, decidedAt: true, photos: true } });
+
+// Every order with a dispute the provider still has open. A chargeback is opened against the
+// order's payment rather than against the case, so it can arrive after the case was decided -
+// which is the one reader the retention window does not account for. Only `open` is a question
+// still being asked; `won`, `lost` and `closed_other` are answers.
+const loadOpenDisputeOrderIds = async () => {
+  const rows = await prisma.chargeback_disputes.findMany({ where: { state: "open" }, select: { orderId: true } });
+  return new Set(rows.map((row) => row.orderId).filter(Boolean));
+};
 
 const main = async () => {
   const now = new Date();
   const cases = await loadCases();
   const files = await listFolder();
-  const plan = planSweep({ cases, files, now, retentionDays: RETENTION_DAYS });
+  const heldOrderIds = await loadOpenDisputeOrderIds();
+  const plan = planSweep({ cases, files, now, retentionDays: RETENTION_DAYS, heldOrderIds });
 
   console.log(`Case rows: ${cases.length}. Files in ${FOLDER}: ${files.length}.`);
   console.log(`Retention cutoff: ${plan.cutoff.toISOString()} (${RETENTION_DAYS} days before this run).`);
@@ -73,6 +83,13 @@ const main = async () => {
 
   console.log(`\nPast retention: ${plan.retention.length} photo(s)`);
   for (const photo of plan.retention) console.log(`  ${photo.caseId}  ${photo.fileId ?? "?"}  ${photo.path ?? "?"}  ${photo.reason}`);
+
+  if (plan.heldCases.length) {
+    // Held rather than skipped: a case this old would have been deleted, and the reason it was
+    // not is a dispute that is still open. Printed so the hold is visible in the run's output.
+    console.log(`\nHeld by an open chargeback: ${plan.heldCases.length} case(s), ${plan.heldCases.reduce((n, row) => n + row.photos, 0)} photo(s) left in place`);
+    for (const row of plan.heldCases) console.log(`  ${row.caseId}  order ${row.orderId}  ${row.photos} photo(s)  ${row.reason}`);
+  }
 
   if (plan.tooNew.length) {
     console.log(`\nInside the grace period or undateable: ${plan.tooNew.length} file(s) left alone`);

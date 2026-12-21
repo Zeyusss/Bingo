@@ -174,3 +174,52 @@ describe("one run, retention first", () => {
     expect(all).not.toContain("file-live");
   });
 });
+
+describe("a chargeback the retention window does not account for", () => {
+  // The window is the provider's dispute window measured from `decidedAt`, but a chargeback is
+  // opened against the order's payment and can arrive after it. These four cases are the whole
+  // proof of that rule: no row in the data has ever met it, and /case_photos holds nothing.
+
+  it("holds a settled case's photos while a chargeback on its order is open", () => {
+    const row = caseRow({ orderId: "order-1", decidedAt: daysAgo(200) });
+    const plan = planSweep({ cases: [row], files: [], now: NOW, retentionDays: 120, heldOrderIds: new Set(["order-1"]) });
+
+    expect(plan.retention).toEqual([]);
+    expect(plan.heldCases).toHaveLength(1);
+    expect(plan.heldCases[0]).toMatchObject({ caseId: "case-1", orderId: "order-1", photos: 1 });
+    // The reason names the order, so a person reading the run knows which dispute to close.
+    expect(plan.heldCases[0].reason).toContain("order-1");
+  });
+
+  it("deletes the same case once no dispute on its order is open", () => {
+    // The other direction, on the same row: an answer (won, lost, closed_other) is not a hold,
+    // because the caller passes only the orders whose dispute is still `open`.
+    const row = caseRow({ orderId: "order-1", decidedAt: daysAgo(200) });
+    const plan = planSweep({ cases: [row], files: [], now: NOW, retentionDays: 120, heldOrderIds: new Set() });
+
+    expect(plan.heldCases).toEqual([]);
+    expect(plan.retention.map((photo: { fileId: string }) => photo.fileId)).toEqual(["file-1"]);
+  });
+
+  it("holds by the case's own order, not by any order with a dispute", () => {
+    // A set that holds some other order must not keep this case's photos: a hold that matched
+    // anything would stop the sweep on the whole collection the first time any dispute opened.
+    const row = caseRow({ orderId: "order-1", decidedAt: daysAgo(200) });
+    const plan = planSweep({ cases: [row], files: [], now: NOW, retentionDays: 120, heldOrderIds: new Set(["order-2"]) });
+
+    expect(plan.heldCases).toEqual([]);
+    expect(plan.retention).toHaveLength(1);
+  });
+
+  it("never reports a held photo as an orphan, however unreferenced the folder looks", () => {
+    // The hold keeps the row, and the row keeps the reference - but the ordering has to hold
+    // even if the reference read changes: a held file must not be swept by the collector.
+    const row = caseRow({ orderId: "order-1", decidedAt: daysAgo(200) });
+    const files = [listed("file-1", "/case_photos/one.webp")];
+    const plan = planSweep({ cases: [row], files, now: NOW, retentionDays: 120, heldOrderIds: new Set(["order-1"]) });
+
+    expect(plan.heldCases).toHaveLength(1);
+    expect(plan.retention).toEqual([]);
+    expect(plan.orphans).toEqual([]);
+  });
+});

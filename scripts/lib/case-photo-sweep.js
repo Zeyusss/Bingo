@@ -5,6 +5,10 @@
 // - RETENTION. A case that has been decided or closed for longer than the retention window
 //   has no reader left: the decision is made, the dispute window the number was chosen for
 //   has passed, and the photo is a picture of someone's damaged goods with nothing behind it.
+//   Except when that is not true: a chargeback is the one reader that can arrive after the
+//   window, and it is opened against the order's payment rather than the case, so the clock
+//   this rule reads says nothing about it. A case whose order has a dispute still open is
+//   held and reported, not deleted - see `heldByDispute`.
 //   The clock is `decidedAt`, which every decision writes - `case-decision.ts` sets it on the
 //   same write as the status, auto-decisions included, and `order-expiry-escalation.ts` does
 //   the same - and `closed` is only reachable from `decided` in the status machine, so a
@@ -48,16 +52,35 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const ORPHAN_MIN_AGE_HOURS = 24;
 
 /**
+ * Whether a live chargeback holds this case's photos.
+ *
+ * The retention window is the provider's dispute window, and it is measured from the case's
+ * `decidedAt` - but a chargeback is opened against the order's payment, not against the case,
+ * and it can arrive after that window closes. Deleting the photo then destroys the evidence a
+ * person needs to answer the bank, and no copy exists anywhere else: the file is private and
+ * the row is the only thing that names it. So the sweep reads the disputes and holds the case
+ * while one is open, whatever the clock says. `chargeback_disputes.state` is the provider's
+ * own word for it - open, won, lost, closed_other - and only `open` is a question still being
+ * asked.
+ */
+const heldByDispute = (row, heldOrderIds) =>
+  Boolean(row?.orderId) && Boolean(heldOrderIds && heldOrderIds.has(row.orderId));
+
+/**
  * Photos of cases decided or closed longer ago than `retentionDays`.
  *
  * A case with no `decidedAt` is never a candidate. That is the safe direction: a row the
  * sweep cannot date is a row it does not delete, and the count of them is reported so the
- * gap is visible rather than silent.
+ * gap is visible rather than silent. A case whose order carries an open chargeback is the
+ * same shape of refusal, for the same reason - it is reported rather than skipped, so the
+ * hold is visible in the run's output instead of looking like a case that was never old
+ * enough to delete.
  */
-const retentionCandidates = (cases, now, retentionDays) => {
+const retentionCandidates = (cases, now, retentionDays, heldOrderIds = new Set()) => {
   const cutoff = new Date(now.getTime() - retentionDays * MS_PER_DAY);
   const picked = [];
   const undated = [];
+  const held = [];
   for (const row of cases) {
     if (!SETTLED_STATUSES.includes(row?.status)) continue;
     const photos = storedPhotos(row);
@@ -68,11 +91,21 @@ const retentionCandidates = (cases, now, retentionDays) => {
       continue;
     }
     if (decidedAt > cutoff) continue;
+    if (heldByDispute(row, heldOrderIds)) {
+      held.push({
+        caseId: row.id,
+        orderId: row.orderId,
+        photos: photos.length,
+        decidedAt: decidedAt.toISOString(),
+        reason: `decided ${decidedAt.toISOString()}, past ${retentionDays} days, but a chargeback on order ${row.orderId} is still open`,
+      });
+      continue;
+    }
     for (const photo of photos) {
       picked.push({ caseId: row.id, ...photo, reason: `decided ${decidedAt.toISOString()}, past ${retentionDays} days` });
     }
   }
-  return { photos: picked, undatedCases: undated, cutoff };
+  return { photos: picked, undatedCases: undated, heldCases: held, cutoff };
 };
 
 /** Every fileId and path any case row still references, whatever its status. */
@@ -131,8 +164,8 @@ const orphanCandidates = (files, referenced, now, minimumAgeHours = ORPHAN_MIN_A
  * before the orphan pass, so a file that only an expired case referenced is reported once,
  * under retention, rather than twice.
  */
-const planSweep = ({ cases, files, now, retentionDays }) => {
-  const retention = retentionCandidates(cases, now, retentionDays);
+const planSweep = ({ cases, files, now, retentionDays, heldOrderIds = new Set() }) => {
+  const retention = retentionCandidates(cases, now, retentionDays, heldOrderIds);
   const referenced = referencedPhotos(cases);
 
   // A photo already on the retention list is reported once, under retention. It is still
@@ -147,6 +180,7 @@ const planSweep = ({ cases, files, now, retentionDays }) => {
   return {
     retention: retention.photos,
     undatedCases: retention.undatedCases,
+    heldCases: retention.heldCases,
     cutoff: retention.cutoff,
     orphans,
     tooNew: orphanPass.tooNew,
@@ -169,6 +203,7 @@ const remainingPhotos = (photos, deletedKeys) => {
 
 module.exports = {
   CASE_PHOTO_SWEEP_STATUSES: SETTLED_STATUSES,
+  heldByDispute,
   storedPhotos,
   retentionCandidates,
   referencedPhotos,
