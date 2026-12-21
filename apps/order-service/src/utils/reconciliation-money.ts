@@ -34,6 +34,7 @@ import { paymentMethodWordOf } from "@packages/utils/payment-copy";
 import { REFUND_DECIDED_STATES, owedAgainstRecordedCapMinor } from "@packages/utils/order-status";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { formatEgp } from "@packages/utils/currency";
+import { stateOf } from "@packages/utils/refund-in-flight";
 import { assertNever } from "./assert-never";
 import type {
   RefundAnswerUnattributable,
@@ -348,7 +349,9 @@ export const refundOutcome = (
 ): RefundOutcome => {
   const totalMinor = totalMinorOf(order.total);
   const recorded = Number(order.refundedMinor ?? 0);
-  const status = order.refundStatus ? String(order.refundStatus) : "";
+  // Through the one normaliser: the two questions asked of this below are a membership test and an
+  // equality, and a padded "refunded" misses both - the clear then refuses to close a closed order.
+  const status = stateOf(order.refundStatus);
   // Without a total there is nothing to compare what came back against, so no amount can
   // be called full (the provider's "succeeded" arm reads it too).
   const known = totalMinor > 0;
@@ -470,7 +473,7 @@ export const recordRefusalForQueue = (
     order,
     totalMinorOf(order.total),
     Number(order.refundedMinor ?? 0),
-    order.refundStatus ? String(order.refundStatus) : "",
+    stateOf(order.refundStatus),
   );
   if (outcome && outcome.kind === "refused") {
     // The `in_flight` reasons are the ones whose route context and queue context differ. At the

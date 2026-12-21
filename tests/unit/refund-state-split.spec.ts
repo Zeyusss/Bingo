@@ -492,6 +492,32 @@ describe("settlePendingRefund only closes the order on money that is back", () =
     expect(titles(deps)).toContain("Refund could not be verified - do not settle by hand");
   });
 
+  it("tells a person about a padded unverified row, which is the same row", async () => {
+    // `alreadyUnverified` is read through `stateOf` (packages/utils/refund-in-flight.ts). Read raw,
+    // "unverified " is not "unverified", the escalation returns before it reads the clock, and a row
+    // that skips the attempt claim is re-selected every thirty minutes and never tells anyone.
+    stripeRefunds.list.mockResolvedValue({ data: [] });
+    const deps = makeDeps({
+      processRefund: jest.fn().mockResolvedValue({
+        refunded: false,
+        pending: false,
+        refusedAmount: "unreadable",
+        message: "Nothing was sent: the amount this refund was asked to move cannot be priced.",
+      }),
+    });
+    deps.prisma.order_events.findMany.mockResolvedValue([
+      { seq: 1, kind: "refund_unverified", actorType: "system", at: new Date(Date.now() - 30 * HOUR), data: { amountMinor: 500_00 } },
+    ]);
+
+    const result = await settlePendingRefund(
+      { ...order, refundStatus: "unverified ", refundOwedMinor: null } as any,
+      deps,
+    );
+
+    expect(result.state).toBe("pending");
+    expect(titles(deps)).toContain("Refund could not be verified - do not settle by hand");
+  });
+
   // Written against the guard rather than through the path. The escalation is once-only because its
   // where pins the unverified note, so a row already carrying the escalated note matches nothing.
   // The double below models that pin on the row instead of answering every write with count 1 -
