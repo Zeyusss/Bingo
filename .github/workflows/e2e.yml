@@ -141,6 +141,17 @@ jobs:
       # and exits 0, the create builds the index, and the service's boot assertion
       # finds it. A flow that skips this fails at "Start services" with the guard's
       # own message, which is the guard working and the flow missing a deploy step.
+      # The deploy's other two pre-checks, which until now only DEPLOY.md told a person to run:
+      # steps 5 and 6 of the same document, each of which says "must exit 0" and had no run that
+      # established it. Both read DATABASE_URL like the check above, both answer 0 for "the index
+      # will build" and 1 for "here is what blocks it", and both answer 2 for a read that failed -
+      # a pre-check that cannot see the data must not report clean. They run here, before any
+      # suite writes, because that is the state a deploy meets: the guards are about a database
+      # carried over from a release, not about the rows a test run made.
+      - name: The deploy's pre-checks for the open-case and ledger indexes (steps 5 and 6)
+        run: |
+          node scripts/check-open-cases-per-order.mjs
+          node scripts/check-ledger-idempotency-duplicates.mjs
       - name: Create the withdrawal reference index (the deploy's step 7)
         run: |
           node scripts/check-shared-payout-references.mjs
