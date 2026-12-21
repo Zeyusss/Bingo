@@ -22,16 +22,31 @@ const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 const at = (iso: string) => new Date(iso);
 
+// The number the product promises, written out rather than imported.
+//
+// These cases used to expect `RETURN_WINDOW_DEFAULT_DAYS` itself, so lowering the constant moved the
+// expectation with it and nothing reddened: the case asserted that the code equals itself. A guard
+// has to hold the promise still while the code moves, and let a person decide which of the two
+// changed. 14 is the marketplace's default return window; if it changes on purpose, this reds and
+// that decision gets made in the open.
+const PROMISED_RETURN_WINDOW_DAYS = 14;
+
 describe("the return window is never 'no returns'", () => {
   it.each([
-    ["a product with no window on record", null, RETURN_WINDOW_DEFAULT_DAYS],
-    ["a product with an empty window", { returnWindowDays: null }, RETURN_WINDOW_DEFAULT_DAYS],
-    ["a product with zero, which is not a refusal", { returnWindowDays: 0 }, RETURN_WINDOW_DEFAULT_DAYS],
-    ["a product with a negative number", { returnWindowDays: -3 }, RETURN_WINDOW_DEFAULT_DAYS],
+    ["a product with no window on record", null, PROMISED_RETURN_WINDOW_DAYS],
+    ["a product with an empty window", { returnWindowDays: null }, PROMISED_RETURN_WINDOW_DAYS],
+    ["a product with zero, which is not a refusal", { returnWindowDays: 0 }, PROMISED_RETURN_WINDOW_DAYS],
+    ["a product with a negative number", { returnWindowDays: -3 }, PROMISED_RETURN_WINDOW_DAYS],
     ["a product with a real window", { returnWindowDays: 7 }, 7],
     ["a made-to-order listing at the shortest window", { returnWindowDays: 7 }, 7],
   ])("%s", (_name, product, expected) => {
     expect(returnWindowDaysOf(product as any)).toBe(expected);
+  });
+
+  it("is the promise this file pins, and the constant still says the same number", () => {
+    // Both halves in one place: the cases above hold the promise, and this holds the constant to it,
+    // so a change to either one reds here with the difference named rather than moving silently.
+    expect(RETURN_WINDOW_DEFAULT_DAYS).toBe(PROMISED_RETURN_WINDOW_DAYS);
   });
 });
 
