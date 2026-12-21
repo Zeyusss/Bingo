@@ -39,15 +39,23 @@ const row = {
   createdAt: new Date("2026-12-07T09:00:00.000Z"),
 };
 
-const messageModel = (): string => {
-  const schema = readFileSync(join(__dirname, "../../prisma/schema.prisma"), "utf8");
-  const model = schema.split(/^model message \{/m)[1]?.split(/^\}/m)[0];
+// The source is a parameter so a case can hand the reader an input production does not produce -
+// an indented model - and watch *this* function read it. A probe that re-types the pattern in its own
+// body tests a copy: reverting the reader here left the suite green, which is how this shape was
+// caught.
+const messageModel = (source?: string): string => {
+  const schema = source ?? readFileSync(join(__dirname, "../../prisma/schema.prisma"), "utf8");
+  // Any indent, and the close at any indent: a model written with a leading space would otherwise
+  // split into nothing, and an undefined block only fails if a case reads it as one.
+  const model = /^\s*model message\s*\{([\s\S]*?)^\s*\}/m.exec(schema)?.[1];
   if (!model) throw new Error("prisma/schema.prisma has no `model message`; this suite reads it for the field list");
   return model;
 };
 
-const messageFields = (): string[] =>
-  [...messageModel().matchAll(/^\s{2}([A-Za-z_][A-Za-z0-9_]*)\s+\S/gm)].map((match) => match[1]);
+// Any run of leading whitespace: a field indented three spaces is a field, and a two-space rule
+// dropped `users.blogComments` and `sellers.blogs` from the prisma double's parse the same way.
+const messageFields = (source?: string): string[] =>
+  [...messageModel(source).matchAll(/^\s+([A-Za-z_][A-Za-z0-9_]*)\s+\S/gm)].map((match) => match[1]);
 
 const compoundUniques = (): string[][] =>
   [...messageModel().matchAll(/@@unique\(\[([^\]]+)\]\)/g)].map((match) =>
@@ -138,4 +146,20 @@ it("translates every compound unique the message model has", async () => {
     await expect(readMessage({ where: { [key]: value } as any })).resolves.toBeDefined();
     expect(findMany).toHaveBeenCalledWith({ where: value, take: 1, omit: { content: true } });
   }
+});
+
+// The reader is only worth its pin if an indented model reaches it: the parse splits the schema text
+// and an opener or a field written with a different indent used to disappear from it silently.
+describe("the model reader", () => {
+  it("finds a model whose opener, fields and close are indented", () => {
+    // Through the suite's own reader, not a copy of its regex: the real `message` model is written
+    // at column one with two-space fields, so nothing in the file can tell a strict reader from a
+    // lenient one. This input is one production does not produce, and it has to reach the function.
+    const source = `  model message {\n     id String\n   conversationId String\n }\nmodel next {\n  id String\n}`;
+
+    const block = messageModel(source);
+    expect(block).toContain("conversationId");
+    expect(block).not.toContain("model next");
+    expect(messageFields(source)).toEqual(["id", "conversationId"]);
+  });
 });
