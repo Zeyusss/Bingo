@@ -923,14 +923,17 @@ const matches = (where: any, row: Record<string, any>): boolean => {
 });
 
 it("refuses the refund write when the order's total cannot be priced", async () => {
-  // Row 3441. The figure this arm records is the order's total in minor units, and an unpriceable
+  // Row 3427. The figure this arm records is the order's total in minor units, and an unpriceable
   // total is not a figure: `refundedMinor` would hold NaN and `refundOwedMinor` would be priced from
   // it, in the two columns every later decision reads as money. The write is refused with a reason
   // rather than skipped, so the catch logs it, `refundRecorded` stays false and the alert that tells
   // a person to write the refund down fires.
   const { logger } = require("../../apps/order-service/src/controllers/order/shared");
+  // The alert needs an admin to send to; without one the path logs that nobody could be told, which
+  // is a different assertion.
+  db.users.findFirst.mockResolvedValue({ id: "admin-1" });
 
-  await run("cancel-refund", { ...disputed, status: "Paid", paymentMethod: "card", total: Number.POSITIVE_INFINITY });
+  const { res } = await run("cancel-refund", { ...disputed, status: "Paid", paymentMethod: "card", total: Number.POSITIVE_INFINITY });
 
   // The reason reaches the log with the figure that could not be priced in it.
   const said = logger.error.mock.calls.map((call: any[]) => String(call[0])).join("\n");
@@ -938,4 +941,11 @@ it("refuses the refund write when the order's total cannot be priced", async () 
   // And no refund record was written at all: not one carrying NaN, not one carrying a figure priced
   // from a total that is not a number.
   expect(refundRecordWrites()).toHaveLength(0);
+  // The refusal is not only in a log line: the alert this path already owns puts it in front of a
+  // person, which is what makes it a refusal rather than a skip. A guard that refused silently
+  // would leave the row reading as though nothing was refunded, with nothing saying why.
+  const notices = db.notifications.create.mock.calls.map((call: any[]) => call[0].data);
+  expect(notices.some((data: any) => /could not be recorded/.test(String(data?.title ?? "")))).toBe(true);
+  // And the answer claims no refund status the row does not carry.
+  expect(res.json.mock.calls[0][0].refundStatus).toBeUndefined();
 });
