@@ -8,5 +8,19 @@
     "rootDir": "..",
     "declaration": true
   },
-  "include": ["**/*.ts"]
+  // The project compiles packages/ (rootDir is "..") but used to list only its own
+  // directory, so every file it imports from a sibling project redded TS6307 - at this
+  // commit that is 23 errors across 12 files nobody changed. CI only reports errors in
+  // changed files, so master read green and any cut touching middleware went red on files
+  // it did not write. The include now names every directory this project imports from.
+  // convertToWebP.ts is browser-only (window, document) and is not one of them; the
+  // exclude is load-bearing rather than tidiness.
+  "include": [
+    "**/*.ts",
+    "../utils/**/*.ts",
+    "../libs/**/*.ts",
+    "../error-handler/**/*.ts",
+    "../logs/**/*.ts"
+  ],
+  "exclude": ["../utils/convertToWebP.ts"]
 }
