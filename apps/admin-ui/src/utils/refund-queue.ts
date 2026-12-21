@@ -507,6 +507,24 @@ export function refundReason(order: RefundQueueRow): string {
  * amounts for one order is the defect this queue exists to avoid, and the way to
  * keep that from happening is to have one reader rather than two that agree.
  */
+/**
+ * The figure to name as a queue row's cap, in major units, or null when there is none to name.
+ *
+ * The row's ENVELOPE is the cap the queue recorded when it parked the row (`refundOwedMinor`), and
+ * the settle route pays that cap less the money back - so naming the order's total beside "still
+ * owed 200.00" told a person "of 500.00" and left them expecting 300.00 the route will never send.
+ * The total answers only for a row that recorded no cap, where it is the only figure there is, and
+ * a row with neither answers null rather than a cap of zero.
+ */
+export function refundCapOf(order: RefundQueueRow): number | null {
+  const recorded = order.refundOwedMinor;
+  if (recorded !== null && recorded !== undefined && Number.isFinite(Number(recorded)) && Number(recorded) > 0) {
+    return Number(recorded) / 100;
+  }
+  const total = Number(order.total ?? 0);
+  return Number.isFinite(total) && total > 0 ? total : null;
+}
+
 export function refundOutstanding(order: RefundQueueRow): number | null {
   const raw = order.refundOwedMinor;
   const recorded = raw === null || raw === undefined ? null : Number(raw);

@@ -2758,6 +2758,14 @@ describe("the meta block in a stacked row", () => {
     refundAttempts: 2,
     refundLastAttemptAt: null,
     refundedMinor: 0,
+    // 50.00 of the 200.00 envelope already back, so the row has a distance between what is still
+    // owed and the cap it is out of - which is the line this block's cases are about. Without it
+    // the two figures are the same number and the cap is deliberately not printed.
+    refundSettledMinor: 5000,
+    // Not on `RefundQueueRow`, which is the queue's own projection: the reader reads it off the
+    // row at runtime and the type has not caught up, so the fixture asserts the shape with a cast
+    // rather than widening the type inside a layout case.
+    ...({ refundSettledBaseMinor: 0 } as any),
     user: { id: "u1", name: "Nour", email: "nour@example.com" },
     shop: { id: "s1", name: "Cairo Crafts" },
   };
@@ -2802,7 +2810,10 @@ describe("the meta block in a stacked row", () => {
     const html = render();
     // The span that carries the cap. It is the one place the two figures are separated, and
     // all three of its classes were breakable with the rest of the suite green.
-    const span = html.match(/<span class="([^"]*)">\s*of 251\.00 EGP\s*<\/span>/);
+    // Figure-agnostic: this case owns the three classes, and the cap figure is now the one the row
+    // recorded rather than the order's total. Matching the digits would make a money change red a
+    // layout case.
+    const span = html.match(/<span class="([^"]*)">\s*of [\d.,]+ EGP\s*<\/span>/);
     expect(span).not.toBeNull();
     const tokens = span![1].split(/\s+/);
 
@@ -2818,7 +2829,9 @@ describe("the meta block in a stacked row", () => {
     // And the figure still carries its own text: the cap moved, the money did not.
     expect(html).toContain("still owed");
     expect(html).toContain("200.00 EGP");
-    expect(html).toContain("of 251.00 EGP");
+    // The cap is the row's own envelope (200.00), not the order's total (251.00): the settle route
+    // pays the envelope less the money back, so naming the total promises money it will not send.
+    expect(html).toContain("of 200.00 EGP");
   });
 
   it("gives the heading and the intro the row below md, with Refresh beside them above it", () => {

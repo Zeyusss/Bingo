@@ -114,18 +114,32 @@ it("gives the rows a scrolling ancestor inside the page", async () => {
 // of 500.00 EGP": the second figure is the first one again, on a row where the person has no
 // decision to make about the distance between them. Drive: drop the condition and the row with
 // nothing refunded prints "of 500.00 EGP" too, so both figures appear twice.
-it("names the order's cap only when it is above what is still owed", async () => {
+it("names the cap only when it is above what is still owed, and names the row's own envelope", async () => {
   await mount([
     // The first row keeps the harness's own order number, which is what mount waits for.
+    // A 500.00 envelope with nothing settled: the two figures are the same number, so the second
+    // one adds nothing a person can act on and is not printed.
     row({ id: "none-back", orderNumber: "ORD-1044", total: 500, refundOwedMinor: 50000, refundedMinor: 0 }),
-    row({ id: "part-back", orderNumber: "ORD-3002", total: 500, refundOwedMinor: 20000, refundedMinor: 0 }),
+    // The row that tells the two envelopes apart: a 500.00 order whose recorded envelope is 200.00,
+    // with 50.00 of it back. The envelope rule prints "of 200.00"; the order's-total rule would
+    // print "of 500.00", which promises 300.00 the settle route will never send. Without a row like
+    // this the case passes under either rule, because both rows answer the same number.
+    row({
+      id: "part-back",
+      orderNumber: "ORD-3002",
+      total: 500,
+      refundOwedMinor: 20000,
+      refundSettledMinor: 5000,
+      refundSettledBaseMinor: 0,
+    }),
   ]);
 
   // Both rows still say what is owed.
   expect(screen.getByText("ORD-1044")).toBeTruthy();
   expect(screen.getByText("ORD-3002")).toBeTruthy();
-  // The cap is printed once, on the row that has a distance between the two figures.
-  expect(screen.getAllByText("of 500.00 EGP").length).toBe(1);
+  // The cap is printed once, and it is the envelope of the row that has a distance to show.
+  expect(screen.getAllByText("of 200.00 EGP").length).toBe(1);
+  expect(screen.queryByText("of 500.00 EGP")).toBeNull();
 });
 
 it("asks each row the question its own kind calls for", async () => {

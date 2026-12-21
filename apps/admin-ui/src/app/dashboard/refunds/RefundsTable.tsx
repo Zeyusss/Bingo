@@ -1,12 +1,12 @@
 // The queue's table, as a plain component so it can be rendered and read
 // without a browser: the page fetches, this draws.
 
-import React from "react";
 import Link from "next/link";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { formatEgp } from "../../../utils/format-currency";
 import {
   recordOwedWouldBeRead,
+  refundCapOf,
   refundOutstanding,
   settleNeedsReference,
   settleReferenceState,
@@ -101,6 +101,10 @@ const RefundsTable = ({
     ) : (
       rows.map((row) => {
         const owed = refundOutstanding(row);
+        // The cap this row's money is measured against: the figure it recorded when the queue
+        // parked it, or the order's total when it recorded none. `?? 0` on the total treated a
+        // missing one as "no cap", which hid a recorded cap and read as permissive.
+        const cap = refundCapOf(row);
         return (
           <li
             key={row.id}
@@ -256,9 +260,9 @@ const RefundsTable = ({
                       500.00 EGP of 500.00 EGP" reads as a puzzle: the second one adds nothing a
                       person can act on. It stays when a part was refunded, which is the row where
                       the distance between the two is the fact. */}
-                  {Number(row.total ?? 0) > owed ? (
+                  {cap !== null && cap > owed ? (
                     <span className="block text-xs text-gray-500 lg:ml-1 lg:inline">
-                      of {formatEgp(Number(row.total ?? 0))}
+                      of {formatEgp(cap)}
                     </span>
                   ) : null}
                 </div>
