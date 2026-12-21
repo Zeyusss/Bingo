@@ -139,6 +139,8 @@ New indexes added (created automatically by the push, no data change): `orders.s
 
 One new column arrives with the same push: `orders.sweepAttemptedAt`, a nullable date the abandoned-order sweep selects and orders on to rotate its page. It is additive, so the push writes no existing row. Do not skip this push: the sweep queries that column, and a database without it throws inside the scheduled job rather than on a page, so the abandoned-order cleanup stops and the site looks fine.
 
+**The admin second factor adds a collection and four columns.** `admin_recovery_codes`, with a unique index on `codeHash` and an index on `userId`, and four nullable fields on `users`: `totpSecretSealed`, `totpEnrolledAt`, `totpPendingSealed`, `totpPendingAt`. The push creates the collection and both indexes, and it writes no existing document because every new field is nullable. The indexes come from the push alone - the auth service does not assert them at boot the way the order service asserts its own - so a deploy that starts the image ahead of the push has the collection and neither index.
+
 The unique indexes below fail to build if old data already breaks them. Run this step **before** `prisma db push` and fix any rows it returns first: a failed index leaves the push half applied. The count is deliberately not in this sentence: it said four while the list held five, and a number here is one more thing to keep true.
 
 1. Check for duplicate seller phone numbers. The unique index on `sellers.phone_number` fails if two sellers share one. Fix the duplicates first.
