@@ -11,17 +11,29 @@
  * cart over a filter sheet - and each one unmounting must not unlock the page under the other. The
  * first lock records what was there; the last release puts it back. A release is idempotent, so a
  * component that calls it twice (a close handler and an unmount cleanup) cannot decrement twice.
+ *
+ * The element is a parameter rather than `document.body` read in here, so this module names no DOM
+ * global and compiles in a project with no DOM lib. Every service's tsconfig includes
+ * `packages/**`, so a `document` in here is four `TS2584` errors in eleven backends that do not
+ * render a page at all - and the fix for that belongs in the module, not in eleven exclude lists.
  */
+export type ScrollLockTarget = { style: { overflow: string } };
+
 let locks = 0;
 let originalOverflow: string | null = null;
+let lockedTarget: ScrollLockTarget | null = null;
 
-/** Lock the page. Returns the release; call it on close or unmount. */
-export const lockBodyScroll = (): (() => void) => {
-  // A server render has no body to lock, and nothing to restore.
-  if (typeof document === "undefined") return () => {};
+/**
+ * Lock the element's scroll - the body, in every caller today. Returns the release; call it on
+ * close or unmount. A missing target (a server render, a ref that has not attached yet) is a no-op
+ * release rather than a throw.
+ */
+export const lockBodyScroll = (target: ScrollLockTarget | null | undefined): (() => void) => {
+  if (!target) return () => {};
   if (locks === 0) {
-    originalOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    lockedTarget = target;
+    originalOverflow = target.style.overflow;
+    target.style.overflow = "hidden";
   }
   locks += 1;
   let released = false;
@@ -31,8 +43,10 @@ export const lockBodyScroll = (): (() => void) => {
     locks -= 1;
     if (locks === 0) {
       // What was there before the first lock - an empty string when nothing had set it, which is
-      // the browser's own default rather than a value this code invents.
-      document.body.style.overflow = originalOverflow ?? "";
+      // the browser's own default rather than a value this code invents. The element restored is
+      // the one the first lock took, not whichever one this release was called with.
+      if (lockedTarget) lockedTarget.style.overflow = originalOverflow ?? "";
+      lockedTarget = null;
       originalOverflow = null;
     }
   };
@@ -47,4 +61,5 @@ export const lockBodyScroll = (): (() => void) => {
 export const resetBodyScrollLocksForTests = (): void => {
   locks = 0;
   originalOverflow = null;
+  lockedTarget = null;
 };

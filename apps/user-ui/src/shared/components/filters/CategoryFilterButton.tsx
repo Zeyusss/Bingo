@@ -46,7 +46,7 @@ const CategoryFilterButton: React.FC<CategoryFilterButtonProps> = ({
     if (!isOpen) return;
 
     document.addEventListener("mousedown", handleClickOutside);
-    const release = lockBodyScroll();
+    const release = lockBodyScroll(document.body);
 
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);

@@ -38,7 +38,7 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
       setIsAnimating(true);
       // The lock restores whatever was there when it is released, rather than clearing the page to
       // a value nobody set. Two overlays can be open together, so it is counted.
-      const release = lockBodyScroll();
+      const release = lockBodyScroll(document.body);
       return () => release();
     }
     setTimeout(() => setIsAnimating(false), 300);
