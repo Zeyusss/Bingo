@@ -23,12 +23,15 @@ function tree({
   lib = [],
   manifest,
   steps,
+  workflows = {},
   docs = {},
 }: {
   scripts: string[];
   lib?: string[];
   manifest: any;
   steps: string;
+  // Workflows other than ci.yml, which a `smoke` entry names and the checker reads.
+  workflows?: Record<string, string>;
   docs?: Record<string, string>;
 }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "guard-manifest-"));
@@ -40,6 +43,9 @@ function tree({
     for (const name of lib) fs.writeFileSync(path.join(dir, "scripts/lib", name), "// planted\n");
   }
   fs.writeFileSync(path.join(dir, ".github/workflows/ci.yml"), `jobs:\n  unit:\n    steps:\n${steps}`);
+  for (const [name, text] of Object.entries(workflows)) {
+    fs.writeFileSync(path.join(dir, ".github/workflows", name), `jobs:\n  flows:\n    steps:\n${text}`);
+  }
   for (const [name, text] of Object.entries(docs)) fs.writeFileSync(path.join(dir, name), text);
   return audit({ rootDir: dir, manifest });
 }
@@ -293,5 +299,115 @@ describe("the walk's reach", () => {
       steps: baseSteps,
     });
     expect(result.findings).toEqual([]);
+  });
+});
+
+// The `smoke` kind, which exists because #2494 wired two database pre-checks into e2e.yml and
+// ui-e2e.yml: `guard` reads ci.yml and only ci.yml, so it reds UNWIRED_GUARD on a script that does
+// run, and `manual` says no machine runs it when one does. The kind is only worth having if its
+// name is compared against the file it claims, so every case below is a smoke entry that claims
+// something the tree does not do.
+describe("a smoke entry, which names a workflow other than ci.yml", () => {
+  const SMOKE_STEP = "The deploy's pre-checks";
+  const smoke = (overrides: any = {}) => ({
+    kind: "smoke",
+    workflow: ["e2e.yml"],
+    step: SMOKE_STEP,
+    why: "A pre-deploy gate that runs in the e2e flow before any spec writes.",
+    ...overrides,
+  });
+  const e2e = step(SMOKE_STEP, "node scripts/check-open-cases-per-order.mjs");
+
+  it("accepts one whose step runs the script, and says nothing about it", () => {
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF, "check-open-cases-per-order.mjs"],
+      manifest: { ...base(), "check-open-cases-per-order.mjs": smoke() },
+      steps: baseSteps,
+      workflows: { "e2e.yml": e2e },
+    });
+
+    expect(codes(result)).toEqual([]);
+  });
+
+  it("reds when the workflow it names is not there", () => {
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF, "check-open-cases-per-order.mjs"],
+      manifest: { ...base(), "check-open-cases-per-order.mjs": smoke({ workflow: ["e2e.yml"] }) },
+      steps: baseSteps,
+      // Only ui-e2e.yml exists, so the entry names a file nobody wrote.
+      workflows: { "ui-e2e.yml": e2e },
+    });
+
+    expect(codes(result)).toEqual(["UNWIRED_SMOKE"]);
+    expect(result.findings[0].detail).toContain("no workflow file .github/workflows/e2e.yml");
+  });
+
+  it("reds when the step it names is not in that workflow", () => {
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF, "check-open-cases-per-order.mjs"],
+      manifest: { ...base(), "check-open-cases-per-order.mjs": smoke({ step: "A step nobody wrote" }) },
+      steps: baseSteps,
+      workflows: { "e2e.yml": e2e },
+    });
+
+    expect(codes(result)).toEqual(["UNWIRED_SMOKE"]);
+    expect(result.findings[0].detail).toContain('no e2e.yml step is named "A step nobody wrote"');
+  });
+
+  it("reds when the step it names runs something else, which is the label-not-a-check case", () => {
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF, "check-open-cases-per-order.mjs"],
+      manifest: { ...base(), "check-open-cases-per-order.mjs": smoke() },
+      steps: baseSteps,
+      // The step exists and is named right, and runs a different script: the entry would be a
+      // label rather than a check if this passed.
+      workflows: { "e2e.yml": step(SMOKE_STEP, "node scripts/count-guard-check.js") },
+    });
+
+    expect(codes(result)).toEqual(["UNWIRED_SMOKE"]);
+    expect(result.findings[0].detail).toContain("does not run scripts/check-open-cases-per-order.mjs");
+  });
+
+  it("reds when it names no workflow or no step at all", () => {
+    const noWorkflow = tree({
+      scripts: ["count-guard-check.js", SELF, "check-open-cases-per-order.mjs"],
+      manifest: { ...base(), "check-open-cases-per-order.mjs": smoke({ workflow: undefined }) },
+      steps: baseSteps,
+      workflows: { "e2e.yml": e2e },
+    });
+    expect(codes(noWorkflow)).toEqual(["UNWIRED_SMOKE"]);
+
+    const noStep = tree({
+      scripts: ["count-guard-check.js", SELF, "check-open-cases-per-order.mjs"],
+      manifest: { ...base(), "check-open-cases-per-order.mjs": smoke({ step: undefined }) },
+      steps: baseSteps,
+      workflows: { "e2e.yml": e2e },
+    });
+    expect(codes(noStep)).toEqual(["UNWIRED_SMOKE"]);
+  });
+
+  it("checks every workflow an entry names, not only the first", () => {
+    // The two pre-checks this repo wires run in BOTH e2e flows. A kind that could only name one
+    // file would leave the other unverified, which is the same defect one level down.
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF, "check-open-cases-per-order.mjs"],
+      manifest: { ...base(), "check-open-cases-per-order.mjs": smoke({ workflow: ["e2e.yml", "ui-e2e.yml"] }) },
+      steps: baseSteps,
+      // e2e.yml runs it; ui-e2e.yml has the step but not the command.
+      workflows: { "e2e.yml": e2e, "ui-e2e.yml": step(SMOKE_STEP, "node scripts/count-guard-check.js") },
+    });
+
+    expect(codes(result)).toEqual(["UNWIRED_SMOKE"]);
+    expect(result.findings[0].detail).toContain("the ui-e2e.yml step");
+  });
+
+  it("accepts the two this repo actually wires, read from the real tree", () => {
+    // Not a fixture: the register's own entries against the workflows in this checkout, so a
+    // rename of either step is caught here rather than by a deploy that runs nothing.
+    const result = audit({ rootDir: ROOT });
+    const smokeFindings = result.findings.filter(
+      (finding: any) => finding.code === "UNWIRED_SMOKE"
+    );
+    expect(smokeFindings).toEqual([]);
   });
 });
