@@ -76,7 +76,7 @@ async function buildFullCardRefund() {
   const seller = hexId(), shop = hexId(), orderId = hexId(), now = new Date();
   await insert("sellers", { _id: { $oid: seller }, name: "P", email: `p27-${seller}@example.test`, phone_number: `+2002${seller.slice(0, 8)}`, country: "EG", password: "x", createdAt: { $date: now.toISOString() }, updatedAt: { $date: now.toISOString() } });
   await insert("shops", { _id: { $oid: shop }, name: "P", slug: `p27-${shop}`, category: [], address: "Cairo", socialLinks: [], sellerId: { $oid: seller }, createdAt: { $date: now.toISOString() }, updatedAt: { $date: now.toISOString() } });
-  await insert("orders", { _id: { $oid: orderId }, shopId: { $oid: shop }, userId: { $oid: hexId() }, products: [], total: 500, status: "Paid", paymentMethod: "Card", platformFeeMinor: 5000, fundsHeldBy: "platform", deliveryStatus: "Delivered", isDeleted: false, deliveredAt: { $date: "2026-11-25T10:00:00Z" }, createdAt: { $date: now.toISOString() }, updatedAt: { $date: now.toISOString() } });
+  await insert("orders", { _id: { $oid: orderId }, stateVersion: 0, shopId: { $oid: shop }, userId: { $oid: hexId() }, products: [], total: 500, status: "Paid", paymentMethod: "Card", platformFeeMinor: 5000, fundsHeldBy: "platform", deliveryStatus: "Delivered", isDeleted: false, deliveredAt: { $date: "2026-11-25T10:00:00Z" }, createdAt: { $date: now.toISOString() }, updatedAt: { $date: now.toISOString() } });
   await syncSellerLedgerForOrder(orderId);
   // The clear route's own write: the refund on the order's record, then the sync that goes with it.
   await prisma.$transaction(async (tx: any) => {

@@ -46,7 +46,7 @@ const makeOrder = async (fields: Record<string, unknown>) => {
   const orderId = hexId();
   seededOrderIds.push(orderId);
   await insert("orders", {
-    _id: { $oid: orderId },
+    _id: { $oid: orderId }, stateVersion: 0,
     userId: { $oid: hexId() },
     products: [],
     total: 500,

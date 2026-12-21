@@ -46,7 +46,9 @@ beforeEach(async () => {
 
 const seed = async (rows: any[]) => {
   if (rows.length === 0) return;
-  await prisma.$runCommandRaw({ insert: "orders", documents: rows });
+  // Every seeded row is an order that starts at position 0: `stateVersion` is a required `Int
+  // @default(0)`, and a raw insert writes what it is given, default or not.
+  await prisma.$runCommandRaw({ insert: "orders", documents: rows.map((row) => ({ stateVersion: 0, ...row })) });
 };
 
 it("reads the highest number numerically, and counts only what it cannot read", async () => {

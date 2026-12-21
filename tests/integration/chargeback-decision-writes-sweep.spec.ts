@@ -79,7 +79,7 @@ const makeOrder = async (shopId: string, over: Record<string, unknown> = {}) => 
   const id = hexId();
   const now = new Date();
   await insert("orders", {
-    _id: { $oid: id },
+    _id: { $oid: id }, stateVersion: 0,
     shopId: { $oid: shopId },
     userId: { $oid: hexId() },
     products: [],

@@ -78,7 +78,7 @@ const makeEarnedOrder = async (shopId: string) => {
   const id = hexId();
   const now = new Date().toISOString();
   await insert("orders", {
-    _id: { $oid: id },
+    _id: { $oid: id }, stateVersion: 0,
     shopId: { $oid: shopId },
     userId: { $oid: hexId() },
     products: [],
