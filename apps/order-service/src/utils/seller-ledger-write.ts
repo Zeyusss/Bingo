@@ -109,6 +109,9 @@ export const ORDER_LEDGER_SELECT = {
   cashRemittedAt: true,
 } as const;
 
+/** The currency the schema defaults a ledger row to; a raw insert has to say it itself. */
+const LEDGER_CURRENCY = "EGP";
+
 const isDuplicateKey = (error: any): boolean =>
   error?.code === "P2002" ||
   // Prisma reports the Mongo connector's E11000 as a P2002, but a raw write or a
@@ -136,6 +139,7 @@ const writePlanned = async (
   // confuse it with: the write below is an upsert that cannot raise a duplicate key. A refusal
   // that arrived as "already written" would tell a caller a row exists when nothing was written.
   const direction = ledgerDirectionOf(plan.direction);
+  const now = new Date();
   // The insert is `findAndModify` with `upsert`, not a create. A create that loses a race raises a
   // duplicate key, and this function catching it does not save the caller: inside a MongoDB
   // transaction the server aborts the transaction on that error, so the caller's NEXT statement
@@ -172,6 +176,14 @@ const writePlanned = async (
         // string and every later Prisma read of that column fails with "Failed to convert ... to
         // DateTime". Extended JSON is what the driver understands: `$date` keeps the column a date.
         availableAt: plan.availableAt ? { $date: new Date(plan.availableAt).toISOString() } : null,
+        // A raw insert bypasses the Prisma model, so nothing supplies the columns the model
+        // defaults: `ledger_entries.createdAt` is `@default(now())` and `currency` is
+        // `@default("EGP")`, and a row written without them is a row every later Prisma read
+        // refuses ("Error converting field createdAt of expected non-nullable type DateTime, found
+        // incompatible value of null"). They are written here explicitly for that reason; if the
+        // schema's defaults change, this is the line that has to move with them.
+        createdAt: { $date: now.toISOString() },
+        currency: LEDGER_CURRENCY,
         memo: plan.memo,
         idempotencyKey: plan.idempotencyKey,
       },
