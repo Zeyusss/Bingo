@@ -191,6 +191,7 @@ import {
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { bumpWalletLock } from "../../utils/wallet-lock";
 import { driftStampFor, unclearedDriftWhere } from "@packages/utils/payment-drift";
+import { providerRefusedRefund } from "@packages/utils/refund-refusal";
 
 // A charge's refunds, each with its own amount and the order it names.
 //
@@ -5365,7 +5366,7 @@ export const getOrderDetails = async (
               // derive this and is told it, from the one module the guards are named in.
               refundSweepStopped: refundSweepStoppedBy(order),
               refundMethod: refundLedgerRow ? "cash" : "card",
-              refundFailed: refundCase?.refundStatus === "failed" || order.refundProviderRefusedAt != null,
+              refundFailed: refundCase?.refundStatus === "failed" || providerRefusedRefund(order),
               // The decision this order's case reached, when it reached one. Null
               // for an order with no case and for a case still open, so the page
               // can tell "no decision" from "decided, and the answer was no".
@@ -6813,7 +6814,7 @@ export const getUserOrders = async (
         // Beside the refund status rather than as a fourth value of it:
         // refundStatusOf maps an unknown status to null, so a new value there
         // would render nothing, which is the bug this closes.
-        refundFailed: latestCaseRefund.get(order.id) === "failed" || order.refundProviderRefusedAt != null,
+        refundFailed: latestCaseRefund.get(order.id) === "failed" || providerRefusedRefund(order),
         // Which of the sweep's three guards has stopped this row being asked again, or
         // null while it is still being asked. The list label is the same promise the
         // detail sentence makes, so it is chosen from the same fact.
@@ -7690,6 +7691,10 @@ export const getRefundsNeedingAttention = async (
         const driftUnattributed = Boolean(
           (order as { refundUnattributedAt?: unknown }).refundUnattributedAt,
         );
+        // The stamp, read raw and deliberately not through `providerRefusedRefund`: this is the
+        // admin queue's "nobody may send money before the provider has been read" flag, and at an
+        // operator surface the safe direction is to show the warning and cost a look, not to hide
+        // it and cost money. A settled row keeps the warning, and a person reads the row.
         const providerRefused = Boolean(
           (order as { refundProviderRefusedAt?: unknown }).refundProviderRefusedAt,
         );
