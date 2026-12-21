@@ -22,7 +22,7 @@ export const CASE_NOTE_TOO_SHORT =
 
 /** The same fact, for the case-open route: the request already on file is too thin. */
 export const CASE_NOTE_TOO_SHORT_TO_OPEN =
-  `The message on this request is shorter than ${CASE_NOTE_MIN_CHARS} characters, so it does not say what went wrong, and a case cannot open from it. Message the seller again and say what happened.`;
+  `The message on this request is shorter than ${CASE_NOTE_MIN_CHARS} characters, so it does not say what went wrong, and a case cannot open from it. Use the contact page and say what happened.`;
 
 /**
  * How much the "no payout was recorded" declaration has to say.

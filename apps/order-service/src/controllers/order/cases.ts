@@ -41,6 +41,7 @@ import { findOrCreatePairConversation } from "@packages/utils/pair-conversation"
 // that day back to whoever answers the case.
 import { formatDay } from "@packages/utils/date";
 import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT, CASE_NOTE_TOO_SHORT_TO_OPEN, PAYOUT_NOTE_TOO_SHORT, payoutNoteIsASentence } from "@packages/utils/case-note";
+import { CASE_OPEN_REFUSALS } from "../../utils/case-open-refusals";
 import {
   CASE_NOTE_ACCEPTING_STATUSES,
   isCaseNoteRefusedStatus,
@@ -905,7 +906,7 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
       if (!(CASE_TYPES as readonly string[]).includes(String(helpRequest.type ?? ""))) {
         return refuse(
           409,
-          "This request has no reason on it, so a case cannot open from it. Message the seller again and choose what went wrong.",
+          "This request has no reason on it, so a case cannot open from it. Use the contact page and tell us what went wrong.",
         );
       }
       if (String(helpRequest.message ?? "").trim().length < CASE_NOTE_MIN_CHARS) {
@@ -942,24 +943,7 @@ export const openCase = async (req: Request, res: Response, next: NextFunction) 
       now: new Date(),
     });
     if (!eligibility.allowed) {
-      const messages: Record<string, string> = {
-        no_help_request: "Message the seller first: a case opens 48 hours after you do.",
-        locked: "This case unlocks 48 hours after your first message, or once the parcel was due.",
-        past_window: "The window for opening a case on this order has closed.",
-        past_refund_limit:
-          "This order is past the 180 days in which a refund can be paid, so a case on it could not end in one.",
-        order_cancelled: "This order was cancelled, so there is nothing to claim for.",
-        case_already_open: "This order already has a case open.",
-        funds_frozen: "This order already has money held for a case.",
-        no_estimate: "This order has no delivery date to check against yet, so a not-received case cannot open. Message the seller, and contact support if the parcel is late.",
-        // "or stops updating it" used to be here, and nothing implements it: no sweep
-        // watches a shipment for a carrier that went quiet, so the clause promised a
-        // transition no code produces. On the one state it describes - a parcel that
-        // shipped and never arrived - it told the buyer to wait for something that
-        // would not happen. The stall detector is its own row; the sentence does not
-        // outlive the mechanism.
-        in_transit: "The carrier still has this parcel. A not-received case opens once the carrier marks it delivered. If it is already late, message the seller and contact support.",
-      };
+      const messages: Record<string, string> = CASE_OPEN_REFUSALS;
       // The two refund refusals are not repeated here: their sentences live in
       // case-rules beside the reason that produces them, and a second copy is how a
       // disputed order kept reading as a refunded one (row 1104).
