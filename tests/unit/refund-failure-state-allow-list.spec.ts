@@ -42,6 +42,10 @@ const stateWith = (moneyState: MoneyFactState): DerivedOrderState => ({
   problemResolved: false,
   caseOpen: false,
   refundedMinor: 0,
+  // The commitment figure this cut added to the derived state. Null, not zero: this literal
+  // describes an order whose commitment was never priced, and a zero here would say something
+  // the fold did not decide.
+  committedMinor: null,
   // A delivered order, so this is the truthful value rather than the falsy one: the
   // literal would typecheck with false and pass at runtime, which is the lie the field
   // exists to prevent.
