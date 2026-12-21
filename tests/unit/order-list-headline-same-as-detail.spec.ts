@@ -49,6 +49,7 @@ import { getUserOrders, getOrderDetails } from "../../apps/order-service/src/con
 import { LEGACY_RECORD_SENTENCE, ORDER_HEADLINE_UNAVAILABLE } from "@packages/utils/order-headline";
 import { orderStatusLabel } from "@packages/utils/order-status";
 import { BUYER_CHARGEBACK_LOST_LABEL, BUYER_DISPUTED_OPEN_SENTENCE, CHARGEBACK_LOST_LINE, refundLineFor } from "@packages/utils/refund-copy";
+import { guardSharedDouble } from "../helpers/shared-double-guard";
 
 // The hand words, as the copy module writes them.
 const HAND_OWED =
@@ -144,8 +145,36 @@ const detailOnce = async (row: any, events: any[] = [placedEvent], role = "user"
   return payload.order;
 };
 
+// The mocked client is created once at module load and never re-created, so its members outlive a
+// case, and this file's beforeEach used to clear the calls and install nothing. Both the list and the
+// detail arm eight members through their own helpers, so the case after one of them started on the
+// previous case's answers; the guard named all eight on the second case. They are put back here, with
+// the answer the module declared for each, and per the rule a member a file resets is not watched.
+// The five no case arms are watched, so a case that starts arming one is caught.
+guardSharedDouble("order-list-headline client", prisma as any, [
+  "products.findMany",
+  "shops.findUnique",
+  "address.findUnique",
+  "discount_codes.findUnique",
+  "users.findUnique",
+]);
+
 beforeEach(() => {
   jest.clearAllMocks();
+  db.ledger_entries.findFirst.mockReset();
+  db.ledger_entries.findFirst.mockImplementation(async () => null);
+  db.ledger_entries.findMany.mockReset();
+  db.ledger_entries.findMany.mockImplementation(async () => []);
+  db.order_cases.aggregateRaw.mockReset();
+  db.order_cases.aggregateRaw.mockImplementation(async () => []);
+  db.order_cases.findFirst.mockReset();
+  db.order_cases.findFirst.mockImplementation(async () => null);
+  db.order_cases.findMany.mockReset();
+  db.order_cases.findMany.mockImplementation(async () => []);
+  db.order_events.findMany.mockReset();
+  db.order_events.findMany.mockImplementation(async () => []);
+  db.orders.findMany.mockReset();
+  db.orders.findUnique.mockReset();
 });
 
 it("reads one headline on the list and on the order's own page", async () => {
