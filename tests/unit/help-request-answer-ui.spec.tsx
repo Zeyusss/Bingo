@@ -7,7 +7,7 @@ import React from "react";
 import fs from "fs";
 import path from "path";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
-import { MONEY_REFUSALS } from "../../apps/order-service/src/utils/money-refusal-copy";
+import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 
 const push = jest.fn();
 jest.mock("next/navigation", () => ({

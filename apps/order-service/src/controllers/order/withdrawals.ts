@@ -4,7 +4,7 @@ import { formatEgp } from "@packages/utils/currency";
 import { RETIRED_DESTINATION_TYPES } from "@packages/utils/seller-payout-retired";
 import prisma from "@packages/libs/prisma";
 import { sendApiError } from "@packages/error-handler/send-api-error";
-import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
+import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 import { rowAmountMinor, walletBalanceOf } from "@packages/utils/seller-ledger";
 import {
   COUNTED_TOWARD_CAPS,

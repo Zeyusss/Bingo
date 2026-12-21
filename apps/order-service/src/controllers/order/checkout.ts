@@ -2,7 +2,7 @@ import { NextFunction, Response } from "express";
 import redis from "@packages/libs/redis";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
-import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
+import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 import prisma from "@packages/libs/prisma";
 import { buildWhatsAppUrl } from "@packages/utils/whatsapp";
 import { isCashOnDelivery } from "@packages/utils/payment-method";

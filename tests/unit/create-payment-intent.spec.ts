@@ -96,7 +96,7 @@ import redis from "@packages/libs/redis";
 import prisma from "@packages/libs/prisma";
 import { isStripeResourceMissing } from "../../apps/order-service/src/controllers/order/payment";
 import { createPaymentIntent, verifyingPaymentSession } from "../../apps/order-service/src/controllers/order";
-import { MONEY_REFUSALS } from "../../apps/order-service/src/utils/money-refusal-copy";
+import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 import { logger } from "../../apps/order-service/src/controllers/order/shared";
 import { revalidateSessionTotal, PriceChangedError, PersonalizationRequiredAtConfirmError } from "../../apps/order-service/src/utils/resolve-cart-pricing";
 import { RESERVATION_MINUTES } from "../../apps/order-service/src/utils/stock-reservation";
