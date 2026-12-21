@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ResponsiveLine } from "@nivo/line";
 import {
   Card,
@@ -74,12 +74,30 @@ const RevenueChart: React.FC = () => {
   // labels for the whole session, which is the phone defect the axis cut fixed. Depending on this
   // boolean re-attaches the observer on the render that actually draws the chart.
   const chartRendered = Boolean(data?.[0]?.data?.length);
-  useEffect(() => {
+  // Measured BEFORE the browser paints, not after it. This was a passive effect, and a passive
+  // effect runs after paint while a real ResizeObserver delivers its first entry asynchronously
+  // after layout - so the render that first has data, and therefore the first paint of the chart,
+  // was painted with no width and drew the fallback eight labels on top of each other. On the live
+  // stack that state lasted 962ms, about 55 frames, at 390x844.
+  //
+  // The box is read synchronously here for that reason: by the time this returns the width is set
+  // and React re-renders before the browser paints, so a client never shows the fallback. The
+  // observer stays for later resizes, which arrive asynchronously and are meant to.
+  //
+  // Isomorphic rather than a plain `useLayoutEffect`: a server render has no layout to read and
+  // React warns when a layout effect runs on the server. There the width stays undefined and the
+  // fallback eight are drawn, which is the behaviour the wiring spec pins ("keeps the old eight
+  // labels when nothing can be measured") - a server render has no pixels to overlap.
+  const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
+  useIsomorphicLayoutEffect(() => {
     const element = chartRef.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
+    if (!element) return;
+    const measured = element.getBoundingClientRect().width;
+    if (Number.isFinite(measured) && measured > 0) setChartWidth(measured);
+    if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect?.width;
-      if (typeof width === "number") setChartWidth(width);
+      if (typeof width === "number" && width > 0) setChartWidth(width);
     });
     observer.observe(element);
     return () => observer.disconnect();
