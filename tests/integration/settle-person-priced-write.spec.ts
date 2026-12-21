@@ -65,7 +65,7 @@ const seedOrder = async (id: string, doc: Record<string, unknown>) => {
     insert: "orders",
     documents: [
       {
-        _id: { $oid: id },
+        _id: { $oid: id }, stateVersion: 0,
         status: "Paid",
         isDeleted: false,
         total: 400,

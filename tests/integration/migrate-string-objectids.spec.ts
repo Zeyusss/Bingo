@@ -325,7 +325,7 @@ describe("the migration's own bookkeeping", () => {
     const unhexedOrderId = "not-an-objectid-order";
     await raw({
       insert: "orders",
-      documents: [{ _id: unhexedOrderId, orderNumber: "ORD-UNHEXED", isDeleted: false }],
+      documents: [{ _id: unhexedOrderId, stateVersion: 0, orderNumber: "ORD-UNHEXED", isDeleted: false }],
     });
     const run = runMigration();
     expect(run.stdout).toContain(unhexedOrderId);
@@ -422,7 +422,7 @@ describe("apply, revert, apply, revert", () => {
     // reads before typing --apply has to say so.
     await raw({
       insert: "orders",
-      documents: [{ _id: { $oid: NO_USER_ORDER_ID }, orderNumber: "ORD-NOUSER", isDeleted: false }],
+      documents: [{ _id: { $oid: NO_USER_ORDER_ID }, stateVersion: 0, orderNumber: "ORD-NOUSER", isDeleted: false }],
     });
   });
 

@@ -15,7 +15,7 @@ async function buildPartialCardRefund(withRefundStatusKey: boolean) {
   const seller = hexId(), shop = hexId(), orderId = hexId(), now = new Date();
   await insert("sellers", { _id: { $oid: seller }, name: "P", email: `p26-${seller}@example.test`, phone_number: `+2001${seller.slice(0, 8)}`, country: "EG", password: "x", createdAt: { $date: now.toISOString() }, updatedAt: { $date: now.toISOString() } });
   await insert("shops", { _id: { $oid: shop }, name: "P", slug: `p26-${shop}`, category: [], address: "Cairo", socialLinks: [], sellerId: { $oid: seller }, createdAt: { $date: now.toISOString() }, updatedAt: { $date: now.toISOString() } });
-  const doc: Record<string, unknown> = { _id: { $oid: orderId }, shopId: { $oid: shop }, userId: { $oid: hexId() }, products: [], total: 500, status: "Paid", paymentMethod: "Card", platformFeeMinor: 5000, fundsHeldBy: "platform", deliveryStatus: "Delivered", isDeleted: false, deliveredAt: { $date: "2026-11-25T10:00:00Z" }, createdAt: { $date: now.toISOString() }, updatedAt: { $date: now.toISOString() } };
+  const doc: Record<string, unknown> = { _id: { $oid: orderId }, stateVersion: 0, shopId: { $oid: shop }, userId: { $oid: hexId() }, products: [], total: 500, status: "Paid", paymentMethod: "Card", platformFeeMinor: 5000, fundsHeldBy: "platform", deliveryStatus: "Delivered", isDeleted: false, deliveredAt: { $date: "2026-11-25T10:00:00Z" }, createdAt: { $date: now.toISOString() }, updatedAt: { $date: now.toISOString() } };
   if (withRefundStatusKey) doc.refundStatus = null;
   await insert("orders", doc);
   await syncSellerLedgerForOrder(orderId);
