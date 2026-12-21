@@ -143,7 +143,7 @@ const BUYER_ACTION_FOR_STATUS: Record<CaseStatus, "view_case" | "none"> = {
 };
 const isCaseStatus = (status: string): status is CaseStatus =>
   (CASE_STATUSES as readonly string[]).includes(status);
-type RawCaseRow = { status?: unknown; openedAt?: { $date?: unknown } | unknown };
+type RawCaseRow = { status?: unknown; openedAt?: { $date?: unknown } | unknown; refundStatus?: unknown };
 
 // The newest case row for an order, matched against BOTH types the column can hold.
 //
@@ -254,8 +254,12 @@ export const findOrderCasesWithStatus = async (
 
 const readAnyOrderCase = async (
   orderId: string,
-): Promise<{ status: string; openedAt: Date | null } | null> => {
-  const answer = await caseRowsFor(orderId, { status: 1, openedAt: 1 });
+): Promise<{ status: string; openedAt: Date | null; refundStatus: string | null } | null> => {
+  // The refund state is projected here rather than read by a second request. This pipeline already
+  // runs on every buyer order detail, and the money block needs the case's state on the rows where
+  // the order's own column and the case disagree; asking the case route for the same row would put a
+  // whole case document behind a rate limiter on every refunded card order, for one field of it.
+  const answer = await caseRowsFor(orderId, { status: 1, openedAt: 1, refundStatus: 1 });
   // No case at all is the ordinary answer for most orders, and the engine may render an
   // empty result as null rather than []. Any other non-list reply is a failed read, and
   // reading that as "no case" would put the report button back on a live case.
@@ -266,7 +270,12 @@ const readAnyOrderCase = async (
   const row = answer[0] as RawCaseRow | undefined;
   if (!row) return null;
   const raw = row.openedAt && typeof row.openedAt === "object" ? (row.openedAt as { $date?: unknown }).$date : row.openedAt;
-  return { status: String(row.status ?? "open"), openedAt: raw ? new Date(String(raw)) : null };
+  const refundRaw = row.refundStatus;
+  return {
+    status: String(row.status ?? "open"),
+    openedAt: raw ? new Date(String(raw)) : null,
+    refundStatus: refundRaw === null || refundRaw === undefined || refundRaw === "" ? null : String(refundRaw),
+  };
 };
 
 export async function readBuyerOrderSupport(
@@ -334,6 +343,11 @@ export async function readBuyerOrderSupport(
       action,
       ...EMPTY_BUYER_SUPPORT,
       caseState: buyerCaseState ?? "open",
+      // The case's own refund state, from the same row `caseState` comes from - one pipeline, one
+      // `_id: -1` limit 1, so the two fields can never describe two different cases. It is the same
+      // fact the case screen the link opens shows the buyer, and the order page needs it because the
+      // order's own column is closed out as `refunded` when a case takes the money over.
+      caseRefundStatus: caseRow?.refundStatus ?? null,
       reportedAt: (ask?.createdAt ?? caseRow?.openedAt ?? null)?.toISOString() ?? null,
     };
   }

@@ -13,6 +13,7 @@ import path from "path";
 import {
   BUYER_MONEY_LABEL,
   buyerMoneyBlockOf,
+  refundStatusInForce,
   type BuyerMoneyRow,
 } from "@packages/utils/buyer-money-block";
 import {
@@ -276,6 +277,190 @@ it("reads a decided case as the owed word, because the page says decided and clo
     kind: "remaining",
     label: BUYER_MONEY_LABEL.notYetBack,
     value: "250.00 EGP",
+  });
+});
+
+it("answers the case's state when the order's column holds nothing at all", () => {
+  // The third clause of the rule, and the branch that was dead: `stateOf` answers "" for an absent
+  // column, so a nullish chain stopped there and this function answered "" while its docblock said
+  // the case's state. Nothing printed wrong - the block reads the value through `isHandPayoutStatus`,
+  // where the first clause catches every hand state - which is exactly why the case has to assert the
+  // value itself rather than a sentence built from it.
+  expect(refundStatusInForce(null, "pending")).toBe("pending");
+  expect(refundStatusInForce("", "pending")).toBe("pending");
+  // And the clauses above it, so a fix for the dead one cannot quietly reorder the rule: a hand state
+  // on the case wins, and the column wins over a case that is not a hand state.
+  expect(refundStatusInForce("refunded", "manual_pending")).toBe("manual_pending");
+  expect(refundStatusInForce("refunded", "pending")).toBe("refunded");
+  expect(refundStatusInForce(null, null)).toBeNull();
+});
+
+it("reads the case's refund state when the order's own column is empty", () => {
+  // The fourth input, and the reason it exists: on a card order the refund state can live on the
+  // case while the order's own column is blank, and the block was asking a question the other
+  // three fields could not answer. Without it this row took the non-hand arm and printed the debt
+  // under "Not yet back" - a figure the case had already priced, under a word that does not name it.
+  const block = buyerMoneyBlockOf(
+    row({
+      refundStatus: null,
+      caseRefundStatus: "manual_pending",
+      refundedMinor: 40000,
+      refundSettledMinor: 15000,
+    }),
+    {
+      kind: "status",
+      status: "manual_pending",
+      label: "Refund by hand",
+      line: "150.00 EGP of the 500.00 EGP order total has been refunded.",
+      caveat: null,
+    },
+  );
+
+  expect(block.lines.find((line) => line.kind === "owed")).toEqual({
+    kind: "owed",
+    label: BUYER_MONEY_LABEL.owed,
+    value: "250.00 EGP",
+  });
+});
+
+it("prints no owed line from a case status that is not a hand-payout arm", () => {
+  // The zero-figure half of the same rule: the field is read for the state in force, not for a
+  // figure. A case still pending feeds nothing, so nothing is printed from it.
+  const block = buyerMoneyBlockOf(
+    row({
+      refundStatus: null,
+      caseRefundStatus: "pending",
+      refundedMinor: 40000,
+      refundSettledMinor: 15000,
+    }),
+    {
+      kind: "status",
+      status: "pending",
+      label: "Refund pending",
+      line: "We have not been able to confirm this refund yet.",
+      caveat: null,
+    },
+  );
+
+  expect(block.lines.find((line) => line.kind === "owed")).toBeUndefined();
+});
+
+it("lets the order's own column win over a case state that is not a hand payout", () => {
+  // The precedence rule has three steps: a hand-payout state on the case wins, otherwise the order's
+  // column, otherwise the case's. This is the middle step - the case names a state but not a hand
+  // payout, so the order's own record is the one in force.
+  const block = buyerMoneyBlockOf(
+    row({
+      refundStatus: "pending",
+      caseRefundStatus: "decided",
+      refundedMinor: 40000,
+      refundSettledMinor: 15000,
+    }),
+    {
+      kind: "status",
+      status: "pending",
+      label: "Refund pending",
+      line: "We have not been able to confirm this refund yet.",
+      caveat: null,
+    },
+  );
+
+  expect(block.lines.find((line) => line.kind === "owed")).toBeUndefined();
+  expect(block.lines.find((line) => line.kind === "remaining")).toEqual({
+    kind: "remaining",
+    label: BUYER_MONEY_LABEL.notYetBack,
+    value: "250.00 EGP",
+  });
+});
+
+it("suppresses the recorded figure when the order says refunded and the case says a person owes it", () => {
+  // The disagreement the precedence rule exists for, at the marker: the order's column was closed
+  // out as refunded when the case took the money over, and the case says it has not been sent. The
+  // recorded figure is a settlement of the order, not of the buyer's money - printing "Refunded
+  // 500.00 EGP" beside a sentence saying a person will send it is the contradiction this block stops.
+  const block = buyerMoneyBlockOf(
+    row({
+      // The page's own shape: `refundStatus` is the state in force (`refundStatusInForce` answered
+      // it), and the order's column is beside it. A case that fed the order's column here instead
+      // would pass while the page's call went on printing the figure - which is exactly what it did.
+      refundStatus: "manual_pending",
+      orderRefundStatus: "refunded",
+      caseRefundStatus: "manual_pending",
+      refundedMinor: 50000,
+      refundSettledMinor: 50000,
+    }),
+    {
+      kind: "status",
+      status: "manual_pending",
+      label: "Refund by hand",
+      line: "Our team will send this refund to you.",
+      caveat: null,
+    },
+  );
+
+  expect(block.lines.find((line) => line.kind === "returned")).toBeUndefined();
+  expect(block.lines.find((line) => line.kind === "owed")).toBeUndefined();
+  expect(block.lines.map((line) => line.kind)).toEqual(["cost"]);
+  expect(block.sentence).toBe("Our team will send this refund to you.");
+});
+
+it("suppresses the figure and prints the debt when the disagreement is only part settled", () => {
+  // The same disagreement with 300 of 500 settled: the recorded figure is still the order's, so it is
+  // still suppressed, and the debt the case records is what the buyer reads.
+  const block = buyerMoneyBlockOf(
+    row({
+      refundStatus: "manual_pending",
+      orderRefundStatus: "refunded",
+      caseRefundStatus: "manual_pending",
+      refundedMinor: 50000,
+      refundSettledMinor: 30000,
+    }),
+    {
+      kind: "partial",
+      amount: 300,
+      label: "Refund partly issued",
+      line: "300.00 EGP of the 500.00 EGP order total has been refunded.",
+      stateLine: "300.00 EGP of the 500.00 EGP order total has been refunded.",
+      caveat: null,
+    } as RefundView,
+  );
+
+  expect(block.lines.find((line) => line.kind === "returned")).toBeUndefined();
+  expect(block.lines.find((line) => line.kind === "owed")).toEqual({
+    kind: "owed",
+    label: BUYER_MONEY_LABEL.owed,
+    value: "200.00 EGP",
+  });
+});
+
+it("reaches the hand arm from a null column, and prices the debt the case records", () => {
+  // The row the fallback alone could not reach with a sentence to match: the order's column carries
+  // nothing, the case carries the hand payout, and 150 of 500 has settled.
+  const block = buyerMoneyBlockOf(
+    row({
+      refundStatus: null,
+      caseRefundStatus: "manual_pending",
+      refundedMinor: 50000,
+      refundSettledMinor: 15000,
+    }),
+    {
+      kind: "status",
+      status: "manual_pending",
+      label: "Refund by hand",
+      line: "Our team will send this refund to you.",
+      caveat: null,
+    },
+  );
+
+  expect(block.lines.find((line) => line.kind === "returned")).toEqual({
+    kind: "returned",
+    label: BUYER_MONEY_LABEL.returned,
+    value: "150.00 EGP",
+  });
+  expect(block.lines.find((line) => line.kind === "owed")).toEqual({
+    kind: "owed",
+    label: BUYER_MONEY_LABEL.owed,
+    value: "350.00 EGP",
   });
 });
 

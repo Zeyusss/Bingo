@@ -98,6 +98,8 @@ import { formatEgp } from "./currency";
 import { orderTotalLabel, type OrderTotalLabel } from "./order-total-label";
 import { CASE_STATES_WITH_SHOP, paymentMethodWordOf } from "./payment-copy";
 import { isHandPayoutStatus } from "./refund-copy";
+import { stateOf } from "./refund-in-flight";
+import { MONEY_BACK_STATES } from "./refund-status";
 import type { RefundView } from "./refund-status";
 
 /**
@@ -199,6 +201,38 @@ export type BuyerMoneyBlock = {
 };
 
 /**
+ * Which refund state is in force, when the order's own column and the buyer's case disagree.
+ *
+ * Two records describe the same money and they can say different things: a card order can read
+ * `refunded` on its column while the case that took it over says a person still has to send it. A
+ * named precedence rule rather than a merge - **a hand-payout state on the case wins, otherwise the
+ * order's column, otherwise the case's** - because a hand payout is the one state the order's column
+ * cannot be trusted about: the order is closed out as refunded the moment a person is asked to pay
+ * it, and only the case knows the money has not gone.
+ *
+ * Both readers take this one value - the sentence layer (`refundViewOf`) and the money block - so the
+ * words above the figures and the figures themselves cannot be decided from two different records.
+ * That is the whole point of naming it once: the block used to fall back to the case on its own,
+ * which fixed the figure while the sentence above it still said the refund was complete.
+ */
+export const refundStatusInForce = (
+  orderStatus: string | null | undefined,
+  caseRefundStatus: string | null | undefined,
+): string | null => {
+  const fromCase = stateOf(caseRefundStatus);
+  const fromOrder = stateOf(orderStatus);
+  if (isHandPayoutStatus(fromCase)) return fromCase;
+  // `||`, not `??`: `stateOf` answers "" for a column that holds nothing, and "" is not nullish, so a
+  // nullish chain would stop at the empty string and never reach the case - the third clause of the
+  // rule this function documents would be dead code, reachable only by a caller that passed `null`
+  // where `stateOf` had already been asked. Nothing printed wrong while it was, because the block
+  // asks this value through `isHandPayoutStatus` and every hand state is caught by the first clause;
+  // an exported rule that does not implement its own docblock is still the wrong rule to hand the
+  // next reader.
+  return fromOrder || fromCase || null;
+};
+
+/**
  * The row the block reads.
  *
  * Every field is a column on the buyer's own payload. `paid` is the caller's answer to "did this
@@ -218,6 +252,27 @@ export type BuyerMoneyRow = {
   moneyState?: string | null;
   /** The buyer's case state, when one exists: it decides whether a remainder says who holds it. */
   caseState?: string | null;
+  /**
+   * The case's own refund state: the other record of the same money.
+   *
+   * The block asks one question - which refund state is in force - and the other fields cannot answer
+   * it on a card order whose column is blank while the case carries the state. The answer is
+   * `refundStatusInForce`'s, not a fallback chosen here: a hand-payout state on the case wins over
+   * the order's column, because the column is closed out as `refunded` the moment a case takes the
+   * money over and only the case knows the money has not gone. Everything else is the column's, then
+   * the case's. Read the rule; do not re-derive a precedence beside it.
+   */
+  caseRefundStatus?: string | null;
+  /**
+   * The order's own refund column, when the caller also passes a state in force.
+   *
+   * `refundStatus` above is the value `refundStatusInForce` answered - the caller decides precedence
+   * once and both readers take it. The disagreement this block suppresses a figure on is between the
+   * two *records*, so it needs the order's column too, and a block that read the disagreement off
+   * `refundStatus` read the resolved value and saw no disagreement at all. Absent, it falls back to
+   * `refundStatus`, which is what every caller that passes one record means.
+   */
+  orderRefundStatus?: string | null;
   paid: boolean;
   /** What a cash-on-delivery buyer still hands over, from `cashOwedLineFor`, when anything. */
   cashOwed?: string | null;
@@ -251,9 +306,34 @@ export const buyerMoneyBlockOf = (row: BuyerMoneyRow, view: RefundView): BuyerMo
   const settledMinor = minorOf(row.refundSettledMinor);
   const committedMinor = minorOf(row.refundedMinor);
 
+  /**
+   * The refund state in force: the order's own column, or the case's when the order carries none.
+   *
+   * One value, read by both arms that ask whether a person is paying this back. Before it existed,
+   * a card order whose refund state lived on the case took the other arm and printed "Not yet back"
+   * over a figure the case had already priced - the same contradiction the block exists to stop,
+   * arriving through the one input it did not carry.
+   */
+  const inForce = refundStatusInForce(row.refundStatus, row.caseRefundStatus);
+  /**
+   * The two records disagree when the order's column says the money is back and the case says a
+   * person still owes it. On that row the recorded figure is a settlement of the *order*, not of the
+   * buyer's money: printing "Refunded 500.00 EGP" beside a sentence saying a person will send it is
+   * the contradiction this block exists to stop, so the figure is suppressed and the sentence is
+   * the answer.
+   */
+  const caseSaysOwed = isHandPayoutStatus(row.caseRefundStatus);
+  // `orderRefundStatus` absent means the caller passed one record, and that record is the order's.
+  // Present-but-null means the caller resolved precedence and the order's column carries nothing -
+  // there is no second record to disagree with, so nothing is suppressed.
+  const orderSaysBack = (MONEY_BACK_STATES as readonly string[]).includes(
+    String(stateOf(row.orderRefundStatus === undefined ? row.refundStatus : row.orderRefundStatus)),
+  );
+  const settlementIsTheOrdersNotTheBuyers = caseSaysOwed && orderSaysBack;
+
   /** Line 2: only the money that actually moved, and only when a figure says any did. */
   const returnedLines = (minor: number | null): BuyerMoneyLine[] =>
-    minor !== null && minor > 0
+    !settlementIsTheOrdersNotTheBuyers && minor !== null && minor > 0
       ? [{ kind: "returned", label: BUYER_MONEY_LABEL.returned, value: formatEgp(minor / 100) }]
       : [];
 
@@ -272,7 +352,7 @@ export const buyerMoneyBlockOf = (row: BuyerMoneyRow, view: RefundView): BuyerMo
    * owed, and inventing a figure for it is the defect this rule exists to prevent.
    */
   const owedLines = (): BuyerMoneyLine[] => {
-    if (!isHandPayoutStatus(row.refundStatus)) return [];
+    if (!isHandPayoutStatus(inForce)) return [];
     if (committedMinor === null) {
       return row.moneyState === "refund_pending"
         ? [{ kind: "owed", label: BUYER_MONEY_LABEL.owed, value: BUYER_MONEY_LABEL.unpriced }]
@@ -314,7 +394,7 @@ export const buyerMoneyBlockOf = (row: BuyerMoneyRow, view: RefundView): BuyerMo
         },
       ];
     }
-    const owedWord = isHandPayoutStatus(row.refundStatus)
+    const owedWord = isHandPayoutStatus(inForce)
       ? BUYER_MONEY_LABEL.owed
       : BUYER_MONEY_LABEL.notYetBack;
     return [

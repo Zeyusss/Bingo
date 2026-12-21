@@ -40,7 +40,7 @@ import { ORDER_HEADLINE_UNAVAILABLE, type OrderHeadlineView } from "@packages/ut
 import { moneyStatementForStatus, orderStatusLabel } from "@packages/utils/order-status";
 import { isTerminalHeadline, orderStatusView } from "@packages/utils/order-state";
 import { PAYMENT_LINE, cashOwedLineFor, paymentLineKeyOf, paymentLineOf } from "@packages/utils/payment-copy";
-import { buyerMoneyBlockOf, type BuyerMoneyLine } from "@packages/utils/buyer-money-block";
+import { buyerMoneyBlockOf, refundStatusInForce, type BuyerMoneyLine } from "@packages/utils/buyer-money-block";
 import { moneyOutcomeOf } from "@packages/utils/money-outcome";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 // The zone the buyer lives in, named once for the whole app rather than here.
@@ -332,7 +332,12 @@ const page = () => {
   // no state sentence at all. Normalising once here is what stops the next reader of these columns
   // from being the one that forgets.
   const orderRefundStatus = stateOf(order?.refundStatus);
-  const caseRefundStatus = stateOf(orderCase?.refundStatus);
+  // The case's refund state, from two sources that answer for two different rows. The support payload
+  // carries it on the ordinary path - the case row is already read for `caseState`, and the state is
+  // one more projected field on that same read - so a card order whose column and case disagree needs
+  // no second request. The case fetch above stays for the rows it was written for (a cash order, a
+  // card order with no state of its own), and where it answered, its copy is the fuller one.
+  const caseRefundStatus = stateOf(orderCase?.refundStatus ?? support.caseRefundStatus ?? null);
   // The case row's state in the cash voice, for the order the refund reader
   // deliberately says nothing about. Read through the copy module's map so this
   // page and the case page cannot describe the same money two ways.
@@ -381,9 +386,24 @@ const page = () => {
   // no status printed nothing at all. Nothing on this screen picks a refund sentence.
   // The one read of the window: the sentence layer and the money block both need it, and a second
   // derivation of the same fact is what this family of rows exists to remove.
-  const refundHandPaid = orderRefundStatus === "manual_pending";
+  // Which refund state is in force, from the one rule: a hand payout on the case wins, then the
+  // order's column, then the case's. Both readers below take this value - the sentence layer and the
+  // money block - so a row whose column says "refunded" while its case says a person still owes it
+  // cannot print a complete-refund sentence over figures that say otherwise.
+  const refundStatusInForceValue = refundStatusInForce(orderRefundStatus, caseRefundStatus);
+  // The sentence layer reads the resolved value on the row the resolution is *for*: the order's own
+  // column says one thing and the case says another. Where the column is empty there is nothing to
+  // resolve, and the case's state already has a speaker further down - the case's own sentence, with
+  // the ledger guard ahead of it - while the view speaks from the fold. Handing the case's state to
+  // the view on those rows too is what made a card order whose log carried a part refund print the
+  // case's "could not be confirmed" sentence over its figure, and it walked the hand sentence past
+  // the ledger guard: two of the three writers that set `manual_settled` pay nobody (row 2617).
+  // `stateOf` answers "" for a column that holds nothing, so the test is whether the column carries a
+  // value at all, not whether it is `null`.
+  const refundStatusForTheView = orderRefundStatus ? refundStatusInForceValue : null;
+  const refundHandPaid = refundStatusForTheView === "manual_pending";
   const refundView = order
-    ? refundViewOf({ ...order, refundStatus: orderRefundStatus, state: order.state ?? null }, { moneyOutcome, refundHandPaid })
+    ? refundViewOf({ ...order, refundStatus: refundStatusForTheView, state: order.state ?? null }, { moneyOutcome, refundHandPaid })
     : ({ kind: "silent" } as const);
   const replacesRefusal = (refundView.kind === "partial" || refundView.kind === "settled") &&
     refundView.replacesRefusal === true;
@@ -1064,7 +1084,10 @@ const page = () => {
         {
           total: order.total,
           paymentMethod: order.paymentMethod,
-          refundStatus: orderRefundStatus,
+          refundStatus: refundStatusInForceValue,
+          // The order's own column, which is the other half of the disagreement: `refundStatus` above
+          // is the state in force, and a block asked to suppress a figure has to see both records.
+          orderRefundStatus: orderRefundStatus,
           // The commitment and the money that moved, both off the row: `refundedMinor` is what a
           // decision or a hand payout put on the order, `refundSettledMinor` what actually left.
           refundedMinor: order.refundedMinor ?? null,
@@ -1074,6 +1097,9 @@ const page = () => {
           // money is not late, it is with the shop while the case is open, and that is the only
           // place on the page that answers "when".
           caseState: support.caseState ?? null,
+          // The case's own refund state, for the card order whose column is blank and whose refund
+          // the case holds. The block reads it only where the order's column carries nothing.
+          caseRefundStatus: caseRefundStatus ?? null,
           // Did this order ever take money. The fold answers it when the order has a log and the
           // status column when it does not - the same split `orderTotalLabel` documents.
           paid: moneyArrived,
