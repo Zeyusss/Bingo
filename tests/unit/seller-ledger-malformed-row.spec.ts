@@ -64,10 +64,40 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+import { guardSharedDouble } from "../helpers/shared-double-guard";
 import { readShopLedgerWithGaps } from "../../apps/order-service/src/utils/seller-ledger-gap";
 import { getSellerWallet } from "../../apps/order-service/src/controllers/order/wallet";
 import { requestWithdrawal } from "../../apps/order-service/src/controllers/order/withdrawals";
 import { reopenCase } from "../../apps/order-service/src/controllers/order/cases";
+// The mocked client is created once at module load and never re-created, so its members outlive a
+// case. The transaction handles here are built per case, so those cannot leak; the client's own
+// members can, and no hook put them back. Ten of the sixteen were armed and left installed, and the
+// guard named them one case at a time: this file reds from the second case on until each is put back.
+// They are reset below, with the answer the module declared where it declared one, and per the rule a
+// member a file resets is not watched. The reset is registered before the guard so the guard compares
+// the state a case actually starts from.
+beforeEach(() => {
+  jest.clearAllMocks();
+  db.shops.findUnique.mockReset();
+  db.withdrawal_requests.findMany.mockReset();
+  db.ledger_entries.findMany.mockReset();
+  db.ledger_entries.findFirst.mockReset();
+  db.ledger_entries.findFirst.mockImplementation(async () => null);
+  db.order_cases.findUnique.mockReset();
+  db.order_cases.findFirst.mockReset();
+  db.case_events.findMany.mockReset();
+  db.orders.findUnique.mockReset();
+  db.orders.findMany.mockReset();
+  db.$transaction.mockReset();
+});
+guardSharedDouble("seller-ledger-malformed client", prisma as any, [
+  "withdrawal_requests.findUnique",
+  "seller_payout_methods.findFirst",
+  "order_cases.aggregateRaw",
+  "case_events.create",
+  "orders.updateMany",
+  "payment_drifts.findMany",
+]);
 
 const db = prisma as any;
 const gapRead = readShopLedgerWithGaps as jest.MockedFunction<typeof readShopLedgerWithGaps>;
