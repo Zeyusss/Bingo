@@ -12,6 +12,7 @@
 // so the two cannot disagree about what "a refund on the record" is.
 
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
+import { stateOf } from "@packages/utils/refund-in-flight";
 
 export type RefundRecordFacts = {
   refundStatus?: string | null;
@@ -28,7 +29,8 @@ export type RefundRecordFacts = {
  * amount is owed, which is the sentence the refund queue's own display reads.
  */
 export const hasRefundOnRecord = (order: RefundRecordFacts): boolean => {
-  const status = String(order.refundStatus ?? "");
+  // Through the one normaliser, so a padded status is not a row that carries no refund at all.
+  const status = stateOf(order.refundStatus);
   return (
     (status !== "" && REFUND_DECIDED_STATES.includes(status)) ||
     Number(order.refundedMinor ?? 0) > 0 ||

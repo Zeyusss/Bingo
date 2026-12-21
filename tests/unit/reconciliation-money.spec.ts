@@ -6,7 +6,7 @@
 // already paid back. These are the answers that stop it, the one that lets the
 // completion through, and the line between a refund that came back in full and
 // one that came back in part.
-import { refundOutcome } from "../../apps/order-service/src/utils/reconciliation-money";
+import { recordRefusalForQueue, refundOutcome } from "../../apps/order-service/src/utils/reconciliation-money";
 
 const order = (over: Record<string, any> = {}) => ({
   total: 300,
@@ -27,6 +27,30 @@ describe("refundOutcome", () => {
     // shared format, which puts the code after the amount so the sentence and the
     // column beside it read as one figure rather than two.
     expect(outcome.note).toMatch(/300\.00 EGP/);
+  });
+
+  it("names the missing amount on a padded refunded row, rather than a decision it cannot name", () => {
+    // The status is read through `stateOf` (packages/utils/refund-in-flight.ts), and it decides this
+    // row: no amount recorded, and the column says the money went back. Read raw, "refunded " misses
+    // `status === "refunded"` and `REFUND_DECIDED_STATES.includes(status)`, so the row falls past both
+    // arms and the refusal names something other than the fact that the amount is what is missing.
+    const outcome = refundOutcome(order({ refundStatus: "refunded ", refundedMinor: 0 }), { state: "none" });
+
+    expect(outcome.kind).toBe("refused");
+    if (outcome.kind !== "refused") throw new Error("unreachable");
+    expect(outcome.reason).toBe("refunded_without_amount");
+    expect(outcome.completionRefusal).toMatch(/marked refunded, but no amount is recorded/);
+  });
+
+  it("prints the in-flight refusal for the queue on a padded pending row", () => {
+    // The queue's own read of the same column, through the same normaliser. Read raw, "pending " is
+    // not a decided state, the record raises no refusal, and the queue says nothing about a refund
+    // that is moving.
+    const refusal = recordRefusalForQueue(order({ refundStatus: "pending ", refundedMinor: 0 }));
+
+    expect(refusal).not.toBeNull();
+    expect(refusal?.code).toBeTruthy();
+    expect(refusal?.sentence).toMatch(/refund path|bank dispute|could not be read/);
   });
 
   it("closes it when the provider shows the refund the order does not know about", () => {

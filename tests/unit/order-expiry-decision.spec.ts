@@ -257,6 +257,34 @@ describe("the decision table, one row at a time", () => {
     }
   });
 
+  it("payment_refunded refuses a padded in-flight status, which is the same status", () => {
+    // The column is read through `stateOf` (packages/utils/refund-in-flight.ts), the one normaliser.
+    // Read raw, "pending " misses REFUND_IN_FLIGHT_STATUSES, the refusal arm is not taken, and the
+    // expiry completes the order over a refund that is moving: one whitespace character between
+    // refusing and delivering an order for money that is going back.
+    for (const refundStatus of ["pending ", " manual", "disputed\t", "unverified  "]) {
+      const plan = planExpiryDecision(
+        { ...CANCELLED_UNSTAMPED, refundStatus, refundedMinor: 45000 },
+        "payment_refunded"
+      );
+      expect({ refundStatus, arm: plan.arm, reason: plan.arm === "refused" ? plan.reason : null }).toEqual({
+        refundStatus,
+        arm: "refused",
+        reason: "refund_in_flight",
+      });
+    }
+  });
+
+  it("hasRefundOnRecord reads a padded status as the refund it is", () => {
+    // The same column and the same normaliser. Read raw, "refunded " is not in REFUND_DECIDED_STATES,
+    // so a row whose column records a refund reads as carrying none.
+    const row = { refundedMinor: 0, refundOwedMinor: 0 };
+    expect(hasRefundOnRecord({ ...row, refundStatus: "refunded " } as any)).toBe(true);
+    expect(hasRefundOnRecord({ ...row, refundStatus: "refunded" } as any)).toBe(true);
+    // And the empty reading stays empty: the trim must not turn "nothing recorded" into a state.
+    expect(hasRefundOnRecord({ ...row, refundStatus: "   " } as any)).toBe(false);
+  });
+
   it("payment_refunded tells the truth about a refund nobody has read yet", () => {
     // "unverified" is a committed refund whose provider answer is missing. The refusal is
     // the same as any in-flight refund, but the sentence may not say the money is moving

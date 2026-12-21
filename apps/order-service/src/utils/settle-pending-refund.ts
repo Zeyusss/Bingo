@@ -15,6 +15,7 @@ import type { AmountRefusal, RefundIssuedAnswer, RefundManualReason, RefundProvi
 import { refundPromiseKey } from '@packages/utils/refund-promise-key';
 import { readOrderLog } from "./order-log-rows";
 import { isSendableRefundMinor } from "@packages/utils/cancel-refusal";
+import { stateOf } from "@packages/utils/refund-in-flight";
 
 const REFUND_MANUAL_AFTER_MS = 24 * 60 * 60 * 1000;
 // How long to wait after each attempt before the next one, counted from the
@@ -870,7 +871,9 @@ export const settlePendingRefund = async (
   // sweep looks again on its next run.
   if (answer === 'issued') return { state: 'pending' };
 
-  const alreadyUnverified = String(order.refundStatus ?? '') === 'unverified';
+  // Through the one normaliser: a padded "unverified" is still unverified, and reading the raw
+  // column means the row never gets the told-once notice this line exists to send.
+  const alreadyUnverified = stateOf(order.refundStatus) === 'unverified';
   // A row whose refund has been unread longer than its amount is worth waiting for gets a person
   // told once. One function rather than two arms, because the two paths that can leave a row
   // unverified - the provider answering "unreadable", and a send that refuses the figure - must not

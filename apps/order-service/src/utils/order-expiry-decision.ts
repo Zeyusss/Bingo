@@ -38,6 +38,7 @@ import {
   type WorkItemDecision,
 } from "@packages/utils/reconciliation-work-decisions";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
+import { stateOf } from "@packages/utils/refund-in-flight";
 import { refundOutcome, type RefundOutcome } from "./reconciliation-money";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { hasRefundOnRecord } from "./refund-on-record";
@@ -465,7 +466,9 @@ export const planExpiryDecision = (
 
   // payment_refunded. The in-flight status is read first: it is a statement that money is moving, and
   // a fully recorded amount beside it does not make the money settled.
-  const refundStatus = String(order.refundStatus ?? "");
+  // Read through the one normaliser: a padded status is still that status, and a membership test on
+  // the raw column lets a row whose refund is moving take the arm that completes the order.
+  const refundStatus = stateOf(order.refundStatus);
   if (REFUND_IN_FLIGHT_STATUSES.includes(refundStatus)) {
     return { arm: "refused", reason: "refund_in_flight", sentence: REFUND_IN_FLIGHT_SENTENCE(order, refundStatus) };
   }
