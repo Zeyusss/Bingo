@@ -35,6 +35,48 @@
 // that way is a reset in the file's own `beforeEach` - `case-decision.spec.ts` does it for
 // `order_cases.aggregateRaw` - and a file relying on that is relying on the file, not on this.
 //
+// THE FOUR SHAPES A FILE'S DOUBLES TAKE, and what each one means for wiring. They are not
+// variations on a theme. Two of the three ways to get it wrong are caught: this function throws at
+// wiring time on an empty watched set and on a watched key that names no member, and the spec pins
+// both. The third is the one that looks green - a watched key naming a real member that never
+// drifts guards nothing, and nothing about it reds for months.
+//
+//   1. A `$transaction` that hands the code a double the client walk cannot see. Two arrangements:
+//      a fresh object built for the callback needs two calls, one for the client and one for that
+//      object (`admin-cancel-order`); a handle hanging off the client as `__tx` needs one call naming
+//      `__tx.order_events.findMany`, because the walk is depth-agnostic (`case-decision`). Following
+//      the first arrangement on the second names a key the double does not have, and throws.
+//   2. A handle built per case, inside the case or a helper it calls. It cannot leak, and one call
+//      for the client is right; `chargeback-close-abandoned-refund` has no `beforeEach` at all for
+//      this reason, and adding a second call there guards nothing.
+//   3. A factory double whose members carry real implementations the cases depend on. Its members
+//      are not watched at all: watch only members the file installs once and never re-installs, and
+//      if none remain pass `{ expectNone: true }`, which says the file has nothing to watch.
+//      `order-notifications.job` is the file that taught this shape, and it is not a clean example of
+//      it: watching its client redded six cases, and those six turned out to be inheritance rather
+//      than implementations to preserve - the reset is what fixed it, and the file now takes seven
+//      mockResets in its own hook and passes 27 of 27. What it teaches is the question to ask before
+//      assuming: whether the implementations live on the imported client or on the per-case double
+//      the cases build.
+//      `create-payment-session` is the measured instance: a reset that lands after its hook's
+//      installs reds 53 of its 55 cases, because every member it needs is installed there. Both
+//      files register the no-op call rather than staying silently unwired, so the next reader can
+//      tell a judgement from an omission.
+//
+//   4. No `$transaction` in the mock at all, so there is no handle for the code to receive and one
+//      call is right; `cancelled-after-payment-stamp` is the shape.
+//
+// THE SYMPTOM OF THE CALL IN THE WRONG PLACE, because it is the one a wiring meets first: a case
+// that reds from the second one on, naming a member the file's own `beforeEach` re-installs, is the
+// call sitting above that hook, not a member that needs a reset. The first case always passes - it
+// is the one that takes the baseline - so "my first case passed" is not evidence the order is right. Move the call below the hook. Unwatching the member
+// instead leaves the call above and silences the instrument, which is the trap this section exists
+// to close.
+//
+// A red proves the state carried and nothing more. Whether it is a defect, a latent leak or a carry
+// is a question about the cases, not about this file: the guard cannot tell a case that reads
+// someone else's answer from one that installs the member before reading it.
+//
 // Call it at module scope *after* the file's own `beforeEach`, so its hooks run after that
 // install. `order_cases.aggregateRaw` in `case-decision.spec.ts` is the shape to copy: re-installed
 // by the same `beforeEach` that clears the calls, which is why it never leaked.
@@ -113,7 +155,7 @@ export const guardSharedDouble = (
       })
       .join("\n");
     throw new Error(
-      `${label}: a case started on an answer installed by an earlier case, because the file never re-installs this member.\n` +
+      `${label}: a case started on an answer installed by an earlier case. Either the file never re-installs this member, or it re-installs it every case - and then the member is not watchable and this call should not name it.\n` +
         `Put it back in the file's beforeEach - the reset that needs nobody to remember - or, if it is armed with ...Once, mockReset() it in the case that arms it:\n${detail}`,
     );
   });
