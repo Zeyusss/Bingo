@@ -3489,6 +3489,20 @@ describe("a person-priced owed figure with no status", () => {
     expect(row.canConfirmProvider).toBe(true);
   });
 
+  it("treats a status holding only spaces as the no-status row it is", async () => {
+    // `stateOf` trims, so "   " is the same as no status: the column is there, it says nothing, and
+    // the person-priced arm is the arm that owns it. Read raw, "   " is not "" and the row loses the
+    // settle control - a row a person priced becomes a row nobody can work from.
+    db.orders.findMany.mockResolvedValue([queueRow({ refundStatus: "   " })]);
+    db.orders.count.mockResolvedValue(1);
+
+    const res = await call();
+    const row = body(res).orders[0];
+
+    expect(row.canSettle).toBe(true);
+    expect(row.settleKind).toBe("settle_person_priced");
+  });
+
   it("tells the truth on a person-priced row that has no provider to ask", async () => {
     // The other variant: no payment intent, so the table renders no "Check provider refund" and
     // the sentence must not promise one. Saying "use the check control" on a row that has none is
@@ -3557,6 +3571,27 @@ describe("a person-priced owed figure with no status", () => {
     // The figures the payout was priced from are still pinned at the write.
     expect(write![0].where.AND.length).toBeGreaterThan(1);
     expect(write![0].data.refundStatus).toBe("refunded");
+  });
+
+  it("settles a person-priced row whose status holds only spaces", async () => {
+    // The settle route reads the same pair the queue arm does, and through the same normaliser:
+    // "   " is a status that says nothing, so this is the row a person priced and the route takes
+    // it. Read raw, "   " is not "" and the payout answers 409 on a row the queue just offered.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "   ",
+      refundOwedSource: "person",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_person",
+    });
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(200);
   });
 
   it("refuses a status-less row that no person priced", async () => {
