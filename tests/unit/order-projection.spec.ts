@@ -867,7 +867,11 @@ describe("the order an admin gets", () => {
     // loosening this to a subset match: a field appearing in a payload nobody meant to send is
     // exactly what this case exists to notice.
     expect(Object.keys(order).sort()).toEqual(
-      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, ...STAFF_CLOSE_COD_KEYS, ...HEADLINE_KEY, ...ADMIN_HAND_PAYOUT_KEYS, "cancelHeldByCase", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt"].sort(),
+      // `paymentCaveat` is the admin detail's own second line under the refund word: the provider
+      // answered and refused, and the row has not been settled since. The same sentence and the
+      // same condition as the admin orders list, derived on the server so the two screens cannot
+      // disagree - and admin-only, because it is an operator's fact about a door only they use.
+      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, ...STAFF_CLOSE_COD_KEYS, ...HEADLINE_KEY, ...ADMIN_HAND_PAYOUT_KEYS, "cancelHeldByCase", "paymentCaveat", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt"].sort(),
     );
     expect(order.items[0]).not.toHaveProperty("personalizationData");
   });
