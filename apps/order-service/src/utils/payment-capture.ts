@@ -18,6 +18,13 @@ export type CaptureState =
   | "captured"
   /** The provider answered and the money was not taken: declined, abandoned, authorised only. */
   | "not-captured"
+  /**
+   * The order carries no payment intent at all, so the provider was never asked and has nothing to
+   * report. Distinct from "not-captured" on purpose: that state means the provider answered about
+   * an intent, and a sentence built for it - "the provider does not report its intent as succeeded"
+   * - is a false premise about an order that never had one (row 1301).
+   */
+  | "no-intent"
   /** No provider holds this order's money, so there is no capture to ask about. */
   | "not-applicable"
   /** The provider could not be asked: the call failed, so nothing is known either way. */
@@ -60,7 +67,7 @@ export const captureStateAtProvider = async (order: {
   // completions on it stop until this check exists for it, and the case note is where that
   // is meant to be found - not in a seller who was not paid.
   if (isUnsupportedCaptureRail(method)) return "not-supported";
-  if (!order.paymentIntentId) return "not-captured";
+  if (!order.paymentIntentId) return "no-intent";
 
   let intent;
   try {
