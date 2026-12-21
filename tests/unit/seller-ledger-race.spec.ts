@@ -32,6 +32,20 @@ jest.mock("@packages/libs/prisma", () => {
     // arms are pinned in chargeback-per-dispute.spec.ts and seller-ledger-direction.spec.ts.
     chargeback_disputes: { findMany: async () => [] },
     ledger_entries: {
+      // The writer's insert is an upsert on the idempotency key: a row already under the key is
+      // matched instead of inserted, so no duplicate-key error is left to abort the caller's
+      // transaction. It answers the query it was handed, not just the payload - the key comes from
+      // `where`, and a call whose where names no key throws rather than writing something
+      // plausible. The row it would have created is the row this double's own create writes.
+      upsert: async function (this: any, args: any) {
+        const key = args?.where?.idempotencyKey;
+        if (typeof key !== "string" || !key) {
+          throw new Error("ledger_entries.upsert was called without a where on idempotencyKey");
+        }
+        const existing = state.rows.find((row: any) => row.idempotencyKey === key);
+        if (existing) return existing;
+        return this.create({ data: args.create });
+      },
       // The unattributed read asks for the shop's oldest row first.
       findFirst: async () => (state.rows.length > 0 ? { createdAt: new Date("2026-11-01T00:00:00Z") } : null),
       findMany: async (args: any) => {

@@ -42,6 +42,20 @@ jest.mock("@packages/libs/prisma", () => ({
     // here; the per-dispute cases live in chargeback-per-dispute.spec.ts.
     chargeback_disputes: { findMany: async () => [] },
     ledger_entries: {
+      // The writer's insert is an upsert on the idempotency key: a row already under the key is
+      // matched instead of inserted, so no duplicate-key error is left to abort the caller's
+      // transaction. It answers the query it was handed, not just the payload - the key comes from
+      // `where`, and a call whose where names no key throws rather than writing something
+      // plausible. The row it would have created is the row this double's own create writes.
+      upsert: async function (this: any, args: any) {
+        const key = args?.where?.idempotencyKey;
+        if (typeof key !== "string" || !key) {
+          throw new Error("ledger_entries.upsert was called without a where on idempotencyKey");
+        }
+        const existing = mockDb.ledger.find((row: any) => row.idempotencyKey === key);
+        if (existing) return existing;
+        return this.create({ data: args.create });
+      },
       create: async ({ data }: any) => {
         if (mockDb.keys.has(data.idempotencyKey)) {
           throw Object.assign(new Error("duplicate key"), { code: "P2002" });
