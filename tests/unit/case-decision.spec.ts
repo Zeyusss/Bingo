@@ -3758,6 +3758,18 @@ describe("the seller's loss on a lost chargeback", () => {
       const existing = rows.find((row) => row.idempotencyKey === key);
       if (existing) return { value: existing, lastErrorObject: { updatedExisting: true, n: 1 }, ok: 1 };
       const set = command.update.$setOnInsert;
+      // Fail closed on the document, not open: a bare Date where the writer sends `{ $date }` is a
+      // string by the time the server sees it, and every later read of that column fails on it. A double
+      // that accepted both shapes would let the regression back in with every unit case green, which is
+      // the one thing this arm exists to prevent.
+      if (set?.availableAt !== null && set?.availableAt !== undefined && typeof set.availableAt?.$date !== "string") {
+        throw new Error(
+          `ledger_entries.findAndModify sent availableAt as ${JSON.stringify(set.availableAt)}; a real write sends { $date: <iso> } because the raw command serialises a Date to a string`,
+        );
+      }
+      if (set?.orderId !== undefined && typeof set.orderId?.$oid !== "string") {
+        throw new Error(`ledger_entries.findAndModify sent orderId as ${JSON.stringify(set.orderId)}; a real write sends { $oid: <id> }`);
+      }
       const row = {
         ...set,
         orderId: set?.orderId?.$oid ?? set?.orderId,

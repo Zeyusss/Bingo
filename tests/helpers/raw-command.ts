@@ -118,6 +118,17 @@ export const rawCommandDouble = (seed: Record<string, number> = {}) => {
       const seen = ledgerKeys.has(key);
       if (!seen) ledgerKeys.add(key);
       const set = command?.update?.$setOnInsert ?? {};
+      // Fail closed on the document: a bare Date where the writer sends `{ $date }` reaches the
+      // server as a string, and every later read of that column fails on it. Accepting both shapes
+      // would let that regression back in with every unit case green.
+      if (set?.availableAt !== null && set?.availableAt !== undefined && typeof set.availableAt?.$date !== "string") {
+        throw new Error(
+          `ledger_entries.findAndModify sent availableAt as ${JSON.stringify(set.availableAt)}; a real write sends { $date: <iso> }`,
+        );
+      }
+      if (set?.orderId !== undefined && typeof set.orderId?.$oid !== "string") {
+        throw new Error(`ledger_entries.findAndModify sent orderId as ${JSON.stringify(set.orderId)}; a real write sends { $oid: <id> }`);
+      }
       // Extended JSON is what the command carries; the row a caller reads back is the document the
       // server would hold, so the ids and dates are unwrapped the way a read would return them.
       const document = {
