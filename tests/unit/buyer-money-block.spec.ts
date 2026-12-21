@@ -1,0 +1,260 @@
+// The buyer's money block, driven from its one window.
+//
+// Every case here is a shape that printed two answers about one payment before the block had a
+// single builder: the label over a figure chosen in one place, the sentence beside it in another.
+// The assertions are about the pair, because that is what a buyer reads.
+//
+// The block is deliberately driven with literal `RefundView` values rather than through
+// `refundViewOf`: the union is the input the page hands it, and a case that went through the
+// resolver would pass for a reason this module does not own. `refund-view-kind-table.spec.ts`
+// already pins every arm the resolver can answer with.
+import fs from "fs";
+import path from "path";
+import {
+  BUYER_MONEY_LABEL,
+  buyerMoneyBlockOf,
+  type BuyerMoneyRow,
+} from "@packages/utils/buyer-money-block";
+import {
+  HAND_REFUND_OWED_SENTENCE,
+  PART_REFUND_HAND_STATE_SENTENCE,
+  PART_REFUND_STATE_SENTENCE,
+  UNVERIFIED_DISPUTE_STAMP,
+} from "@packages/utils/refund-copy";
+import { REFUND_UNVERIFIED_SENTENCE } from "@packages/utils/refund-copy";
+import type { RefundView } from "@packages/utils/refund-status";
+
+/** A paid card order worth 500.00 EGP, before any one refund fact is added to it. */
+const row = (over: Partial<BuyerMoneyRow> = {}): BuyerMoneyRow => ({
+  total: 500,
+  paymentMethod: "Credit Card",
+  refundStatus: null,
+  refundedMinor: null,
+  refundSettledMinor: 0,
+  moneyState: "paid",
+  paid: true,
+  ...over,
+});
+
+const SILENT: RefundView = { kind: "silent" };
+
+it("names the method on a settled, refunded order that has nothing else to say", () => {
+  // C5. This is the row the block was built for: the whole payment came back, so the refund
+  // sentence is the only sentence and the method line was the one thing missing.
+  const block = buyerMoneyBlockOf(
+    row({ refundStatus: "refunded", refundSettledMinor: 50000 }),
+    {
+      kind: "settled",
+      label: "Refunded",
+      line: "The refund has been issued to your payment method.",
+    },
+  );
+
+  expect(block.lines[0]).toEqual({
+    kind: "cost",
+    label: "Total Paid:",
+    value: "500.00 EGP",
+    method: "Credit Card",
+  });
+  expect(block.lines[1]).toEqual({ kind: "returned", label: "Refunded", value: "500.00 EGP" });
+  expect(block.sentence).toBe("The refund has been issued to your payment method.");
+});
+
+it("puts the settled figure under Refunded and the rest of the commitment under Refund owed", () => {
+  // C1. The old block could print the settled figure under a label saying it was owed; here the
+  // two figures come out of two cases, so a label cannot wear the other's number.
+  const block = buyerMoneyBlockOf(
+    row({ refundStatus: "manual_pending", refundedMinor: 8000, refundSettledMinor: 3000 }),
+    { kind: "partial", label: "Partially refunded", amount: 30, stateLine: PART_REFUND_HAND_STATE_SENTENCE, line: null, note: null, caveat: null },
+  );
+
+  expect(block.lines).toEqual([
+    { kind: "cost", label: "Total Paid:", value: "500.00 EGP", method: "Credit Card" },
+    { kind: "returned", label: BUYER_MONEY_LABEL.returned, value: "30.00 EGP" },
+    { kind: "owed", label: BUYER_MONEY_LABEL.owed, value: "50.00 EGP" },
+  ]);
+  // The two figures are different numbers, and that is the point of the pair.
+  const returned = block.lines.find((line) => line.kind === "returned");
+  const owed = block.lines.find((line) => line.kind === "owed");
+  expect(returned && owed && returned.kind === "returned" && owed.kind === "owed" && returned.value !== owed.value).toBe(true);
+  expect(block.sentence).toBe(PART_REFUND_HAND_STATE_SENTENCE);
+});
+
+it("prints no Refunded line on a row whose sentence says the refund cannot be confirmed", () => {
+  // C2. The label and the sentence used to be chosen in two places, so this row could read
+  // "Refunded 30.00 EGP" under "We could not reach your payment provider". One switch arm
+  // produces both, so there is no second place to disagree.
+  const block = buyerMoneyBlockOf(
+    row({ refundStatus: "unverified", refundedMinor: 8000, refundSettledMinor: 3000, moneyState: "refund_unverified" }),
+    {
+      kind: "status",
+      status: "unverified",
+      label: "With our team",
+      line: UNVERIFIED_DISPUTE_STAMP,
+      caveat: null,
+    },
+  );
+
+  // No owed line either: `unverified` is not a hand arm, so nothing here may say a person owes
+  // it. The sentence is the whole answer, and the figure it does not name is the one the
+  // provider has not answered about.
+  expect(block.lines.map((line) => line.kind)).toEqual(["cost"]);
+  expect(block.lines.some((line) => line.kind === "returned")).toBe(false);
+  expect(block.sentence).toBe(UNVERIFIED_DISPUTE_STAMP);
+  expect(block.sentence).not.toBe(REFUND_UNVERIFIED_SENTENCE);
+});
+
+it("prints one number once, under the one label that names it", () => {
+  // C3. The old block printed the order's total under "Remaining" and "Not confirmed back" four
+  // lines apart, so one number read as three different quantities.
+  const block = buyerMoneyBlockOf(
+    row({ refundStatus: "manual", refundedMinor: 8000, refundSettledMinor: 5000 }),
+    { kind: "partial", label: "Partially refunded", amount: 50, stateLine: PART_REFUND_STATE_SENTENCE, line: null, note: null, caveat: null },
+  );
+
+  const values = block.lines.flatMap((line) => (line.kind === "cost" ? [line.value] : line.kind === "cash" ? [] : [line.value]));
+  // The cost is the only line that may print the order's total, and no figure is printed twice
+  // under two labels: 500 is the price, 50 came back, 30 is owed.
+  expect(values).toEqual(["500.00 EGP", "50.00 EGP", "30.00 EGP"]);
+  expect(new Set(values).size).toBe(values.length);
+});
+
+it("never puts a sentence where a figure belongs", () => {
+  // C4. The amountless arm used to print the sentence in the figure's row, so a block with no
+  // number looked like a block with a missing number.
+  const block = buyerMoneyBlockOf(row({ refundStatus: "pending" }), {
+    kind: "status",
+    status: "pending",
+    label: "Refund pending",
+    line: "We have not been able to confirm this refund yet.",
+    caveat: null,
+  });
+
+  expect(block.lines).toEqual([
+    { kind: "cost", label: "Total Paid:", value: "500.00 EGP", method: "Credit Card" },
+  ]);
+  for (const line of block.lines) {
+    if (line.kind === "cash") continue;
+    expect(line.value).not.toBe("");
+    expect(line.value).not.toContain("We have not been able");
+  }
+  expect(block.sentence).toBe("We have not been able to confirm this refund yet.");
+});
+
+it("says amount not priced rather than printing a zero for an unpriced commitment", () => {
+  // The row the rule is for: a hand payout the fold still reads `refund_pending`, with no
+  // commitment anywhere. "Refund owed 0.00 EGP" says the money is settled; it is not.
+  const block = buyerMoneyBlockOf(
+    row({ refundStatus: "manual_pending", refundedMinor: null, moneyState: "refund_pending" }),
+    {
+      kind: "status",
+      status: "manual_pending",
+      label: "Refund pending",
+      line: HAND_REFUND_OWED_SENTENCE,
+      caveat: null,
+    },
+  );
+
+  const owed = block.lines.find((line) => line.kind === "owed");
+  expect(owed).toEqual({ kind: "owed", label: BUYER_MONEY_LABEL.owed, value: "amount not priced" });
+  const values = block.lines.flatMap((line) => (line.kind === "cash" ? [] : [line.value]));
+  expect(values).not.toContain("0.00 EGP");
+  expect(values).not.toContain("0 EGP");
+});
+
+it("prints no owed line for an unpriced commitment the fold does not call pending", () => {
+  // The same null commitment on a state the fold does not call pending. The sentence says the
+  // money is owed; a line inventing a figure for it is the defect the rule above prevents.
+  const block = buyerMoneyBlockOf(
+    row({ refundStatus: "manual", refundedMinor: null, moneyState: "refund_manual" }),
+    {
+      kind: "status",
+      status: "manual",
+      label: "Refund queued",
+      line: HAND_REFUND_OWED_SENTENCE,
+      caveat: null,
+    },
+  );
+
+  expect(block.lines.map((line) => line.kind)).toEqual(["cost"]);
+  expect(block.sentence).toBe(HAND_REFUND_OWED_SENTENCE);
+});
+
+it("does not claim money is owed when the commitment is already settled", () => {
+  const block = buyerMoneyBlockOf(
+    row({ refundStatus: "manual_pending", refundedMinor: 3000, refundSettledMinor: 3000 }),
+    {
+      kind: "status",
+      status: "manual_pending",
+      label: "Refund pending",
+      line: HAND_REFUND_OWED_SENTENCE,
+      caveat: null,
+    },
+  );
+
+  expect(block.lines.map((line) => line.kind)).toEqual(["cost"]);
+});
+
+it("leaves a settled view with no figure without a Refunded line", () => {
+  // A record that says the whole payment came back and carries no amount: the sentence describes
+  // it and no figure is invented for it.
+  const block = buyerMoneyBlockOf(row({ refundStatus: "refunded", refundSettledMinor: 0 }), {
+    kind: "settled",
+    label: "Refunded",
+    line: "The refund has been issued to your payment method.",
+  });
+
+  expect(block.lines.map((line) => line.kind)).toEqual(["cost"]);
+  expect(block.sentence).not.toBeNull();
+});
+
+it("keeps the cash line on the arm a cash order lands in, with no refund sentence beside it", () => {
+  const block = buyerMoneyBlockOf(
+    row({ paymentMethod: "Cash on Delivery", refundStatus: null, cashOwed: "You'll pay the courier 500.00 EGP when it arrives." }),
+    SILENT,
+  );
+
+  expect(block.lines).toEqual([
+    { kind: "cost", label: "Total Paid:", value: "500.00 EGP", method: "Cash on Delivery" },
+    { kind: "cash", sentence: "You'll pay the courier 500.00 EGP when it arrives." },
+  ]);
+  expect(block.sentence).toBeNull();
+});
+
+it("carries a refusal with no figure at all", () => {
+  const block = buyerMoneyBlockOf(row({ refundStatus: "pending" }), {
+    kind: "refused",
+    label: "No refund",
+    line: "Our team looked at this order and decided no refund is due.",
+    caveat: null,
+  });
+
+  expect(block.lines.map((line) => line.kind)).toEqual(["cost"]);
+  expect(block.sentence).toBe("Our team looked at this order and decided no refund is due.");
+});
+
+it("answers every kind in the union, and the switch has no default arm that returns", () => {
+  // The closure. A kind added to `RefundView` without an arm fails the type check at
+  // `assertNever(view)`, and this table is what says the build was asked the question at all.
+  const every: RefundView[] = [
+    { kind: "silent" },
+    { kind: "refused", label: "No refund", line: "No refund.", caveat: null },
+    { kind: "status", status: "pending", label: "Refund pending", line: "Pending.", caveat: null },
+    { kind: "settled", label: "Refunded", line: "Refunded." },
+    { kind: "partial", label: "Partially refunded", amount: 10, stateLine: "Part.", line: null, note: null, caveat: null },
+    { kind: "failed", label: "Refund failed", line: "Failed." },
+  ];
+
+  for (const view of every) {
+    const block = buyerMoneyBlockOf(row({ refundStatus: "manual_pending", refundedMinor: 5000, refundSettledMinor: 1000 }), view);
+    expect(block.lines[0].kind).toBe("cost");
+  }
+
+  const source = fs.readFileSync(path.join(__dirname, "../../packages/utils/buyer-money-block.ts"), "utf8");
+  // The exhaustive tail, and no `default:` arm: a default that returned a block would print a
+  // plausible line for a kind nobody decided, which is worse than a red build.
+  expect(source).toContain("return assertNever(view);");
+  expect(source).not.toMatch(/default:\s*\n\s*return\s*\{/);
+  // Every label the block prints is written here, not by a caller.
+  expect(source).not.toContain('"Total Paid"');
+});

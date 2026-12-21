@@ -100,9 +100,11 @@ it("prints the owed sentence, not the settled one, on a manual_pending row with 
   expect(screen.queryByText(REFUNDED)).toBeNull();
   // The label and the figure are separate spans, so they are asserted separately.
   expect(screen.getByText("Refund owed")).toBeTruthy();
-  // Three 500s on the page now - the order total, the amount owed, and what is left of the order -
-  // which is the point: the block says the whole order is owed, not that it came back.
-  expect(screen.getAllByText("500 EGP").length).toBe(3);
+  // Two 500s - the order total and the amount owed - which is the point: the block says the whole
+  // order is owed, not that it came back. The third one this used to count was "Remaining", the
+  // order-total difference under a third label; the five-line order prints a number once, under
+  // the label that names it.
+  expect(screen.getAllByText("500 EGP").length).toBe(2);
 });
 
 // The other side of the same rule, and the shape the status field gets wrong on its own: a hand

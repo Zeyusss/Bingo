@@ -362,7 +362,7 @@ describe("the payment block", () => {
     });
 
     expect(screen.getByText("Nothing has been charged yet.")).toBeTruthy();
-    expect(screen.getByText("Order total")).toBeTruthy();
+    expect(screen.getByText("Order total:")).toBeTruthy();
   });
 
   it("tells a cash buyer when the money moves, from the log rather than the column", async () => {
@@ -382,7 +382,7 @@ describe("the payment block", () => {
     // figure - which is why the two are matched by code.
     expect(screen.getAllByText(/You'll pay the courier .* EGP when it arrives\./)).toHaveLength(1);
     expect(screen.queryByText("You pay when it arrives.")).toBeNull();
-    expect(screen.getByText("Order total")).toBeTruthy();
+    expect(screen.getByText("Order total:")).toBeTruthy();
   });
 
   it("says the shop is working on a paid order that has not shipped, and labels the figure Total Paid", async () => {
@@ -405,7 +405,7 @@ describe("the payment block", () => {
     expect(
       screen.getByText("The shop has your payment and is getting the order ready.")
     ).toBeTruthy();
-    expect(screen.getByText("Total Paid")).toBeTruthy();
+    expect(screen.getByText("Total Paid:")).toBeTruthy();
   });
 
   it("says nothing of its own once the parcel has left the shop", async () => {
@@ -427,7 +427,7 @@ describe("the payment block", () => {
     });
 
     expect(screen.getByText("It has left the shop.")).toBeTruthy();
-    expect(screen.getByText("Total Paid")).toBeTruthy();
+    expect(screen.getByText("Total Paid:")).toBeTruthy();
     expect(
       screen.queryByText("The shop has your payment and is getting the order ready.")
     ).toBeNull();
@@ -504,7 +504,7 @@ describe("the payment block", () => {
 describe("the money the buyer can add up", () => {
   const fold = (events: any[]) => deriveOrderState(events);
 
-  it("prints the cost, the refund and the remainder, and never Total Paid, on a partly refunded order", async () => {
+  it("prints the cost and the part that came back, and no third label for the remainder", async () => {
     await renderPage({
       order: order({
         // The column still says Paid: the row was never updated when the money went
@@ -512,6 +512,11 @@ describe("the money the buyer can add up", () => {
         status: "Paid",
         deliveryStatus: "Delivered",
         total: 5000,
+        // The settled column the writer sets in the same call as the event it folded from. The
+        // money block reads the row's own figures: a figure taken off the fold would be a second
+        // source for the number the sentence beside it already reads from the column, and the two
+        // would disagree on exactly the rows where one has caught up and the other has not.
+        refundSettledMinor: 15000,
         state: fold([
           { seq: 1, kind: "order_placed", actorType: "buyer", data: {} },
           { seq: 2, kind: "payment_settled", actorType: "provider", data: {} },
@@ -521,14 +526,17 @@ describe("the money the buyer can add up", () => {
       }),
     });
 
-    expect(screen.getByText("Order total")).toBeTruthy();
+    // The label is the shared rule's now: a refund fact means this order took money, so it reads
+    // "Total Paid:" - the block's own relabel to "Order total" was a second rule for the same
+    // question, and the module that owns the question answers it the other way.
+    expect(screen.getByText("Total Paid:")).toBeTruthy();
     expect(screen.getByText("5,000.00 EGP")).toBeTruthy();
     expect(screen.getByText("Refunded")).toBeTruthy();
     expect(screen.getByText("150.00 EGP")).toBeTruthy();
-    expect(screen.getByText("Remaining")).toBeTruthy();
-    expect(screen.getByText("4,850.00 EGP")).toBeTruthy();
-    // The figure that used to sit above the refund sentence, ignoring it.
-    expect(screen.queryByText("Total Paid")).toBeNull();
+    // "Remaining" is gone with the rest of the label family: the five lines print what came back
+    // and what a person owes, and the order's remainder was a third label for one number.
+    expect(screen.queryByText("Remaining")).toBeNull();
+    expect(screen.queryByText("Order total:")).toBeNull();
   });
 
   it("prints no remainder when the whole order came back", async () => {
@@ -537,6 +545,7 @@ describe("the money the buyer can add up", () => {
         status: "Cancelled",
         deliveryStatus: "Cancelled",
         total: 5000,
+        refundSettledMinor: 500000,
         state: fold([
           { seq: 1, kind: "order_placed", actorType: "buyer", data: {} },
           { seq: 2, kind: "payment_settled", actorType: "provider", data: {} },
@@ -549,7 +558,9 @@ describe("the money the buyer can add up", () => {
 
     expect(screen.getByText("Refunded")).toBeTruthy();
     expect(screen.queryByText("Remaining")).toBeNull();
-    expect(screen.queryByText("Total Paid")).toBeNull();
+    // Paid, and then paid back: the cost line says what the order took, and the refund line under
+    // it says what came back. Two facts, and neither contradicts the other.
+    expect(screen.getByText("Total Paid:")).toBeTruthy();
   });
 });
 

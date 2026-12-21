@@ -110,7 +110,11 @@ it("prints the state in the status block and the figures in the money block", as
   expect(screen.getByTestId("order-headline-sentence").textContent).toBe(PART_REFUND_STATE_SENTENCE);
   const money = paragraphs("money-block");
   expect(money).toContain("Refunded 30.00 EGP");
-  expect(money).toContain("Remaining 50.00 EGP");
+  // The remainder is not a line any more: the five-line order prints what came back and what a
+  // person owes, and "Remaining" was the order-total difference under a third label for one
+  // number. The order's total is on the cost line above it, so the arithmetic is still on screen.
+  expect(money.some((line) => line.startsWith("Remaining"))).toBe(false);
+  expect(money).toContain("Total Paid: 80.00 EGP (Credit Card)");
   expect(screen.getByTestId("status-block").textContent).not.toContain("30.00 EGP");
 });
 

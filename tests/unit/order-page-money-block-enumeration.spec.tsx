@@ -61,14 +61,18 @@ import { formatDay } from "../../packages/utils/date";
 
 const CREATED_AT = "2026-12-01T10:00:00Z";
 
-const order = (moneyState: OrderMoneyState, refundedMinor: number) => ({
+const order = (moneyState: OrderMoneyState, refundedMinor: number, refundSettledMinor: number) => ({
   id: mockOrderId,
   status: "Cancelled",
   deliveryStatus: "Cancelled",
   paymentMethod: "Credit Card",
   total: 500,
   refundStatus: null,
-  refundSettledMinor: 0,
+  // The money that actually moved, which is the only figure the money block prints. A row whose
+  // fold says a refund happened and whose column does not is the lag window, not a state: the
+  // writers set the column with the event, so a fixture that left it at 0 for a refunded state
+  // would be asserting the block's behaviour on a row no writer produces.
+  refundSettledMinor,
   items: [],
   createdAt: CREATED_AT,
   state: {
@@ -110,15 +114,16 @@ const CANCELLED = "This order was cancelled.";
 // `new Date(...).toLocaleDateString()`, which printed 12/1/2026 and reads as 12 January to
 // anyone outside en-US. It is now the shared formatter, and the assertion follows it.
 const DATE_LINE = `Date : ${formatDay(CREATED_AT)}`;
-// How the buyer paid, which every row prints: this fixture's order carries a card method, and the
-// method line is no longer the no-state branch's alone (row B). It leads the block on every state,
-// so the assertion prepends it rather than each row repeating it - the rows below record the money
-// sentences, which are what differ per state, and the method is the same fact on all of them.
-const METHOD_LINE = "Payment method Credit Card";
+// How the buyer paid is line 1's now, beside the figure, so each row carries it rather than the
+// assertion prepending a separate paragraph: the block prints the method on every state, and a
+// row that lost it is the defect line 1 exists to prevent.
+const METHOD = "(Credit Card)";
 
 type Row = {
   moneyState: OrderMoneyState;
   refundedMinor: number;
+  /** The settled column: the money that actually moved, which line 2 prints. */
+  refundSettledMinor: number;
   /** The status block's paragraphs: its label, its sentence, then the lines under it. */
   status: string[];
   /** The money block's paragraphs: its sentence, if any, then its figures. */
@@ -129,57 +134,75 @@ const ROWS: Row[] = [
   {
     moneyState: "unpaid",
     refundedMinor: 0,
+    refundSettledMinor: 0,
     status: ["Cancelled", CANCELLED],
-    money: ["Order total 500 EGP"],
+    money: [`Order total: 500 EGP ${METHOD}`],
   },
   {
     moneyState: "paid",
     refundedMinor: 0,
+    refundSettledMinor: 0,
     status: ["Cancelled", CANCELLED],
-    money: ["Total Paid 500 EGP"],
+    money: [`Total Paid: 500 EGP ${METHOD}`],
   },
   {
     moneyState: "refund_pending",
     refundedMinor: 0,
+    refundSettledMinor: 0,
+    // No figure line. Nothing has moved, so "Refunded" cannot print, and the outstanding figure
+    // this block used to print under "Not yet back" is gone with the rest of the label family:
+    // line 3 is the hand window's, and this row is the provider's. The status block's sentence is
+    // the whole statement about the refund, which is what the five-line order asks for - one
+    // number once, under the label that names it.
     status: ["Cancelled", CANCELLED, refundLineFor("pending")],
-    money: ["Total Paid 500 EGP", "Not yet back 500 EGP"],
+    money: [`Total Paid: 500 EGP ${METHOD}`],
   },
   {
     moneyState: "partly_refunded",
     refundedMinor: 15000,
+    refundSettledMinor: 15000,
     status: [
       "Cancelled",
       CANCELLED,
       partialRefundSentence("150 EGP", "500 EGP"),
       partialRefundNote,
     ],
-    money: ["Order total 500 EGP", "Refunded 150 EGP", "Remaining 350 EGP"],
+    // Line 2 only, and no sentence: the fold carries a money fact, so the status block above
+    // already states the refund in words, and this block owns the figures.
+    money: [`Total Paid: 500 EGP ${METHOD}`, "Refunded 150 EGP"],
   },
   {
     moneyState: "refunded",
     refundedMinor: 50000,
+    refundSettledMinor: 50000,
     // The fold holds the whole refund, so the record can size it: the completion sentence, not
     // the amount-unrecorded one, which is for the column with no figure behind it.
     status: ["Cancelled", CANCELLED, refundLineFor("refunded", "card", { moneyBack: true })],
-    money: ["Order total 500 EGP", "Refunded 500 EGP"],
+    money: [`Total Paid: 500 EGP ${METHOD}`, "Refunded 500 EGP"],
   },
   {
     moneyState: "refund_manual",
     refundedMinor: 0,
+    refundSettledMinor: 0,
     status: ["Cancelled", CANCELLED, refundLineFor("manual")],
-    money: ["Total Paid 500 EGP", "Not yet back 500 EGP"],
+    // A hand window with nothing committed to price it from, and the fold says pending: the line
+    // says so in words rather than printing a zero. `refund_manual` is not `refund_pending`, so
+    // the rule's guard keeps the line off here and the sentence above is the answer.
+    money: [`Total Paid: 500 EGP ${METHOD}`],
   },
   {
     moneyState: "refund_unverified",
     refundedMinor: 0,
+    refundSettledMinor: 0,
     status: ["Cancelled", CANCELLED, refundLineFor("unverified")],
-    money: ["Total Paid 500 EGP", "Not confirmed back 500 EGP"],
+    money: [`Total Paid: 500 EGP ${METHOD}`],
   },
   {
     moneyState: "disputed",
     refundedMinor: 0,
+    refundSettledMinor: 0,
     status: ["Cancelled", CANCELLED, refundLineFor("disputed")],
-    money: ["Total Paid 500 EGP"],
+    money: [`Total Paid: 500 EGP ${METHOD}`],
   },
 ];
 
@@ -198,12 +221,12 @@ it("has a row for every money state in the union", () => {
 it.each(ROWS)(
   "$moneyState on a cancelled order prints exactly its own paragraphs",
   async (row) => {
-    route(order(row.moneyState, row.refundedMinor));
+    route(order(row.moneyState, row.refundedMinor, row.refundSettledMinor));
 
     render(<OrderPage />);
 
     await screen.findByTestId("status-block");
     expect(paragraphs("status-block")).toEqual(row.status);
-    expect(paragraphs("money-block")).toEqual([METHOD_LINE, ...row.money, DATE_LINE]);
+    expect(paragraphs("money-block")).toEqual([...row.money, DATE_LINE]);
   },
 );

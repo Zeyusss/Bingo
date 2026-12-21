@@ -30,7 +30,6 @@ import {
   caseCashRefundLineFor,
   ledgerNamesAPayer,
   orderCashRefundLineFor,
-  partialRefundSentence,
   refundLineFor,
 } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
@@ -40,7 +39,8 @@ import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT } from "@packages/utils/case-n
 import { ORDER_HEADLINE_UNAVAILABLE, type OrderHeadlineView } from "@packages/utils/order-headline";
 import { moneyStatementForStatus, orderStatusLabel } from "@packages/utils/order-status";
 import { isTerminalHeadline, orderStatusView } from "@packages/utils/order-state";
-import { PAYMENT_LINE, PAYMENT_METHOD_LABEL, cashOwedLineFor, paymentFiguresOf, paymentLineKeyOf, paymentLineOf, paymentMethodWordOf } from "@packages/utils/payment-copy";
+import { PAYMENT_LINE, cashOwedLineFor, paymentLineKeyOf, paymentLineOf } from "@packages/utils/payment-copy";
+import { buyerMoneyBlockOf, type BuyerMoneyLine } from "@packages/utils/buyer-money-block";
 import { moneyOutcomeOf } from "@packages/utils/money-outcome";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 // The zone the buyer lives in, named once for the whole app rather than here.
@@ -391,14 +391,14 @@ const page = () => {
   // the platform, and its money is described by the case row above. The failure flag is
   // the only money fact such a row can carry here, so it keeps its own read of it.
   const cashRefundCaveat = cashOrder && order?.refundFailed === true ? refundFailedLine(order) : null;
-  // The second Refund paragraph: a failure the line above does not already describe, or
-  // - when the line above has nothing to say - the failure itself.
+  // The second Refund paragraph: a failure the line above does not already describe, or - when
+  // the block has nothing to say - the cash case's own sentence. The view's `failed` arm is not
+  // read here any more: the block's sentence is that line, and printing it from both places is
+  // the same sentence twice.
   const refundCaveat =
     order === null || replacesRefusal
       ? null
-      : refundView.kind === "failed"
-        ? refundView.line
-        : (refundCaveatOf(refundView) ?? cashRefundCaveat);
+      : (refundCaveatOf(refundView) ?? cashRefundCaveat);
   // Whether the fold's own line already says the failure, in which case this paragraph
   // would be the same sentence twice. The list lives in the state vocabulary so a spec
   // can guard it; it is empty today because no state's line can say a refund failed.
@@ -837,8 +837,6 @@ const page = () => {
         },
       )
     : null;
-  // How the buyer paid, from the one helper both branches of the money block call (row B).
-  const paymentMethodWord = paymentMethodWordOf(order?.paymentMethod);
   // One comparison, used twice: it decides whether the block prints its own sentence, and it
   // suppresses the headline's copy of it. Two callers of one comparison cannot disagree.
   const sameSentenceKey =
@@ -891,9 +889,6 @@ const page = () => {
   // settled arm; if one is wanted there it is a new line written for that arm.
   //
   // Neither #2210 nor #2215 caused this - the line was unreachable before both.
-  const partialRefundLine = refundView.kind === "partial"
-    ? refundView.line ?? partialRefundSentence(formatEgp(refundView.amount), formatEgp(order.total))
-    : null;
   const terminalState = order?.state ? isTerminalHeadline(order.state.headline) : false;
   // Whether the promise this order carries has already run out, with the parcel not here and
   // the order not over. The card used to print "Estimated delivery: 7 Dec" and a present-tense
@@ -1044,41 +1039,49 @@ const page = () => {
   const refundWord = order
     ? refundWordInsteadOfPaid({ ...order, state: order.state ?? null }, columnPaymentWord)
     : null;
-  // The figures under the sentence: the order's total, and what came back. The settled column is
-  // the money that moved and it wins wherever it is present; the fold's refunded total is the
-  // fallback for a row written before that column existed. Without a log the column is the whole
-  // truth, which is what the module falls back to.
-  const paymentFigures = paymentFiguresOf({
-    moneyOutcome,
-    // The block reads the refund state as well as the fold: a refund settled on the row never
-    // enters the log, and the figures printed "Total Paid" over a refund sentence that had
-    // already given the money back. Same resolver the refund line below uses, so the two
-    // cannot describe one payment differently.
-    refundView,
-    state: order?.state,
-    totalMajor: order?.total,
-    moneyArrived,
-    // The row's settled column, as every other reader of it takes it. A 0 and an absent column both
-    // fall to the fold's figure below, because the module's test is a column that holds a figure
-    // greater than zero - so this default changes nothing and is here for the type only.
-    settledMinor: order?.refundSettledMinor ?? 0,
-    refundStatus: order?.refundStatus ?? null,
-    // Nothing went through the platform, so nothing is owed back through it. The cash
-    // guard that keeps the refund sentence off these rows keeps the figure off too.
-    cashOnDelivery: cashOrder,
-    // Owed is not returned: the figure under the money sentence carries the same window, so the
-    // block cannot say "Refunded" four lines under a sentence saying the money is still owed.
-    refundHandPaid,
-    // The committed figure the hand arm subtracts from: what the refund was for, beside the
-    // settled column that says how much of it has actually reached the buyer.
-    refundedMinor: order?.refundedMinor ?? null,
-    // Whether a case is open, so the part-refunded figure can say where the money is rather than
-    // naming a remainder: on a row the shop is answering a problem about, "Remaining" reads as an
-    // amount still being argued over. The state comes from the same payload the case sentence
-    // above this block reads, so the two cannot disagree about whether a case exists. Which states
-    // move the word is the label's own rule: one this build cannot read keeps the neutral word.
-    caseState: support.caseState ?? null,
-  });
+  // The whole block, from the one window: five lines and one sentence, chosen together.
+  //
+  // Every figure and every label here comes out of `buyerMoneyBlockOf`, which switches once over
+  // `refundView.kind` and returns the lines and the sentence from the same arm. This page used to
+  // choose the label over a figure here and the sentence beside it three places further down, from
+  // different inputs, which is how one screen came to print "Total Paid 500.00 EGP" directly over
+  // "The refund has been issued to your payment method".
+  //
+  // The window is the value derived above, once: `refundViewOf` over the row's own refund columns.
+  // Nothing here reads a refund figure off the fold - `moneyState` is passed for the one rule that
+  // needs it, a null commitment that must not print as a zero, and the comment on that line in the
+  // module says why the column and not the projection answers the rest.
+  // Whether the payment sentence actually renders above the block. One expression, used by the
+  // render and by the block: the cash instruction is a sentence the payment line can already be
+  // printing, and the block's fourth line is the same fact with the same figure - two copies of it
+  // on one screen is the duplicate this whole cut is about, arriving from the other side.
+  const paymentLinePrints =
+    paymentLine !== null &&
+    !sameStatement &&
+    (!lateUnshippedHeadline || paymentLine !== PAYMENT_LINE.paidInProgress);
+  const moneyBlock = order
+    ? buyerMoneyBlockOf(
+        {
+          total: order.total,
+          paymentMethod: order.paymentMethod,
+          refundStatus: orderRefundStatus,
+          // The commitment and the money that moved, both off the row: `refundedMinor` is what a
+          // decision or a hand payout put on the order, `refundSettledMinor` what actually left.
+          refundedMinor: order.refundedMinor ?? null,
+          refundSettledMinor: order.refundSettledMinor ?? null,
+          moneyState: order.state?.moneyState ?? null,
+          // Did this order ever take money. The fold answers it when the order has a log and the
+          // status column when it does not - the same split `orderTotalLabel` documents.
+          paid: moneyArrived,
+          // The cash a delivery buyer still hands over, from the selector that already carries the
+          // parcel's state and answers null when nothing is owed. Suppressed where the payment
+          // sentence above the block is already that same instruction: the block's line would be
+          // the same sentence with the same figure, printed twice.
+          cashOwed: paymentLineKey === "cash_instruction" && paymentLinePrints ? null : cashOwedLine,
+        },
+        refundView,
+      )
+    : { lines: [] as BuyerMoneyLine[], sentence: null };
   // The status block's last job: not saying what the money block already says. The fold's own
   // refund line states the amount that came back, and on the hand-payout and part-refund shapes
   // the block below prints that same amount as a figure - "Refund owed 30.00 EGP" under a line
@@ -1094,8 +1097,8 @@ const page = () => {
   // next one to ask the same question again.
   const statusLineIsStateForm =
     orderHeadline.stateSentence !== undefined && headlineSentence === orderHeadline.stateSentence;
-  const blockRefundFigures = paymentFigures.filter(
-    (figure) => figure.label === "Refunded" || figure.label === "Refund owed" || figure.label === "Remaining",
+  const blockRefundFigures = moneyBlock.lines.filter(
+    (line) => line.kind === "returned" || line.kind === "owed",
   );
   // What this instrument cannot see, named so nobody trusts it further than it goes: the test is a
   // substring match on a formatted figure, so a fold line stating a different quantity that formats
@@ -1103,7 +1106,8 @@ const page = () => {
   // can do that, and neither of us could construct one - but the match cannot tell "the same amount"
   // from "the same text", and a future line that could would lose its sentence without a red.
   const restatesABlockFigure = (line: string): boolean =>
-    statusLineIsStateForm && blockRefundFigures.some((figure) => figure.value !== "" && line.includes(figure.value));
+    statusLineIsStateForm &&
+    blockRefundFigures.some((figure) => figure.value !== "" && line.includes(figure.value));
 
   return (
     <div className="max-w-5xl mx-auto px-4 py-10">
@@ -1427,35 +1431,18 @@ const page = () => {
           // a matching code with different words is the block's richer copy, which prints while
           // the headline's is suppressed from the same comparison.
           <>
-            {paymentLine &&
-            !sameStatement &&
-            (!lateUnshippedHeadline || paymentLine !== PAYMENT_LINE.paidInProgress) ? (
+            {paymentLinePrints ? (
               <p>
                 <span className="font-semibold">Payment</span>{" "}
                 <span className="font-medium">{paymentLine}</span>
               </p>
             ) : null}
-            {/* Row B: how the buyer paid, on the branch that had no line for it. The sentence above
-                answers "what did the money do"; this answers "how was it paid", which the no-state
-                branch has always printed beside its status line. It is deliberately not behind the
-                sentence comparison: that comparison settles two accounts of the money, and this is a
-                different fact, so standing it down with them would hide it exactly when the block
-                has nothing else to say - a refunded order. */}
-            {paymentMethodWord ? (
-              <p>
-                <span className="font-semibold">{PAYMENT_METHOD_LABEL}</span>{" "}
-                <span className="font-medium">{paymentMethodWord}</span>
-              </p>
-            ) : null}
           </>
         ) : (
-          // Two facts, each on its own line, because an order with no log usually has both
-          // and they answer different questions: what the money did, and how it was to be
-          // paid. The first comes from the refund view when it has something to say, and
-          // otherwise from the status's own money meaning - never from its label, which is
-          // how a delivered order came to read "Payment Status Delivered". The second is
-          // whatever the payload carries, and an order with neither renders nothing rather
-          // than a label with no value under it.
+          // One fact, because the other one moved into the block below: the method is line 1's
+          // now, on every row, which is what fixed the refunded order that never said how it was
+          // paid. What is left here is the status's own money meaning - never its label, which is
+          // how a delivered order came to read "Payment Status Delivered".
           <>
             {(refundWord ?? moneyStatementForStatus(order?.status)) ? (
               <p>
@@ -1465,32 +1452,33 @@ const page = () => {
                 </span>
               </p>
             ) : null}
-            {paymentMethodWord ? (
-              <p>
-                <span className="font-semibold">{PAYMENT_METHOD_LABEL}</span>{" "}
-                <span className="font-medium">{paymentMethodWord}</span>
-              </p>
-            ) : null}
-            {/* The cash this buyer still has to hand over, in the order's own figure. */}
-            {cashOwedLine ? <p className="text-gray-700">{cashOwedLine}</p> : null}
           </>
         )}
-        {/* Not "Total Paid" while nothing has been paid: the raw status token said
-            pending_payment and the total line said Paid under a message saying the
-            payment failed. With a log the label follows the log, and a refund prints
-            as three figures - cost, refunded, left - rather than a refund sentence
-            above a total that ignores it. */}
-        {paymentFigures.map((figure) => (
-          <p key={figure.label}>
-            <span className="font-semibold">{figure.label}</span>{" "}
-            <span className="font-medium">{figure.value}</span>
-          </p>
-        ))}
+        {/* The five lines, in the order that makes each one answer its own question. Line 1
+            names the method on every row; line 2 is the money that moved; line 3 is what a
+            person still owes; line 4 is what the buyer still hands the courier; line 5 is the
+            sentence below. A label is produced inside the case that produced the number, so no
+            line can wear another line's word. */}
+        {moneyBlock.lines.map((line) =>
+          line.kind === "cash" ? (
+            <p key={`cash:${line.sentence}`} className="text-gray-700">
+              {line.sentence}
+            </p>
+          ) : (
+            <p key={line.kind}>
+              <span className="font-semibold">{line.label}</span>{" "}
+              <span className="font-medium">{line.value}</span>
+              {line.kind === "cost" && line.method ? (
+                <span className="text-gray-600"> ({line.method})</span>
+              ) : null}
+            </p>
+          ),
+        )}
         {refundView.kind === "refused" && (
           <p>
             <span className="font-semibold">Case decision:</span>{" "}
             <span className="font-medium">
-              {refundView.line}{" "}
+              {moneyBlock.sentence}{" "}
               {REFUSAL_FOLLOW_UP_LEAD}{" "}
               <Link href={REFUSAL_FOLLOW_UP_HREF} className="text-blue-600 underline whitespace-nowrap">
                 {REFUSAL_FOLLOW_UP_LINK}
@@ -1516,7 +1504,7 @@ const page = () => {
         // that named two of the three arms would be the same shape as reading one source while the
         // fact lives in two.
         refundView.kind !== "settled" && refundView.kind !== "partial" &&
-        refundView.kind !== "failed" && (
+        refundView.kind !== "failed" && moneyBlock.sentence === null && (
           // The one sentence this buyer gets about the money. It used to have a neighbour that
           // claimed the refund was complete; that line could never print and has been removed, so
           // there is nothing here for this sentence to sit beside.
@@ -1544,48 +1532,39 @@ const page = () => {
             <span className="font-semibold">Refund:</span>{" "}
             <span className="font-medium">{cashRefundLine}</span>
           </p>
-        ) : !stateCarriesMoneyFact(order?.state) && refundView.kind === "status" &&
-          (refundView.line !== orderHeadline.sentence || refundView.status === "manual") ? (
-          <p>
-            {refundView.line !== orderHeadline.sentence && <span className="font-semibold">Refund: </span>}
-            <span className="font-medium">
-              {refundView.line !== orderHeadline.sentence ? refundView.line : null}
-              {refundView.status === "manual" && (
-                <>
-                  {" "}If you have questions,{" "}
-                  <Link href="/contact" className="text-blue-600 underline">
-                    contact us
-                  </Link>
-                  .
-                </>
-              )}
-            </span>
-          </p>
-        ) : (replacesRefusal || !stateCarriesMoneyFact(order?.state)) && refundView.kind === "settled" && refundView.line !== orderHeadline.sentence ? (
-          // A confirmed whole refund can replace the case refusal or fill a gap in the log.
+        ) : null}
+        {/* The block's one sentence, and the only paragraph on this page that speaks for the
+            refund view. It is the sentence the same switch arm produced beside the figures above,
+            so it cannot describe a different payment from the one they print. The arms it stands
+            down for are named: the refusal has its own framing with the follow-up link, a fold
+            line already saying it wins, and a line that restates a figure the block prints is the
+            duplicate row 2271 removed. */}
+        {(replacesRefusal || !stateCarriesMoneyFact(order?.state)) &&
+        moneyBlock.sentence !== null &&
+        refundView.kind !== "refused" &&
+        !stateAlreadySaysTheFailure &&
+        moneyBlock.sentence !== orderHeadline.sentence &&
+        !restatesABlockFigure(moneyBlock.sentence) ? (
           <p>
             <span className="font-semibold">Refund:</span>{" "}
-            <span className="font-medium">{refundView.line}</span>
-          </p>
-        ) : (replacesRefusal || !stateCarriesMoneyFact(order?.state)) && refundView.kind === "partial" ? (
-          // The gap the states leave: a partial refund, which reads as a paid order.
-          // The sentence carries both figures so the buyer does not have to subtract,
-          // and says nothing about the order's fate - the rest of it still stands.
-          // The smaller line under it says when the money lands: the figure behind the
-          // sentence is the provider's settlement, not a balance the buyer can see.
-          <>
-            {partialRefundLine !== orderHeadline.sentence && (
-              <p>
-                <span className="font-semibold">Refund:</span>{" "}
-                <span className="font-medium">
-                  {partialRefundLine}
-                </span>
-              </p>
-            )}
-            {refundView.note ? (
-              <p className="text-xs text-gray-500">{refundView.note}</p>
+            <span className="font-medium">{moneyBlock.sentence}</span>
+            {refundView.kind === "status" && refundView.status === "manual" ? (
+              <>
+                {" "}If you have questions,{" "}
+                <Link href="/contact" className="text-blue-600 underline">
+                  contact us
+                </Link>
+                .
+              </>
             ) : null}
-          </>
+          </p>
+        ) : null}
+        {/* The waiting window under a partial refund, when the view carries one: a fact about the
+            card rail rather than about the state, and the same string the copy module writes for
+            it. It prints only where the sentence above printed, which is why it is inside that
+            arm's neighbour rather than behind a second gate of its own. */}
+        {(replacesRefusal || !stateCarriesMoneyFact(order?.state)) && moneyBlock.sentence !== null && moneyBlock.note ? (
+          <p className="text-xs text-gray-500">{moneyBlock.note}</p>
         ) : null}
         {!stateAlreadySaysTheFailure && refundCaveat && (
           <p>

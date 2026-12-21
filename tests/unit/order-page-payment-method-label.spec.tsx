@@ -78,7 +78,7 @@ it("shows the payment method on an order with no money state, not the parcel's s
   render(<OrderPage />);
 
   await waitFor(() => expect(moneyBlock()).toBeTruthy());
-  expect(moneyBlock().textContent).toContain("Payment method");
+  expect(moneyBlock().textContent).toContain("(Credit Card)");
   expect(moneyBlock().textContent).toContain("Credit Card");
   // The claim this replaces, on the same payload.
   expect(moneyBlock().textContent).not.toContain("Payment Status");
@@ -90,7 +90,7 @@ it("says cash on delivery in the buyer's words, not the stored token", async () 
   render(<OrderPage />);
 
   await waitFor(() => expect(moneyBlock()).toBeTruthy());
-  expect(moneyBlock().textContent).toContain("Payment method");
+  expect(moneyBlock().textContent).toContain("(Cash on Delivery)");
   expect(moneyBlock().textContent).toContain("Cash on Delivery");
   // Cash on delivery is a payment that has not been collected yet, so "Pending" is the money
   // fact here rather than a parcel word, and the block says both things.
@@ -108,7 +108,7 @@ it("renders no payment line at all when the payload carries no method", async ()
   render(<OrderPage />);
 
   await waitFor(() => expect(moneyBlock()).toBeTruthy());
-  expect(moneyBlock().textContent).not.toContain("Payment method");
+  expect(moneyBlock().textContent).not.toContain("(");
   expect(moneyBlock().textContent).not.toContain("Payment Status");
 });
 
@@ -123,7 +123,7 @@ it("keeps the money word an unpaid order's status carries", async () => {
   expect(moneyBlock().textContent).toContain("Payment Status");
   expect(moneyBlock().textContent).toContain("Waiting for payment");
   // Both facts, on one order: what the money did, and how it was to be paid.
-  expect(moneyBlock().textContent).toContain("Payment method");
+  expect(moneyBlock().textContent).toContain("(Credit Card)");
   expect(moneyBlock().textContent).toContain("Credit Card");
 });
 
@@ -143,7 +143,7 @@ it("says paid on a paid order, beside the method", async () => {
   await waitFor(() => expect(moneyBlock()).toBeTruthy());
   expect(moneyBlock().textContent).toContain("Payment Status");
   expect(moneyBlock().textContent).toContain("Paid");
-  expect(moneyBlock().textContent).toContain("Payment method");
+  expect(moneyBlock().textContent).toContain("(Credit Card)");
 });
 
 // The map is exhaustive over the enum, so the question "what does this status say about
