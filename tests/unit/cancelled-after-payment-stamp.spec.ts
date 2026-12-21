@@ -69,6 +69,7 @@ import { createOrder } from "../../apps/order-service/src/controllers/order/orde
 import { CANCELLED_AFTER_PAYMENT_REASON } from "@packages/utils/reconciliation-reason";
 import { prismaDouble } from "../helpers/prisma-double";
 import { cancelledAfterPaymentStampWhere } from "../../apps/order-service/src/utils/cancelled-after-payment";
+import { guardSharedDouble } from "../helpers/shared-double-guard";
 
 const db = prisma as any;
 const cache = redis as any;
@@ -100,11 +101,33 @@ const run = async () => {
   return { res, next };
 };
 
+// The mocked client is one object created once at module load and never re-created per case, so its
+// members outlive a case and can leak. db.orders.updateMany and db.orders.findMany are not watched:
+// the beforeEach below puts both back every case, and a member put back every case cannot leak.
+guardSharedDouble("cancelled-after-payment-stamp client", prisma as any, [
+  "orders.findUnique",
+  "products.updateMany",
+  "stock_reservations.count",
+  "stock_reservations.findUnique",
+  "stock_reservations.findFirst",
+  "stock_reservations.findMany",
+  "stock_reservations.create",
+  "stock_reservations.updateMany",
+  "users.findUnique",
+  "users.findFirst",
+  "notifications.create",
+]);
+
 beforeEach(() => {
   jest.clearAllMocks();
   cache.get.mockResolvedValue(null);
   cache.set.mockResolvedValue("OK");
   db.orders.updateMany.mockResolvedValue({ count: 1 });
+  // Every door case arms this read with a once-queue or a standing answer and nothing put it back,
+  // so the case after it started on the previous case's session reads. The guard named it on the
+  // first case that followed one that armed it; the reset is what makes the set honest.
+  db.orders.findMany.mockReset();
+  db.orders.findMany.mockResolvedValue([]);
 });
 
 const SCHEMA = { orders: ["id", "status", "refundStatus", "refundedMinor"] };
