@@ -77,6 +77,40 @@ import {
   processRefund,
 } from "../../apps/order-service/src/utils/processRefund";
 import { settlePendingRefund } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+
+// The sweep's refund writes now append their order event in the same transaction as the column
+// write, so a double for `deps.prisma` has to be able to open one: `recordOrderEventIn` refuses a
+// handle that is neither the client nor an interactive transaction, because a two-commit write is
+// the defect the append exists to remove. This wraps a partial double in that shape and adds the
+// two delegates the append itself uses, so each case below still asserts only what it is about.
+const txClient = (client: any) => ({
+  ...client,
+  $transaction: (fn: any) =>
+    fn(
+      asTransactionHandle({
+        ...client,
+        // The append keys its event on the row's version, so the writer reads the row inside this
+        // transaction; a double that cannot answer that read is a fixture gap, not a missing case.
+        orders: {
+          // A row with no version yet: the writer's own first append takes it to 1, which is the
+          // number the version write below answers with. A fixture that answers 1 to the read and 1
+          // to the write makes the writer refuse a reply that is below what it computed, which is a
+          // property of the fixture rather than of the path.
+          findUnique: jest.fn(async () => ({ stateVersion: 0 })),
+          updateMany: jest.fn(async () => ({ count: 1 })),
+          ...(client.orders || {}),
+        },
+        order_events: {
+          findMany: jest.fn(async () => []),
+          findUnique: jest.fn(async () => null),
+          create: jest.fn(async (args: any) => args?.data ?? {}),
+        },
+        $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 1 } })),
+      }),
+    ),
+});
+
 
 process.env.STRIPE_SECRET_KEY = "sk_test_refund_copy_cash";
 
@@ -96,11 +130,11 @@ const order = {
 };
 
 const makeDeps = () => {
-  const prisma = {
+  const prisma = txClient({
     orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
     notifications: { create: jest.fn().mockResolvedValue({}) },
-  };
+  });
   return {
     prisma,
     // The real ones. For a cash order they answer without reaching the provider,

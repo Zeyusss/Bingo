@@ -63,6 +63,16 @@ jest.mock("@packages/libs/prisma", () => {
       updateMany: async () => ({ count: 0 }),
     },
   };
+  // The allocation arm appends its `refund_committed` event in the same transaction as the figure,
+  // so the double has to be able to hold one: without these the append throws inside the write and
+  // the allocation aborts, which reads as "the handler wrote nothing" rather than as a fixture gap.
+  client.order_events = {
+    findMany: jest.fn(async () => []),
+    findUnique: jest.fn(async () => null),
+    create: jest.fn(async (args: any) => args?.data ?? {}),
+  };
+  client.orders.findUnique = jest.fn(async () => ({ stateVersion: 0 }));
+  client.$runCommandRaw = jest.fn(async () => ({ value: { stateVersion: 1 } }));
   client.$transaction = jest.fn((fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(client)));
   return { __esModule: true, default: client };
 });

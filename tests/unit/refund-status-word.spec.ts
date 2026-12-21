@@ -274,6 +274,12 @@ describe("on the tree it runs against", () => {
     const rs1 = scan({ rootDir: root });
     expect(rs1.problems).toEqual([]);
     expect(scanForbiddenWord({ rootDir: root }).read).toBe(rs1.findings.length);
+    // The population is pinned, not just the verdict. `problems` stays empty when a writer leaves
+    // the walk - an entry that matches nothing is reported, but a write that is no longer seen is
+    // only visible in this count. A cut that moved two refundStatus writes into a const took the
+    // census from 29 to 27 with every entry still consistent and every case still green; this is
+    // the assertion that would have said so.
+    expect(rs1.findings.length).toBe(29);
   });
 
   it("would catch the word if a writer put it there", () => {

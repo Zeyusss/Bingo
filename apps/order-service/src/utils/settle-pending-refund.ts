@@ -8,7 +8,7 @@ import { orderTotalMinor, sameNumberAsRead, settledMarkerFor } from './order-ref
 import { settledRefundMovement } from "@packages/utils/settled-refund-movement";
 import { formatEgp } from '@packages/utils/currency';
 import { refundPayoutPrice } from '@packages/utils/order-status';
-import { recordOrderEventIn } from './order-events';
+import { recordOrderEventIn, recordOrderEventOnly } from './order-events';
 import { buyerRefundCopy, refundMethodFor, type BuyerRefundState, type SettleState } from './buyer-refund-copy';
 import { notifyAdminRefundNeedsManual as notifyAdminRefundNeedsManualNotification } from './refund-notifications';
 import type { AmountRefusal, RefundIssuedAnswer, RefundManualReason, RefundProviderState } from './processRefund';
@@ -769,38 +769,64 @@ export const settlePendingRefund = async (
     // this by hand". The row is not stranded by this: if the provider answers "not issued" the claim
     // below writes `pending` in the same pass and this arm finds it on the next one, and if the
     // provider cannot be read the unread mark owns the row and its own escalation puts a person on it.
-    const marked = await db.orders.updateMany({
-      where: { id: order.id, refundStatus: 'pending' },
-      // A person owes this money, so the order records the amount committed: a
-      // case must not decide the same total again on top of it.
-      data: {
-        refundStatus: 'manual',
-        // Only when the total prices a refund, which is not the same question as whether it is a
-        // finite number: a stored negative is finite, so this arm wrote it into refundedMinor as a
-        // negative reservation - money that went back, recorded as minus 250.00 - and a stored zero
-        // wrote a reservation of nothing. The door asks this question with the same predicate, so the
-        // two cannot drift apart.
-        // An unpriced row must not acquire a commitment from the order total on hand-off.
-        ...(price.kind === "cap" && isSendableRefundMinor(totalMinor) ? { refundedMinor: totalMinor } : {}),
-        // Why the queue row exists, written with the status that puts it there - or no cap at all,
-        // with the base cleared beside it, when there is no figure to write.
-        // The sweep priced this cap from the row; a row with no figure records no source either.
-        refundOwedMinor: capRecorded ? owedMinor : null,
-        ...(capRecorded ? { refundOwedSource: "cap" } : {}),
-        // The marker this cap is measured from, written with it.
-        refundSettledBaseMinor: capRecorded
-          ? Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))
-          : null,
-        // The provider's own last words when there are any: a queue row with a
-        // blank reason is worse than no queue.
-        refundNote: !capRecorded
-          ? 'The refund could not be confirmed for more than a day, and this order has no figure that can be priced from its total, so the amount has to be priced from the payment record before it is settled.'
-          : cash
-            ? 'The cash refund was not handed over within a day, so a person has to hand it back and record it.'
-            : order.refundNote
-              ? `The refund could not be confirmed for more than a day. ${order.refundNote}`
-              : 'The refund could not be confirmed with the payment provider for more than a day, so a person has to settle it.',
-      },
+    // The figure this arm commits, or null when it commits none. Named once so the write and the
+    // log entry that describes it cannot disagree about whether there was a commitment: the writer
+    // below is chosen by this same value, so an arm that writes no figure appends nothing and an
+    // arm that writes one cannot append nothing.
+    const committedFigureMinor =
+      price.kind === "cap" && isSendableRefundMinor(totalMinor) ? totalMinor : null;
+    // The write and the log entry that says what the write says, in one commit. The claim is
+    // written as a literal at the call: the refund-status census reads the data object it is
+    // handed, and a claim built in a const and passed by name is a write that census cannot see.
+    const marked = await db.$transaction(async (tx: Prisma.TransactionClient) => {
+      const written = await tx.orders.updateMany({
+        where: { id: order.id, refundStatus: 'pending' },
+        // A person owes this money, so the order records the amount committed: a
+        // case must not decide the same total again on top of it.
+        data: {
+          refundStatus: 'manual',
+          // Only when the total prices a refund, which is not the same question as whether it is a
+          // finite number: a stored negative is finite, so this arm wrote it into refundedMinor as a
+          // negative reservation - money that went back, recorded as minus 250.00 - and a stored zero
+          // wrote a reservation of nothing. The door asks this question with the same predicate, so the
+          // two cannot drift apart.
+          // An unpriced row must not acquire a commitment from the order total on hand-off.
+          ...(committedFigureMinor !== null ? { refundedMinor: committedFigureMinor } : {}),
+          // Why the queue row exists, written with the status that puts it there - or no cap at all,
+          // with the base cleared beside it, when there is no figure to write.
+          // The sweep priced this cap from the row; a row with no figure records no source either.
+          refundOwedMinor: capRecorded ? owedMinor : null,
+          ...(capRecorded ? { refundOwedSource: "cap" } : {}),
+          // The marker this cap is measured from, written with it.
+          refundSettledBaseMinor: capRecorded
+            ? Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))
+            : null,
+          // The provider's own last words when there are any: a queue row with a
+          // blank reason is worse than no queue.
+          refundNote: !capRecorded
+            ? 'The refund could not be confirmed for more than a day, and this order has no figure that can be priced from its total, so the amount has to be priced from the payment record before it is settled.'
+            : cash
+              ? 'The cash refund was not handed over within a day, so a person has to hand it back and record it.'
+              : order.refundNote
+                ? `The refund could not be confirmed for more than a day. ${order.refundNote}`
+                : 'The refund could not be confirmed with the payment provider for more than a day, so a person has to settle it.',
+        },
+      });
+      if (written.count !== 1) return written;
+      // The append is on the arm that wrote the figure, chosen by the same value the column
+      // is written from: an arm that wrote none appends nothing, and this one cannot skip it.
+      if (committedFigureMinor !== null) {
+        await recordOrderEventOnly(tx, {
+          orderId: order.id,
+          kind: 'refund_committed',
+          actorType: 'system',
+          discriminator: 'manual-handoff-cap',
+          position: 'rowVersion',
+          at: new Date(now),
+          data: { amountMinor: committedFigureMinor },
+        });
+      }
+      return written;
     });
     if (marked.count !== 1) {
       // A row that arrived with no status misses here by design, and that miss is not "another
@@ -1224,29 +1250,54 @@ export const settlePendingRefund = async (
     // decision reads - clearing it would let a later decision pay the order's whole total
     // on top of a refund the buyer already has. Cash is different and stays as it was:
     // that money was collected at the door, so it is certainly owed.
-    const markedManual = await db.orders.updateMany({
-      where: { id: order.id, AND: [refundableFrom('pending', 'unverified')] },
-      data: {
-        refundStatus: 'manual',
-        // Leave a commitment already on the row alone rather than reassigning a stale read.
-        // The figure only when it is one: an unpriceable total would store NaN in the column a
-        // later decision reads as money. The status and the note below still land, so the row moves
-        // and a person is told to hand the cash back - what is withheld is the cap, not the decision.
-        ...(cash && price.kind === "cap" && Number.isFinite(orderTotalMinor(order.total))
-          ? { refundedMinor: orderTotalMinor(order.total) }
-          : {}),
-        ...(cash
-          ? {
-              // Priced by this sweep from the row, not chosen by a person.
-              refundOwedMinor: owedMinor,
-              refundOwedSource: "cap",
-              refundSettledBaseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))),
-            }
-          : {}),
-        refundNote: cash
-          ? 'The money for this order was collected in cash, so no payment provider will refund it; a person has to hand it back and record it.'
-          : `The payment provider has nothing to refund for this order (${result.message}). That answer does not establish that the buyer was ever charged, so nothing is recorded as refunded or owed until a person checks.`,
-      },
+    // The figure this arm commits, named once for the same reason as the day-old arm's: the writer
+    // below is chosen by it, so the append cannot land on an arm that wrote no figure and cannot be
+    // missing from the arm that did.
+    const manualFigureMinor =
+      cash && price.kind === "cap" && Number.isFinite(orderTotalMinor(order.total))
+        ? orderTotalMinor(order.total)
+        : null;
+    // The write and the log entry that says what the write says, in one commit. The claim is
+    // written as a literal at the call: the refund-status census reads the data object it is
+    // handed, and a claim built in a const and passed by name is a write that census cannot see.
+    const markedManual = await db.$transaction(async (tx: Prisma.TransactionClient) => {
+      const written = await tx.orders.updateMany({
+        where: { id: order.id, AND: [refundableFrom('pending', 'unverified')] },
+        data: {
+          refundStatus: 'manual',
+          // Leave a commitment already on the row alone rather than reassigning a stale read.
+          // The figure only when it is one: an unpriceable total would store NaN in the column a
+          // later decision reads as money. The status and the note below still land, so the row moves
+          // and a person is told to hand the cash back - what is withheld is the cap, not the decision.
+          ...(manualFigureMinor !== null ? { refundedMinor: manualFigureMinor } : {}),
+          ...(cash
+            ? {
+                // Priced by this sweep from the row, not chosen by a person.
+                refundOwedMinor: owedMinor,
+                refundOwedSource: "cap",
+                refundSettledBaseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))),
+              }
+            : {}),
+          refundNote: cash
+            ? 'The money for this order was collected in cash, so no payment provider will refund it; a person has to hand it back and record it.'
+            : `The payment provider has nothing to refund for this order (${result.message}). That answer does not establish that the buyer was ever charged, so nothing is recorded as refunded or owed until a person checks.`,
+        },
+      });
+      if (written.count !== 1) return written;
+      // The append is on the arm that wrote the figure, chosen by the same value the column
+      // is written from: an arm that wrote none appends nothing, and this one cannot skip it.
+      if (manualFigureMinor !== null) {
+        await recordOrderEventOnly(tx, {
+          orderId: order.id,
+          kind: 'refund_committed',
+          actorType: 'system',
+          discriminator: 'manual-nothing-to-refund-cap',
+          position: 'rowVersion',
+          at: new Date(now),
+          data: { amountMinor: manualFigureMinor },
+        });
+      }
+      return written;
     });
     // The same guard the day-old branch uses: another writer may have moved the
     // order off "pending" in the window since it was read, and then this branch
