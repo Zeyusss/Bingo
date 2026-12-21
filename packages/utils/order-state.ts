@@ -74,6 +74,12 @@ export const ORDER_EVENT_KINDS = [
   "case_decided",
   // The money, after the sale
   "refund_committed",
+  // The other direction of the commitment: the reservation came back off the order because the
+  // payout it was made for is not happening, because part of it turned out to have moved already,
+  // or because the queued refund was abandoned. It carries the movement it released, never the
+  // figure it leaves, because the fold sums movements - an event carrying the resulting figure
+  // would be added to the ones before it and state a number nobody wrote.
+  "refund_released",
   "refund_settled",
   "refund_failed",
   // The provider could not be read: not the same fact as a failed refund, and the
@@ -441,8 +447,9 @@ export type DerivedOrderState = {
   caseOpen: boolean;
   refundedMinor: number;
   /**
-   * What the log says the shop has committed to give back, whether or not it has moved: the sum of
-   * `refund_committed` amounts. Null when no commitment in the log carried a figure - which is a
+   * What the log says the shop still has committed to give back, whether or not it has moved: the
+   * sum of `refund_committed` amounts less the movements every `refund_released` took back off it.
+   * Null when no commitment in the log carried a figure - which is a
    * fact and not a zero. The cancel route writes the event without an amount exactly where the
    * total cannot price a refund (a total of zero, below zero, or unpriceable), because a figure
    * invented there would be money nobody was asked for; a fold that defaulted the absence to zero
@@ -517,7 +524,10 @@ export type OrderStateFields = {
   moneyState: OrderMoneyState;
   paymentTerms: "cod" | "prepaid" | null;
   refundedMinor: number;
-  /** What the log says was committed, not moved. Null means no figure was priced. See DerivedOrderState. */
+  /**
+   * What the log says is still committed, not moved. Null means no figure was priced. See
+   * DerivedOrderState.
+   */
   committedMinor: number | null;
   problemOpen: boolean;
   problemResolved: boolean;
@@ -590,6 +600,7 @@ export const KNOWN_ORDER_EVENT_KINDS = [
   "case_closed",
   "case_decided",
   "refund_committed",
+  "refund_released",
   "refund_settled",
   "refund_failed",
   "refund_unverified",
@@ -780,6 +791,31 @@ export const applyOrderEvent = (
           ? { committedMinor: Math.max(0, Math.round(Number(state.committedMinor ?? 0) + committed)) }
           : {}),
       });
+    }
+    case "refund_released": {
+      // The commitment that came off the order, subtracted from the running total the same way
+      // `refund_committed` adds to it. The payload is the movement and not the figure it leaves:
+      // a fold that summed resulting figures would add this one to every commitment before it.
+      //
+      // Three things this arm deliberately does not do, each of them a fact it does not have:
+      //
+      //   - A release on a log that never priced a commitment leaves `committedMinor` null rather
+      //     than subtracting from zero. Null is "no figure was priced", and a zero written here
+      //     would say the order committed nothing, which is a different and stronger claim.
+      //   - The subtraction is clamped at zero. A log whose releases outrun its commitments is a
+      //     log missing a commitment, and a negative figure would be read as money the shop owes
+      //     back twice. The clamp states the most the log can support instead.
+      //   - `moneyState` is left where it stands. The word is about the money's journey, and a
+      //     release moves none: choosing between paid, unpaid and cancelled here would be a guess
+      //     the arm cannot support, and the events that know the answer (a settle, a chargeback
+      //     outcome, a cancellation) say it in their own arms. A released commitment therefore
+      //     leaves `refund_pending` standing until one of those lands - the word the row carried
+      //     before this kind existed, unchanged by it.
+      const released = data.amountMinor;
+      const priced = typeof released === "number" && Number.isFinite(released);
+      if (!priced || state.committedMinor === null) return next({});
+      const movement = Math.max(0, Math.round(released));
+      return next({ committedMinor: Math.max(0, state.committedMinor - movement) });
     }
     case "refund_settled":
       return next({

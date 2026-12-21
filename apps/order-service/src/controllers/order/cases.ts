@@ -22,6 +22,7 @@ import {
   CASE_TYPES,
   adminRequestDueAt,
   caseEligibility,
+  caseDecisionRefundEventId,
   caseGeneration,
   caseRefundKey,
   caseUnlockAt,
@@ -2213,6 +2214,13 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
           tx,
           orderId: orderCase.orderId,
           amountMinor: Math.round(Number(orderCase.decisionAmountMinor)),
+          // The decision being undone, by the same id the commit side wrote its event under: the
+          // case and the round it was decided in. The generation is read before the reopen writes
+          // `reopenedAt`, because the stamp the reopen is about to set belongs to the round that
+          // starts here and not to the one whose reservation this release takes back.
+          discriminator: `${caseDecisionRefundEventId(orderCase.id, caseGeneration(orderCase.reopenedAt))}:released`,
+          actorType: "admin",
+          actorId: adminId,
         });
         if (!released.ok && released.reason === "conflict") {
           // The release is a compare-and-set on the figure and the status the transaction

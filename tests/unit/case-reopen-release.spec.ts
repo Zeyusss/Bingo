@@ -21,6 +21,21 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: { findFirst: jest.fn(async () => null), aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
+    // The release now says what it released on the order's own log, in the same transaction. The
+    // log is empty here and the raw command answers the version move, which is what an append
+    // needs; these cases are about the figure and the status, not about the event's own numbers.
+    // The append's version move, answered as the row these fixtures model: they carry no
+    // `stateVersion`, so every append computes 1 and the reply has to be that same 1 - the shared
+    // `rawCommandDouble` climbs instead, and with two appends in one transaction (the release, then
+    // the close's own event) the second one is refused for a number the log does not hold. Canned on
+    // purpose and named here: these cases are about the columns, and the version and seq are
+    // modelled against a real row store in tests/unit/refund-release-movement.spec.ts.
+    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 1 }, cursor: { firstBatch: [] }, ok: 1 })),
+    order_events: {
+      findMany: jest.fn(async () => []),
+      findUnique: jest.fn(async () => null),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+    },
     // The seller-side guard reads the ledger and the shop's payouts; nothing
     // released and nothing paid in this scenario.
     ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), count: jest.fn(async () => 0) },
@@ -102,6 +117,30 @@ describe("reopening a cash case", () => {
     expect(prisma.__tx.case_events.create).not.toHaveBeenCalledWith({
       data: expect.objectContaining({ kind: "reservation_release_skipped" }),
     });
+  });
+
+  it("says on the order's own log what it took off, under the decision's key", async () => {
+    // The column going down with nothing on the log is the defect this pins: the fold's committed
+    // figure is the sum of the commitments less every release, so a release the log never hears
+    // about leaves every reader of the fold reporting money the row no longer holds. The key is the
+    // decision being undone - the case and the round it was decided in - so a retried reopen finds
+    // its row rather than appending a second release.
+    const r = res();
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
+
+    const appended = prisma.__tx.order_events.create.mock.calls.map(([arg]: any) => arg.data);
+    expect(appended).toEqual([
+      {
+        orderId: "order-1",
+        seq: 1,
+        at: expect.any(Date),
+        kind: "refund_released",
+        actorType: "admin",
+        actorId: "admin-1",
+        idempotencyKey: "refund_released:order-1:case-decision:case-1:released",
+        data: { amountMinor: 30_00 },
+      },
+    ]);
   });
 
   it("does not reset the case when the order's refund moved out from under it", async () => {

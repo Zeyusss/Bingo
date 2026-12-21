@@ -29,7 +29,13 @@ jest.mock("@packages/libs/prisma", () => ({
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     // The close writes the loss onto the order's own log, in the same transaction as the
     // columns. These cases assert on the columns, so the fake answers a fresh append.
-    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
+    // The append's version move, answered as the row these fixtures model: they carry no
+    // `stateVersion`, so every append computes 1 and the reply has to be that same 1 - the shared
+    // `rawCommandDouble` climbs instead, and with two appends in one transaction (the release, then
+    // the close's own event) the second one is refused for a number the log does not hold. Canned on
+    // purpose and named here: these cases are about the columns, and the version and seq are
+    // modelled against a real row store in the release-movement spec.
+    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 1 }, cursor: { firstBatch: [] }, ok: 1 })),
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.
@@ -223,7 +229,13 @@ const makeTx = (row: Row, options: { closedMiss?: boolean } = {}) => {
   };
   const tx: any = {
     // The version move is a raw command on this handle, like every other write the close makes.
-    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
+    // The append's version move, answered as the row these fixtures model: they carry no
+    // `stateVersion`, so every append computes 1 and the reply has to be that same 1 - the shared
+    // `rawCommandDouble` climbs instead, and with two appends in one transaction (the release, then
+    // the close's own event) the second one is refused for a number the log does not hold. Canned on
+    // purpose and named here: these cases are about the columns, and the version and seq are
+    // modelled against a real row store in the release-movement spec.
+    $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 1 }, cursor: { firstBatch: [] }, ok: 1 })),
     orders,
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
     // The abandoned arm's holding-cases read, answered by the pipeline double: no case rows

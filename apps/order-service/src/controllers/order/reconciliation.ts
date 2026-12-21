@@ -43,7 +43,7 @@ import {
 } from "../../utils/reconciliation-money";
 import { providerRefundWrite } from "../../utils/reconciliation-refund-write";
 import { syncSellerLedgerInTransaction } from "../../utils/seller-ledger-write";
-import { releaseRefundedMinor, sameNumberAsRead } from "../../utils/order-refund-record";
+import { recordRefundMovementIn, releaseRefundedMinor, sameNumberAsRead } from "../../utils/order-refund-record";
 import {
   HOLDING_CASE_STATUSES,
   RESERVATION_HOLDING_REFUND_STATUSES,
@@ -1199,6 +1199,12 @@ export const closeLostChargeback = async (
           tx,
           orderId: order.id,
           amountMinor: releaseMinor,
+          // The close that made the release necessary, under the same identity its own
+          // `chargeback_lost` event carries below: the dispute when the order names one, the close
+          // when it does not. A second close of the same row finds the key and appends nothing.
+          discriminator: disputeId ? `dispute:${disputeId}:released` : `close:${order.id}:released`,
+          actorType: "admin",
+          actorId: req.user.id,
         });
         if (!released.ok && released.reason === "conflict") {
           throw new Error(
@@ -1299,6 +1305,28 @@ export const closeLostChargeback = async (
         throw new ChargebackCloseMovedOn(
           `order ${order.id} was no longer the row this close read when the loss was written, so the close wrote nothing on the order`,
         );
+      }
+
+      // The abandoned arm moved the committed figure - it assigned the marker over it - so the
+      // order's log says what moved, in the same commit, before anything else reads the row. The
+      // movement is signed because the assignment can also raise the figure: a marker standing
+      // above the reservation is money that moved and was never recorded as committed, and the
+      // writer picks the kind from the direction. Keyed on the close's own identity, so a
+      // re-delivered close finds its row rather than appending a second movement.
+      if (abandonedRefund) {
+        const markerAfter =
+          order.refundSettledMinor === null || order.refundSettledMinor === undefined
+            ? 0
+            : Math.max(0, Math.round(Number(order.refundSettledMinor)));
+        const recordedBefore = Math.max(0, Math.round(Number(order.refundedMinor ?? 0)));
+        await recordRefundMovementIn({
+          tx,
+          orderId: order.id,
+          movementMinor: markerAfter - recordedBefore,
+          discriminator: disputeId ? `dispute:${disputeId}:abandoned` : `close:${order.id}:abandoned`,
+          actorType: "admin",
+          actorId: req.user.id,
+        });
       }
 
       // The figure last, derived: the id this close named is written above, and the ledger already

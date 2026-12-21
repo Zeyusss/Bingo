@@ -21,11 +21,14 @@ import type { Prisma } from "@prisma/client";
 // two copies of one number, for two reasons that point the same way.
 //
 // The column is money COMMITTED: it rises when a decision or a payout reserves an amount, and it
-// falls when `releaseRefundedMinor` gives a reservation back because the refund was refused or
-// failed. The fold's figure is money that MOVED: only `refund_settled` adds to it
-// (order-state.ts:678), `refund_committed` sets the pending word and adds nothing, and no kind
-// subtracts. So the column answers "what have we promised", the fold answers "what has gone back",
-// and the two agree only on an order whose whole commitment settled and nothing was ever released.
+// falls when a reservation comes back off - `releaseRefundedMinor` gives one back because the refund
+// was refused or failed, a settle takes off the part the provider had already paid inside the
+// decision's lifetime, and the chargeback close abandons one the bank made pointless. The fold
+// carries the same question beside its own: `committedMinor` is the sum of `refund_committed`
+// movements less every `refund_released` movement, while the fold's `refundedMinor` is money that
+// MOVED, which only `refund_settled` adds to (order-state.ts:678). So the column and the fold's
+// `committedMinor` answer the same question and must agree, and the fold's `refundedMinor` answers a
+// different one.
 //
 // Each reader, against the source it takes:
 //   - the buyer's status sentence ("X of Y has been refunded") FOLDS the log. It is a sentence
@@ -37,10 +40,11 @@ import type { Prisma } from "@prisma/client";
 //     (order-events-replay.ts:258-276).
 //
 // The rule for the next person adding a reader: a figure about now takes the column, a sentence
-// about what happened takes the fold. And for the next person adding a writer: a recorder that
-// moves the column either appends the event describing the move in the same transaction
-// (`raiseRefundedMinorToTotal` does, and refuses to commit without it) or says here why the log
-// cannot carry it - `releaseRefundedMinor` is the one that cannot, because the log has no decrease.
+// about what happened takes the fold. And for the next person adding a writer: every recorder that
+// moves the column appends the event describing the move in the same transaction - `refund_committed`
+// for a raise, `refund_released` for a lowering, carrying the movement and never the figure it
+// leaves - because a column that can go down while its log can only go up leaves every reader of the
+// fold reporting more committed than the row holds.
 
 import prisma from "@packages/libs/prisma";
 import { orderTotalMinorOf } from "@packages/utils/order-total-minor";
@@ -50,6 +54,7 @@ import { reservationHoldingStatusClause } from "./case-release";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { orderEventKey, recordOrderEventIn, recordOrderEventOnly } from "./order-events";
 import { deriveOrderState } from "@packages/utils/order-state";
+import type { OrderEventActor } from "@packages/utils/order-state";
 import { storedHeadlineEvent } from "./order-headline";
 import { readOrderLog, type OrderLogRowsClient } from "./order-log-rows";
 import { countedMovementClaim, movementCandidatesByAmount, movementReleasedByFailure, settledRefundMovement } from "@packages/utils/settled-refund-movement";
@@ -1073,6 +1078,45 @@ export const recordRefundedMinor = async (input: {
 };
 
 /**
+ * Append the movement a writer made to an order's committed refund figure, in that writer's own
+ * transaction.
+ *
+ * The column and the fold are two accounts of one figure: `orders.refundedMinor` is money
+ * committed, and the fold's `committedMinor` is the sum of `refund_committed` movements less every
+ * `refund_released` movement. A writer that moves the column and appends nothing leaves the fold
+ * reporting a figure the row does not hold - more committed after a release, less after a raise -
+ * and a later decision capped against the log then reserves against money already released.
+ *
+ * The direction is the movement's and not the site's, because four of the writers that lower the
+ * column can also raise it: the settle's clamp at what moved sets the figure UP to the marker when
+ * the marker already stands above the reservation, and the chargeback close's abandoned arm assigns
+ * the marker whether it is above or below. A caller therefore hands over what it moved - `after`
+ * minus `before`, in the direction the column went - and this picks the kind.
+ *
+ * A movement of zero appends nothing: nothing moved, and an event saying so would be a fact the
+ * row does not carry.
+ */
+export const recordRefundMovementIn = async (input: {
+  tx: Prisma.TransactionClient;
+  orderId: string;
+  movementMinor: number;
+  discriminator: string;
+  actorType: OrderEventActor;
+  actorId?: string | null;
+}): Promise<void> => {
+  const movement = Math.round(Number(input.movementMinor));
+  if (!Number.isFinite(movement) || movement === 0) return;
+  await recordOrderEventOnly(input.tx, {
+    orderId: input.orderId,
+    kind: movement > 0 ? "refund_committed" : "refund_released",
+    actorType: input.actorType,
+    actorId: input.actorId ?? null,
+    discriminator: input.discriminator,
+    data: { amountMinor: Math.abs(movement) },
+  });
+};
+
+/**
  * Give a reservation back, when the payout it was made for never happens.
  *
  * A decision records what it is about to refund before the money moves, so the cap
@@ -1086,8 +1130,13 @@ export const releaseRefundedMinor = async (input: {
   tx: Prisma.TransactionClient;
   orderId: string;
   amountMinor: number;
+  /** What makes the release one fact rather than two: the decision, close or case it belongs to. */
+  discriminator: string;
+  /** Who the release belongs to. The two callers are admin routes, and the log says so. */
+  actorType: OrderEventActor;
+  actorId?: string | null;
 }): Promise<
-  | { ok: true; refundedTotal: number }
+  | { ok: true; refundedTotal: number; releasedMinor: number }
   // `recordedMinor` is the figure the order carried when the release found less than it was asked
   // to take off. It travels with the refusal because it is the only evidence of what the row
   // actually holds, and the caller's sentence is read by a person deciding whether there is a hold
@@ -1157,7 +1206,25 @@ export const releaseRefundedMinor = async (input: {
   // corruption, not a state this app produces. That is why the caller's sentence names the
   // status the row carries and not the figure, and why the figure is not added to this return.
   if (written?.count === 0) return { ok: false, reason: "conflict", refundStatus: fresh?.refundStatus ?? null };
-  return { ok: true, refundedTotal: nextTotal };
+  // What actually came off, which is not always what the caller asked for: the floor above keeps
+  // money that moved on the row, so a release larger than the difference between the reservation and
+  // the marker releases only the difference. The log carries the movement for the same reason
+  // `refund_committed` does after the sweep's own fix - the fold sums movements, so an event
+  // carrying `nextTotal` would be added to the commitments before it and state a figure nobody wrote.
+  const releasedMinor = recorded - nextTotal;
+  // In the caller's transaction, after the write it describes: the append's own claim is the
+  // release's compare-and-set above, and the movement writer is the one for a caller that has
+  // already moved the row's columns. A second attempt under the same key finds the row and appends
+  // nothing, which is why the key names the decision rather than the attempt.
+  await recordRefundMovementIn({
+    tx: input.tx,
+    orderId: input.orderId,
+    movementMinor: -releasedMinor,
+    discriminator: input.discriminator,
+    actorType: input.actorType,
+    actorId: input.actorId,
+  });
+  return { ok: true, refundedTotal: nextTotal, releasedMinor };
 };
 
 /**
