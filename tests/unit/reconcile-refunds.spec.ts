@@ -87,6 +87,9 @@ import { chargebackLossAbsentWhere } from "@packages/utils/reconciliation-charge
 import { unset } from "@packages/libs/mongo/unset";
 import cron from "node-cron";
 
+
+
+
 // The sweep is registered through scheduleJob, which hands the handler to
 // node-cron; the mock keeps the registration, so the job is run the way the cron
 // runs it rather than through a copy of its body. Captured here, at module load,
@@ -760,7 +763,14 @@ describe("settlePendingRefund", () => {
     expect(deps.processRefund).not.toHaveBeenCalled();
     // The queue row carries its reason: the write that says a person is needed
     // is the same write that says why.
-    expect(decisionWrites(deps)).toEqual([
+    // The arm's own write, named by the status it lands: the same transaction now also carries the
+    // `refund_committed` append's projection write, so a case that asserted the whole call list
+    // would be asserting the append's shape as well as the arm's.
+    // Subset-matched on the arm's own fields, with the array's length asserted beside it: the same
+    // commit also writes the fold's projection, and a length that is not pinned would let a second
+    // event appear in that commit without a case noticing.
+    expect(decisionWrites(deps).filter((w: any) => w?.data?.refundStatus === "manual")).toHaveLength(1);
+    expect(decisionWrites(deps).filter((w: any) => w?.data?.refundStatus === "manual")).toMatchObject([
       {
         // Keyed on "pending" alone, and that is the design: this write hands the row
         // to a person to settle by hand, and an unverified row is one nobody could

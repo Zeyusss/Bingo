@@ -23,6 +23,12 @@ jest.mock("@packages/libs/prisma", () => {
     notifications: { create: jest.fn() },
     payment_drifts: { upsert: jest.fn(), findUnique: jest.fn(), findMany: jest.fn() },
   };
+  // The allocation arm appends its `refund_committed` event in the same transaction as the figure,
+  // so the double answers the version write the append makes; without it the append throws and the
+  // allocation aborts, which reads as a missing write rather than a fixture gap.
+  client.orders.findUnique = jest.fn(async () => ({ stateVersion: 0 }));
+  client.order_events.findMany = jest.fn(async () => []);
+  client.$runCommandRaw = jest.fn(async () => ({ value: { stateVersion: 1 } }));
   client.$transaction = jest.fn((fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(client)));
   return { __esModule: true, default: client };
 });

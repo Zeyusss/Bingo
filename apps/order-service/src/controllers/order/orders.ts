@@ -3377,6 +3377,23 @@ export const createOrder = async (
                   },
                 });
                 if ((written?.count ?? 0) === 0) throw allocationConflict;
+                // The log entry for the figure this write set, in the same transaction and on the
+                // allocation arm only: a write that added nothing set no figure, and an event
+                // claiming a commitment there would be the same lie in the other direction. The
+                // append is here rather than anywhere else in this function - the order-created
+                // event 900 lines above is not an append for this write - because "the function
+                // appends something" is exactly the reading that missed this arm.
+                if (allocation.addedMinor > 0) {
+                  await recordOrderEventOnly(tx, {
+                    orderId: allocation.orderId,
+                    kind: "refund_committed",
+                    actorType: "system",
+                    // The ids this allocation placed, so a redelivered event that names the same
+                    // refunds is the same fact and a second partial is its own.
+                    discriminator: `provider-refund-commit:${claimedIds.slice().sort().join("+") || allocation.addedMinor}`,
+                    data: { amountMinor: allocation.addedMinor },
+                  });
+                }
                 // Row 1001's blocker. A settled refund can refund one order of the payment
                 // in full while the charge itself is not refunded in full, which lands in
                 // this branch - and then the order carries its total with a status that

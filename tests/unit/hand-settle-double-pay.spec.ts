@@ -181,6 +181,17 @@ import { cancelOrder, settleManualOrderRefund } from "../../apps/order-service/s
 import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../apps/order-service/src/utils/case-decision";
 import { PENDING_REFUND_SELECT, settlePendingRefund } from "../../apps/order-service/src/utils/settle-pending-refund";
 
+// The sweep's hand-off now writes the row and appends its `refund_committed` event in one
+// transaction, so a double for `deps.prisma` has to be able to open one. The handle the callback
+// receives is marked the way Prisma marks an interactive transaction, and it reads through to the
+// same fixture, so every assertion below still sees the calls it made.
+const withTx = (client: any) => ({
+  ...client,
+  $transaction: (fn: any) =>
+    fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle({ ...client })),
+});
+
+
 const db = prisma as any;
 const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
 
@@ -344,7 +355,7 @@ describe("the cancel path, the day-old sweep and the hand settle", () => {
       for (const [key, value] of Object.entries(data ?? {})) sweepState.row[key] = value;
     };
     const deps = {
-      prisma: {
+      prisma: withTx({
         order_events: { findUnique: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]), create: jest.fn(async (args: any) => args?.data ?? {}) },
         $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 2 } })),
         orders: {
@@ -359,7 +370,7 @@ describe("the cancel path, the day-old sweep and the hand settle", () => {
           findFirst: jest.fn(async () => ({ id: "admin-1" })),
           findUnique: jest.fn(async () => ({ id: "admin-1" })),
         },
-      },
+      }),
       refundAlreadyIssued: mockRefundAlreadyIssued,
       refundStateAtProvider: async (...a: any[]) => ({ state: await mockRefundState(...a), refundIds: [] }),
       processRefund: mockProcessRefund,
@@ -590,7 +601,7 @@ describe("the sweep's projection", () => {
 
     const written: Record<string, any> = {};
     const deps = {
-      prisma: {
+      prisma: withTx({
         order_events: { findUnique: jest.fn().mockResolvedValue(null), findMany: jest.fn().mockResolvedValue([]), create: jest.fn(async (args: any) => args?.data ?? {}) },
         $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 2 } })),
         orders: {
@@ -605,7 +616,7 @@ describe("the sweep's projection", () => {
           findFirst: jest.fn(async () => ({ id: "admin-1" })),
           findUnique: jest.fn(async () => ({ id: "admin-1" })),
         },
-      },
+      }),
       refundAlreadyIssued: mockRefundAlreadyIssued,
       refundStateAtProvider: async (...a: any[]) => ({ state: await mockRefundState(...a), refundIds: [] }),
       processRefund: mockProcessRefund,
@@ -731,14 +742,14 @@ describe("the marker the sweep writes when it settles a refund", () => {
       }),
     };
     return {
-      prisma: {
+      prisma: withTx({
         orders,
         order_events,
         $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 2 } })),
         notifications: { create: jest.fn(async () => ({})) },
         users: { findUnique: jest.fn(async () => ({ id: "buyer-1" })) },
         $transaction: (fn: any) => fn(asTransactionHandle({ orders, order_events, $runCommandRaw: jest.fn(async () => ({ value: { stateVersion: 2 } })) })),
-      },
+      }),
       refundAlreadyIssued: mockRefundAlreadyIssued,
       refundStateAtProvider: async (...a: any[]) => ({ state: await mockRefundState(...a), refundIds: [] }),
       processRefund: mockProcessRefund,
