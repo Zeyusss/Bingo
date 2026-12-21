@@ -1501,9 +1501,28 @@ describe("a write the CSRF register does not read", () => {
   });
 
   it("does not fail a write in a registered file", () => {
-    const violations = unscopedWrites([write(CSRF_SCOPED_FILES[0], "/api/thing")]);
+    // Named rather than indexed: `CSRF_SCOPED_FILES[0]` is a different file the moment the register
+    // is reordered, and a case that pins "a registered file passes" should say which file it means.
+    const violations = unscopedWrites([
+      write("apps/auth-service/src/routes/auth.routes.ts", "/api/thing"),
+    ]);
 
     expect(violations).toEqual([]);
+  });
+
+  it("reads the order mount, and would stop reading it if the register lost it", () => {
+    // The order service is the mount this rule was extended to last, and nothing named it: the only
+    // case that covers it is the whole-tree read below, whose title is about the repository. So a
+    // register edit that dropped this file would red a case nobody would look at for this reason.
+    const orderWrite = write("apps/order-service/src/routes/order.routes.ts", "/order/api/thing");
+    expect(unscopedWrites([orderWrite])).toEqual([]);
+
+    const withoutOrder = CSRF_SCOPED_FILES.filter(
+      (file: string) => file !== "apps/order-service/src/routes/order.routes.ts",
+    );
+    expect(
+      unscopedWrites([orderWrite], withoutOrder).map((v: { rule: string }) => v.rule),
+    ).toEqual(["csrf-unscoped-write"]);
   });
 
   it("does not fail the webhook, which has no cookie to ride", () => {
