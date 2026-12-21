@@ -54,6 +54,7 @@ import { UNSHOWABLE } from "@packages/utils/message-content";
 import { conversationPreview, readMessages } from "@packages/libs/message-read";
 import { getUserConversations, fetchMessages } from "../../apps/chatting-service/src/controllers/chatting";
 import { storedContentAnswer } from "../support/message-content-fake";
+import { guardSharedDouble } from "../helpers/shared-double-guard";
 
 const db = prisma as any;
 
@@ -80,8 +81,24 @@ const makeRes = () => {
 
 let errorSpy: jest.SpyInstance;
 
+// The mocked client is created once at module load and never re-created, so its members outlive a
+// case. message.findMany and message.aggregateRaw are put back by the beforeEach below, and six more
+// are reset there because the guard named them: the conversation and seller reads are armed by the
+// later cases and nothing put them back. Those eight are not watched. The two user reads no case
+// arms are watched, so a case that starts arming one is caught rather than inherited.
+guardSharedDouble("message-read client", prisma as any, [
+  "users.findMany",
+  "users.findUnique",
+]);
+
 beforeEach(() => {
   jest.clearAllMocks();
+  db.conversationGroup.findMany.mockReset();
+  db.conversationGroup.findUnique.mockReset();
+  db.participant.findMany.mockReset();
+  db.participant.findFirst.mockReset();
+  db.sellers.findMany.mockReset();
+  db.sellers.findUnique.mockReset();
   errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
   db.message.findMany.mockResolvedValue(rows);
   db.message.aggregateRaw.mockImplementation(storedContentAnswer(rows));
