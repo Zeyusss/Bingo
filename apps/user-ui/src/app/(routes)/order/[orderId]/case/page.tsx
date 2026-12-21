@@ -39,7 +39,7 @@ import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
 import { Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "react-hot-toast";
 
 type HelpState = {
@@ -619,6 +619,15 @@ const page = () => {
         // order page is where an ask starts.
         <div>
           <p className="text-sm text-gray-700">You have not asked the seller about this order.</p>
+          {/* The sentence the route answers this state with states the rule and names no control,
+              because it prints on the order page beside the message button too. Here there is no
+              such button, so the move is named where the buyer is standing: a link, not a phrase. */}
+          <p className="mt-2 text-sm text-gray-700">
+            <Link href={`/order/${orderId}`} className="text-blue-600 underline">
+              Message the seller from your order page
+            </Link>
+            .
+          </p>
           {preAskDeadline(help) ? (
             // Before the ask, the deadline is still running: the buyer who has not
             // messaged the seller yet is the one the date matters most to. The tense is

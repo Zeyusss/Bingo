@@ -245,7 +245,11 @@ export type EligibilityReason =
  * sentences here end where the truth ends.
  */
 export const BUYER_REASON_SENTENCES: Record<EligibilityReason, string> = {
-  no_help_request: "Message the seller first: a case opens 48 hours after you do.",
+  // This one prints on two surfaces with different controls: the order page, beside the button
+  // that sends the message, and the case page's waiting panel, which has no such button. So it
+  // states the rule and names no control - true on both - rather than instructing a click that
+  // only one of them can take. Row 3019's shape, one surface out.
+  no_help_request: "A case opens 48 hours after you first message the seller about this order.",
   locked: "A case opens 48 hours after you first message the seller, or once the parcel was due.",
   past_window: "The window for opening a case on this order has closed.",
   past_refund_limit:
@@ -292,11 +296,16 @@ export const BUYER_REASON_SENTENCES: Record<EligibilityReason, string> = {
   case_already_decided:
     "This order already has a case that was decided. A second case cannot be opened for it.",
   funds_frozen: "This order already has money held for a case.",
+  // Both of these print on the case page's waiting panel, where the buyer has asked, cannot open a
+  // case, and has no message control on the screen - so each ends with the one destination that is
+  // on every surface at both widths. The route's own map used to carry a second copy of these two
+  // sentences, which is how one of them ended up with the exit and the other without it (row 834).
   no_estimate:
-    "This order has no delivery date yet, so a case for a parcel that never arrived cannot open.",
+    "This order has no delivery date yet, so a case for a parcel that never arrived cannot open. Use the contact page if the parcel is late.",
   // Nothing advances a stalled shipment: no job treats a parcel as lost, so the
   // old second half promised an unlock that never comes.
-  in_transit: "The carrier still has this parcel, so a case cannot open yet.",
+  in_transit:
+    "The carrier still has this parcel, so a case cannot open yet. Once the parcel is marked delivered you can open a case; use the contact page if it is already late.",
 };
 
 export const buyerReasonSentence = (reason?: string | null): string | null =>

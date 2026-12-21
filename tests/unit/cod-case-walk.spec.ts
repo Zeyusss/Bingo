@@ -398,14 +398,19 @@ describe("a cash on delivery order at the buyer's door", () => {
     // it", which nothing implements: no sweep watches a shipment for a carrier that went
     // quiet, so on the state the sentence describes - shipped and never arriving - it told
     // the buyer to wait for a transition no code produces.
-    expect(body.message).toMatch(/once the carrier marks it delivered/);
+    expect(body.message).toMatch(/once the parcel is marked delivered you can open a case/i);
     expect(body.message).not.toMatch(/stops updating/);
     // And the exit is named, because on a parcel that is already late this refusal is the
     // end of both routes: the case is refused here and the ask runs into the same wall. The
     // no_estimate arm above ends with a person to reach; this one named nobody, which is why
     // the false clause read as a door. A later simplification cannot drop the exit while
     // this case stays green.
-    expect(body.message).toMatch(/message the seller and contact support/);
+    //
+    // The exit is the contact page. The sentence used to also say "message the seller", and
+    // that half is gone: this refusal is read on the case page, which has no message control
+    // in any state (row 3019). The second assertion is the one that keeps it gone.
+    expect(body.message).toMatch(/use the contact page/i);
+    expect(body.message).not.toMatch(/message the seller/i);
     expect(prisma.__rows("order_cases")).toHaveLength(0);
   });
 
