@@ -109,6 +109,22 @@ const changedSpecs = ({ base, files, git: run = git }) => {
   return [...new Set([...committed, ...working, ...untracked])].filter(IS_SPEC).sort();
 };
 
+/**
+ * Every path this branch touched, not only the specs.
+ *
+ * `changedSpecs` filters to specs because those are what the compiler is pointed at. The verdict
+ * needs the unfiltered list: an error in a file this branch changed is this branch's error even
+ * when the file is not a spec, and calling it "not compared" without saying whose it is is how a
+ * cut's own TS6133 was read as somebody else's debt.
+ */
+const touchedPaths = ({ base, files, git: run = git }) => {
+  if (files) return [...files];
+  const committed = run(["diff", "--name-only", "--diff-filter=d", `${base}...HEAD`]);
+  const working = run(["diff", "--name-only", "--diff-filter=d", "HEAD"]);
+  const untracked = run(["ls-files", "--others", "--exclude-standard"]);
+  return [...new Set([...committed, ...working, ...untracked])].sort();
+};
+
 const writeTempConfig = (files) => {
   const target = path.join(ROOT, TEMP_CONFIG);
   const relative = files.map((file) => path.relative(path.dirname(target), path.join(ROOT, file)).split(path.sep).join("/"));
@@ -211,19 +227,24 @@ const loadBaseline = () => {
 // because failing on that debt would block every pull request. What it may not do is call itself
 // clean: a run whose only errors were in an imported file read as a pass, and that is how a cut
 // carrying a real TS2339 in the page its spec imports was signed.
-const verdictLine = ({ changedCount, scopedCount, outside, outsideFiles = [] }) => {
+const verdictLine = ({ changedCount, scopedCount, outside, outsideFiles = [], outsideInDiff = [] }) => {
+  // The first clause may not say "no error" while anything was left un-compared: two readers took
+  // that clause as the verdict on a head whose error was in a file the cut had changed, and signed
+  // it. The clause now says what was compared and how much of it was clean, and the un-compared
+  // population is named with its own verdict.
   const compared = scopedCount === 0
-    ? "no error in a changed file"
+    ? `${changedCount} changed spec file(s) compared, 0 errors in them`
     : `${scopedCount} error(s) in changed file(s), every one recorded by the baseline`;
   if (outside > 0) {
-    // Named, because "two errors somewhere you cannot see" is a count a reader cannot act on.
-    // The exit code stays 0: this is legibility, not a gate. The trade above is deliberate - a
-    // run that failed on imported debt would block every pull request - and tightening it here
-    // would be a different decision, made somewhere else.
     const named = outsideFiles.length
       ? `: ${outsideFiles.map((entry) => `${entry.file} (${entry.count})`).join(", ")}`
       : "";
-    return `${compared}; ${outside} error(s) in file(s) the changed specs import were not compared${named}`;
+    const own = outsideInDiff.length
+      ? `; ${outsideInDiff.reduce((sum, entry) => sum + entry.count, 0)} of them in file(s) this branch changes (${outsideInDiff
+          .map((entry) => `${entry.file} (${entry.count})`)
+          .join(", ")}) - debt in a file this branch touched, and whether the branch caused it is not measured here`
+      : "; none of them in a file this branch changes, so that is debt this branch did not add";
+    return `${compared}; ${outside} error(s) in file(s) the changed specs import were NOT compared${named}${own}`;
   }
   return `clean: ${changedCount} spec file(s), ${scopedCount === 0 ? "no error reported" : `${scopedCount} error(s) reported, every one recorded by the baseline`}`;
 };
@@ -312,11 +333,25 @@ const main = () => {
 
   const { added, scoped, outside, outsideFiles } = verdict({ changed, errors, baseline: loadBaseline() });
 
+  // The un-compared errors are split by whether this branch touches the file. Debt this branch did
+  // not add is printed and does not fail the run - failing on it would block every pull request -
+  // but an error in a file the branch changes is the branch's own, and the exit code carries that
+  // verdict instead of leaving a reader to parse two clauses.
+  const touched = new Set(touchedPaths({ base, files }));
+  const outsideInDiff = outsideFiles.filter((entry) => touched.has(entry.file));
+
   // Errors in files the changed specs import are counted, never compared - the same stance the
   // whole-tree check takes about files outside the spec scopes. The verdict line carries the count
   // so the number is visible rather than silently dropped, and so the run cannot read as a pass.
   if (added.length === 0) {
-    console.log(verdictLine({ changedCount: changed.length, scopedCount: scoped.length, outside, outsideFiles }));
+    console.log(verdictLine({ changedCount: changed.length, scopedCount: scoped.length, outside, outsideFiles, outsideInDiff }));
+    if (outsideInDiff.length > 0) {
+      for (const entry of outsideInDiff) {
+        console.error(`  OWN_ERROR  ${entry.file}  ${entry.count} error(s) in a file this branch changes, in a file the spec type-check did not compare. Touched is not caused: the branch may have moved this file without adding the error.`);
+      }
+      console.error(`${outsideInDiff.reduce((sum, entry) => sum + entry.count, 0)} error(s) in file(s) this branch changes, which the changed-spec type-check did not compare.`);
+      return 1;
+    }
     return 0;
   }
   for (const entry of added) {
@@ -337,4 +372,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { changedSpecs, verdict, verdictLine, IS_SPEC, CannotRun, compilerDidNotFinish };
+module.exports = { changedSpecs, touchedPaths, verdict, verdictLine, IS_SPEC, CannotRun, compilerDidNotFinish };

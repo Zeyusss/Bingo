@@ -68,8 +68,12 @@ describe("typecheck-changed-specs", () => {
 
     const printed = verdictLine({ changedCount: 1, scopedCount: scoped.length, outside, outsideFiles });
     expect(printed).not.toContain("clean");
-    expect(printed).toContain("no error in a changed file");
-    expect(printed).toContain("1 error(s) in file(s) the changed specs import were not compared");
+    // The clause that cost two signatures: "no error in a changed file" was read as the verdict
+    // while the error sat in a file the cut had changed. It now says what was compared and how
+    // much of it was clean, and never the bare "no error".
+    expect(printed).not.toContain("no error in a changed file");
+    expect(printed).toContain("1 changed spec file(s) compared, 0 errors in them");
+    expect(printed).toContain("1 error(s) in file(s) the changed specs import were NOT compared");
 
     // And a run with nothing outside still says clean, so the word keeps its meaning.
     expect(verdictLine({ changedCount: 1, scopedCount: 0, outside: 0 })).toContain("clean:");
@@ -208,7 +212,50 @@ describe("typecheck-changed-specs", () => {
     expect(printed).toContain(`${first.file} (2)`);
     expect(printed).toContain(`${second.file} (1)`);
     // And the phrase the other cases read is still there, so naming did not replace the verdict.
-    expect(printed).toContain("3 error(s) in file(s) the changed specs import were not compared");
+    expect(printed).toContain("3 error(s) in file(s) the changed specs import were NOT compared");
+  });
+
+  it("fails when the un-compared error is in a file this branch changes, because that is the branch's error", () => {
+    // The row's own case: the error was in a file the cut changed, the verdict said "no error in a
+    // changed file", and two readers signed it. Debt the branch did not add still exits 0 - failing
+    // on it would block every pull request - but an error in a file this branch touches is the
+    // branch's own, and the exit code has to carry that rather than a reader parsing two clauses.
+    // The spec goes under tests/unit and the file it imports under tests/fixtures, and neither
+    // choice is free. A fixture under apps/ is listed by the scanners that walk the source tree -
+    // check-refund-status-one-writer.js lists a directory and then reads what it listed, and
+    // #2513's Unit run threw ENOENT on this path while the finally deleted it. A fixture under
+    // tests/unit is worse: `IS_SPEC` matches any .ts under tests/unit, so the imported file would
+    // be compiled as a changed spec and the error would stop being "outside" - the case would pass
+    // for the wrong reason. tests/fixtures is neither walked by the source scanners nor inside the
+    // spec roots, so the error stays un-compared and the file stays this branch's.
+    const specPath = path.join(ROOT, "tests/unit/zz-own-error.spec.ts");
+    const importPath = path.join(ROOT, "tests/fixtures/zz-own-error-import.ts");
+    fs.mkdirSync(path.dirname(importPath), { recursive: true });
+    fs.writeFileSync(importPath, "export const broken: number = \"not a number\";\n");
+    fs.writeFileSync(
+      specPath,
+      "import { broken } from \"../fixtures/zz-own-error-import\";\n\nit(\"pins the import\", () => {\n  expect(broken).toBe(1);\n});\n",
+    );
+    try {
+      const run = spawnSync(
+        process.execPath,
+        ["scripts/typecheck-changed-specs.js", "--base", "HEAD"],
+        { cwd: ROOT, encoding: "utf8" },
+      );
+      // Both files are untracked, so both are in the touched set; the spec is compiled and the app
+      // file's error is outside it but this branch's.
+      expect(run.stdout).toContain("in file(s) this branch changes");
+      // Touched is not caused: the verdict says the file is one this branch changes, and does not
+      // claim the branch put the error there - the baseline covers `tests/` only, so a touched
+      // non-spec file can carry older debt.
+      expect(run.stdout).toContain("debt in a file this branch touched");
+      expect(run.stdout).not.toContain("no error in a changed file");
+      expect(run.status).toBe(1);
+    } finally {
+      fs.rmSync(specPath, { force: true });
+      fs.rmSync(importPath, { force: true });
+      fs.rmdirSync(path.dirname(importPath), { recursive: false });
+    }
   });
 
   it("exits 0 when the only errors are in a file the changed spec imports, and says so", () => {
@@ -237,7 +284,7 @@ describe("typecheck-changed-specs", () => {
       // The error is in the imported file, so the run counts it and does not say clean. (Naming
       // the file is a separate cut; this case is about the exit code only, and asserting the name
       // here would make it depend on that one.)
-      expect(run.stdout).toContain("1 error(s) in file(s) the changed specs import were not compared");
+      expect(run.stdout).toContain("1 error(s) in file(s) the changed specs import were NOT compared");
       expect(run.stdout).not.toContain("clean:");
       // And the exit code stays 0. This is the assertion the cut exists for.
       expect(run.status).toBe(0);
