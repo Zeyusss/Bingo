@@ -16,6 +16,7 @@ import {
   nothingLeftToSend,
   refundStateRefusesCancel,
 } from "@packages/utils/cancel-refusal";
+import { cancelledAfterPaymentStampWhere } from "../../utils/cancelled-after-payment";
 import { refundOnRecordRefusal } from "../../utils/order-cancel-refund-on-record";
 import { refundPromiseKey } from "@packages/utils/refund-promise-key";
 import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../utils/case-decision";
@@ -1238,18 +1239,10 @@ export const createOrder = async (
             // with us is not "nothing to claim for", and without this the row they read is
             // indistinguishable from a cancellation that took nothing. Conditional on the
             // state this arm just read, so a refund recorded in between is not stamped over.
+            // The where is a builder so it can be driven against rows: both of its clauses are
+            // filters on optional columns, and a wrong shape there matches no row silently.
             const stamped = await prisma.orders.updateMany({
-              where: {
-                id: { in: orderIds },
-                status: "Cancelled",
-                // Paired, not a bare null: on this schema a null matches only an explicit null,
-                // and this tree's own claims treat an absent refundStatus as a shape that exists
-                // (`unset("refundStatus")` is an arm of the delivery claim above). A row that
-                // never carried the field would otherwise be skipped - and skipped here means
-                // the buyer keeps reading "nothing to claim for" over their own money.
-                OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }],
-                refundedMinor: { not: { gt: 0 } },
-              },
+              where: cancelledAfterPaymentStampWhere(orderIds),
               data: {
                 needsReconciliationAt: new Date(),
                 reconciliationKind: "cancelled_after_payment",
