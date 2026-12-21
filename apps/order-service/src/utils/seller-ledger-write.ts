@@ -168,7 +168,10 @@ const writePlanned = async (
         entryType: plan.entryType,
         amountMinor: plan.amountMinor,
         direction,
-        availableAt: plan.availableAt,
+        // The raw command serialises what it is given as JSON, so a Date arrives at the server as a
+        // string and every later Prisma read of that column fails with "Failed to convert ... to
+        // DateTime". Extended JSON is what the driver understands: `$date` keeps the column a date.
+        availableAt: plan.availableAt ? { $date: new Date(plan.availableAt).toISOString() } : null,
         memo: plan.memo,
         idempotencyKey: plan.idempotencyKey,
       },

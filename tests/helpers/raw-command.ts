@@ -118,8 +118,17 @@ export const rawCommandDouble = (seed: Record<string, number> = {}) => {
       const seen = ledgerKeys.has(key);
       if (!seen) ledgerKeys.add(key);
       const set = command?.update?.$setOnInsert ?? {};
+      // Extended JSON is what the command carries; the row a caller reads back is the document the
+      // server would hold, so the ids and dates are unwrapped the way a read would return them.
+      const document = {
+        ...set,
+        orderId: set?.orderId?.$oid ?? set?.orderId,
+        shopId: set?.shopId?.$oid ?? set?.shopId,
+        availableAt: set?.availableAt?.$date ? new Date(set.availableAt.$date) : set?.availableAt,
+        idempotencyKey: key,
+      };
       return {
-        value: seen ? { idempotencyKey: key } : { ...set, idempotencyKey: key },
+        value: seen ? { idempotencyKey: key } : document,
         lastErrorObject: { updatedExisting: seen, n: 1, ...(seen ? {} : { upserted: `le_${ledgerKeys.size}` }) },
         ok: 1,
       };

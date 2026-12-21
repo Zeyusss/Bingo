@@ -61,7 +61,27 @@ jest.mock("@packages/libs/prisma", () => {
   const db: any = {
     // The version write answers the version it lands on: the writer compares that reply with
     // the number it computed and refuses to report a version the row does not hold.
-    $runCommandRaw: jest.fn(async () => {
+    $runCommandRaw: jest.fn(async (command: any) => {
+      // The seller ledger writer inserts with `findAndModify` on the idempotency key and reads which
+      // arm it took. Answering that with the version move would both leave this suite's ledger empty
+      // and move a version for a write that is not the version write.
+      if (command?.findAndModify === "ledger_entries") {
+        const key = command?.query?.idempotencyKey;
+        if (typeof key !== "string" || !key) {
+          throw new Error("ledger_entries.findAndModify was called without a query on idempotencyKey");
+        }
+        const existing = ledger.find((entry) => entry.idempotencyKey === key);
+        if (existing) return { value: existing, lastErrorObject: { updatedExisting: true, n: 1 }, ok: 1 };
+        const set = command.update.$setOnInsert;
+        const document = {
+          ...set,
+          orderId: set?.orderId?.$oid ?? set?.orderId,
+          shopId: set?.shopId?.$oid ?? set?.shopId,
+          availableAt: set?.availableAt?.$date ? new Date(set.availableAt.$date) : set?.availableAt,
+        };
+        ledger.push(document);
+        return { value: document, lastErrorObject: { updatedExisting: false, upserted: "le_new", n: 1 }, ok: 1 };
+      }
       row.stateVersion = Number(row.stateVersion ?? 0) + 1;
       return { value: { stateVersion: row.stateVersion } };
     }),

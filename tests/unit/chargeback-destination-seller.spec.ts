@@ -91,6 +91,9 @@ jest.mock("@packages/libs/prisma", () => {
       const row = {
         ...set,
         orderId: set?.orderId?.$oid ?? set?.orderId,
+        // The raw command carries dates as extended JSON; the rest of the double, and the
+        // writer's own reads, want a Date. A string here is a column Prisma cannot convert back.
+        availableAt: set?.availableAt?.$date ? new Date(set.availableAt.$date) : set?.availableAt,
         shopId: set?.shopId?.$oid ?? set?.shopId,
         _id: `le_${state.rows.length + 1}`,
       };
