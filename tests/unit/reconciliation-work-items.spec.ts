@@ -53,6 +53,7 @@ import {
   getReconciliationWorkItems,
   takeReconciliationWorkItem,
 } from "../../apps/order-service/src/controllers/order/reconciliation-work-items";
+import { registrationAt } from "../helpers/route-table";
 
 const applyDecision = applyExpiryDecision as jest.Mock;
 const items = (prisma as any).reconciliation_work_items;
@@ -545,7 +546,9 @@ describe("the routes this surface is reached by", () => {
   const registration = (path_: string) => {
     const at = routeFile.indexOf(`"${path_}"`);
     expect(at).toBeGreaterThan(-1);
-    return routeFile.slice(at, routeFile.indexOf(");", at));
+    // Bounded at the route's own end: the first ");" after the path can belong to the next
+    // registration, which is how a route that lost its limiter still read as carrying one.
+    return registrationAt(routeFile, at);
   };
 
   // Route -> the limiter it is registered behind, and the Redis store that limiter counts on. The

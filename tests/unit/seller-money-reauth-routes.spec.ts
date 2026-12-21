@@ -5,7 +5,6 @@
 // The withdrawal request is the newest of the three. The pull request's body claimed the
 // route carried re-authentication and it did not: it had the session, the role, the limiter
 // and CSRF, and a stolen session could turn a balance into a payout to a wallet it chose.
-import fs from "fs";
 import path from "path";
 
 jest.mock("@packages/libs/auth/recent-reauth", () => ({
@@ -19,33 +18,28 @@ jest.mock("@packages/libs/auth/recent-reauth", () => ({
 import { recentAuthAt } from "@packages/libs/auth/recent-reauth";
 import { REFRESH_COOKIE_BY_ROLE } from "@packages/libs/auth/cookie-options";
 import { requireRecentReauth } from "@packages/middleware/requireRecentReauth";
+import { routesIn } from "../helpers/route-table";
 
 const ROOT = path.resolve(__dirname, "../..");
 const ROUTE_FILE = "apps/order-service/src/routes/order.routes.ts";
 
-type Route = { where: string; method: string; chain: string };
-
-const routesIn = (file: string): Route[] => {
-  const text = fs.readFileSync(path.join(ROOT, file), "utf8");
-  const out: Route[] = [];
-  const pattern = /router\s*\.\s*(get|post|put|patch|delete)\s*\(/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text))) {
-    const end = text.indexOf(");", match.index);
-    const chain = text.slice(match.index, end === -1 ? undefined : end);
-    const line = text.slice(0, match.index).split("\n").length;
-    out.push({ where: `${file}:${line}`, method: match[1].toUpperCase(), chain });
-  }
-  return out;
-};
-
-const routes = routesIn(ROUTE_FILE);
+// The reader is shared (tests/helpers/route-table.ts) because each route has to be bounded at its
+// own end: a chain containing a call of its own - the delivery step's sentence-taking guard, the
+// limiters - puts a `);` before the route's real close, and slicing to the first one ran the slice
+// into the next registration. A route that lost its guard then read as carrying the neighbour's,
+// which is a case that cannot fail.
+const routes = routesIn(path.join(ROOT, ROUTE_FILE), ROUTE_FILE);
 // The seller routes whose subject is the money itself: where it is paid to, asking for it, and
 // the delivery step that starts it. sellerCsrf alone is not the selector - another seller write
 // carries it and moves no money (answering a help request). Moving a delivery's status is on the
 // list because its last step, Delivered, is what starts the shop's payout into the wallet: the
 // route was the one seller door onto that transition without this guard.
-const MONEY_PATHS = ["/seller/payout-destinations", "/seller/withdrawals", "/update-status/"];
+const MONEY_PATHS = [
+  "/seller/payout-destinations",
+  "/seller/withdrawals",
+  "/update-status/",
+  "/seller/close-uncollected-cod/",
+];
 const sellerMoneyWrites = routes.filter(
   (route) =>
     ["POST", "PUT", "PATCH", "DELETE"].includes(route.method) &&
@@ -75,7 +69,7 @@ beforeEach(() => jest.clearAllMocks());
 describe("the seller money routes carry a re-authentication guard", () => {
   it("reads a route table big enough to police", () => {
     expect(routes.length).toBeGreaterThan(40);
-    expect(sellerMoneyWrites.length).toBe(5);
+    expect(sellerMoneyWrites.length).toBe(6);
   });
 
   it("puts requireRecentReauth on every one of them", () => {
@@ -92,6 +86,13 @@ describe("the seller money routes carry a re-authentication guard", () => {
     // the guard's name rather than an exact identifier.
     expect(delivery[0].chain).toContain("requireRecentReauth");
     expect(delivery[0].chain).toContain("updateDeliveryStatus");
+  });
+
+  it("names the uncollected-cash close among them, because it writes off money the shop owes", () => {
+    const close = sellerMoneyWrites.filter((route) => route.chain.includes("/seller/close-uncollected-cod/"));
+    expect(close).toHaveLength(1);
+    expect(close[0].chain).toContain("requireRecentReauth");
+    expect(close[0].chain).toContain("closeUncollectedCodOrder");
   });
 
   it("names the withdrawal routes among them, so the body's claim is the code's", () => {

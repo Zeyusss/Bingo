@@ -1080,6 +1080,15 @@ router.post(
       retryAfter: 60,
     },
   }),
+  // Closing an order as never collected writes off money this shop is owed: the cash the
+  // courier was supposed to bring is the shop's earning, and this door is the seller saying it
+  // never arrived. That is a write in the seller's own favour, so a session minted by a password
+  // is not enough to assert it - the same password re-entry the payout routes and the delivery
+  // step carry (packages/middleware/requireRecentReauth.ts). The admin door below carries
+  // requireRecentAdminMfa for the same reason.
+  requireRecentReauthSaying(
+    "Confirm your password before closing an order as never collected: that writes off the money this shop is owed for it."
+  ),
   closeUncollectedCodOrder
 );
 router.post(

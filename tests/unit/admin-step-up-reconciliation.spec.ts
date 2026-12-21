@@ -34,6 +34,15 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
   __esModule: true,
   createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
+// The seller's password re-entry on the money routes is not this file's subject - the admin
+// step-up is - so both of the guard's shapes pass here and every case reaches the refusal it was
+// written for. Its own refusal is proven on the real seller routes in
+// seller-delivery-reauth-route.spec.ts and seller-uncollected-cod-reauth-route.spec.ts.
+jest.mock("@packages/middleware/requireRecentReauth", () => ({
+  __esModule: true,
+  requireRecentReauth: (_req: any, _res: any, next: any) => next(),
+  requireRecentReauthSaying: () => (_req: any, _res: any, next: any) => next(),
+}));
 jest.mock("@packages/middleware/closed-account-order-reads", () => ({
   __esModule: true,
   allowClosedAccountOrderReads: (_req: any, _res: any, next: any) => next(),

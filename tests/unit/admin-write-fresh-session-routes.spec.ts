@@ -3,8 +3,8 @@
 // registered without it across four route files, and the omission landed hardest
 // on the money. This reads the route tables and fails on any admin write that does
 // not carry the fresh guard, so the next one cannot slip in unnoticed.
-import fs from "fs";
 import path from "path";
+import { routesIn } from "../helpers/route-table";
 
 const ROUTE_FILES = [
   "apps/admin-service/src/routes/admin.routes.ts",
@@ -17,23 +17,12 @@ const ROUTE_FILES = [
 const ROOT = path.resolve(__dirname, "../..");
 const WRITE_METHODS = ["POST", "PUT", "PATCH", "DELETE"];
 
-type Route = { where: string; method: string; chain: string };
 
-const routesIn = (file: string): Route[] => {
-  const text = fs.readFileSync(path.join(ROOT, file), "utf8");
-  const out: Route[] = [];
-  const pattern = /router\s*\.\s*(get|post|put|patch|delete)\s*\(/g;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text))) {
-    const end = text.indexOf(");", match.index);
-    const chain = text.slice(match.index, end === -1 ? undefined : end);
-    const line = text.slice(0, match.index).split("\n").length;
-    out.push({ where: `${file}:${line}`, method: match[1].toUpperCase(), chain });
-  }
-  return out;
-};
 
-const routes = ROUTE_FILES.flatMap(routesIn);
+// The reader is shared (tests/helpers/route-table.ts): bounding a route at the first `);` ran the
+// slice past the route's own end whenever its chain contained a call, so a route that lost its
+// guard still read as guarded by the next registration's.
+const routes = ROUTE_FILES.flatMap((file) => routesIn(path.join(ROOT, file), file));
 const adminWrites = routes.filter((r) => WRITE_METHODS.includes(r.method) && r.chain.includes("isAdmin"));
 
 it("reads a route table big enough to police", () => {
