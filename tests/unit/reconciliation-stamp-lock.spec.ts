@@ -70,7 +70,8 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
 
 import prisma from "@packages/libs/prisma";
 import { stripe } from "../../apps/order-service/src/controllers/order/shared";
-import { sweepAbandonedOrders } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+import { queueLostWebhookRefund, sweepAbandonedOrders } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+import { recordOrderEventIn } from "../../apps/order-service/src/utils/order-events";
 
 const db = prisma as any;
 // The transaction the real client opens: the sweep hands the writer the root, and the writer now
@@ -290,6 +291,83 @@ describe("a stamped order under the lifecycle sweep", () => {
     expect(late.status).toBe("abandoned");
     expect(late.refundStatus).toBeUndefined();
     expect(late.refundNote).toBeUndefined();
+  });
+});
+
+// The lost-webhook refund writes the order's columns and its log. The row these cases close said the two
+// landed separately; the writer now opens the transaction that holds both, so this drives the claim
+// rather than reading it, and pins the refusal that makes the first case safe rather than lucky.
+describe("the lost-webhook refund writes the columns and the log together", () => {
+  const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn() };
+
+  it("opens one transaction with the column write and the event append inside it", async () => {
+    const order = {
+      _id: { $oid: "0123456789abcdef01234577" },
+      id: "0123456789abcdef01234577",
+      status: "abandoned",
+      paymentIntentId: "pi_lost",
+      // Seen charged more than the grace period ago: the first sighting only stamps, and this is the
+      // arm that cancels.
+      paidIntentSeenAt: new Date(Date.now() - 5 * 60 * 60 * 1000),
+    };
+    orders = [order];
+
+    // The two writes and the transaction that holds them, in the order they were made. The double's
+    // `$transaction` runs the callback against the same collections, so a write issued outside it
+    // would be recorded with no open around it.
+    const trace: string[] = [];
+    const openTransaction = db.$transaction;
+    db.$transaction = jest.fn(async (fn: any) => {
+      trace.push("open");
+      const answer = await fn(transactionView(db));
+      trace.push("close");
+      return answer;
+    });
+    const columnWrite = db.orders.updateMany;
+    db.orders.updateMany = jest.fn(async (args: any) => {
+      trace.push("orders.updateMany");
+      return columnWrite(args);
+    });
+    const append = db.order_events.create;
+    db.order_events.create = jest.fn(async (args: any) => {
+      trace.push("order_events.create");
+      return append(args);
+    });
+
+    try {
+      const queued = await queueLostWebhookRefund(
+        db,
+        { id: order.id, paymentIntentId: "pi_lost", paidIntentSeenAt: order.paidIntentSeenAt },
+        logger,
+      );
+
+      expect(queued).toBe(true);
+      expect(db.$transaction).toHaveBeenCalledTimes(1);
+      expect(trace).toEqual(["open", "orders.updateMany", "order_events.create", "close"]);
+      // And the columns it wrote are the cancel, not a stamp: the write and the log are the same
+      // fact about the same order.
+      const written = db.orders.updateMany.mock.calls[0][0].data;
+      expect(written.status).toBe("Cancelled");
+      expect(written.refundStatus).toBe("pending");
+    } finally {
+      db.$transaction = openTransaction;
+      db.orders.updateMany = columnWrite;
+      db.order_events.create = append;
+    }
+  });
+
+  it("refuses a handle that can write but cannot open a transaction", async () => {
+    // The branch that makes the case above safe: without it the writer would take a plain handle and
+    // write the row and the log as two commits, which is the shape this row was filed for.
+    const plainHandle = { order_events: db.order_events, orders: db.orders };
+
+    await expect(
+      recordOrderEventIn(
+        plainHandle,
+        { orderId: "order-1", kind: "order_closed", actorType: "system", discriminator: "lost-webhook-refund", data: {} },
+        { where: { id: "order-1" }, data: {} },
+      ),
+    ).rejects.toThrow(/neither a Prisma client nor an interactive transaction/);
   });
 });
 
