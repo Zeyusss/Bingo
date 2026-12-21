@@ -981,6 +981,12 @@ export const readOrderStateProjection = (value: unknown): OrderStateProjection |
  * Written out rather than derived from the type, because this list is what a merge walks: a field
  * added to `OrderStateFields` and forgotten here would be silently dropped from every heal that
  * carries the log-silent fields forward, and nothing would red.
+ *
+ * `committedMinor` was added to the type and not to this list, which is that failure exactly: a heal
+ * would have carried every field forward but the one the fold had just learned to compute. Read
+ * against `EMPTY_ORDER_STATE` at this head it is the only one missing, and
+ * `tests/unit/order-state-projection.spec.ts` now asserts the two agree, so the next field added to
+ * the type reds here instead of being dropped quietly.
  */
 export const ORDER_STATE_FIELD_KEYS: readonly (keyof OrderStateFields)[] = [
   "status",
@@ -988,6 +994,7 @@ export const ORDER_STATE_FIELD_KEYS: readonly (keyof OrderStateFields)[] = [
   "moneyState",
   "paymentTerms",
   "refundedMinor",
+  "committedMinor",
   "problemOpen",
   "problemResolved",
   "caseOpen",

@@ -9,6 +9,7 @@
 // screens used to run per request.
 import {
   EMPTY_ORDER_STATE,
+  ORDER_STATE_FIELD_KEYS,
   orderStateForScreen,
   deriveOrderState,
   deriveOrderStateFromProjection,
@@ -101,6 +102,47 @@ describe("the state snapshot", () => {
     const state = orderStateForScreen(withoutTheField, 2, [placed, cancelled] as any);
     expect(state?.wasCancelled).toBe(true);
     expect(state?.status).toBe("Cancelled");
+  });
+
+  it("lists every field a snapshot carries, so a heal cannot carry one forward and drop another", () => {
+    // The list is what a merge walks, and it is written out rather than derived, so the type is the
+    // only thing that can tell it when it is short. `committedMinor` was added to `OrderStateFields`
+    // and not to the list: the field would have existed, the fold would have computed it, and every
+    // heal that carries the log-silent fields forward would have dropped it. Read against the state
+    // shape, this is the check that makes the next one red instead.
+    expect([...ORDER_STATE_FIELD_KEYS].sort()).toEqual(Object.keys(EMPTY_ORDER_STATE).sort());
+    expect(ORDER_STATE_FIELD_KEYS).toContain("committedMinor");
+  });
+
+  it("refuses a snapshot that does not carry the committed figure, and answers from the log instead", async () => {
+    // The rule the guard's own comment names, and until now the one branch in it nothing drove:
+    // `wasDelivered` and `wasCancelled` above are refused when absent, and `committedMinor` is the
+    // same rule with a different meaning - absent says the snapshot never asked, null says no
+    // figure was priced. Deleting both arms of that guard left the rest of this file green, which
+    // is the state a reader branch must not be in: it decides whether every snapshot written
+    // before this deploy is readable at all.
+    const committed = {
+      orderId: "order-1",
+      seq: 5,
+      kind: "refund_committed",
+      actorType: "seller",
+      at: new Date("2026-12-05"),
+      data: { amountMinor: 15_000, window: "pending" },
+    };
+    const current = projectOrderState(null, committed as any, 1) as any;
+    expect(current.committedMinor).toBe(15_000);
+
+    // Absent: unreadable. Null rather than zero, because zero is a figure and this is not one.
+    const { committedMinor, ...withoutTheField } = current;
+    expect(readOrderStateProjection(withoutTheField)).toBeNull();
+
+    // Present but not a figure: the same refusal. A string here would reach the reader as money.
+    expect(readOrderStateProjection({ ...current, committedMinor: "15000" })).toBeNull();
+
+    // And the cost the guard's comment states, measured rather than asserted: the reader re-folds
+    // the row's own log and the figure survives, which is what makes refusing the snapshot safe.
+    const state = orderStateForScreen(withoutTheField, 1, [committed] as any);
+    expect(state?.committedMinor).toBe(15_000);
   });
 
   it("refuses a snapshot that is valid in every field except the one this build added", async () => {
