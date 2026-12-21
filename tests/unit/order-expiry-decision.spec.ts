@@ -409,6 +409,23 @@ const fakeClient = (initial: { order?: any; row?: any; orderWriteCount?: number 
         calls.push({ model: "orders", op: "findUnique", args, inTransaction });
         return state.order;
       },
+      // The applier's read carries the "no case holds the money" clause. A double that answered
+      // whatever it was asked would make the case below pass with the clause removed, so this one
+      // honours the two-arm OR the clause is made of: a field that is set fails the "absent" arm.
+      findFirst: async (args: any) => {
+        calls.push({ model: "orders", op: "findFirst", args, inTransaction });
+        if (!state.order) return null;
+        if (args?.where?.id && args.where.id !== state.order.id) return null;
+        const ands = Array.isArray(args?.where?.AND) ? args.where.AND : [];
+        for (const clause of ands) {
+          for (const arm of clause?.OR ?? []) {
+            const field = Object.keys(arm)[0];
+            const wantsAbsent = arm[field] === null || arm[field]?.isSet === false;
+            if (wantsAbsent && state.order[field] != null) return null;
+          }
+        }
+        return state.order;
+      },
       updateMany: async (args: any) => {
         calls.push({ model: "orders", op: "updateMany", args, inTransaction });
         if (state.orderWriteCount === 1 && state.order) Object.assign(state.order, args.data);
@@ -547,6 +564,40 @@ describe("the applier writes the landing and the row in one transaction", () => 
     expect(rowWrites[0].inTransaction).toBe(true);
   });
 
+  // A case on the order holds its money, and this path was the one unattended closer that did not
+  // ask. A buyer could ask on an unpaid or abandoned order, open a case after the 48 hours, and the
+  // expiry applier would cancel underneath it and release the stock while the case held the money.
+  it("refuses an order a case is holding the money on, and releases nothing", async () => {
+    const { client, calls } = fakeClient({
+      order: { ...PENDING_STAMPED, fundsFrozenAt: new Date("2026-12-08T00:00:00Z") },
+    });
+
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "no_payment_taken" });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("case_holds_money");
+    // The sentence the cancel route prints for the same fact, from the one place that holds it -
+    // not "this order is not there", which is what a filtered read would have said.
+    expect(result.sentence).toBe(
+      "A case is open on this order, so its money is held. It can only be refunded by that case's decision.",
+    );
+    expect(releaseReservation).not.toHaveBeenCalled();
+    expect(cancelClaim).not.toHaveBeenCalled();
+    expect(writes(calls, "orders")).toHaveLength(0);
+    expect(writes(calls, "reconciliation_work_items")).toHaveLength(0);
+  });
+
+  it("refuses on the other half of the clause too: an open case id with no freeze", async () => {
+    const { client, calls } = fakeClient({ order: { ...PENDING_STAMPED, openCaseId: "case-1" } });
+
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "no_payment_taken" });
+
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("case_holds_money");
+    expect(releaseReservation).not.toHaveBeenCalled();
+    expect(writes(calls, "orders")).toHaveLength(0);
+  });
+
   it("clears the stamp on a Paid order without touching the status or the money", async () => {
     const { client, calls } = fakeClient({ order: PAID_STAMPED });
     const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_taken" });
@@ -577,7 +628,7 @@ describe("the applier writes the landing and the row in one transaction", () => 
 
     expect(result.arm).toBe("refused");
     expect(result.reason).toBe("order_paid");
-    expect(calls.filter((call) => call.op !== "findUnique")).toHaveLength(0);
+    expect(calls.filter((call) => call.op !== "findUnique" && call.op !== "findFirst")).toHaveLength(0);
   });
 });
 
@@ -928,7 +979,7 @@ describe("a hold writes no order field and leaves the row open", () => {
     const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "still_unknown" });
 
     expect(result.arm).toBe("held");
-    expect(calls.filter((call) => call.op !== "findUnique" && call.model === "orders")).toHaveLength(0);
+    expect(calls.filter((call) => call.model === "orders" && call.op !== "findUnique" && call.op !== "findFirst")).toHaveLength(0);
     const rowWrites = writes(calls, "reconciliation_work_items");
     expect(rowWrites).toHaveLength(1);
     expect(rowWrites[0].args.data).toEqual({
@@ -1023,7 +1074,7 @@ describe("payment_taken asks the provider before it records a sale", () => {
     expect(result.sentence).toBe(PAYMENT_NOT_CAPTURED_SENTENCE);
     // Nothing was changed: no completion, no order write, no row write, so the row is still work.
     expect(completeOrder).not.toHaveBeenCalled();
-    expect(calls.filter((call) => call.model === "orders" && call.op !== "findUnique")).toHaveLength(0);
+    expect(calls.filter((call) => call.model === "orders" && call.op !== "findUnique" && call.op !== "findFirst")).toHaveLength(0);
     expect(writes(calls, "reconciliation_work_items")).toHaveLength(0);
   });
 
@@ -1227,10 +1278,15 @@ describe("the order-moved refusal says a move only when there was one", () => {
   it("an order that changed between the first read and the one inside the transaction is told as a move, with its state now", async () => {
     const { client, calls } = fakeClient({ order: PENDING_STAMPED });
     // The first read lets the decision through; the one inside the transaction finds another state.
-    const reads = [PENDING_STAMPED, RETURNED_STAMPED];
+    // The applier's read is a findFirst now, because it carries the "no case holds the money"
+    // clause, so the two reads are told apart by the op rather than by a queue of answers.
+    client.orders.findFirst = async (args: any) => {
+      calls.push({ model: "orders", op: "findFirst", args, inTransaction: false });
+      return PENDING_STAMPED;
+    };
     client.orders.findUnique = async (args: any) => {
-      calls.push({ model: "orders", op: "findUnique", args, inTransaction: false });
-      return reads.shift() ?? RETURNED_STAMPED;
+      calls.push({ model: "orders", op: "findUnique", args, inTransaction: true });
+      return RETURNED_STAMPED;
     };
     const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_taken" });
 
