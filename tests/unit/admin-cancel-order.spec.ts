@@ -230,8 +230,32 @@ it("records the operator who acted, not the buyer whose order it is", async () =
   expect(sellerNote.creatorId).toBe("admin-1");
 });
 
-it("refuses an order that has been packed, and writes nothing", async () => {
+it("cancels a packed order: the units have not left, so an operator can stop it", async () => {
+  // Row 3440. This door used to refuse exactly what the buyer's door refuses, which meant nobody
+  // could cancel a packed order at all - a fraud, a duplicate, a wrong item, a buyer on the phone -
+  // and the only exit left was a case, which decides money without stopping the parcel. Packed is
+  // the last step whose units are still in the seller's hands, so stopping one is a cancellation.
   db.orders.findUnique.mockResolvedValue(paidOrder({ deliveryStatus: "Packed" }));
+
+  const res = await cancel();
+
+  expect(res.status).toBe(200);
+  // The same claim as any other cancel: cancelled, the reason kept, and the stock given back.
+  const claim = tx.orders.updateMany.mock.calls[0][0];
+  expect(claim.data.status).toBe("Cancelled");
+  expect(claim.data.refundNote).toContain("buyer asked on WhatsApp");
+  expect(tx.products.updateMany).toHaveBeenCalled();
+  // And the money follows the same path it follows on an unpacked order, because nothing about
+  // the delivery step changes who owes the buyer.
+  expect(processRefund).toHaveBeenCalledTimes(1);
+  expect(db.audit_logs.create.mock.calls[0][0].data.action).toBe("order.cancelled_by_operator");
+});
+
+it("still refuses a shipped order: the parcel is with a carrier, and that is a return", async () => {
+  // The boundary the packed arm stops at. If this ever passes, an operator cancel has become a
+  // return path without a return being built - the stock would come back while the goods are on
+  // a van.
+  db.orders.findUnique.mockResolvedValue(paidOrder({ deliveryStatus: "Shipped" }));
 
   const res = await cancel();
 

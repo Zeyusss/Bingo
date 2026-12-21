@@ -9,7 +9,7 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 import { formatEgp } from "@packages/utils/currency";
 import { MONEY_REFUSALS } from "../../utils/money-refusal-copy";
 import { formatDay } from "@packages/utils/date";
-import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
+import { isCancellableDeliveryStatus, isCancellableDeliveryStatusByOperator } from "@packages/utils/delivery-status";
 import {
   cancelledInLogRefusesCancel,
   isSendableRefundMinor,
@@ -8822,7 +8822,15 @@ export const cancelOrder = async (
     // Can only cancel if not yet packed. The line lives in packages/utils/delivery-status.ts, because
     // the expiry decision cancels orders too (row 1139) and a second copy of this rule is how one
     // route ends up cancelling what the other refuses.
-    if (!isCancellableDeliveryStatus(order.deliveryStatus)) {
+    // An operator may stop an order that is packed and has not shipped: the units are still in
+    // the seller's hands, and a fraud, a duplicate, a wrong item or a buyer on the phone has no
+    // other door that stops the parcel. Shipped and beyond stay refused on both doors - the
+    // parcel is with a carrier, and the door for that is a return, which is not built. The rule
+    // itself lives beside the buyer's in packages/utils/delivery-status.ts.
+    const cancellableHere = opts.asAdmin
+      ? isCancellableDeliveryStatusByOperator(order.deliveryStatus)
+      : isCancellableDeliveryStatus(order.deliveryStatus);
+    if (!cancellableHere) {
       // Name the state it is actually in: "after it has been packed" is wrong
       // for an order that has already shipped or been delivered.
       return next(
