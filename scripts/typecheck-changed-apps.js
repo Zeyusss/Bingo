@@ -57,6 +57,9 @@ const HEAP = ["--max-old-space-size=2048"];
 const COVERED_DIRS = ["apps/", "packages/"];
 // The generated client every project compiles against.
 const PRISMA_DIR = "prisma/";
+// The file that defines what "the specs type-check" means. A diff that changes it changes the
+// instrument every other check reads, and nothing else in this workflow measures that.
+const SPECS_CONFIG = "tests/tsconfig.specs.json";
 
 // {0 clean, 2 errors reported} is a finished compiler run; anything else - 1 from a
 // config it could not read, 134 from a heap abort, null from a signal - is no result.
@@ -523,16 +526,53 @@ const parseArgs = (argv) => {
 };
 
 /**
+ * The whole-tree comparison, run when the specs config changes.
+ *
+ * Every other step in this workflow measures a slice: the changed specs, the projects they import,
+ * the changed files under apps/. The config decides how every one of those slices is resolved, so a
+ * diff that changes it cannot be measured by any of them - which is what this step used to do: it
+ * refused with CANNOT RUN because a changed file under tests/ was in nobody's evidence, and a
+ * refusal is not a measurement either.
+ *
+ * So a config change buys the full comparison. It is the expensive one, and CI is the box that can
+ * afford it. The child's own output is inherited rather than parsed: `typecheck-specs.js` prints the
+ * baseline count and says NO RESULT when its compiler was killed, and a wrapper that summarised it
+ * could report a killed run as a clean one - the failure mode this arm exists inside.
+ */
+const fullSpecsComparison = (spawn = spawnSync) => {
+  console.log(
+    `the specs config changed (${SPECS_CONFIG}), so this run measures the whole tree: that file decides how every spec resolves, and no slice below can measure it`,
+  );
+  const result = spawn(process.execPath, ["--max-old-space-size=2048", "scripts/typecheck-specs.js"], {
+    cwd: ROOT,
+    stdio: "inherit",
+  });
+  if (result?.error) {
+    console.error(`the full comparison could not start: ${result.error.message}`);
+    return 2;
+  }
+  return typeof result?.status === "number" ? result.status : 2;
+};
+
+/** Whether this diff changes the file that defines the measurement. */
+const needsFullComparison = (changed) => changed.includes(SPECS_CONFIG);
+
+/**
  * What to do when no project was chosen. The two zero cases are different facts and only one of
  * them is a pass: an empty diff is a push to master, where the step has no pull request to check,
  * and a diff with files in it that map to no project is a pull request this step did not check.
  * Returning 0 for the second was the header's own prohibition broken in the same file that wrote
  * it, and three spec-only pull requests went through tonight on that green.
  */
-const nothingToCheck = (changed, compiled) => {
+const nothingToCheck = (changed, compiled, { configMeasured = false } = {}) => {
   if (changed.length === 0) return 0;
   const specs = changed.filter((file) => compiled.has(file));
-  const otherTests = changed.filter((file) => file.startsWith("tests/") && !compiled.has(file));
+  // The config is measured by the full comparison rather than by either slice, so it is not an
+  // unaccounted file when that comparison ran. Without the comparison it is exactly the shape this
+  // refusal was written for: a changed file under tests/ that nothing looked at.
+  const otherTests = changed.filter(
+    (file) => file.startsWith("tests/") && !compiled.has(file) && !(configMeasured && file === SPECS_CONFIG),
+  );
   // A test file neither instrument compiles is the one shape that must fail here. This step cannot
   // compile it - no project owns it - and the changed-specs check does not read it either, so a
   // neutral would describe it as accounted for when nothing looked at it at all.
@@ -563,6 +603,11 @@ const nothingToCheck = (changed, compiled) => {
 const main = () => {
   const { base, files, scopeOnly, specsEvidence } = parseArgs(process.argv.slice(2));
   const changed = changedPaths({ base, files });
+  // The config first, because it decides what every measurement below means. A non-zero answer here
+  // fails the step whatever the slices say: a tree that does not compare against its baseline is not
+  // made well by the changed files being clean.
+  const configMeasured = needsFullComparison(changed);
+  const configCode = configMeasured ? fullSpecsComparison() : null;
   // Read before anything is decided: a diff that touches tests/ and cannot say what the other
   // check compiled is a check that could not run, not a diff with nothing to check.
   const compiled = changed.some((file) => file.startsWith("tests/"))
@@ -572,7 +617,10 @@ const main = () => {
   const imported = specImportPaths(changed);
   const chosen = addSpecProjects(projectsFor(changed, projects), imported, projects);
   console.log(describeSet(chosen));
-  if (chosen.length === 0) return nothingToCheck(changed, compiled);
+  if (chosen.length === 0) {
+    const code = nothingToCheck(changed, compiled, { configMeasured });
+    return configCode !== null && configCode !== 0 ? configCode : code;
+  }
   // The workflow runs this once to decide whether the compiling step has anything to do: same
   // selection, no compiler. The step that follows then either runs or shows as skipped.
   if (scopeOnly) return 0;
@@ -590,7 +638,7 @@ const main = () => {
   }
   if (findings.length === 0) {
     console.log(verdictLine({ projectCount: chosen.length, outside }));
-    return 0;
+    return configCode !== null && configCode !== 0 ? configCode : 0;
   }
   for (const entry of findings) {
     console.error(`  NEW_ERROR  ${entry.file}  ${entry.code} ${entry.message}`);
@@ -610,6 +658,9 @@ if (require.main === module) {
 
 module.exports = {
   nothingToCheck,
+  needsFullComparison,
+  fullSpecsComparison,
+  SPECS_CONFIG,
   specImportPaths,
   addSpecProjects,
   changedPaths,
