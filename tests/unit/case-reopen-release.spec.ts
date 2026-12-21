@@ -75,6 +75,9 @@ const decidedCashCase = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // The shared raw double keeps a version store per order for the life of the file; each case
+  // models a fresh row, so the store goes back to where that row is before it runs.
+  require("../helpers/raw-command").resetRawCommandDoubles();
   prisma.order_cases.findUnique.mockResolvedValue({ ...decidedCashCase });
   prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 30_00, refundStatus: "manual_pending" });
   prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
