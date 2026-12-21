@@ -175,3 +175,29 @@ it("reads a padded unverified column the way the guard beside it reads it", asyn
   expect(lines("status-block")).toContain(partialRefundSentence("200.00 EGP", "500.00 EGP"));
   expect(lines("status-block")).toContain(PARTIAL_REFUND_UNCONFIRMED_LINE);
 });
+
+// The column, with whitespace on it.
+//
+// `refundStatusOf` reads the column raw and its membership test answers null for anything outside
+// the list, so a padded `"unverified "` was not an unknown state - it was no state at all. The row
+// then fell through the refund chain to its figures arm, and the buyer was shown the plain partial
+// sentence with nothing saying the remainder could not be read: a confident money sentence over a
+// column nobody could parse. The read is trimmed now, and this is the case that says so.
+it("reads a padded unverified column as the state it names, not as no state", () => {
+  const state = payload("unverified").state as never;
+  const facts = {
+    paymentMethod: "Credit Card",
+    refundStatus: "unverified ",
+    refundMethod: "card",
+    total: 500,
+    refundedMinor: 20000,
+    refundSettledMinor: 20000,
+  };
+
+  const headline = orderHeadlineForScreen(state, facts as never);
+
+  // What the canonical value gets: the settled figure in its own sentence, and the caveat that the
+  // remainder could not be read. Without the trim this is the plain partial sentence instead.
+  expect(headline.sentence).toBe(PARTIAL_REFUND_UNCONFIRMED_LINE);
+  expect(headline.sentence).not.toBe(partialRefundSentence("200.00 EGP", "500.00 EGP"));
+});
