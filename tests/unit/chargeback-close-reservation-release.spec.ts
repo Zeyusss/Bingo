@@ -85,20 +85,6 @@ import { SELLER_ENTRY } from "@packages/utils/seller-ledger";
 import { CHARGEBACK_LOSS_NO_REFUND_NOTE } from "@packages/utils/reconciliation-chargeback";
 import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import { caseRowsAggregateRaw } from "./helpers/order-case-rows-double";
-
-// The members this file installs once, in the factory, and never puts back. Everything the
-// per-case `prime` helper installs - orders.findUnique, $transaction, shops.findUnique - is set for
-// every case by that helper and is therefore not watched: a member that is put back cannot leak.
-guardSharedDouble("chargeback-close-reservation-release", prisma as any, [
-  "order_events.findMany",
-  "order_events.findUnique",
-  "order_events.create",
-  "audit_logs.create",
-  "chargeback_disputes.findFirst",
-  "chargeback_disputes.updateMany",
-  "order_cases.count",
-]);
-
 // The guard sees standing implementations and not queued ones, and this file arms
 // `notifications.create` with `mockRejectedValueOnce` at one case. A queued answer sits beside the
 // base implementation, so without this reset the next case that writes a notification receives
@@ -113,6 +99,20 @@ beforeEach(() => {
   create.mockReset();
   create.mockResolvedValue({});
 });
+
+// The members this file installs once, in the factory, and never puts back. Everything the
+// per-case `prime` helper installs - orders.findUnique, $transaction, shops.findUnique - is set for
+// every case by that helper and is therefore not watched: a member that is put back cannot leak.
+guardSharedDouble("chargeback-close-reservation-release", prisma as any, [
+  "order_events.findMany",
+  "order_events.findUnique",
+  "order_events.create",
+  "audit_logs.create",
+  "chargeback_disputes.findFirst",
+  "chargeback_disputes.updateMany",
+  "order_cases.count",
+]);
+
 
 
 const ORDER_ID = "5f2b8c1e9a7d4b0012ab34cd";

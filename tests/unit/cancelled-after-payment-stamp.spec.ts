@@ -100,10 +100,21 @@ const run = async () => {
   );
   return { res, next };
 };
+beforeEach(() => {
+  jest.clearAllMocks();
+  cache.get.mockResolvedValue(null);
+  cache.set.mockResolvedValue("OK");
+  db.orders.updateMany.mockResolvedValue({ count: 1 });
+  // Every door case arms this read with a once-queue or a standing answer and nothing put it back,
+  // so the case after it started on the previous case's session reads. The guard named it on the
+  // first case that followed one that armed it; the reset is what makes the set honest.
+  db.orders.findMany.mockReset();
+  db.orders.findMany.mockResolvedValue([]);
+});
 
 // The mocked client is one object created once at module load and never re-created per case, so its
 // members outlive a case and can leak. db.orders.updateMany and db.orders.findMany are not watched:
-// the beforeEach below puts both back every case, and a member put back every case cannot leak.
+// the beforeEach above puts both back every case, and a member put back every case cannot leak.
 guardSharedDouble("cancelled-after-payment-stamp client", prisma as any, [
   "orders.findUnique",
   "products.updateMany",
@@ -118,17 +129,6 @@ guardSharedDouble("cancelled-after-payment-stamp client", prisma as any, [
   "notifications.create",
 ]);
 
-beforeEach(() => {
-  jest.clearAllMocks();
-  cache.get.mockResolvedValue(null);
-  cache.set.mockResolvedValue("OK");
-  db.orders.updateMany.mockResolvedValue({ count: 1 });
-  // Every door case arms this read with a once-queue or a standing answer and nothing put it back,
-  // so the case after it started on the previous case's session reads. The guard named it on the
-  // first case that followed one that armed it; the reset is what makes the set honest.
-  db.orders.findMany.mockReset();
-  db.orders.findMany.mockResolvedValue([]);
-});
 
 const SCHEMA = { orders: ["id", "status", "refundStatus", "refundedMinor"] };
 

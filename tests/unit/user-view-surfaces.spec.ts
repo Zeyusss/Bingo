@@ -170,20 +170,6 @@ const expectOnlyView = (row: any, view: Record<string, any>) => {
   }
   expect(JSON.stringify(row)).not.toContain("$2b$10$hash");
 };
-
-// The mocked client is created once at module load and never re-created, so its members outlive a
-// case, and this file's beforeEach used to clear the calls and install nothing - so every answer a
-// case armed was still installed for the case after it. Fourteen of the seventeen members were armed
-// that way, and wiring the guard named them one case at a time: the file reds from the second case
-// on until each is put back. They are reset here, in the one hook that needs nobody to remember, and
-// per the rule they are therefore not watched. The three no case arms - the two counts and
-// shops.findUnique - are watched, so a case that starts arming one is caught rather than inherited.
-guardSharedDouble("user-view-surfaces client", prisma as any, [
-  "users.count",
-  "sellers.count",
-  "shops.findUnique",
-]);
-
 beforeEach(() => {
   jest.clearAllMocks();
   db.users.findMany.mockReset();
@@ -201,6 +187,20 @@ beforeEach(() => {
   db.productAnalytics.findMany.mockReset();
   db.blog.findMany.mockReset();
 });
+
+// The mocked client is created once at module load and never re-created, so its members outlive a
+// case, and this file's beforeEach used to clear the calls and install nothing - so every answer a
+// case armed was still installed for the case after it. Fourteen of the seventeen members were armed
+// that way, and wiring the guard named them one case at a time: the file reds from the second case
+// on until each is put back. They are reset here, in the one hook that needs nobody to remember, and
+// per the rule they are therefore not watched. The three no case arms - the two counts and
+// shops.findUnique - are watched, so a case that starts arming one is caught rather than inherited.
+guardSharedDouble("user-view-surfaces client", prisma as any, [
+  "users.count",
+  "sellers.count",
+  "shops.findUnique",
+]);
+
 
 describe("users", () => {
   it("blockUser returns only the mutation view", async () => {

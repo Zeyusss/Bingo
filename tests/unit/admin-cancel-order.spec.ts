@@ -167,43 +167,6 @@ const cancel = (body: any = { reason: "buyer asked on WhatsApp" }, headers: Reco
     headers: { "content-type": "application/json", ...sessionFor("admin").headers, ...headers },
     body: JSON.stringify(body),
   });
-
-// Two shared doubles, both created once and neither re-created per case: the module mock's client
-// and `tx`, the transaction handle the mock's `$transaction` hands the code under test. Both
-// outlive a case, so both are watched - and the four members the beforeEach below re-installs
-// (order_items.findMany, orders.findUnique, tx.orders.updateMany, tx.discount_codes.updateMany, and
-// tx.coupon_redemptions.findMany/deleteMany) are not, because a member put back every case cannot
-// leak. The last two were added to that reset because the guard found them leaking.
-guardSharedDouble("admin-cancel-order client", prisma as any, [
-  "$transaction",
-  "order_events.findMany",
-  "order_events.findUnique",
-  "order_events.create",
-  "orders.update",
-  "orders.updateMany",
-  "shops.findUnique",
-  "users.findFirst",
-  "notifications.create",
-  "audit_logs.create",
-  "order_cases.aggregateRaw",
-  "order_cases.findMany",
-  "ledger_entries.findFirst",
-]);
-guardSharedDouble("admin-cancel-order tx", tx as any, [
-  "order_events.findMany",
-  "order_events.findUnique",
-  "order_events.create",
-  "orders.findUnique",
-  "products.update",
-  "products.updateMany",
-  "coupon_redemptions.create",
-  "discount_codes.findUnique",
-  "coupon_user_usage.updateMany",
-  "order_cases.aggregateRaw",
-  "order_cases.findMany",
-  "ledger_entries.findFirst",
-]);
-
 beforeEach(() => {
   // The raw command's store lives as long as this file's mocked client, so it starts each case
   // where that case's row is: the writer refuses a reply that is not the number its own read computed.
@@ -223,6 +186,45 @@ beforeEach(() => {
   processRefund.mockResolvedValue({ refunded: true, pending: false, message: "refunded" });
   refundAlreadyIssued.mockResolvedValue(false);
 });
+
+guardSharedDouble("admin-cancel-order tx", tx as any, [
+  "order_events.findMany",
+  "order_events.findUnique",
+  "order_events.create",
+  "orders.findUnique",
+  "products.update",
+  "products.updateMany",
+  "coupon_redemptions.create",
+  "discount_codes.findUnique",
+  "coupon_user_usage.updateMany",
+  "order_cases.aggregateRaw",
+  "order_cases.findMany",
+  "ledger_entries.findFirst",
+]);
+
+
+// Two shared doubles, both created once and neither re-created per case: the module mock's client
+// and `tx`, the transaction handle the mock's `$transaction` hands the code under test. Both
+// outlive a case, so both are watched - and the members the beforeEach above puts back are not,
+// because a member put back every case cannot leak: order_items.findMany, orders.findUnique,
+// tx.orders.updateMany and tx.discount_codes.updateMany are re-installed there, and the two the
+// reset adds (tx.coupon_redemptions.findMany/deleteMany) were found leaking by this guard.
+guardSharedDouble("admin-cancel-order client", prisma as any, [
+  "$transaction",
+  "order_events.findMany",
+  "order_events.findUnique",
+  "order_events.create",
+  "orders.update",
+  "orders.updateMany",
+  "shops.findUnique",
+  "users.findFirst",
+  "notifications.create",
+  "audit_logs.create",
+  "order_cases.aggregateRaw",
+  "order_cases.findMany",
+  "ledger_entries.findFirst",
+]);
+
 
 it("cancels a paid order once, gives the stock back and refunds it", async () => {
   const res = await cancel();

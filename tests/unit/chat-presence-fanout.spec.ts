@@ -146,6 +146,10 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 let server: http.Server;
 let port: number;
+beforeEach(() => {
+  leaseSets.clear();
+  activeIndex.clear();
+});
 
 // The mocked client is created once at module load, so its members outlive a case; this file's
 // beforeEach clears the presence maps but installs no answers, so nothing here is put back. Watched:
@@ -158,10 +162,6 @@ guardSharedDouble("chat-presence-fanout client", prisma as any, [
   "message.findMany",
 ]);
 
-beforeEach(() => {
-  leaseSets.clear();
-  activeIndex.clear();
-});
 
 beforeAll(async () => {
   process.env.CORS_ORIGINS = "https://shop.example";
