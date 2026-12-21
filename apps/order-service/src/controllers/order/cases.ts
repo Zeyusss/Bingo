@@ -2721,15 +2721,28 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
       // Bounded by what the order can still owe once this clear is recorded: its total less what has
       // gone back, this amount included. Refused rather than clamped - a clamped figure is a number
       // nobody typed, on the column that decides what a later payout may pay.
+      //
+      // The bound is only a bound when the total can be priced. `Math.max(0, NaN - x)` is NaN, and
+      // `owedMinor > NaN` is false, so an unpriceable total does not make this cap refuse - it makes
+      // it pass every figure through and clear the row. Refused instead, before the comparison, and
+      // the row keeps its mark so the person can price it and try again.
+      const totalMinor = orderTotalMinor(order.total);
+      if (!Number.isFinite(totalMinor)) {
+        return sendApiError(
+          res,
+          409,
+          "This order's total cannot be priced, so there is no limit on what it can still owe and the figure cannot be checked. Nothing was cleared. Price the order from the payment record and try again.",
+        );
+      }
       const leftMinor = Math.max(
         0,
-        orderTotalMinor(order.total) - (Math.max(0, Math.round(Number(order.refundedMinor ?? 0))) + amountMinor),
+        totalMinor - (Math.max(0, Math.round(Number(order.refundedMinor ?? 0))) + amountMinor),
       );
       if (owedMinor > leftMinor) {
         return sendApiError(
           res,
           400,
-          `That is more than this order can still owe. It has ${formatEgp(leftMinor / 100)} left to refund once this clear is recorded, out of ${formatEgp(orderTotalMinor(order.total) / 100)}. Nothing was cleared.`,
+          `That is more than this order can still owe. It has ${formatEgp(leftMinor / 100)} left to refund once this clear is recorded, out of ${formatEgp(totalMinor / 100)}. Nothing was cleared.`,
         );
       }
     }

@@ -273,13 +273,21 @@ const recordSettledRefund = async (
  * depend on when the job happens to fire.
  */
 export const refundVerifyPatienceMs = (amountMinor: number): number => {
-  const minor = Math.max(0, Math.round(Number(amountMinor ?? 0)));
+  const minor = Math.round(Number(amountMinor ?? 0));
+  // A figure that is not finite is not a small refund, and it is not a large one either. The bands
+  // are a guess about exposure, and an unpriceable total is not evidence of exposure at all - so it
+  // takes the longest wait rather than falling through to the 2-hour incident band, which would page
+  // a person about a size nobody measured. `Math.max(0, NaN)` is NaN, so the clamp has to come after
+  // this test, not before it: every `<=` against NaN is false, which is how the unknown reached the
+  // incident band in the first place.
+  if (!Number.isFinite(minor)) return 24 * 60 * 60 * 1000;
+  const bounded = Math.max(0, minor);
   // Orders store no currency and the platform is EGP-only, so these bands are EGP by
   // construction and there is no currency to branch on: a currency rule here would be
   // a rule about a column that does not exist. Multi-currency is its own schema change
   // and does not belong in a refund cut.
-  if (minor <= 500 * 100) return 24 * 60 * 60 * 1000;
-  if (minor <= 5000 * 100) return 8 * 60 * 60 * 1000;
+  if (bounded <= 500 * 100) return 24 * 60 * 60 * 1000;
+  if (bounded <= 5000 * 100) return 8 * 60 * 60 * 1000;
   return 2 * 60 * 60 * 1000;
 };
 
@@ -582,19 +590,30 @@ export const settlePendingRefund = async (
     }
   }
 
-  if (answer === 'issued' && paidOut === 'succeeded') {
+  // Both figures this arm writes are priced from the order's total, and neither is a figure when it
+  // cannot be priced: `refundedMinor` would hold NaN and `movedMinor` would too, in the two columns a
+  // later decision reads as money. The write is refused and named rather than skipped, and the arm is
+  // left to fall through - the day-old hand-over below is what puts a person on the row, and a
+  // `return` here would keep that hand-over from ever running on this row.
+  if (answer === 'issued' && paidOut === 'succeeded' && !Number.isFinite(orderTotalMinor(order.total))) {
+    deps.logger.error(
+      `[order-lifecycle] Order ${order.id}: the provider says the refund was paid out, but the order's total cannot be priced, so the figures this write records cannot be computed. Nothing was written; the row keeps its status and a person has to price it from the payment record.`,
+    );
+  }
+  if (answer === 'issued' && paidOut === 'succeeded' && Number.isFinite(orderTotalMinor(order.total))) {
     // The money did move; only the status write was lost.
     // The figure this write moves, in one place: the marker column and the event both state it.
+    const recordTotalMinor = orderTotalMinor(order.total);
     const movedMinor = Math.max(
       0,
-      orderTotalMinor(order.total) - Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))
+      recordTotalMinor - Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))
     );
     const marked = await recordSettledRefund(db, order.id, {
       // The reservation and the note belong to a refund that was still waiting:
       // the money is back, so both go with it. The queue excludes refunded rows,
       // so no reader sees the residue today - this is the record, not a reader.
       refundStatus: 'refunded',
-      refundedMinor: orderTotalMinor(order.total),
+      refundedMinor: recordTotalMinor,
       refundOwedMinor: null,
       refundSettledBaseMinor: 0,
       refundNote: null,
@@ -1148,7 +1167,12 @@ export const settlePendingRefund = async (
       data: {
         refundStatus: 'manual',
         // Leave a commitment already on the row alone rather than reassigning a stale read.
-        ...(cash && price.kind === "cap" ? { refundedMinor: orderTotalMinor(order.total) } : {}),
+        // The figure only when it is one: an unpriceable total would store NaN in the column a
+        // later decision reads as money. The status and the note below still land, so the row moves
+        // and a person is told to hand the cash back - what is withheld is the cap, not the decision.
+        ...(cash && price.kind === "cap" && Number.isFinite(orderTotalMinor(order.total))
+          ? { refundedMinor: orderTotalMinor(order.total) }
+          : {}),
         ...(cash
           ? {
               // Priced by this sweep from the row, not chosen by a person.

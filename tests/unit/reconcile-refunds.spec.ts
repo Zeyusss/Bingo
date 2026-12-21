@@ -1546,6 +1546,13 @@ describe("an unverified refund", () => {
     // orders store no currency, the platform is EGP-only, and a band keyed on a
     // column that does not exist would have been a rule about nothing.
     expect(refundVerifyPatienceMs(200 * 100)).toBe(24 * 60 * 60 * 1000);
+    // A figure that is not finite takes the longest wait, not the shortest. Every `<=` against NaN
+    // is false, so before this the unknown fell past both bands into the 2-hour one - paging a person
+    // about a size nobody measured - and `Math.max(0, NaN)` is NaN, so the clamp could not rescue it.
+    // Infinity arrives from a total whose hundredfold overflows, which is the shape a stored value
+    // outside the range can produce; NaN from a value that is not a number at all.
+    expect(refundVerifyPatienceMs(Number.NaN)).toBe(24 * 60 * 60 * 1000);
+    expect(refundVerifyPatienceMs(Number.POSITIVE_INFINITY)).toBe(24 * 60 * 60 * 1000);
   });
 });
 

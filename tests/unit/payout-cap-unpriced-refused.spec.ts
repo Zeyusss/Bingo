@@ -88,6 +88,35 @@ it("sends nothing for a row with no recorded amount, and leaves it queued with a
   expect(write.data.refundOwedMinor).toBeUndefined();
 });
 
+it("records nothing when the provider says the refund was paid out and the total cannot be priced", async () => {
+  // The arm that writes the record of a refund the provider has already paid: both figures in it are
+  // priced from the order's total, so an unpriceable total puts NaN in `refundedMinor` and in
+  // `movedMinor` - the two columns a later decision reads as money. It writes nothing and says why;
+  // the row keeps its status and the day-old hand-over is what puts a person on it, which is why the
+  // guard falls through instead of returning early.
+  const db = dbWith();
+  const d = deps(db, {
+    refundAlreadyIssued: jest.fn(async () => "issued"),
+    refundStateAtProvider: jest.fn(async () => ({ state: "succeeded", refundIds: ["re_1"] })),
+  });
+
+  const result = await settlePendingRefund(pendingRow({ total: Number.POSITIVE_INFINITY }), d);
+
+  expect(result).toEqual({ state: "pending" });
+  const settledWrites = db.orders.updateMany.mock.calls
+    .map((call: any[]) => call[0])
+    .filter((call: any) => call?.data?.refundStatus === "refunded");
+  expect(settledWrites).toEqual([]);
+  const said = d.logger.error.mock.calls.map((call: any[]) => String(call[0])).join("\n");
+  expect(said).toContain("cannot be priced");
+  // And the arm that follows still ran. This is what makes the fall-through a fact rather than a
+  // sentence in a comment: an early `return { state: "pending" }` in the unpriceable branch satisfies
+  // every assertion above - the return value, the absence of a refunded write - and silently keeps
+  // the row's real state from ever being said. The reviewer made exactly that edit and the case
+  // stayed green, which is why this line exists.
+  expect(said).toContain("has a refund live at the provider");
+});
+
 it("still sends exactly what a priced row owes, which is the control", async () => {
   // The same row with a cap of 200.00: the send is the cap less what settled, unchanged.
   const db = dbWith();

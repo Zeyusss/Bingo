@@ -129,6 +129,13 @@ const money = (value: number | null | undefined) => formatEgp(value);
 const overCapSentence = (charged: string) =>
   `That is more than the order charged (${charged}), so it cannot be this order's loss. Nothing was sent.`;
 
+// The cap is a comparison against the order's total, and a total that cannot be priced makes that
+// comparison false for every figure - so the "more than this order can hold" refusal would be skipped
+// on a row nobody can check, and the figure would be sent. Said in the same voice as the cap refusal,
+// because it is the same refusal: this figure cannot be checked against this order.
+const unpriceableTotalSentence =
+  "This order's total cannot be read, so there is no cap to check the figure against. Nothing was sent; the order's total has to be fixed first.";
+
 // What the money was paid with, in words. The column printed the stored value, so
 // a row read "card" beside "EGP 487.00" - one of those two is a database value and
 // the operator reading the row should not have to know which. "Cash on Delivery"
@@ -496,7 +503,9 @@ const ReconciliationQueuePage = () => {
     if (!chargeback) return "";
     const parsed = chargebackAmountOf(chargeback.amount);
     if (!parsed.ok) return "Nothing recorded yet: type the amount the bank took.";
-    if (parsed.minor > orderTotalMinor(chargeback.row.total)) {
+    const capMinor = orderTotalMinor(chargeback.row.total);
+    if (!Number.isFinite(capMinor)) return unpriceableTotalSentence;
+    if (parsed.minor > capMinor) {
       // The same sentence the submit raises, said while the operator is still typing. The order
       // is already named in the cell above, so this line says what it is for: the figure that
       // will be recorded.
@@ -528,7 +537,12 @@ const ReconciliationQueuePage = () => {
       return;
     }
     const amountMinor = parsed.minor;
-    if (amountMinor > orderTotalMinor(row.total)) {
+    const capMinor = orderTotalMinor(row.total);
+    if (!Number.isFinite(capMinor)) {
+      setChargebackError(unpriceableTotalSentence);
+      return;
+    }
+    if (amountMinor > capMinor) {
       setChargebackError(overCapSentence(money(row.total)));
       return;
     }
