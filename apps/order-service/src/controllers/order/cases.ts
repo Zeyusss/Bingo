@@ -1626,7 +1626,7 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
         const paidByHandOnOrder = await handPayoutRecordedForOrder(prisma, String(orderCase.orderId));
         if (paidByHandOnOrder) {
           const settledElsewhere = await countOrderCasesWhere(prisma, String(orderCase.orderId), (row) =>
-            String(row.id) !== String(orderCase.id) && row.refundStatus === "manual_settled",
+            String(row.id) !== String(orderCase.id) && stateOf(row.refundStatus) === "manual_settled",
           );
           if (settledElsewhere > 0) handPayoutBlocked = HAND_PAYOUT_SECOND_CASE_MESSAGE;
         }
@@ -2039,7 +2039,7 @@ export const reopenRefusalOf = async (
   // whose order could not be read into a 500 rather than the answer it gave before.
   const disputeOnOrder = handPayoutBlockedByDispute((order ?? {}) as any);
   const settledByBank =
-    String(orderCase.refundStatus ?? "").trim() === "manual_settled";
+    stateOf(orderCase.refundStatus) === "manual_settled";
   if (settledByBank && disputeOnOrder.blocked && disputeOnOrder.lost) {
     return {
       detail: `case ${orderCase.id} was closed because the bank returned the payment, and order ${orderCase.orderId} records that loss`,
@@ -2208,7 +2208,7 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
       // carrying a reservation with nothing left naming it. The helper the release calls
       // already accepts a padded read (reservationHoldingStatusClause), so the only thing
       // between that row and its money coming back off was this comparison.
-      if (String(orderCase.refundStatus ?? "").trim() === "manual_pending" && Number(orderCase.decisionAmountMinor ?? 0) > 0) {
+      if (stateOf(orderCase.refundStatus) === "manual_pending" && Number(orderCase.decisionAmountMinor ?? 0) > 0) {
         const released = await releaseRefundedMinor({
           tx,
           orderId: orderCase.orderId,

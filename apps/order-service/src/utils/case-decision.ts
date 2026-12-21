@@ -1,4 +1,4 @@
-import { stateOf } from "@packages/utils/refund-in-flight";
+import { isRefundState, stateOf } from "@packages/utils/refund-in-flight";
 import type { Prisma } from "@prisma/client";
 // Deciding a case, in one place, because three callers reach it: the admin route,
 // the sweep that decides a silent seller, and an admin overriding a decided case.
@@ -872,7 +872,7 @@ export const settleManualRefund = async (input: {
       // Both types of orderId, and both halves of the holding question: a case the typed read
       // cannot see is a second case holding money, which is what the pooled figure refuses over.
       const otherHolding = await countOrderCasesWhere(tx, orderCase.orderId, (row) =>
-        row.id !== input.caseId && ((HOLDING_CASE_STATUSES as readonly string[]).includes(String(row.status)) || (RESERVATION_HOLDING_REFUND_STATUSES as readonly string[]).includes(String(row.refundStatus))),
+        row.id !== input.caseId && ((HOLDING_CASE_STATUSES as readonly string[]).includes(String(row.status)) || isRefundState(row.refundStatus, RESERVATION_HOLDING_REFUND_STATUSES)),
       );
       if (Number(otherHolding) > 0) {
         refusal = {
@@ -1031,7 +1031,7 @@ export const settleManualRefund = async (input: {
         // would replace costs a person one read of the other case.
         // Both types: a settled case the typed read cannot see is one this close would call unpaid.
         const settledElsewhere = await countOrderCasesWhere(tx, orderCase.orderId, (row) =>
-          row.id !== input.caseId && row.refundStatus === "manual_settled",
+          row.id !== input.caseId && stateOf(row.refundStatus) === "manual_settled",
         );
         if (settledElsewhere > 0) {
           refusal = { reason: "hand_payout_second_case", message: HAND_PAYOUT_SECOND_CASE_MESSAGE };
@@ -1270,7 +1270,7 @@ export const settleManualRefund = async (input: {
     // Both types, reservation statuses only: a reservation on another case is what makes the
     // figure unattributable, whether or not the order's own column learned about it.
     const otherHolding = await countOrderCasesWhere(tx, orderCase.orderId, (row) =>
-      row.id !== input.caseId && (RESERVATION_HOLDING_REFUND_STATUSES as readonly string[]).includes(String(row.refundStatus)),
+      row.id !== input.caseId && isRefundState(row.refundStatus, RESERVATION_HOLDING_REFUND_STATUSES),
     );
     if (Number(otherHolding) > 0) {
       refusal = {
@@ -2539,7 +2539,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             // Both types of orderId: a case the typed read cannot see still holds money in the
             // pooled figure this release would take from.
             const otherHolding = await countOrderCasesWhere(tx, existing.orderId, (row) =>
-              row.id !== input.caseId && ((HOLDING_CASE_STATUSES as readonly string[]).includes(String(row.status)) || (RESERVATION_HOLDING_REFUND_STATUSES as readonly string[]).includes(String(row.refundStatus))),
+              row.id !== input.caseId && ((HOLDING_CASE_STATUSES as readonly string[]).includes(String(row.status)) || isRefundState(row.refundStatus, RESERVATION_HOLDING_REFUND_STATUSES)),
             );
             if (Number(otherHolding) > 0) {
               lostRefusal.current = {
