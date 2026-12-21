@@ -121,31 +121,42 @@ const matches = (row: any, where: any): boolean => {
 };
 
 /**
- * Read the overdue page as the snapshot it is, then let a write land on the stored row before the
- * run reaches its claim.
+ * Let a write land on the stored row between the page read and the run's claim.
  *
- * A page a real read hands back is a copy of the moment it was read. This fake hands back the very
- * objects it stores, so a case that mutates a row in place mutates the page with it - and the claim
- * then carries the new value, which is a claim that cannot miss. The first version of the case below
- * did exactly that and was green while pinning nothing; worse, its mutation moved the row out of the
- * page's own deadline, so the row never reached the claim at all. Copies are the only shape that puts
- * a difference between what the run read and what it is writing.
+ * The fake hands back copies, so the run's page keeps the values it read whatever happens to the
+ * stored row afterwards - which is what makes the claim the thing under test rather than the page
+ * filter. This mutates the stored row itself, by id, after the page has been read: the run holds the
+ * clock that put the case on its page, and the row no longer answers it.
+ *
+ * Both cases below assert the claim was reached, not only that nothing was stamped. Without that,
+ * a fake that handed back the stored row would satisfy them by the case never reaching the claim at
+ * all - which is what the first version of them did, green while pinning nothing.
  */
 const overduePageRacedWith = (prisma: any, race: (row: any) => void) => {
   const read = prisma.order_cases.findMany;
+  const stored = prisma.order_cases.stored;
   prisma.order_cases.findMany = jest.fn(async (args: any) => {
     const rows = await read(args);
     // Only the overdue page: the due, answered and freeze pages are read by the same fake.
     if (args?.where?.status !== "decided") return rows;
-    const snapshot = rows.map((row: any) => ({ ...row }));
-    for (const row of rows) race(row);
-    return snapshot;
+    for (const row of rows) {
+      const live = stored.find((candidate: any) => candidate.id === row.id);
+      if (live) race(live);
+    }
+    return rows;
   });
 };
 
 const db = (cases: any[], orders: any[] = [order]) => ({
   order_cases: {
-    findMany: jest.fn(async ({ where }: any) => cases.filter((row: any) => matches(row, where))),
+    // A page a real read hands back is a copy of the moment it was read, so the fake hands back
+    // copies too: an object the run and the case both hold is a claim that cannot miss, and the
+    // cases below exist to drive the claim. `stored` is the rows themselves, for a case that needs
+    // a write to land between the read and the claim.
+    stored: cases,
+    findMany: jest.fn(async ({ where }: any) =>
+      cases.filter((row: any) => matches(row, where)).map((row: any) => ({ ...row })),
+    ),
     findUnique: jest.fn(async () => null),
     updateMany: jest.fn(async ({ where, data }: any) => {
       const row = cases.find((candidate: any) => matches(candidate, where));
@@ -217,6 +228,13 @@ describe("a decision that owes a hand payout gets a clock, and the order is not 
 
     expect(result.overdue).toEqual([]);
     expect(cases[0].handPayoutOverdueAt).toBeNull();
+    // The claim was reached and refused: the run held the clock it read, asked the row for it, and
+    // the row had moved. Without this the case is satisfied by the page never showing the case -
+    // which is how it passed when the fake handed back the stored row itself.
+    expect(prisma.order_cases.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: "case-past", decidedAt: past }),
+      data: { handPayoutOverdueAt: now },
+    });
   });
 
   it("does not re-stamp a case another run stamped between the page read and its turn", async () => {
