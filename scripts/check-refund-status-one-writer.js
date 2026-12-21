@@ -166,6 +166,15 @@ const ALLOW = [
   },
   {
     rule: "RS1",
+    file: "apps/order-service/src/utils/settle-pending-refund.ts",
+    fn: "claimAttempt",
+    stmt:
+      "const claimed = await db.orders.updateMany({ where: { id: order.id, AND: [ { OR: [{ refundStatus: 'pending' }, { AND: [unset('refundStatus')] }] }, ...(attempts === 0 ? [unset('refundAttempts'), unset('refundLastAttemptAt')] : [{ refundAttempts: attempts }]), chargebackLossAbsentWhere(), ], }, data: { refundStatus: 'pending', refundAttempts: attempts + 1, refundLastAttemptAt: new Date(now) }, });",
+    reason:
+      "The sweep's attempt claim, which is the door an owed-and-unread row enters the machine through. It used to pin `pending` and write no status, so a row with a cap and no status was selected by the queue and then refused here - selected, refused, re-selected for ever, which reads as a stuck queue rather than as a bug. It now takes either origin and names `pending` in its data, because every arm after this one pins that word: a row that entered as anything else would be claimed and then refused by the write that records the refund. The destination is written, never inferred from the origin, so a fourth status cannot arrive here unnoticed. The two origins are one clause inside the existing AND array rather than a second top-level key, because a second AND replaces the first and that is the defect the marking write in this same file was carrying.",
+  },
+  {
+    rule: "RS1",
     file: "apps/order-service/src/utils/order-refund-record.ts",
     fn: "refundStatusPromotion",
     stmt:

@@ -75,7 +75,7 @@ describe("the guards the refund sweep applies", () => {
     );
   });
 
-  it("asks the sweep with exactly these four guards and no fifth", () => {
+  it("asks the sweep with exactly these four guards and no fifth, on either population arm", () => {
     // The whole selector, not one line of it: a guard added as a sibling condition beside
     // the AND array changes rows the sweep skips and would leave the page behind, and a
     // substring check on the AND line would not see it.
@@ -96,7 +96,10 @@ describe("the guards the refund sweep applies", () => {
       [
         "export const pendingRefundSweepWhere = (checkAfter: Date) => ({",
         "  status: 'Cancelled',",
-        "  refundStatus: { in: ['pending', 'unverified'] },",
+        "  OR: [",
+        "    { refundStatus: { in: ['pending', 'unverified'] } },",
+        "    { AND: [unset('refundStatus'), { refundOwedMinor: { gt: 0 } }] },",
+        "  ],",
         "  updatedAt: { lt: checkAfter },",
         "  AND: [",
         "    notAwaitingReconciliation(),",

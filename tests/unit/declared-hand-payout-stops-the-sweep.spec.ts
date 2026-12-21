@@ -79,6 +79,12 @@ const sweepable = (over: Record<string, unknown> = {}) => ({
 const selected = (row: Record<string, any>, checkAfter: Date): boolean => {
   const where: any = pendingRefundSweepWhere(checkAfter);
   if (where.status !== undefined && row.status !== where.status) return false;
+  // The status clause is an OR now: a row is in the population when its status names a refund in
+  // the machine, or when it carries a cap and no status at all. Taught here rather than ignored,
+  // because a clause the interpreter does not understand is a clause the suite passes by.
+  if (Array.isArray(where.OR)) {
+    if (!where.OR.some((arm: any) => matchClause(row, arm))) return false;
+  }
   const inList = where.refundStatus?.in;
   if (inList && !inList.includes(row.refundStatus)) return false;
   if (where.updatedAt?.lt && !(row.updatedAt < where.updatedAt.lt)) return false;
@@ -106,13 +112,40 @@ const matchLeaf = (row: Record<string, any>, leaf: any): boolean => {
   if (want === null) return value === null || value === undefined;
   if (want && typeof want === "object") {
     if ("isSet" in want) return (value !== null && value !== undefined) === want.isSet;
+    if ("in" in want) return Array.isArray(want.in) && want.in.includes(value);
     if ("not" in want) return value !== null && value !== undefined && value !== want.not;
     if ("lt" in want) return value instanceof Date && value < want.lt;
     if ("lte" in want) return typeof value === "number" && value <= want.lte;
+    if ("gt" in want) return typeof value === "number" && value > want.gt;
     throw new Error(`unexpected clause value: ${JSON.stringify(want)}`);
   }
   return value === want;
 };
+
+describe("the refund sweep and the owed-and-unread row", () => {
+  const checkAfter = new Date(Date.now() - DAY);
+
+  it("selects a cancelled row that carries a cap and no refund status", () => {
+    // The shape a cancel door writes when it could not read the provider: the figure is owed and no
+    // status names it, so no queue lists it and nothing else would ever ask the provider about it.
+    expect(selected(sweepable({ refundStatus: null, refundOwedMinor: 10_000 }), checkAfter)).toBe(true);
+  });
+
+  it("does not select the same row when it carries no owed figure", () => {
+    // The arm is the figure, not the absence of a status: a cancelled row with nothing owed and no
+    // status is the shape that means "nothing to send", and sweeping it would ask the provider about
+    // money nobody says is owed.
+    expect(selected(sweepable({ refundStatus: null, refundOwedMinor: null }), checkAfter)).toBe(false);
+    expect(selected(sweepable({ refundStatus: null, refundOwedMinor: 0 }), checkAfter)).toBe(false);
+  });
+
+  it("still leaves the declared hand payout out, on either arm", () => {
+    const declared = new Date(Date.now() - 60_000);
+    expect(
+      selected(sweepable({ refundStatus: null, refundOwedMinor: 10_000, handPayoutUnrecordedDeclaredAt: declared }), checkAfter),
+    ).toBe(false);
+  });
+});
 
 describe("the refund sweep and a declared hand payout", () => {
   const checkAfter = new Date(Date.now() - DAY);

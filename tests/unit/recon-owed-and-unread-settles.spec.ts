@@ -1,0 +1,155 @@
+// The loop that the sweep's second population arm exists for, driven as the job drives it.
+//
+// The arm selects a cancelled row that carries a cap and no refundStatus - the shape a cancel door
+// writes when it could not read the provider. Selecting it is only half of the loop: the row has to
+// be settled, and the pass after that has to stop selecting it. A cut that lands the arm and the
+// compare-and-set without this case is a loop with a comment where the exit should be.
+//
+// This file is the instrument, not scaffolding for one case. `runSweep` below is the job's own
+// query - the same where, the same projection, the same settle call - answered by the row store, so
+// the population is read from the rows rather than restated by hand. Every case here asserts a
+// population before and after, and the destination status the row ends on.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("node-cron", () => ({
+  __esModule: true,
+  default: { schedule: jest.fn(() => ({ stop: jest.fn(), start: jest.fn() })) },
+}));
+jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
+jest.mock("@packages/libs/redis", () => ({
+  __esModule: true,
+  default: { get: jest.fn(), set: jest.fn(), del: jest.fn(), ttl: jest.fn() },
+}));
+
+import { prismaDouble } from "../helpers/prisma-double";
+import { pendingRefundSweepWhere } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+import {
+  PENDING_REFUND_SELECT,
+  settlePendingRefund,
+} from "../../apps/order-service/src/utils/settle-pending-refund";
+
+const MINUTE = 60 * 1000;
+const HOUR = 60 * MINUTE;
+
+const SCHEMA = {
+  orders: [],
+  users: [],
+  notifications: [],
+  order_events: [],
+  shops: [],
+  products: [],
+};
+
+/** The owed-and-unread row: cancelled, a cap recorded, and no refundStatus key at all. */
+const owedAndUnreadRow = (overrides: any = {}) => ({
+  id: "order-1",
+  userId: "buyer-1",
+  status: "Cancelled",
+  total: 100,
+  paymentMethod: "Credit Card",
+  paymentIntentId: "pi_1",
+  refundAttempts: null,
+  refundLastAttemptAt: null,
+  refundedMinor: 0,
+  refundOwedMinor: 100_00,
+  refundOwedSource: "cap",
+  refundSettledMinor: null,
+  refundSettledBaseMinor: null,
+  refundSettledAt: null,
+  refundSettledIds: [],
+  refundFailedIds: [],
+  refundNote: null,
+  chargebackLostAt: null,
+  chargebackLostMinor: null,
+  stateVersion: 0,
+  lastEventAt: null,
+  // Older than the sweep's own delay, which is what makes it a candidate at all.
+  updatedAt: new Date(Date.now() - 2 * HOUR),
+  ...overrides,
+});
+
+const makeWorld = (row: any, answers: any = {}) => {
+  const db = prismaDouble(SCHEMA as any, {
+    orders: [row],
+    users: [{ id: "admin-1", role: "admin", isDeleted: false, isBlocked: false }],
+    notifications: [],
+    order_events: [],
+    shops: [],
+    products: [],
+  } as any);
+  const deps = {
+    prisma: db.client,
+    refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
+    refundStateAtProvider: jest.fn().mockResolvedValue({ state: "none", refundIds: [] }),
+    processRefund: jest.fn().mockResolvedValue({ refunded: true, message: "issued" }),
+    logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
+    ...answers,
+  };
+  return { db, deps };
+};
+
+/**
+ * One pass of the reconciliation job, as the job runs it: the sweep's where, the shared projection,
+ * then the settle for each row it selected. Returns what the pass selected and what each settle
+ * answered, so a case asserts the population rather than the shape of the query.
+ */
+const runSweep = async (
+  world: { db: any; deps: any },
+  checkAfter: Date,
+): Promise<{ selected: string[]; states: string[] }> => {
+  const rows = await world.db.client.orders.findMany({
+    where: pendingRefundSweepWhere(checkAfter),
+    select: { ...PENDING_REFUND_SELECT },
+    orderBy: { updatedAt: "asc" },
+    take: 50,
+  });
+  const states: string[] = [];
+  for (const row of rows) {
+    states.push((await settlePendingRefund(row, world.deps)).state);
+  }
+  return { selected: rows.map((row: any) => row.id), states };
+};
+
+const theRow = (db: any) => db.rows.orders.find((row: any) => row.id === "order-1");
+
+describe("the reconciliation queue and the owed-and-unread row", () => {
+  it("selects the row, settles it, and stops selecting it on the next pass", async () => {
+    const world = makeWorld(owedAndUnreadRow());
+    const now = Date.now();
+
+    // Pass one. The population is the point: the row is in it before the settle, because no other
+    // queue lists a status the row does not have.
+    const first = await runSweep(world, new Date(now - 5 * MINUTE));
+    expect(first.selected).toEqual(["order-1"]);
+    expect(first.states).toEqual(["refunded"]);
+
+    // What the row became. The settle names the status it moves to; the row has to hold it.
+    expect(theRow(world.db).refundStatus).toBe("refunded");
+
+    // Pass two, with the check-after moved forward so the row's own updatedAt cannot be the reason
+    // it is missing: the only thing that took it out of the population is the status the first pass
+    // wrote. Asserting the where instead would pass with the loop wide open.
+    const second = await runSweep(world, new Date(now + MINUTE));
+    expect(second.selected).toEqual([]);
+  });
+
+  it("settles a row the provider already refunded without sending it through pending", async () => {
+    const world = makeWorld(owedAndUnreadRow(), {
+      refundAlreadyIssued: jest.fn().mockResolvedValue("issued"),
+      refundStateAtProvider: jest.fn().mockResolvedValue({ state: "succeeded", refundIds: ["re_1"] }),
+    });
+
+    const pass = await runSweep(world, new Date(Date.now() - 5 * MINUTE));
+
+    expect(pass.selected).toEqual(["order-1"]);
+    expect(pass.states).toEqual(["refunded"]);
+    expect(theRow(world.db).refundStatus).toBe("refunded");
+
+    // Not "the CAS was called with the right where": no write in the pass ever put this row at
+    // `pending`, so the row reached its destination in one step rather than entering the queue for
+    // a later run to move. The journal is the double's own record of the writes.
+    const putItAtPending = world.db.entries.filter(
+      (entry: any) => entry.args?.data && (entry.args.data as any).refundStatus === "pending",
+    );
+    expect(putItAtPending).toHaveLength(0);
+  });
+});
