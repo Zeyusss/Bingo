@@ -198,6 +198,10 @@ const runDetail = async (role: "user" | "seller" | "admin", user = { id: BUYER_I
 };
 
 const BUYER_KEYS = [
+  // Row 1357: the code string the order itself holds. It was the admin's alone (row 1355) until
+  // the buyer's page needed a coupon fact that is true of the sale - the code row's terms are the
+  // code's terms today, which stops being the sale's once a seller edits them.
+  "couponCodeUsed",
   // The state derived from the order's own history, and the two facts that go with
   // it: whether the log had anything to read, and who cancelled when it did. The
   // page renders its status from these rather than from `status`/`deliveryStatus`.
@@ -829,11 +833,9 @@ describe("the order an admin gets", () => {
   it("is the seller's shape without the personalisation, plus the buyer", async () => {
     const order = await runDetail("admin");
 
-    // Four fields are the admin detail's own:
+    // Three fields are the admin detail's own:
     // - `user`: support has to be able to reach the person who paid, and the detail is the
     //   one place the email belongs;
-    // - `couponCodeUsed` (row 1355): the code string the order itself holds, so the screen
-    //   can name a code whose row no longer exists instead of printing nothing for it;
     // - `chargebackLostAt`: a lost chargeback keeps refundStatus "disputed", so without it
     //   the screen cannot tell a loss from a dispute still in flight;
     // - `shop`: the page named the buyer and never named the shop, so a person arriving from
@@ -860,7 +862,7 @@ describe("the order an admin gets", () => {
     // loosening this to a subset match: a field appearing in a payload nobody meant to send is
     // exactly what this case exists to notice.
     expect(Object.keys(order).sort()).toEqual(
-      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, ...STAFF_CLOSE_COD_KEYS, ...HEADLINE_KEY, ...ADMIN_HAND_PAYOUT_KEYS, "cancelHeldByCase", "couponCodeUsed", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt"].sort(),
+      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, ...STAFF_CLOSE_COD_KEYS, ...HEADLINE_KEY, ...ADMIN_HAND_PAYOUT_KEYS, "cancelHeldByCase", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt"].sort(),
     );
     expect(order.items[0]).not.toHaveProperty("personalizationData");
   });

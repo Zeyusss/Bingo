@@ -5055,9 +5055,11 @@ export const getOrderDetails = async (
         couponCode: coupon
           ? pickFields(coupon, audience === "admin" ? ORDER_ADMIN_COUPON_VIEW : ORDER_COUPON_VIEW)
           : null,
-        // Row 1355, admin only: the code string the order itself holds, so the screen can
-        // name a code whose row no longer exists instead of printing nothing for it.
-        ...(audience === "admin" ? { couponCodeUsed: order.couponCode ?? null } : {}),
+        // The code string the order itself holds. Row 1355 needed it on the admin screen so a
+        // code whose row no longer exists can still be named; row 1357 needs it on every screen,
+        // because it is the only coupon fact that is true of the sale - the row's terms are the
+        // code's terms today, which is not the same thing once a seller edits them.
+        couponCodeUsed: order.couponCode ?? null,
         // Beside the three refund states rather than a fourth: `refundStatusOf`
         // maps an unknown status to null, so a new value there would render
         // nothing - the bug this row is about. The method says how the money went

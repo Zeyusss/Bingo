@@ -38,35 +38,24 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
 
-const orderWith = (couponCode: any, discountAmount: number) => ({
+const orderWith = (couponCode: any, discountAmount: number, couponCodeUsed: string | null = "SAVE20") => ({
   id: "64b7f0f0f0f0f0f0f0f0f0f0",
   status: "Paid",
   paymentMethod: "Credit Card",
   total: 100,
   discountAmount,
   couponCode,
+  couponCodeUsed,
   items: [],
   createdAt: new Date("2026-12-01T10:00:00Z").toISOString(),
 });
 
 afterEach(cleanup);
 
-it("says why a capped flat coupon took off less than its face value", async () => {
-  getMock.mockResolvedValue({
-    data: { order: orderWith({ discountType: "flat", discountValue: 20, public_name: "Twenty off" }, 10) },
-  });
-
-  render(<OrderPage />);
-
-  await waitFor(() => expect(screen.getByText(/Discount Applied/)).toBeTruthy());
-  const line = screen.getByText(/Discount Applied/).closest("p")?.textContent ?? "";
-  // One number, and the reason the other is not it.
-  expect(line).toContain("-10.00 EGP");
-  expect(line).toContain("(20.00 off, capped at the 10.00 of eligible items)");
-  expect(line).not.toContain("20 EGP off");
-});
-
-it("writes a percentage coupon as a percentage", async () => {
+// Row 1357: the page printed the coupon row's CURRENT terms beside what an old order actually
+// took off, so a code edited from 20% to 10% after the sale made that order say "10% off" next to
+// the money 20% took. The order stores the code string and the amount; those are what it prints.
+it("prints the amount it stores, and never the coupon row's current terms", async () => {
   getMock.mockResolvedValue({
     data: { order: orderWith({ discountType: "percentage", discountValue: 20, public_name: "Twenty percent" }, 2.98) },
   });
@@ -76,21 +65,42 @@ it("writes a percentage coupon as a percentage", async () => {
   await waitFor(() => expect(screen.getByText(/Discount Applied/)).toBeTruthy());
   const line = screen.getByText(/Discount Applied/).closest("p")?.textContent ?? "";
   expect(line).toContain("-2.98 EGP");
-  expect(line).toContain("(20% off)");
-  // The bare number is what made a 20% coupon read as EGP 20.
-  expect(line).not.toMatch(/\(20 off/);
+  // The row says 20% today. Nothing on this page may say that about this sale.
+  expect(line).not.toContain("20%");
+  expect(line).not.toContain("off");
+  expect(document.body.textContent).not.toContain("Twenty percent");
 });
 
-it("leaves a flat coupon that took off its full value as one figure and one note", async () => {
+it("names the code the order stores, and says the terms are not recorded", async () => {
   getMock.mockResolvedValue({
-    data: { order: orderWith({ discountType: "flat", discountValue: 20, public_name: "Twenty off" }, 20) },
+    data: { order: orderWith({ discountType: "flat", discountValue: 20, public_name: "Twenty off" }, 10, "SAVE20") },
   });
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText(/Discount Applied/)).toBeTruthy());
-  const line = screen.getByText(/Discount Applied/).closest("p")?.textContent ?? "";
-  expect(line).toContain("-20.00 EGP");
-  expect(line).toContain("(20.00 off)");
-  expect(line).not.toContain("capped");
+  await waitFor(() => expect(screen.getByText(/Coupon :/)).toBeTruthy());
+  const coupon = screen.getByText(/Coupon :/).closest("p")?.textContent ?? "";
+  expect(coupon).toContain("SAVE20");
+  expect(screen.getByText(/terms are not recorded for this order/)).toBeTruthy();
+});
+
+it("names a code whose row no longer exists, rather than printing nothing for it", async () => {
+  getMock.mockResolvedValue({ data: { order: orderWith(null, 10, "GONE10") } });
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Coupon :/)).toBeTruthy());
+  expect(screen.getByText(/Coupon :/).closest("p")?.textContent).toContain("GONE10");
+});
+
+it("says nothing about a coupon when the order carried none", async () => {
+  // An order with no coupon is not an order whose coupon terms are unknown: neither sentence may
+  // print, which is why the two are separate lines rather than one.
+  getMock.mockResolvedValue({ data: { order: orderWith(null, 0, null) } });
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Date :/)).toBeTruthy());
+  expect(screen.queryByText(/Coupon :/)).toBeNull();
+  expect(screen.queryByText(/terms are not recorded/)).toBeNull();
 });
