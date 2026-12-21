@@ -852,8 +852,15 @@ describe("the order an admin gets", () => {
     // `handPayoutUnrecordedDeclaredAt`, and the operator's record of who declared and what
     // they said are the other two. They are the admin detail's own - the buyer's page says
     // what happened to their money, and the seller's is not told a payout was made by hand.
+    //
+    // `cancelHeldByCase` is the cancel control's blocked sentence: the route's own words for a
+    // case holding the order's money, carried on the payload so the disabled control and the
+    // refusal cannot disagree. It is admin-only for the same reason `refundCaseStatus` is - it is
+    // an operator's door, and neither the buyer nor the seller acts on it. Added here rather than
+    // loosening this to a subset match: a field appearing in a payload nobody meant to send is
+    // exactly what this case exists to notice.
     expect(Object.keys(order).sort()).toEqual(
-      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, ...STAFF_CLOSE_COD_KEYS, ...HEADLINE_KEY, ...ADMIN_HAND_PAYOUT_KEYS, "couponCodeUsed", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt"].sort(),
+      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, ...STAFF_CLOSE_COD_KEYS, ...HEADLINE_KEY, ...ADMIN_HAND_PAYOUT_KEYS, "cancelHeldByCase", "couponCodeUsed", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt"].sort(),
     );
     expect(order.items[0]).not.toHaveProperty("personalizationData");
   });

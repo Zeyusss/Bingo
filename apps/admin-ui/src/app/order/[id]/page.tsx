@@ -4,6 +4,12 @@ import { ArrowLeft, Loader2, CheckCircle2, XCircle } from "lucide-react";
 import { orderTotalLabel } from "@packages/utils/order-total-label";
 import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
 import { useAdminStepUp, withStepUp } from '../../../utils/adminStepUp';
+import {
+  OPERATOR_CANCEL_REFUND_STATE,
+  OPERATOR_CANCEL_SETTLED,
+  OPERATOR_CANCEL_UNREACHED,
+} from "@packages/utils/operator-cancel-copy";
+import { orderReferenceOf } from "@packages/utils/order-number";
 import { useParams, useRouter } from 'next/navigation';
 import { formatEgp } from "@/utils/format-currency";
 import { ledgerNamesAPayer } from "@packages/utils/refund-copy";
@@ -11,12 +17,11 @@ import { orderTotalMinorOf } from "@packages/utils/order-total-minor";
 import CaseRefundPanel from "./CaseRefundPanel";
 import { orderCouponUsedLabel, orderDiscountLine, orderDiscountParts } from "../../../utils/order-discount-line";
 import { adminRefundStateWord, caseRefundWord } from "../../../utils/order-refund-state";
-import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-status";
+import { DELIVERY_STEPS, deliveryProgressOf, isCancellableDeliveryStatusByOperator } from "@packages/utils/delivery-status";
 import { netRevenueOf } from "@packages/utils/order-status";
 import DeliveryProgressCard from "packages/ui/components/delivery-progress";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 import { formatMoment } from "@packages/utils/date";
-import { orderReferenceOf } from "@packages/utils/order-number";
 import { ORDER_HEADLINE_UNAVAILABLE } from "@packages/utils/order-headline";
 
 
@@ -69,6 +74,12 @@ interface Order {
    * does not, so a page printing the raw status says `Paid` where the dashboard says `Refunded`.
    */
   orderHeadline?: { label?: string | null; sentence?: string | null } | null;
+  /**
+   * Why the cancel control cannot be used, in the cancel route's own words, for the admin audience
+   * only. It is `caseHoldsTheMoney`'s sentence - the same one the route refuses with - so this
+   * screen prints the refusal rather than deciding the money rule again from a column.
+   */
+  cancelHeldByCase?: string | null;
   /**
    * The receipt reminder, for the admin only: a delivered cash order that nobody confirmed
    * is the row an operator looks at when a buyer says they were never asked. The pair
@@ -319,6 +330,9 @@ const Page = () => {
   // on the order and read later as the account of why a parcel was walked back.
   const [reverseReason, setReverseReason] = useState("");
   const [reversing, setReversing] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelNotice, setCancelNotice] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
   const router = useRouter();
@@ -410,6 +424,53 @@ const Page = () => {
       setToast({ message, type: "error" });
     } finally {
       setReversing(false);
+    }
+  };
+
+  // Cancelling on the operator's behalf. The route is the only door that stops a parcel for a
+  // fraud, a duplicate or a wrong item, and until now no admin screen called it - a person who
+  // needed it had nothing to press. The reason is required by the route and kept on the order,
+  // which is why it is collected here rather than in a confirmation that only asks "are you sure".
+  const handleCancelOrder = async () => {
+    const reason = cancelReason.trim();
+    // No local length guard: the button is the only caller and it is disabled under five
+    // characters, and the route refuses a short reason with its own sentence - which the catch
+    // below renders in the page. A guard here would be unreachable code that reads as if it were
+    // doing work.
+    setCancelling(true);
+    setCancelNotice("");
+    try {
+      const res = await withStepUp(stepUp.ensure, () =>
+        axiosInstance.post(`/order/api/admin-cancel-order/${order?.id}`, { reason })
+      );
+      setCancelReason("");
+      await fetchOrder();
+      // In the page, not only in a toast: a toast has gone by the time the operator looks back at
+      // the row, and this is the one action on the page that ends an order.
+      //
+      // The money half comes from the route's own answer, not from a sentence composed here. The
+      // one notice this replaced said every cancel puts the refund "in the refunds queue for a
+      // person to settle", and that is false in the ordinary case: a Paid order's refund is sent
+      // to the provider during the cancel, and the queue is only the manual arms. `refund` is the
+      // route's account of what it did, and the words for each state live in the copy module.
+      setCancelNotice(
+        OPERATOR_CANCEL_SETTLED({
+          reference: orderReferenceOf(order ?? { id: "", orderNumber: null }),
+          refund: OPERATOR_CANCEL_REFUND_STATE(res?.data?.refund),
+        })
+      );
+      setToast({ message: "Order cancelled.", type: "success" });
+    } catch (err: any) {
+      // The route's own sentence: it refuses a shipped parcel, a case holding the money and a row
+      // that moved, and each of those is something the operator has to act on.
+      // The route's own sentence when it answered; the module's operator arm when the request
+      // never reached it. Both come from somewhere that owns the words - this page composes
+      // neither.
+      const message = err?.response?.data?.message || OPERATOR_CANCEL_UNREACHED;
+      setCancelNotice(message);
+      setToast({ message, type: "error" });
+    } finally {
+      setCancelling(false);
     }
   };
 
@@ -645,6 +706,75 @@ const Page = () => {
                   {reversing ? "Reversing..." : "Reverse one step"}
                 </button>
               </div>
+            )}
+          </div>
+        </section>
+
+        {/* Cancelling the order, on the page the operator reaches it from. The route behind this
+            existed with no screen calling it, so a fraud, a duplicate or a wrong item had no door
+            a person using the admin could open.
+            The control is present but disabled where this page can see the route refusing, and it
+            says why: an operator who cannot see the reason opens a case instead, and a grey button
+            with no sentence is the same as a missing one. The boundary is the shared rule the route
+            reads (`isCancellableDeliveryStatusByOperator`), not a second copy of "Packed and not
+            beyond"; the case sentence is the route's own, carried on the payload.
+            It is not every refusal the route holds: an order already being refunded, or under a
+            dispute, is refused by `refundStateRefusesCancel` and this page does not carry that
+            state, so the control stays enabled there and the route's own sentence lands in the
+            notice. Said plainly rather than implied, because "disabled when the route would refuse"
+            was wider than what the page can know. */}
+        <section className="mb-10">
+          <div className="bg-gray-800/80 rounded-xl shadow-lg p-6" data-testid="cancel-order">
+            <h2 className='text-lg font-semibold text-gray-100 mb-2'>Cancel this order</h2>
+            <p className='text-sm text-gray-400 max-w-3xl mb-4'>
+              The order ends, the units go back to the seller&apos;s stock and any coupon on it is
+              released. If money is owed back, the refund is sent back through the payment provider;
+              where it cannot be sent, a person settles it from the refunds queue.
+            </p>
+            {(() => {
+              const shipped = !isCancellableDeliveryStatusByOperator(order.deliveryStatus);
+              const heldByCase = String(order.cancelHeldByCase ?? "").trim();
+              const alreadyCancelled = order.status === "Cancelled";
+              const blocked = alreadyCancelled
+                ? "This order is already cancelled."
+                : heldByCase || (shipped ? `It is already ${String(order.deliveryStatus).toLowerCase()}, and the door for a parcel with a carrier is a return, which is not built yet.` : "");
+              // The control is present in every state and visibly off when it cannot be used. A
+              // blocked card that shows only a sentence reads as a page that failed to load the
+              // control: the operator was told there is a cancel and cannot find one.
+              return (
+                <>
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                    <label htmlFor="cancel-reason" className='text-sm font-semibold text-gray-300'>
+                      Why:
+                    </label>
+                    <input
+                      id="cancel-reason"
+                      value={cancelReason}
+                      onChange={(e) => setCancelReason(e.target.value)}
+                      placeholder="Why cancel it?"
+                      maxLength={500}
+                      disabled={cancelling || Boolean(blocked)}
+                      className="flex-1 min-w-0 border border-gray-700 bg-gray-900 text-gray-200 px-4 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-150 disabled:opacity-50"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCancelOrder}
+                      disabled={cancelling || Boolean(blocked) || cancelReason.trim().length < 5}
+                      className="bg-red-700 hover:bg-red-600 disabled:opacity-40 disabled:cursor-not-allowed text-white text-sm font-semibold px-4 py-2 rounded-md transition duration-150"
+                    >
+                      {cancelling ? "Cancelling..." : "Cancel the order"}
+                    </button>
+                  </div>
+                  {blocked && (
+                    <p className='mt-3 text-sm text-yellow-300' data-testid="cancel-blocked">
+                      {blocked}
+                    </p>
+                  )}
+                </>
+              );
+            })()}
+            {cancelNotice && (
+              <p className='mt-3 text-sm text-gray-200' data-testid="cancel-notice">{cancelNotice}</p>
             )}
           </div>
         </section>

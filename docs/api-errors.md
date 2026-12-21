@@ -41,7 +41,7 @@ in this order:
 3. **What they can do next.** One action, and only one that can work. Retry advice belongs on a
    blip; where a stored row is broken, a retry cannot clear it and the sentence says so and names
    support instead. `packages/error-handler/unreadable-record.ts` and
-   `apps/order-service/src/utils/money-refusal-copy.ts` are the two places this is written out in
+   `packages/utils/money-refusal-copy.ts` are the two places this is written out in
    full, and they are the model rather than the exception.
 
 Two things never reach a sentence: a function name, field name, Prisma code or status word (those
