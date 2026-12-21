@@ -84,7 +84,7 @@ beforeAll(async () => {
     id: sellerId, name: "Scratch seller", email: `${sellerId}@example.test`, country: "EG",
     password: "unused", phone_number: `scratch-${sellerId}`,
   } });
-  await db.shops.create({ data: { id: shopId, name: "Scratch shop", slug: shopId, address: "Scratch", sellerId, category: [] } });
+  await db.shops.create({ data: { id: shopId, name: "Scratch shop", slug: shopId, address: "Scratch", sellerId, category: [], isDeleted: false } });
   const common = { userId: buyerId, shopId, status: "Paid", deliveryStatus: "Packed", paymentMethod: "Credit Card", total: 250 };
   for (const orderId of [residueId, stringOnlyId, conflictId]) {
     await db.orders.create({ data: { id: orderId, ...common, stateVersion: 1, lastEventAt: at, stateProjection: null } as any });

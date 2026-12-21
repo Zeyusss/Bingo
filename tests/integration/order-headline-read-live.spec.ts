@@ -37,7 +37,7 @@ beforeAll(async () => {
     id: sellerId, name: "Scratch seller", email: `${sellerId}@example.test`, country: "EG",
     password: "unused", phone_number: `scratch-${sellerId}`,
   } });
-  await db.shops.create({ data: { id: shopId, name: "Scratch shop", slug: shopId, address: "Scratch", sellerId, category: [] } });
+  await db.shops.create({ data: { id: shopId, name: "Scratch shop", slug: shopId, address: "Scratch", sellerId, category: [], isDeleted: false } });
   const common = { userId: buyerId, shopId, status: "Paid", deliveryStatus: "Packed", paymentMethod: "Credit Card", total: 250 };
   const projection = events.reduce<ReturnType<typeof projectOrderState> | null>(
     (prior, event) => projectOrderState(prior, event, event.seq), null,
