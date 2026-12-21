@@ -53,8 +53,37 @@ jest.mock("@packages/libs/prisma", () => {
         return { count: 1 };
       },
     },
+    // The writer inserts with findAndModify on the idempotency key, so the call reports which arm it
+    // took instead of leaving the caller to infer it from the row. The double answers the query it was
+    // handed: the key comes from `query`, a call carrying no key throws, a row already under the key
+    // answers updatedExisting: true, and a new row is written and answers false. The raw command is a
+    // member of the client, not of a collection, because that is how the writer calls it.
+    $runCommandRaw: async (command: any) => {
+      if (command?.findAndModify !== "ledger_entries") {
+        throw new Error(`the ledger double does not answer ${JSON.stringify(Object.keys(command ?? {}))}`);
+      }
+      const key = command?.query?.idempotencyKey;
+      if (typeof key !== "string" || !key) {
+        throw new Error("ledger_entries.findAndModify was called without a query on idempotencyKey");
+      }
+      const existing = state.rows.find((row: any) => row.idempotencyKey === key);
+      if (existing) return { value: existing, lastErrorObject: { updatedExisting: true, n: 1 }, ok: 1 };
+      // The raw command carries ids in Mongo's `{ $oid }` form; the rest of the double, and the
+      // writer's own reads, compare them as strings. Storing them as they arrive would make every row
+      // this double writes invisible to the reads that follow it.
+      const set = command.update.$setOnInsert;
+      const row = {
+        ...set,
+        orderId: set?.orderId?.$oid ?? set?.orderId,
+        shopId: set?.shopId?.$oid ?? set?.shopId,
+        _id: `le_${state.rows.length + 1}`,
+      };
+      state.rows.push(row);
+      return { value: row, lastErrorObject: { updatedExisting: false, upserted: row._id, n: 1 }, ok: 1 };
+    },
+
     ledger_entries: {
-      // The writer's insert is an upsert on the idempotency key: a row already under the key is
+
       // matched instead of inserted, so no duplicate-key error is left to abort the caller's
       // transaction. It answers the query it was handed, not just the payload - the key comes from
       // `where`, and a call whose where names no key throws rather than writing something

@@ -41,6 +41,33 @@ jest.mock("@packages/libs/prisma", () => ({
     // about the arms' arithmetic on an order with no dispute, so the record is empty
     // here; the per-dispute cases live in chargeback-per-dispute.spec.ts.
     chargeback_disputes: { findMany: async () => [] },
+    // The writer inserts with findAndModify on the idempotency key and reads which arm it took, so
+    // the client answers that command against the same ledger the reads above answer from. A canned
+    // reply would make every duplicate read as a fresh write.
+    // A `jest.fn` rather than a bare function, so a case can read what the writer asked and one
+    // case can answer a reply the store never would.
+    $runCommandRaw: jest.fn(async (command: any) => {
+      if (command?.findAndModify !== "ledger_entries") {
+        throw new Error(`this double answers the ledger's findAndModify and nothing else, got ${JSON.stringify(Object.keys(command ?? {}))}`);
+      }
+      const key = command?.query?.idempotencyKey;
+      if (typeof key !== "string" || !key) {
+        throw new Error("ledger_entries.findAndModify was called without a query on idempotencyKey");
+      }
+      const existing = mockDb.ledger.find((row: any) => row.idempotencyKey === key);
+      if (existing) return { value: existing, lastErrorObject: { updatedExisting: true, n: 1 }, ok: 1 };
+      const set = command.update.$setOnInsert;
+      const row = {
+        id: `le_${mockDb.ledger.length + 1}`,
+        createdAt: new Date(),
+        ...set,
+        orderId: set?.orderId?.$oid ?? set?.orderId,
+        shopId: set?.shopId?.$oid ?? set?.shopId,
+      };
+      mockDb.ledger.push(row);
+      mockDb.keys.add(key);
+      return { value: row, lastErrorObject: { updatedExisting: false, upserted: row.id, n: 1 }, ok: 1 };
+    }),
     ledger_entries: {
       // The writer's insert is an upsert on the idempotency key: a row already under the key is
       // matched instead of inserted, so no duplicate-key error is left to abort the caller's
@@ -329,5 +356,66 @@ describe("a recorded loss on an order a case had reserved", () => {
     expect(mockDb.ledger.filter((row) => row.entryType === "chargeback_loss")).toHaveLength(1);
     expect(mockDb.ledger.filter((row) => row.entryType === "chargeback_won")).toHaveLength(0);
     expect(balance().availableMinor).toBe(0);
+  });
+});
+
+describe("which arm the ledger write took", () => {
+  // The writer inserts with `findAndModify` on the idempotency key and reads
+  // `lastErrorObject.updatedExisting` to tell "this call wrote the row" from "the row was already
+  // there". That answer is load-bearing: the reversal loop breaks on "written", and the chargeback
+  // claim keeps or releases its hold on it. So both arms are driven here, and the reply that carries
+  // no row at all - the thing a raw command can answer and a typed model call cannot - is driven too.
+
+  it("answers written for the arm that inserted the row, and asks about the key", async () => {
+    setOrder();
+    const prisma = require("@packages/libs/prisma").default;
+    const before = prisma.$runCommandRaw.mock.calls.length;
+
+    const result = await syncSellerLedgerForOrder(ORDER_ID);
+
+    expect(result.written).toEqual(["order:order_1:earning"]);
+    const asked = prisma.$runCommandRaw.mock.calls
+      .slice(before)
+      .map(([command]: any[]) => command)
+      .filter((command: any) => command?.findAndModify === "ledger_entries");
+    expect(asked).toHaveLength(1);
+    // The query, not only the payload: a writer that asked about something else would be caught
+    // here rather than answered by a double that forwards whatever it was given.
+    expect(asked[0].query).toEqual({ idempotencyKey: "order:order_1:earning" });
+    expect(asked[0].upsert).toBe(true);
+    expect(asked[0].update.$setOnInsert.idempotencyKey).toBe("order:order_1:earning");
+  });
+
+  it("answers already for the arm that matched a row another writer stored", async () => {
+    setOrder();
+    // The row is there before this run, and the command says so the way the server would.
+    mockDb.ledger.push({
+      id: "le_existing",
+      orderId: ORDER_ID,
+      account: "seller",
+      entryType: "sale_earning",
+      direction: "credit",
+      amountMinor: 45_000,
+      availableAt: new Date("2026-11-01T00:00:00Z"),
+      idempotencyKey: "order:order_1:earning",
+    });
+
+    const result = await syncSellerLedgerForOrder(ORDER_ID);
+
+    // Nothing was written by this run, and the ledger still holds the one row.
+    expect(result.written).toEqual([]);
+    expect(mockDb.ledger.filter((row: any) => row.idempotencyKey === "order:order_1:earning")).toHaveLength(1);
+  });
+
+  it("refuses a reply that carries no row, rather than reading it as a write", async () => {
+    setOrder();
+    const prisma = require("@packages/libs/prisma").default;
+    // A raw command can answer without a document, and a writer that read `updatedExisting` off
+    // that reply would call it a fresh write. The reply check is what makes the type loss
+    // acceptable, so it is driven rather than assumed.
+    prisma.$runCommandRaw.mockImplementationOnce(async () => ({ ok: 1 }));
+
+    await expect(syncSellerLedgerForOrder(ORDER_ID)).rejects.toThrow(/answered without a row/);
+    expect(mockDb.ledger).toHaveLength(0);
   });
 });

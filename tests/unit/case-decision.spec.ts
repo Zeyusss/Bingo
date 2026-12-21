@@ -3737,6 +3737,35 @@ describe("the seller's loss on a lost chargeback", () => {
       rows.push(args.data);
       return args.data;
     });
+    // The writer inserts with `findAndModify` on the key and reads which arm it took, so this
+    // fixture's ledger has to answer that command against the same `rows` the reads above answer
+    // from. A canned reply here would make every duplicate read as a fresh write.
+    // Everything the client already answered stays answered: this fixture adds the ledger's arm to
+    // the shared raw double rather than replacing it, because the same client moves order versions
+    // and reads counters through the same call.
+    const otherRawCommands = client.$runCommandRaw;
+    client.$runCommandRaw = jest.fn(async (command: any) => {
+      if (command?.findAndModify !== "ledger_entries") {
+        if (typeof otherRawCommands !== "function") {
+          throw new Error(`this double has no answer for ${JSON.stringify(Object.keys(command ?? {}))}`);
+        }
+        return otherRawCommands(command);
+      }
+      const key = command?.query?.idempotencyKey;
+      if (typeof key !== "string" || !key) {
+        throw new Error("ledger_entries.findAndModify was called without a query on idempotencyKey");
+      }
+      const existing = rows.find((row) => row.idempotencyKey === key);
+      if (existing) return { value: existing, lastErrorObject: { updatedExisting: true, n: 1 }, ok: 1 };
+      const set = command.update.$setOnInsert;
+      const row = {
+        ...set,
+        orderId: set?.orderId?.$oid ?? set?.orderId,
+        shopId: set?.shopId?.$oid ?? set?.shopId,
+      };
+      rows.push(row);
+      return { value: row, lastErrorObject: { updatedExisting: false, upserted: "le_new", n: 1 }, ok: 1 };
+    });
   };
 
   beforeEach(() => {
