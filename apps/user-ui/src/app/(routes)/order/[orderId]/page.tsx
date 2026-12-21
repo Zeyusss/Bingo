@@ -771,7 +771,11 @@ const page = () => {
         refundHandPaid,
         // The provider could not be read while the log still calls the refund partial. The fold has
         // no arm for the pair, so the page passes the column and the state module stops at the part.
-        refundUnconfirmed: order.refundStatus === "unverified",
+        // The same normalised read the guards above use, not a second one: `refundStateUnconfirmed`
+        // compares through `stateOf`, so a padded column would pass that guard and fail a raw
+        // comparison here, and the sentence this boolean selects would be skipped on a row the page
+        // had just called unconfirmed (row: guards that normalise on one side of a partition only).
+        refundUnconfirmed: orderRefundStatus === "unverified",
         refundAmountReplacesRefusal: replacesRefusal,
         // Which refund-sweep guard has stopped this row being asked again. The state cannot
         // carry it - the guards are columns the log never sees - so the sentence that says

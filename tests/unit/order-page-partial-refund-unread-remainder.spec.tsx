@@ -156,3 +156,22 @@ it("carries the same two sentences on the headline the service sends", () => {
   expect(ordinaryLines).toContain(partialRefundNote);
   expect(ordinaryLines).not.toContain(PARTIAL_REFUND_UNCONFIRMED_LINE);
 });
+
+// The column, padded.
+//
+// The pair this page asks about a refund status has two halves and only one of them normalised:
+// `refundStateUnconfirmed` compares through `stateOf` (which trims), while the boolean the page
+// handed the state module was a raw `=== "unverified"`. A padded column therefore passed the
+// suppressor and failed the boolean, and the sentence the pair exists to select was skipped on a
+// row the page had just called unconfirmed. The value is one a writer can produce - the repo
+// already carries two specs about padded statuses - so the fixtures writing canonical values are
+// what kept this green.
+it("reads a padded unverified column the way the guard beside it reads it", async () => {
+  route(payload("unverified "));
+  render(<OrderPage />);
+  await screen.findByTestId("money-block");
+
+  // The same sentences the canonical value selects, because it is the same state with whitespace.
+  expect(lines("status-block")).toContain(partialRefundSentence("200.00 EGP", "500.00 EGP"));
+  expect(lines("status-block")).toContain(PARTIAL_REFUND_UNCONFIRMED_LINE);
+});
