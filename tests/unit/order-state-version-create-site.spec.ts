@@ -105,12 +105,12 @@ const scan = (file: string, rawSource: string): Finding[] => {
   return findings;
 };
 
-const walk = (dir: string, found: string[] = []): string[] => {
+const walk = (dir: string, found: string[] = [], includeSpecs = false): string[] => {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
     const full = path.join(dir, entry.name);
-    if (entry.isDirectory()) walk(full, found);
-    else if (/\.tsx?$/.test(entry.name) && !/\.(spec|test)\.tsx?$/.test(entry.name)) found.push(full);
+    if (entry.isDirectory()) walk(full, found, includeSpecs);
+    else if (/\.tsx?$/.test(entry.name) && (includeSpecs || !/\.(spec|test)\.tsx?$/.test(entry.name))) found.push(full);
   }
   return found;
 };
@@ -147,6 +147,159 @@ describe("every order create site writes the position the row starts at", () => 
   });
 
   it.each(findings.map((finding) => [`${path.relative(ROOT, finding.file)}:${finding.line}`, finding] as const))(
+    "%s writes stateVersion",
+    (_label, finding) => {
+      expect(finding.writes).toBe(true);
+    },
+  );
+});
+
+/**
+ * The other way an order row is born: straight through the driver, which the create-site scan above
+ * cannot see - its own header says so. Two spellings reach the collection in this tree, the fixture
+ * helper `insert("orders", …)` and the raw command `{ insert: "orders", documents: … }`, and both
+ * write exactly the document they are given. A default in the schema is not a write, so a fixture
+ * that leaves `stateVersion` out seeds a row no claim can pin - the same failure the Prisma scan
+ * closes on the other path.
+ */
+const RAW_HELPER = /insert\(\s*"orders"\s*,/g;
+const RAW_COMMAND = /insert\s*:\s*"orders"\s*,/g;
+
+/**
+ * The document an insert is given. Three shapes reach it: a literal (or an array of them) after the
+ * collection name, a property such as `documents:` whose value is that literal, and a name declared
+ * above the call. The scan walks past the property name to the first bracket group rather than
+ * stopping at the line end, because the raw command puts the collection and the document on
+ * separate lines in most of this tree.
+ */
+const documentOf = (source: string, afterComma: number): string | null => {
+  let index = afterComma;
+  while (index < source.length && /\s/.test(source[index])) index += 1;
+  if (index >= source.length) return null;
+  if (OPENERS.includes(source[index])) return argumentOf(source, index);
+  const name = /^[A-Za-z_$][\w$]*/.exec(source.slice(index));
+  if (!name) return null;
+  const after = source[index + name[0].length];
+  if (after === "(" || after === ".") {
+    // A call or a member chain such as `rows.map((row) => ({ … }))`: the expression is the document.
+    let end = index;
+    while (end < source.length && source[end] !== ";" && source[end] !== "\n") end += 1;
+    return source.slice(index, end);
+  }
+  if (after === ")" || after === "," || after === ";") return name[0];
+  for (let probe = index; probe < Math.min(source.length, index + 4000); probe += 1) {
+    if (OPENERS.includes(source[probe])) return argumentOf(source, probe);
+    if (source[probe] === ";") return null;
+  }
+  return null;
+};
+
+/** The object literal a name was declared with, when the insert is handed a variable. */
+const declaredLiteral = (source: string, name: string): string | null => {
+  const declared = new RegExp(`(?:const|let|var)\\s+${name}\\b[^=]*=\\s*`).exec(source);
+  if (!declared) return null;
+  const start = declared.index + declared[0].length;
+  if (!OPENERS.includes(source[start])) return null;
+  return argumentOf(source, start);
+};
+
+/** Whether the inserted document writes the field, directly or through the name it was declared with. */
+const writesVersionIn = (source: string, document: string | null): boolean => {
+  if (document === null) return false;
+  if (writesVersion(document)) return true;
+  const bare = document.trim().replace(/^\[|\]$/g, "").trim();
+  const name = /^([A-Za-z_$][\w$]*)$/.exec(bare);
+  if (!name) return false;
+  const literal = declaredLiteral(source, name[1]);
+  return literal !== null && writesVersion(literal);
+};
+
+const scanRawInserts = (file: string, rawSource: string): Finding[] => {
+  const source = maskComments(rawSource);
+  const findings: Finding[] = [];
+  for (const pattern of [RAW_HELPER, RAW_COMMAND]) {
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(source)) !== null) {
+      const document = documentOf(source, match.index + match[0].length);
+      findings.push({
+        file,
+        line: source.slice(0, match.index).split("\n").length,
+        writes: writesVersionIn(source, document),
+      });
+    }
+  }
+  return findings;
+};
+
+/**
+ * The files allowed to seed a version-less order, each with the reason it is allowed to. Both have
+ * the absent and BSON-null shapes as their subject: they write a row with no version on purpose, to
+ * prove the heal and the `$ifNull` increment, so a version there would delete the case they exist
+ * for. Named rather than filtered, so the limit is stated and the third file that tries it reds.
+ */
+const MAY_SEED_WITHOUT_VERSION: Record<string, string> = {
+  "tests/integration/order-version-write.spec.ts":
+    "writes the absent and BSON-null version shapes on purpose: the heal of a version-less row is its subject",
+  "tests/integration/order-version-state-first-append.spec.ts":
+    "writes the absent and BSON-null version shapes on purpose: the $ifNull increment on such a row is its subject",
+};
+
+describe("the raw-insert scanner", () => {
+  it("sees a raw insert of an order document, and reds one that leaves the version out", () => {
+    const missing = `await insert("orders", { _id: { $oid: id }, shopId: { $oid: shop } });`;
+    expect(scanRawInserts("fixture.spec.ts", missing).map((f) => [f.file, f.writes])).toEqual([
+      ["fixture.spec.ts", false],
+    ]);
+    const good = `await insert("orders", { _id: { $oid: id }, stateVersion: 0 });`;
+    expect(scanRawInserts("fixture.spec.ts", good).map((f) => f.writes)).toEqual([true]);
+  });
+
+  it("follows the document a helper was handed, and reads the array the command was given", () => {
+    const throughName = `await insert("orders", document);\nconst document: Record<string, unknown> = { _id: { $oid: id }, stateVersion: 0 };`;
+    expect(scanRawInserts("named.spec.ts", throughName).map((f) => f.writes)).toEqual([true]);
+    const command = `await raw({ insert: "orders", documents: [doc] });\nconst doc: any = { _id: { $oid: id }, status: "Paid" };`;
+    expect(scanRawInserts("command.spec.ts", command).map((f) => f.writes)).toEqual([false]);
+    const mapped = `await prisma.$runCommandRaw({ insert: "orders", documents: rows.map((row) => ({ stateVersion: 0, ...row })) });`;
+    expect(scanRawInserts("mapped.spec.ts", mapped).map((f) => f.writes)).toEqual([true]);
+  });
+
+  it("leaves another collection alone", () => {
+    const other = `await insert("sellers", { _id: { $oid: id } });`;
+    expect(scanRawInserts("other.spec.ts", other)).toEqual([]);
+  });
+});
+
+describe("every raw insert of an order writes the position the row starts at", () => {
+  const files = [
+    ...walk(path.join(ROOT, "tests"), [], true),
+    ...walk(path.join(ROOT, "apps")),
+    ...walk(path.join(ROOT, "packages")),
+  ];
+  // This file's own examples are strings, not inserts, so it is not one of the sites it scans.
+  const findings = files
+    .filter((file) => path.relative(ROOT, file) !== "tests/unit/order-state-version-create-site.spec.ts")
+    .flatMap((file) => scanRawInserts(file, fs.readFileSync(file, "utf8")));
+  const checked = findings.filter(
+    (finding) => !(path.relative(ROOT, finding.file) in MAY_SEED_WITHOUT_VERSION),
+  );
+
+  it("finds the raw inserts at all, and finds some it does not exempt", () => {
+    // The same failure the create-site scan guards against: a scan that finds nothing approves the
+    // whole tree, and an exemption list that covers everything approves it just as quietly.
+    expect(findings.length).toBeGreaterThan(0);
+    expect(checked.length).toBeGreaterThan(0);
+  });
+
+  it("names every file that may seed a version-less order, and each one is still there", () => {
+    for (const [file, reason] of Object.entries(MAY_SEED_WITHOUT_VERSION)) {
+      expect(reason.length).toBeGreaterThan(40);
+      expect(fs.existsSync(path.join(ROOT, file))).toBe(true);
+      expect(findings.some((finding) => path.relative(ROOT, finding.file) === file)).toBe(true);
+    }
+  });
+
+  it.each(checked.map((finding) => [`${path.relative(ROOT, finding.file)}:${finding.line}`, finding] as const))(
     "%s writes stateVersion",
     (_label, finding) => {
       expect(finding.writes).toBe(true);
