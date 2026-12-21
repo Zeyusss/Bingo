@@ -109,7 +109,15 @@ const escapeAnnotation = (text) =>
 const flow = async (name, browser, fn, onFailure = null) => {
   const index = results.length + 1;
   say(`--- flow ${index}: ${name}`);
-  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  // The locale is set here rather than left to the runner, because the runner's is not a locale:
+  // the workflow pins LANG/LC_ALL to C.UTF-8 so the shell and the CLIs agree on UTF-8, Chromium
+  // takes its default locale from LANG, and "C" is not a valid ICU locale - so every default-locale
+  // Intl call in the admin bundle throws "Incorrect locale information provided". That error lands
+  // during render, the page re-renders, and the log viewer's sockets arrive after a flow's window
+  // has closed: one flow failed this way in seven master runs, and the probe added to that flow is
+  // what showed the page error behind it. Setting it on the context means Intl never consults the
+  // runner at all, and the LANG pin stays as it is.
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "en-US" });
   const page = await ctx.newPage();
   // The last thing the page said: a console error or an uncaught exception, whichever came last.
   // Kept on the flow so a failure block can quote it instead of describing the silence.
@@ -177,7 +185,9 @@ const open = async (p, url) => {
   await p.waitForTimeout(1000);
 };
 const warmUp = async (browser, urls) => {
-  const ctx = await browser.newContext();
+  // The same locale as `flow()`: this is the warm-up context, and a page that throws on Intl here
+  // leaves a worse first visit behind than no warm-up at all.
+  const ctx = await browser.newContext({ locale: "en-US" });
   const p = await ctx.newPage();
   for (const u of urls) await open(p, u).catch(() => {});
   await ctx.close();
