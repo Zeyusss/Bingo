@@ -1,0 +1,87 @@
+// A browser-flow red must say which of two things happened, not merge them into one sentence.
+//
+// Flow 18 failed twice in the last 25 ui-e2e runs - master `4b1241fa` and PR branch `d5ac7899` -
+// and both annotations read "the admin console opened no log socket at ws://localhost:8080/logs"
+// beside the page's own line "[LogViewer] WebSocket error: url=ws://localhost:8080/logs
+// readyState=3". Those two sentences cannot both be true, and the first one is a claim about the
+// gateway the flow cannot make: all it knows is which websocket events reached it. The failure block
+// now carries every socket the flow saw and a bounded console tail, and the assertion says what it
+// observed.
+//
+// Read from the source rather than driven: `click-flows.mjs` runs its flows when imported, so a case
+// that imported it would launch a browser and a database instead of testing the report. What is
+// pinned here is the wiring and the wording - that the block receives and prints both lists, that
+// both are bounded, and that the sentence no longer claims what the gateway did.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const source = readFileSync(join(__dirname, "../../tests/ui/click-flows.mjs"), "utf8");
+
+describe("the browser-flow failure block", () => {
+  it("prints the sockets the flow saw and a console tail, not only the last line", () => {
+    expect(source).toContain("console tail (last ${consoleTail.length})");
+    expect(source).toContain("websocket events the flow saw (last ${sockets.length})");
+    // The block takes both, and the caller passes both: a parameter nobody fills is the shape that
+    // reads as fixed and prints "(none)" for ever.
+    expect(source).toMatch(/failureBlock = \(\{ index, name, error, page, lastSaid, consoleTail = \[\], sockets = \[\]/);
+    expect(source).toMatch(/failureBlock\(\{ index, name, error: e, page, lastSaid, consoleTail: said, sockets, probe, screenshot \}\)/);
+  });
+
+  it("bounds both, so a failure cannot bury the assertion it explains", () => {
+    expect(source).toMatch(/const SAID_KEEP = \d+;/);
+    expect(source).toMatch(/const SOCKETS_KEEP = \d+;/);
+    // Every push bounded, not one bound somewhere: the console handler and the page-error handler
+    // both append, and a case that only greps for the bound line stays green while one of them grows
+    // without limit.
+    expect(source.match(/said\.push\(/g) ?? []).toHaveLength(2);
+    expect(source.match(/if \(said\.length > SAID_KEEP\) said\.shift\(\);/g) ?? []).toHaveLength(2);
+    expect(source.match(/sockets\.push\(/g) ?? []).toHaveLength(1);
+    expect(source.match(/if \(sockets\.length > SOCKETS_KEEP\) sockets\.shift\(\);/g) ?? []).toHaveLength(1);
+    expect(source).toContain('`  console tail (last ${consoleTail.length}): ${consoleTail.length ? consoleTail.join(" | ") : "(nothing logged)"}`.slice(0, 900)');
+    expect(source).toContain('`  websocket events the flow saw (last ${sockets.length}): ${sockets.length ? sockets.join(", ") : "(none)"}`.slice(0, 600)');
+  });
+
+  it("records the sockets per flow, from the page the flow drives", () => {
+    // In `flow()`, beside the console listener, so every flow gets it rather than the one that broke.
+    const flowBody = source.slice(source.indexOf("const flow = async"), source.indexOf("// next dev compiles a page"));
+    expect(flowBody).toContain('page.on("websocket"');
+    expect(flowBody).toContain('page.on("console"');
+  });
+
+  it("says what the flow observed instead of what the page did", () => {
+    expect(source).toContain("the flow saw no websocket event for ${LOG_SOCKET} within 90s");
+    expect(source).toContain("not a claim about the gateway");
+    // The sentence that contradicted the console line it was printed beside.
+    expect(source).not.toContain("the admin console opened no log socket");
+  });
+
+  it("probes on failure only, in its own guard, so a probe that throws cannot replace the report", () => {
+    expect(source).toContain("const flow = async (name, browser, fn, onFailure = null) => {");
+    const flowBody = source.slice(source.indexOf("const flow = async"), source.indexOf("// next dev compiles a page"));
+    // One call site, and it is inside the catch: a probe on a passing run would measure the gateway
+    // twenty-five times a night for nothing.
+    expect(flowBody.match(/await onFailure\(page\)/g) ?? []).toHaveLength(1);
+    expect(flowBody.indexOf("await onFailure(page)")).toBeGreaterThan(flowBody.indexOf("} catch (e) {"));
+    // Wrapped: a throw here is a line in the report, not a replacement for it.
+    expect(flowBody).toMatch(/try \{\s*probe = await onFailure\(page\);\s*\} catch \(probeError\) \{/);
+    expect(flowBody).toContain("the probe itself failed:");
+    // Printed only when one was made, so every other flow's block is unchanged.
+    expect(source).toContain("...(probe === null ? [] : [`  probe: ${String(probe).slice(0, 400)}`]),");
+  });
+
+  it("asks for the probe on the flow that needs it, and says which question it answers", () => {
+    // The probe answers whether the gateway serves the path now; it cannot say the socket the page
+    // built was the one probed. Both facts are in the source beside it, because a reader who
+    // over-reads this one will close the wrong row.
+    expect(source).toContain("handshake to ${LOG_SOCKET} at failure time:");
+    expect(source).toContain("gateway serve this path now");
+    expect(source).toContain("does not answer");
+  });
+
+  it("prints none of it on a passing flow", () => {
+    // One call site, and it is inside the catch: the block is the failure report, not a log line per
+    // flow. The definition is `const failureBlock = ({`, which has no paren after the name.
+    expect(source.match(/failureBlock\(/g) ?? []).toHaveLength(1);
+    expect(source.indexOf("failureBlock({ index")).toBeGreaterThan(source.indexOf("} catch (e) {"));
+  });
+});
