@@ -513,16 +513,33 @@ const coverageProblem = (project, listed) => {
 };
 
 const parseArgs = (argv) => {
-  const options = { base: "origin/master", files: null, scopeOnly: false, specsEvidence: null };
+  const options = { base: "origin/master", files: null, scopeOnly: false, specsEvidence: null, evidenceOut: null };
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
     if (flag === "--base") options.base = argv[(index += 1)];
     else if (flag === "--scope-only") options.scopeOnly = true;
     else if (flag === "--specs-evidence") options.specsEvidence = argv[(index += 1)];
     else if (flag === "--files") options.files = argv[(index += 1)].split(",").map((file) => file.trim()).filter(Boolean);
+    else if (flag === "--evidence-out") options.evidenceOut = argv[(index += 1)];
     else throw new CannotRun(`unknown argument ${flag}; see the header for the two it takes`);
   }
   return options;
+};
+
+/**
+ * The evidence this step writes for the job that reads it.
+ *
+ * An exit code is not visible in the merge view: exit 3 prints a neutral line into a log nobody
+ * opens, and the required `typecheck` check reports success on a run that compiled nothing. So the
+ * step writes what it decided, in the shape the changed-specs step already writes for the same
+ * reason - a later step reads the file rather than inferring a measurement from a status. `apps`
+ * is the projects it compiled; `reason` is one of `measured`, `no-changed-path`,
+ * `no-importing-project` or `selector-empty`.
+ */
+const writeEvidence = (file, { base, head, apps, reason }) => {
+  if (!file) return;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ base, head, apps, reason }, null, 2)}\n`);
 };
 
 /**
@@ -564,6 +581,21 @@ const needsFullComparison = (changed) => changed.includes(SPECS_CONFIG);
  * Returning 0 for the second was the header's own prohibition broken in the same file that wrote
  * it, and three spec-only pull requests went through tonight on that green.
  */
+/**
+ * Which of the three absences this run is, decided once so a case can pin the mapping rather than a
+ * log line.
+ *
+ * `selector-empty` is the one that reds: the harness asked for a measurement of a set and handed it
+ * an empty one, which is a broken invocation and not a diff with nothing to check. The other two
+ * are real answers about a real diff - nothing under apps/ or packages/ has any claim over this
+ * step, or the specs that changed compile against no project - and both stay green, named.
+ */
+const absence = (changed, compiled) => {
+  if (changed.length === 0) return "selector-empty";
+  const specs = changed.filter((file) => compiled.has(file));
+  return specs.length === 0 ? "no-changed-path" : "no-importing-project";
+};
+
 const nothingToCheck = (changed, compiled, { configMeasured = false } = {}) => {
   if (changed.length === 0) return 0;
   const specs = changed.filter((file) => compiled.has(file));
@@ -601,8 +633,25 @@ const nothingToCheck = (changed, compiled, { configMeasured = false } = {}) => {
 };
 
 const main = () => {
-  const { base, files, scopeOnly, specsEvidence } = parseArgs(process.argv.slice(2));
+  const { base, files, scopeOnly, specsEvidence, evidenceOut } = parseArgs(process.argv.slice(2));
+  const head = (() => {
+    try {
+      return git(["rev-parse", "HEAD"])[0] ?? null;
+    } catch {
+      return null;
+    }
+  })();
   const changed = changedPaths({ base, files });
+  // A selector that names nothing is a question with no subject, not a diff with nothing to check:
+  // the harness asked this step to measure a set and handed it an empty one. It is the one of the
+  // four reasons that reds, because a green here would say the compiler looked at a set it was
+  // never given.
+  if (changed.length === 0) {
+    writeEvidence(evidenceOut, { base, head, apps: [], reason: "selector-empty" });
+    throw new CannotRun(
+      `the selector named no changed paths against ${base}, so this step was asked to measure nothing. An empty selector is a broken invocation, not a diff with nothing to check.`,
+    );
+  }
   // The config first, because it decides what every measurement below means. A non-zero answer here
   // fails the step whatever the slices say: a tree that does not compare against its baseline is not
   // made well by the changed files being clean.
@@ -618,13 +667,20 @@ const main = () => {
   const chosen = addSpecProjects(projectsFor(changed, projects), imported, projects);
   console.log(describeSet(chosen));
   if (chosen.length === 0) {
+    // Which of the two allowed absences this is, written down rather than left to the log: a diff
+    // with nothing under apps/ or packages/ has no claim over this step, and a spec-only diff
+    // compiled a set whose imports belong to no project. Both are named; neither is a pass.
+    writeEvidence(evidenceOut, { base, head, apps: [], reason: absence(changed, compiled) });
     const code = nothingToCheck(changed, compiled, { configMeasured });
     return configCode !== null && configCode !== 0 ? configCode : code;
   }
+  // Written before the scope-only return, because the workflow's first call is that one: the file
+  // has to say what the selection was on the run that decides whether the compiler runs at all, or
+  // the job's reading step would find nothing on every PR that does have work.
+  writeEvidence(evidenceOut, { base, head, apps: chosen.map((project) => project.name), reason: "measured" });
   // The workflow runs this once to decide whether the compiling step has anything to do: same
   // selection, no compiler. The step that follows then either runs or shows as skipped.
   if (scopeOnly) return 0;
-
   generate();
   const findings = [];
   let outside = 0;
@@ -657,6 +713,8 @@ if (require.main === module) {
 }
 
 module.exports = {
+  absence,
+  writeEvidence,
   nothingToCheck,
   needsFullComparison,
   fullSpecsComparison,
