@@ -710,7 +710,7 @@ const Page = () => {
                       disabled={updating}
                       className='rounded-md bg-amber-600 px-3 py-1 text-sm font-semibold text-gray-950 hover:bg-amber-500 disabled:opacity-60'
                     >
-                      Confirm
+                      Confirm delivery step
                     </button>
                     <button
                       type="button"

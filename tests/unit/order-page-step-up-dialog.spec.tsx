@@ -126,6 +126,12 @@ describe("the code dialog on the order route", () => {
     const select = await screen.findByRole("combobox");
     fireEvent.change(select, { target: { value: "Shipped" } });
 
+    // The select no longer writes: it records the step and asks. The confirm control is what sends
+    // the PUT, so the refusal this case is about can only come back after it is pressed. Without
+    // this the change produces no request, no refusal and no dialog - the assertion below was
+    // reading the old flow, not a broken one.
+    fireEvent.click(screen.getByTestId("status-confirm-yes"));
+
     // The dialog, not a toast: this is the only thing that tells "wired" from "wired to a provider
     // that is not mounted", because the refusal path is identical and only the provider differs.
     await waitFor(() => expect(screen.getByText("Confirm with your authenticator")).toBeTruthy());
