@@ -957,6 +957,7 @@ import {
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 import { isCashOnDelivery } from "@packages/utils/payment-method";
+import { registrationAt } from "../helpers/route-table";
 
 // Walk a rendered element tree for the buttons that carry a click handler. The
 // component is a plain function, so this runs its own render without a browser.
@@ -2432,7 +2433,9 @@ describe("the refund routes' limiter", () => {
     for (const path of ["/admin-refunds-needing-attention", "/admin-settle-refund/:orderId"]) {
       const at = routes.indexOf(path);
       expect(at).toBeGreaterThan(-1);
-      const chain = routes.slice(at, routes.indexOf(");", at));
+      // Bounded at the route's own end: slicing to the first ");" ran the chain into the next
+      // registration, so a route that lost its limiter still read as carrying the neighbour's.
+      const chain = registrationAt(routes, at);
       // The read takes a session; the write that records a payout takes a fresh
       // one, like every other admin write. Both put the limiter last.
       expect(chain).toMatch(/isAuthenticated(Fresh)?,[\s\S]*isAdmin,[\s\S]*refundQueueAdminRateLimiter/);

@@ -58,6 +58,7 @@ import {
   SELLER_WRITE_MAX,
   SELLER_WRITE_STORE,
 } from "../../apps/seller-service/src/middleware/publicReadLimiter";
+import { registrationAt } from "../helpers/route-table";
 
 // The account the role guard would have loaded, taken from a header here because the guards
 // themselves are covered by their own specs. `x-test-buyer` is the same shape for the buyer-side
@@ -184,11 +185,11 @@ it("mounts the write limiter after the CSRF check on every state-changing route 
 
   for (const match of registrations) {
     const start = match.index as number;
-    // One registration ends at its first ");": the multi-line ones close with a line reading
-    // ");", the single-line ones end with it on the same line, and an argument list never
-    // contains one because every helper in a chain closes with "),".
-    const end = file.indexOf(");", start);
-    const block = file.slice(start, end === -1 ? undefined : end);
+    // Bounded at the registration's own closing paren. The comment this replaces said an argument
+    // list never contains a ");" because every helper in a chain closes with "),": that is not a
+    // guarantee, and on a route whose chain carries a call of its own the slice ran into the next
+    // registration - so a route with no CSRF check could pass on the neighbour's.
+    const block = registrationAt(file, start);
     const csrf = Math.max(block.indexOf("sellerCsrf"), block.indexOf("userCsrf"));
     const limiter = block.indexOf("rateLimit(");
     expect(csrf).toBeGreaterThanOrEqual(0);

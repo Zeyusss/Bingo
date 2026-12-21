@@ -48,6 +48,7 @@ import {
   caseSellerRateLimiter,
   refundQueueAdminRateLimiter,
 } from "../../apps/order-service/src/routes/order.routes";
+import { registrationAt } from "../helpers/route-table";
 
 const db = redis as any;
 const routes = fs.readFileSync(
@@ -159,7 +160,9 @@ describe("the admin limiters", () => {
     for (const [routePath, limiter] of expected) {
       const at = routes.indexOf(routePath);
       expect(at).toBeGreaterThan(-1);
-      const chain = routes.slice(at, routes.indexOf(");", at));
+      // Bounded at the route's own end: the first ");" after the path can belong to the next
+      // registration, so a route that lost its limiter still read as carrying one.
+      const chain = registrationAt(routes, at);
       expect(chain).toContain(limiter);
     }
   });
@@ -179,7 +182,7 @@ describe("the admin limiters", () => {
     for (const routePath of caseRoutes) {
       const at = routes.indexOf(routePath);
       expect(at).toBeGreaterThan(-1);
-      const chain = routes.slice(at, routes.indexOf(");", at));
+      const chain = registrationAt(routes, at);
       expect(chain).toContain("caseAdminRateLimiter");
     }
     // One instance for the seven, so a route cannot get a second bucket.
@@ -291,7 +294,9 @@ describe("the buyer and seller case limiters", () => {
     ] as const) {
       const at = routes.indexOf(routePath);
       expect(at).toBeGreaterThan(-1);
-      const chain = routes.slice(at, routes.indexOf(");", at));
+      // Bounded at the route's own end: the first ");" after the path can belong to the next
+      // registration, so a route that lost its limiter still read as carrying one.
+      const chain = registrationAt(routes, at);
       expect(chain).toContain(limiter);
     }
   });

@@ -29,6 +29,15 @@ jest.mock("@packages/libs/redis", () => ({
     del: jest.fn().mockResolvedValue(1),
   },
 }));
+// The seller's password re-entry on the money routes is not this file's subject - the order of
+// the two buckets is - so both shapes of the guard pass here and each case reaches the bucket it
+// was written for. Its own refusal is proven on the real routes in
+// seller-delivery-reauth-route.spec.ts and seller-uncollected-cod-reauth-route.spec.ts.
+jest.mock("@packages/middleware/requireRecentReauth", () => ({
+  __esModule: true,
+  requireRecentReauth: (_req: any, _res: any, next: any) => next(),
+  requireRecentReauthSaying: () => (_req: any, _res: any, next: any) => next(),
+}));
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
