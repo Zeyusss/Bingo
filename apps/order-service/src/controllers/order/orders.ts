@@ -4830,6 +4830,10 @@ export const getOrderDetails = async (
               refundProviderRefusedAt: true,
             }
           : {}),
+        // The admin's own page draws the same second line the admin list does, so the same stamp
+        // is read for that audience. Read and turned into a sentence on the server, never sent
+        // raw: the page prints what it is sent, exactly as it does with the word above it.
+        ...(audience === "admin" ? { refundProviderRefusedAt: true } : {}),
       },
     });
     if (!order) {
@@ -5041,6 +5045,11 @@ export const getOrderDetails = async (
         // the disabled control and the route cannot disagree about what "held" means - a screen
         // re-deriving the rule from `openCaseId` would be a second copy of it.
         ...(audience === "admin" ? { cancelHeldByCase: caseHoldsTheMoney(order) } : {}),
+        // The second line under the admin's refund word: the provider answered and refused, and
+        // the row has not been settled since. The same module and the same condition the admin
+        // orders list uses, so the two screens cannot say different things about one order - and
+        // the condition is the module's, not a second reading of the columns here.
+        ...(audience === "admin" ? { paymentCaveat: operatorRefundCaveatOf(order) } : {}),
         ...(audience === "buyer" ? { orderSupport } : {}),
         cancelledBy,
         // The seller's page is the only one whose sentence branches on the money, so the field

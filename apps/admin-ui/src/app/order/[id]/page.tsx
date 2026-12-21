@@ -104,6 +104,10 @@ interface Order {
   shop?: { id?: string | null; name?: string | null } | null;
   // A refunded order has had the money taken back, so it is not paid either.
   refundStatus?: string | null;
+  /** The server's second line for the refund word: a refusal the provider gave, while the row is
+   * still unsettled. Null on every other row, and the page prints what it is sent rather than
+   * reading the columns again - the same rule the word above it follows. */
+  paymentCaveat?: string | null;
   // Row 1442: set when a person recorded that this order's refund was paid by hand and never
   // recorded here. The sweep skips an order that carries it, and the control below disables.
   handPayoutUnrecordedDeclaredAt?: string | null;
@@ -845,6 +849,15 @@ const Page = () => {
                   </span>
                 </div>
               )}
+              {order?.paymentCaveat ? (
+                // The word above says nobody has paid this back yet; this says why, and it is the
+                // server's sentence rather than one composed here. Drawn only when the row still
+                // carries it, which the server decides from the stamp and the status together - a
+                // refused row that was settled since carries nothing.
+                <div className='mt-1 text-[11px] leading-snug text-amber-400'>
+                  {order.paymentCaveat}
+                </div>
+              ) : null}
               {order && (
                 // The money, as its own row rather than inside the word above (row 1354):
                 // the figure is the order's, the word is the state, and a reader looking
