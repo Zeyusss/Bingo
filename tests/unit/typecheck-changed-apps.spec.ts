@@ -35,7 +35,14 @@ describe("the absence this step reports", () => {
   // required job can read. These three are the whole mapping: one reds and two are allowed, and a
   // green that names nothing is the defect this cut exists for.
   it("calls an empty selector a broken invocation, not a diff with nothing to check", () => {
-    expect(absence([], new Set())).toBe("selector-empty");
+    expect(absence([], new Set(), { filesGiven: true })).toBe("selector-empty");
+  });
+
+  // The mirror, and the reason this cut was refused twice: on a push to master the base is HEAD,
+  // so the changed set is empty and the step must stay green. A red there is a gate reddening a
+  // run nobody broke, which is how a gate gets turned off within a week.
+  it("stays green on an empty diff it was not handed as a selector", () => {
+    expect(absence([], new Set(), { filesGiven: false })).toBe("no-changed-path");
   });
 
   it("names a diff with nothing under apps/ or packages/ as having no claim over this step", () => {
@@ -101,8 +108,53 @@ describe("what the step writes, and what the job reads back", () => {
     expect(answer.line).toMatch(/wrote nothing/);
   });
 
-  // The call site, driven end to end: a reason chosen inside `main()` is not proven by a case that
-  // calls the writer directly, and pinning the reason there leaves every case green.
+  // The other call site, driven end to end: the branch a docs-only or spec-only diff takes. A
+  // reason chosen there was unpinned, so a wrong one stayed green - the same gap as the `--files`
+  // path, one branch over.
+  it("writes no-changed-path from the real call site for a diff with nothing to compile", () => {
+    const { spawnSync } = require("node:child_process");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apps-docs-only-"));
+    const file = path.join(dir, "apps-scope.json");
+    const run = spawnSync(
+      process.execPath,
+      ["scripts/typecheck-changed-apps.js", "--files", "docs/WORKFLOW.md", "--evidence-out", file],
+      { cwd: path.resolve(__dirname, "../.."), encoding: "utf8" },
+    );
+    expect(run.status).toBe(0);
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(parsed.reason).toBe("no-changed-path");
+    expect(readEvidence(file).ok).toBe(true);
+  });
+
+  // The path this cut is about, run where it actually happens: a clean tree whose base is its own
+  // HEAD, which is what a push to master is. An earlier head died here on a temporal-dead-zone
+  // read and no case noticed, because every case ran against a dirty worktree where the set was
+  // never empty. The mutation that proves it: put that read back and this case reds.
+  it("writes no-changed-path and stays green on a real empty diff", () => {
+    const { execFileSync, spawnSync } = require("node:child_process");
+    const repo = path.resolve(__dirname, "../..");
+    const wt = fs.mkdtempSync(path.join(os.tmpdir(), "apps-empty-wt-"));
+    try {
+      execFileSync("git", ["worktree", "add", "--detach", wt, "HEAD"], { cwd: repo, stdio: "ignore" });
+      const file = path.join(wt, "apps-scope.json");
+      const run = spawnSync(
+        process.execPath,
+        [path.join(wt, "scripts/typecheck-changed-apps.js"), "--base", "HEAD", "--evidence-out", file],
+        { cwd: wt, encoding: "utf8" },
+      );
+      expect(run.status).toBe(0);
+      const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      expect(parsed.reason).toBe("no-changed-path");
+      expect(readEvidence(file).ok).toBe(true);
+    } finally {
+      try {
+        execFileSync("git", ["worktree", "remove", "--force", wt], { cwd: repo, stdio: "ignore" });
+      } catch {
+        /* the case's own assertion is what reports a failure */
+      }
+    }
+  });
+
   it("writes selector-empty from the real call site, and the reader reds on what it wrote", () => {
     const { spawnSync } = require("node:child_process");
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "apps-call-site-"));

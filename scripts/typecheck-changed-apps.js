@@ -590,8 +590,12 @@ const needsFullComparison = (changed) => changed.includes(SPECS_CONFIG);
  * are real answers about a real diff - nothing under apps/ or packages/ has any claim over this
  * step, or the specs that changed compile against no project - and both stay green, named.
  */
-const absence = (changed, compiled) => {
-  if (changed.length === 0) return "selector-empty";
+const absence = (changed, compiled, { filesGiven = true } = {}) => {
+  // An empty set means two different things and only the harness can tell them apart: a set the
+  // caller named and found empty is a broken invocation, while a diff against the base that came
+  // back empty is a real answer about a real tree - a push to master is exactly that, since its
+  // base is its own HEAD.
+  if (changed.length === 0) return filesGiven ? "selector-empty" : "no-changed-path";
   const specs = changed.filter((file) => compiled.has(file));
   return specs.length === 0 ? "no-changed-path" : "no-importing-project";
 };
@@ -652,15 +656,31 @@ const main = () => {
     );
   }
   const changed = changedPaths({ base, files });
-  // A selector that names nothing is a question with no subject, not a diff with nothing to check:
-  // the harness asked this step to measure a set and handed it an empty one. It is the one of the
-  // four reasons that reds, because a green here would say the compiler looked at a set it was
-  // never given.
+  // Read before the empty-set branch below, because that branch asks `absence` and `absence` needs
+  // it: an empty set is `new Set()`, so the read is cheap and there is nothing to defer.
+  const compiled = changed.some((file) => file.startsWith("tests/"))
+    ? readSpecsEvidence(specsEvidence, base)
+    : new Set();
+  // An empty changed set means one of two different things, and only the harness can tell them
+  // apart. With `--files` given, the caller named a set and the set was empty: a question with no
+  // subject, which reds, because a green there would say the compiler looked at something it was
+  // never given. Without `--files`, the set comes from the diff against the base, and an empty one
+  // is a real answer about a real tree - a push to master is exactly that, since its base is its
+  // own HEAD. That case stays green and is named `no-changed-path`: a gate that reds a run nobody
+  // broke is a gate people turn off within a week, which is how the green that matters becomes
+  // noise.
   if (changed.length === 0) {
-    writeEvidence(evidenceOut, { base, head, apps: [], reason: "selector-empty" });
-    throw new CannotRun(
-      `the selector named no changed paths against ${base}, so this step was asked to measure nothing. An empty selector is a broken invocation, not a diff with nothing to check.`,
-    );
+    const reason = absence(changed, compiled, { filesGiven: files !== null });
+    writeEvidence(evidenceOut, { base, head, apps: [], reason });
+    if (reason === "selector-empty") {
+      throw new CannotRun(
+        `--files named no changed paths, so this step was asked to measure nothing against ${base}. An empty selector is a broken invocation, not a diff with nothing to check.`,
+      );
+    }
+    console.log(`nothing to check: no changed path against ${base}, so this step has no claim over the diff`);
+    // 0, not the config code: a diff with no changed paths has not touched the specs config, so
+    // there is no whole-tree comparison to carry out - and `configCode` is not declared yet here.
+    return 0;
   }
   // The config first, because it decides what every measurement below means. A non-zero answer here
   // fails the step whatever the slices say: a tree that does not compare against its baseline is not
@@ -669,9 +689,6 @@ const main = () => {
   const configCode = configMeasured ? fullSpecsComparison() : null;
   // Read before anything is decided: a diff that touches tests/ and cannot say what the other
   // check compiled is a check that could not run, not a diff with nothing to check.
-  const compiled = changed.some((file) => file.startsWith("tests/"))
-    ? readSpecsEvidence(specsEvidence, base)
-    : new Set();
   const projects = plan();
   const imported = specImportPaths(changed);
   const chosen = addSpecProjects(projectsFor(changed, projects), imported, projects);
