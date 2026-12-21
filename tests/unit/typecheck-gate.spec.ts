@@ -20,7 +20,7 @@ const {
   clientPrecondition,
 } = require("../../scripts/typecheck-lib.js");
 const { readFileSync } = require("node:fs");
-const { spawnSync } = require("node:child_process");
+const { spawnSync, execFileSync } = require("node:child_process");
 const { mkdtempSync, writeFileSync, unlinkSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
@@ -394,11 +394,39 @@ describe("a check that did not happen", () => {
     expect(result.stderr).toContain("are not in the evidence");
   });
 
-  it("passes an empty diff, which is a push and not a pull request", () => {
+  // Two facts that used to be one case, and the difference is the whole point of the cut this
+  // accompanies: a caller that hands over an empty LIST has a broken selector, while a run with no
+  // list at all gets its emptiness from the diff - which is what a push to master is, since its
+  // base is its own HEAD.
+  it("refuses an empty list, because a caller that hands one over has a broken selector", () => {
     const result = runGate("");
 
-    expect(result.status).toBe(0);
-    expect(result.stderr).toBe("");
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("empty selector is a broken invocation");
+  });
+
+  it("passes an empty diff it was not handed as a list, which is a push and not a pull request", () => {
+    // Run where the case actually happens: a clean worktree whose base is its own HEAD. A dirty
+    // worktree would give the diff something to find and the case would prove nothing.
+    const worktree = mkdtempSync(join(tmpdir(), "gate-empty-diff-"));
+    try {
+      execFileSync("git", ["worktree", "add", "--detach", worktree, "HEAD"], { cwd: root, stdio: "ignore" });
+      const result = spawnSync(
+        process.execPath,
+        [join(worktree, "scripts/typecheck-changed-apps.js"), "--base", "HEAD"],
+        { cwd: worktree, encoding: "utf8" },
+      );
+
+      expect(result.status).toBe(0);
+      expect(result.stderr).toBe("");
+      expect(result.stdout).toContain("no claim over the diff");
+    } finally {
+      try {
+        execFileSync("git", ["worktree", "remove", "--force", worktree], { cwd: root, stdio: "ignore" });
+      } catch {
+        /* the case's own assertion is what reports a failure */
+      }
+    }
   });
 
   it("passes a diff this step never had a claim over", () => {
