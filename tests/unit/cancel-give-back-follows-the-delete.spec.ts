@@ -68,6 +68,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 import prisma from "@packages/libs/prisma";
 
 import { cancelOrder } from "../../apps/order-service/src/controllers/order";
+import { guardSharedDouble } from "../helpers/shared-double-guard";
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 
@@ -88,6 +89,40 @@ const run = async (order: any) => {
   return { res };
 };
 
+// Two shared doubles here, both created once and neither re-created per case: the module mock's
+// client and `tx`, the handle the mock's `$transaction` hands the code under test. The members the
+// beforeEach re-installs (order_items.findMany, tx.orders.updateMany, tx.discount_codes.updateMany,
+// tx.coupon_user_usage.updateMany) and the two the reset below puts back are not watched, because a
+// member put back every case cannot leak. db.orders.findUnique is not watched either: run() installs
+// a fresh answer on it for every case.
+guardSharedDouble("cancel-give-back client", prisma as any, [
+  "$transaction",
+  "order_events.findMany",
+  "order_events.findUnique",
+  "order_events.create",
+  "orders.update",
+  "shops.findUnique",
+  "users.findFirst",
+  "notifications.create",
+  "order_cases.aggregateRaw",
+  "order_cases.findMany",
+  "ledger_entries.findFirst",
+]);
+guardSharedDouble("cancel-give-back tx", tx as any, [
+  "order_events.findMany",
+  "order_events.findUnique",
+  "order_events.create",
+  "orders.findUnique",
+  "products.update",
+  "products.updateMany",
+  "coupon_redemptions.findFirst",
+  "coupon_redemptions.create",
+  "discount_codes.findUnique",
+  "order_cases.aggregateRaw",
+  "order_cases.findMany",
+  "ledger_entries.findFirst",
+]);
+
 beforeEach(() => {
   // The raw command's store lives as long as this file's mocked client, so it starts each case
   // where that case's row is: the writer refuses a reply that is not the number its own read computed.
@@ -98,6 +133,13 @@ beforeEach(() => {
   tx.discount_codes.updateMany.mockResolvedValue({ count: 1 });
   tx.coupon_user_usage.updateMany.mockResolvedValue({ count: 1 });
   processRefund.mockResolvedValue({ refunded: false, message: "ok" });
+  // Both cases arm the redemption read and the delete, and neither put them back: the delete even
+  // carries a once-queue, which clearAllMocks leaves alone. The guard named both on the case that
+  // followed the case that armed them, so they are reset here instead of watched.
+  tx.coupon_redemptions.findMany.mockReset();
+  tx.coupon_redemptions.findMany.mockResolvedValue([]);
+  tx.coupon_redemptions.deleteMany.mockReset();
+  tx.coupon_redemptions.deleteMany.mockResolvedValue({ count: 0 });
 });
 
 describe("cancelOrder gives the coupon use back for the rows it deleted", () => {
