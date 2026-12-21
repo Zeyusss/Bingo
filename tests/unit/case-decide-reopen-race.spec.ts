@@ -209,6 +209,26 @@ it("writes the refund into the order's log on the recovery path, with the fields
   expect(appended.some((row: any) => row.kind === "refund_committed")).toBe(false);
 });
 
+it("reads `full` off the order's running total, not off this decision's own amount", async () => {
+  // The case the settled one cannot see: a 100.00 order with 30.00 already refunded, and this
+  // decision covering the 70.00 remainder. The two expressions disagree here and only here -
+  // `recorded.refundedTotal` is 100.00 after this write, so the order is fully refunded and `full`
+  // is true, while this decision's own 70.00 is less than the total. A `full` read off
+  // `check.amountMinor` would write false, and the buyer's page would print "partly refunded" over
+  // an order that has had every penny back - which is the sentence this arm exists to stop.
+  prisma.orders.findUnique.mockResolvedValue({ ...order, total: 100, refundedMinor: 30_00 });
+  prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 30_00, refundStatus: null });
+  prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 0 });
+
+  const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+  expect(result).toMatchObject({ ok: false, reason: "decided_elsewhere" });
+  const appended = prisma.__tx.order_events.create.mock.calls.map(([arg]: any[]) => arg.data);
+  const settled = appended.find((row: any) => row.kind === "refund_settled");
+  expect(settled).toBeTruthy();
+  expect(settled.data).toMatchObject({ amountMinor: 70_00, full: true });
+});
+
 it("writes a commitment rather than a settlement when the recovery's refund is still with the provider", async () => {
   // The same recovery arm, on the window the main path calls `refund_committed`: the provider took
   // the refund and has not paid it out. Calling that settled would print a whole-order sentence over
