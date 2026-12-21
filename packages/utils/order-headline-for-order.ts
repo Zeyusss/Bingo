@@ -7,6 +7,7 @@ import {
   type OrderEventActor,
 } from "./order-state";
 import { refundSweepStoppedBy, type RefundSweepGuardRow } from "./refund-sweep";
+import { providerRefusedRefund } from "./refund-refusal";
 
 export const HEADLINE_EVENT_SELECT = { seq: true, kind: true, actorType: true, at: true, data: true } as const;
 export const HEADLINE_CASE_SELECT = { refundStatus: true, decisionOutcome: true, decidedAt: true, reasonCode: true } as const;
@@ -72,7 +73,11 @@ export function readHeadlineForOrder(
     total: order.total,
     refundSweepStopped: refundSweepStoppedBy(order),
     refundMethod: handPaid ? "cash" as const : "card" as const,
-    refundFailed: refundCase?.refundStatus === "failed" || order.refundProviderRefusedAt != null,
+    // The stamp is an attempt record and outlives the refund, so it is read through the one helper
+    // that pairs it with the status a refusal leaves behind (`refund-refusal.ts`). Read raw, it made
+    // a refunded order's headline say the refund failed; what held that back was two arms' ordering,
+    // not the field.
+    refundFailed: refundCase?.refundStatus === "failed" || providerRefusedRefund(order),
     caseDecision: refundCase?.decisionOutcome ? {
       outcome: refundCase.decisionOutcome,
       reasonCode: refundCase.reasonCode,
