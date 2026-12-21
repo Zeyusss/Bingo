@@ -569,16 +569,19 @@ it("refuses the open when the case on the order is one the typed read cannot see
   // partial unique index does not stop that - it treats a string key and an ObjectId key as
   // different entries.
   prisma.order_cases.findFirst.mockResolvedValue(null);
-  prisma.order_cases.aggregateRaw.mockResolvedValue([{ _id: { $oid: "case-string-id" } }]);
-  // The status filter has to be answered, not ignored: a double that returns this row for
-  // every query hands the decided arm an awaiting_seller case and refuses with "already has a
-  // case that was decided", which is a different sentence from the one this case is about and
-  // passes whether or not the open gate can see the row.
-  prisma.order_cases.findMany.mockImplementation(async ({ where }: any) => {
-    const statuses: string[] = where?.status?.in ?? [];
-    const row = { id: "case-string-id", status: "awaiting_seller", openedAt: new Date(Date.now() - 2 * DAY), decidedAt: null };
-    return statuses.includes(row.status) ? [row] : [];
-  });
+  // One both-types read, answering the whole row. The status has to be in it: a double that
+  // answers every query with this row hands the decided arm an awaiting_seller case and refuses
+  // with "already has a case that was decided", which is a different sentence from the one this
+  // case is about and passes whether or not the open gate can see the row.
+  prisma.order_cases.aggregateRaw.mockResolvedValue([
+    {
+      _id: { $oid: "case-string-id" },
+      orderId: "order-1",
+      status: "awaiting_seller",
+      openedAt: { $date: new Date(Date.now() - 2 * DAY).toISOString() },
+      decidedAt: null,
+    },
+  ]);
 
   const res = makeRes();
   await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
@@ -607,11 +610,15 @@ it("refuses to open over a decided case the typed read cannot see", async () => 
     openedAt: new Date("2026-12-01T09:00:00Z"),
     decidedAt: new Date("2026-12-05T09:00:00Z"),
   };
-  prisma.order_cases.aggregateRaw.mockResolvedValue([{ _id: { $oid: "case-decided-str" } }]);
-  prisma.order_cases.findMany.mockImplementation(async (args: any) => {
-    const statuses: string[] = args?.where?.status?.in ?? [];
-    return statuses.includes("decided") ? [decided] : [];
-  });
+  prisma.order_cases.aggregateRaw.mockResolvedValue([
+    {
+      _id: { $oid: "case-decided-str" },
+      orderId: decided.orderId,
+      status: decided.status,
+      openedAt: { $date: decided.openedAt.toISOString() },
+      decidedAt: { $date: decided.decidedAt.toISOString() },
+    },
+  ]);
 
   const res = makeRes();
   await openCase({ body: { orderId: "order-1", photos: [{ fileId: "f1", path: "/case_photos/p1.webp" }] }, user: { id: "buyer-1" } } as any, res, next);
@@ -629,13 +636,16 @@ it("refuses the open when a case appeared between the gate and the transaction",
   prisma.order_cases.aggregateRaw
     .mockResolvedValueOnce([]) // the gate's open read: nothing yet
     .mockResolvedValueOnce([]) // the gate's decided read
-    .mockResolvedValue([{ _id: { $oid: "case-appeared" } }]); // the claim's read
-  prisma.order_cases.findMany.mockImplementation(async (args: any) => {
-    const statuses: string[] = args?.where?.status?.in ?? [];
-    return statuses.includes("awaiting_seller")
-      ? [{ id: "case-appeared", orderId: "order-1", status: "awaiting_seller", openedAt: new Date("2026-12-10T09:00:00Z") }]
-      : [];
-  });
+    .mockResolvedValue([
+      // the claim's read, whole row and all: the one both-types read answers the row, and a
+      // typed read of its id afterwards would have dropped it
+      {
+        _id: { $oid: "case-appeared" },
+        orderId: "order-1",
+        status: "awaiting_seller",
+        openedAt: { $date: "2026-12-10T09:00:00.000Z" },
+      },
+    ]);
   // The claim itself matches nothing, which is the whole reason this arm runs: the other
   // attempt took the request's flag (or the order's mark) first.
   tx.help_requests.updateMany.mockResolvedValue({ count: 0 });
