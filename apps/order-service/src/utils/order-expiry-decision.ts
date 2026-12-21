@@ -41,6 +41,7 @@ import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
 import { refundOutcome, type RefundOutcome } from "./reconciliation-money";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { hasRefundOnRecord } from "./refund-on-record";
+import { caseHoldsTheMoney, noCaseHoldsTheMoney } from "./case-rules";
 import { providerRefundWrite } from "./reconciliation-refund-write";
 import { stampedOrderStatuses } from "./reconciliation-statuses";
 import { ORDER_EXPIRY_QUEUE, ORDER_EXPIRY_REASON_CODES } from "./order-expiry-escalation";
@@ -113,6 +114,9 @@ export type ExpiryLanding =
 /** Why a decision did not land. Every one of these records nothing on the order. */
 export type ExpiryRefusalReason =
   | "order_missing"
+  // A case on the order is holding its money. The clause that says so lives in case-rules and every
+  // unattended closer carries it; this path was the one that did not.
+  | "case_holds_money"
   | "order_cancelled"
   | "order_paid"
   | "order_delivered"
@@ -992,8 +996,26 @@ export const applyExpiryDecision = async (
   deps: ExpiryDecisionDeps,
   input: ApplyExpiryDecisionInput,
 ): Promise<ExpiryDecisionResult> => {
-  const order = await readOrder(deps.prisma, input.orderId);
-  if (!order || order.isDeleted) {
+  // The order is read with the clause every unattended closer carries (case-rules:
+  // `noCaseHoldsTheMoney`), in the AND list so it cannot collide with a filter the read already has.
+  // Without it this path cancelled an order and released its stock while a case on that order held
+  // the money: a buyer could ask on an unpaid or abandoned order, open a case after the 48 hours, and
+  // the expiry applier would still cancel underneath it. It is the one closer in the tree that could
+  // close an order a case owned.
+  const order = await deps.prisma.orders.findFirst({
+    where: { id: input.orderId, AND: noCaseHoldsTheMoney().AND },
+    include: { items: true },
+  });
+  if (!order) {
+    // A row the clause filtered out is named as held, not missing: "this order is not there" would
+    // tell an operator the order had vanished when a case is simply holding it, and the sentence
+    // below is the one the cancel route prints for the same fact.
+    const seen = await readOrder(deps.prisma, input.orderId);
+    const held = seen && !seen.isDeleted ? caseHoldsTheMoney(seen) : null;
+    if (held) return refused("case_holds_money", held, input.decision, seen);
+    return refused("order_missing", ORDER_MISSING_SENTENCE, input.decision, seen);
+  }
+  if (order.isDeleted) {
     return refused("order_missing", ORDER_MISSING_SENTENCE, input.decision, order);
   }
 
