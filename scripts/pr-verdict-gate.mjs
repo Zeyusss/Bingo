@@ -80,6 +80,20 @@
 //     rebase-merged into new objects, and a conflict resolved at merge time can change the
 //     tree with no re-check. The line is evidence of a review of a tree that was pushed,
 //     not proof about the tree that merges.
+//   - What decides a replay here is the text around the change, not a position in the file. Each run
+//     of changed lines carries the unchanged line before it and the unchanged line after it, so a
+//     rebase that shifts a file matches and the same lines inserted somewhere else do not.
+//   - Where two regions of a file are textually identical between identical neighbours, this gate
+//     cannot tell them apart, and it will ACCEPT a change it never compared. That is the dangerous
+//     direction: a refusal sends someone to look, an acceptance ships. A reviewer who believes a
+//     diff touches a duplicated region should compare it by hand, because this gate cannot.
+//   - Two mutations of the comparison produce no failing case, and both are unobservable by
+//     construction rather than untested. Sorting the runs cannot be observed because `git diff`
+//     emits a file's runs in position order, so two diffs of one file cannot present the same runs in
+//     a different order without their content differing; the property is guaranteed by the generator,
+//     not by the comparison. Comparing the runs as a set rather than a list cannot be observed either,
+//     because a duplicated run changes the count first, and the count is checked before the set could
+//     collapse it; the count is the guard for multiplicity. Neither mutation is claimed as tested.
 //   - A patch-id proves the content is the same, not that it landed in the same place. It hashes the
 //     paths, the removed lines and the added lines with their context, and it drops the hunk
 //     header's line numbers, so the same edit made at two positions in one file is one id whenever
@@ -150,6 +164,16 @@ const fail = (reason, detail) => {
   console.error(`pr verdict: FAILED - ${reason}`);
   if (detail) console.error(detail);
   process.exit(1);
+};
+
+// A gate that was handed a line it cannot check has not found a defect in the cut: the fix is in the
+// line. Exit 2 says so, the same shape as a check that cannot fetch the ref it was asked about, and
+// it is deliberately not the exit a red gate uses - "cannot compare" and "does not match" send a
+// reader to different places.
+const stop = (reason, detail) => {
+  console.error(`pr verdict: STOPPED - ${reason}`);
+  if (detail) console.error(detail);
+  process.exit(2);
 };
 
 if (!bodyFile || !commitsFile || !head) {
@@ -241,6 +265,156 @@ const cutPatchId = () => {
     patchIdProblem = `git patch-id failed: ${String((error && error.message) || error).split("\n")[0]}`;
   }
   return patchId;
+};
+
+const gitText = (argv) =>
+  execFileSync("git", argv, {
+    encoding: "utf8",
+    maxBuffer: 256 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+const blobAt = (sha, path) => {
+  try {
+    return String(gitText(["rev-parse", `${sha}:${path}`])).trim();
+  } catch {
+    return "";
+  }
+};
+
+// The changed lines of a diff, per file, each one anchored to the unchanged code around it.
+//
+// A bare line cannot say where it sits: the same insertion in two different functions is the same
+// text, and a patch-id hashes it to the same id, which is why an id is not evidence that anybody read
+// this diff. A line number can say where it sits but it moves whenever anything above it moves, so a
+// replay that shifts a file by forty lines would be refused for nothing. The anchor is the middle:
+// for each changed line, the nearest unchanged non-blank line before it and the nearest unchanged
+// non-blank line after it, taken from the file as it stands on each side. A shift carries both
+// anchors with it and still matches; an insertion into a different block carries different anchors
+// and does not.
+const diffParts = (from, to) => {
+  let raw;
+  try {
+    raw = String(gitText(["diff", "--no-color", "--no-ext-diff", "--no-renames", "-U3", from, to]));
+  } catch {
+    return null;
+  }
+  // Path -> one entry per run of changed lines: the unchanged non-blank line before the run, the
+  // run's own lines, and the unchanged non-blank line after it. One entry for the whole run, not one
+  // per line: every line inside a run has the same neighbours, so a per-line anchor would give a
+  // three-line edit the same three positions and two different blocks between similar surroundings
+  // would read alike. The block's boundaries are what tell them apart.
+  const files = new Map();
+  let path = null;
+  let before = "";
+  let run = [];
+  const closed = [];
+  const closeRun = () => {
+    if (!path || !files.has(path) || run.length === 0) {
+      run = [];
+      return;
+    }
+    files.get(path).push({ before, lines: [...run], after: "" });
+    closed.push(files.get(path)[files.get(path).length - 1]);
+    run = [];
+  };
+  for (const line of raw.split("\n")) {
+    if (line.startsWith("--- ")) {
+      const named = line.slice(4).trim();
+      if (named !== "/dev/null") path = named.replace(/^a\//, "");
+      before = "";
+      run = [];
+      continue;
+    }
+    if (line.startsWith("+++ ")) {
+      const named = line.slice(4).trim();
+      if (named !== "/dev/null") path = named.replace(/^b\//, "");
+      if (path && !files.has(path)) files.set(path, []);
+      before = "";
+      run = [];
+      continue;
+    }
+    if (line.startsWith("@@") || line.startsWith("diff --git") || line.startsWith("index ")) {
+      closeRun();
+      continue;
+    }
+    if (!path || !files.has(path)) continue;
+    if (line.startsWith("+") || line.startsWith("-")) {
+      run.push(line);
+      continue;
+    }
+    if (!line.startsWith(" ")) continue;
+    const text = line.slice(1);
+    if (run.length > 0) {
+      // This unchanged line closes the run, and it is the run's after-anchor.
+      if (path && files.has(path)) {
+        files.get(path).push({ before, lines: [...run], after: text });
+        closed.push(files.get(path)[files.get(path).length - 1]);
+      }
+      run = [];
+      if (text.trim() !== "") before = text;
+      continue;
+    }
+    if (text.trim() !== "") before = text;
+  }
+  closeRun();
+  return files;
+};
+
+/**
+ * Whether the diff being merged is the diff a verdict line describes is the diff a verdict line describes.
+ *
+ * Four questions, in this order, and the patch-id is not one of them. A patch-id hashes the paths
+ * and the changed lines and drops the hunk header, so two insertions in different functions of one
+ * file are one id - the header measures it - and an id that matches is therefore not evidence that
+ * anybody read this diff. The id is recorded in the message and never compared.
+ */
+const sameChange = (signedBase, signedHead, landingBase, landingHead) => {
+  const signed = diffParts(signedBase, signedHead);
+  const landing = diffParts(landingBase, landingHead);
+  if (!signed || !landing) return { same: false, why: "one of the two diffs could not be read" };
+  const one = [...signed.keys()].sort();
+  const two = [...landing.keys()].sort();
+  if (one.length !== two.length || one.some((path, index) => path !== two[index])) {
+    return {
+      same: false,
+      why: `the file sets differ: signed ${one.join(", ") || "(none)"} against landing ${two.join(", ") || "(none)"}`,
+    };
+  }
+  for (const path of one) {
+    const a = signed.get(path);
+    const b = landing.get(path);
+    const sameRun = (x, y) =>
+      x.before === y.before &&
+      x.after === y.after &&
+      x.lines.length === y.lines.length &&
+      x.lines.every((line, index) => line === y.lines[index]);
+    if (a.length !== b.length || a.some((run, index) => !sameRun(run, b[index]))) {
+      return { same: false, why: `the changed lines in ${path} differ, in order or in the code they sit beside` };
+    }
+  }
+  if (landingBase === signedBase) {
+    for (const path of one) {
+      const a = blobAt(signedHead, path);
+      const b = blobAt(landingHead, path);
+      if (!a || !b || a !== b) return { same: false, why: `${path} is a different blob from the one signed` };
+    }
+  }
+  return { same: true, why: "" };
+};
+
+// What a verdict line says it read: the head it names and the base it names. A `range` is the same
+// pair spelled as one value. No base means the signed diff cannot be reconstructed at all - the
+// commit's parent is the change of one commit, and the merge base moves whenever the branch does, so
+// either answer would be this gate guessing at which two trees the reviewer looked at.
+const signedRangeOf = (review) => {
+  const fields = review.fields ?? [];
+  const headField = fields.find((field) => field.field === "head");
+  const baseField = fields.find((field) => field.field === "base") ?? fields.find((field) => field.field === "merge-base");
+  const rangeField = fields.find((field) => field.field === "range");
+  const headSha = headField ? headField.sha : rangeField ? rangeField.sha.split("..").pop() : "";
+  const baseSha = baseField ? baseField.sha : rangeField ? rangeField.sha.split("..")[0] : "";
+  if (!headSha || !baseSha) return null;
+  return { base: baseSha, head: headSha };
 };
 
 let body;
@@ -443,29 +617,13 @@ if (refusedPatch) {
   );
 }
 
-// A patch-id a body names is never forgiven for being stale, even when a head or tree on the same
-// line matches: the id is the content, and content that moved was not read. The reverse is the
-// asymmetry this field exists for - a stale head or tree beside a matching patch-id is corroboration
-// that lagged, which is what a rebase leaves behind.
-const patchVerdicts = verdicts.filter((v) => fieldOf(v, "patch-id"));
-const namedPatchIds = patchVerdicts.map((v) => fieldOf(v, "patch-id").sha);
-if (patchVerdicts.length > 0 && !namedPatchIds.some((sha) => namesPatchId(sha))) {
-  const computed = cutPatchId();
-  if (!computed) {
-    fail(
-      "the patch-id in the body could not be recomputed",
-      `${patchIdProblem}.\n` +
-        patchVerdicts.map((v) => `Verdict: patch-id ${fieldOf(v, "patch-id").sha} (${v.reviewer})`).join("\n") +
-        "\nA patch-id verdict is only worth the arithmetic the gate does itself, so one it cannot recompute is refused rather than waved through. Pass --base <sha> (the branch this pull request merges into) and run where both commits are present."
-    );
-  }
-  fail(
-    "the patch-id in the body is not this cut's patch-id",
-    patchVerdicts.map((v) => `Verdict: patch-id ${fieldOf(v, "patch-id").sha} (${v.reviewer})`).join("\n") +
-      `\nThe gate computes ${computed} for the diff ${patchIdRange} (head ${head}${headTree ? `, tree ${headTree}` : ""}).` +
-      "\nA patch-id is compared whole and never by prefix, so a shortened one is refused. A different id means the diff from the merge base is not the diff that was reviewed - a replay that resolved differently, an edit since, or a base the cut does not contain - so the verdict is stale. Review the head and write a new line."
-  );
-}
+// A patch-id in a body is a record of what a reviewer had in front of them, not a claim this gate
+// can check. It hashes the paths and the changed lines and drops the hunk header, so two insertions
+// in different functions of one file are one id: an id that matches says the text of the change is
+// the same and says nothing about whether anybody read it. The gate therefore records the id and
+// compares the diff itself - file set, then the changed lines per file in order, then blobs when the
+// two sides were cut from the same base. The id is printed in every message that carries one, so a
+// reader can find the line a message is about.
 
 // Every reviewer who signed, one entry per name. The dedupe is on the NAME, not on the line and not
 // on the field: one reviewer writing `head <H>` on one line and `patch-id <P>` on the next wrote two
@@ -474,23 +632,30 @@ if (patchVerdicts.length > 0 && !namedPatchIds.some((sha) => namesPatchId(sha)))
 // distinct names is the most a body-only gate can mean, because the gate's header already says it
 // cannot require the reviewer to be anyone in particular.
 const matching = [];
+const landingBase = cutPatchId() ? patchIdRange.split("..")[0] : "";
 for (const review of verdicts) {
   const patchField = fieldOf(review, "patch-id");
   const headField = fieldOf(review, "head");
   const treeField = fieldOf(review, "tree");
-  const patchOk = Boolean(patchField && namesPatchId(patchField.sha));
+  // What the line says it read, and whether that diff is the one being merged.
+  const range = signedRangeOf(review);
+  const content = range && landingBase ? sameChange(range.base, range.head, landingBase, head) : null;
+  const contentOk = Boolean(content && content.same);
   // A `head` field naming the head's tree, or a `tree` field naming the head, is the same claim: the
   // word on the line says which of the two the reviewer meant to quote, and both are corroboration
   // for the same commit.
   const shaOk = (field) => Boolean(field && (namesHead(field.sha) || namesHeadTree(field.sha)));
   const headOk = shaOk(headField);
   const treeOk = shaOk(treeField);
-  if (!patchOk && !headOk && !treeOk) continue;
+  if (!contentOk && !headOk && !treeOk) continue;
   if (matching.some((seen) => seen.reviewer.toLowerCase() === review.reviewer.toLowerCase())) continue;
   matching.push({
     reviewer: review.reviewer,
-    field: patchOk ? "patch-id" : treeOk ? "tree" : "head",
-    sha: patchOk ? patchField.sha : treeOk ? treeField.sha : headField.sha,
+    field: contentOk ? "content" : treeOk ? "tree" : "head",
+    sha: contentOk ? range.head : treeOk ? treeField.sha : headField.sha,
+    // Recorded, never compared: the id the line carried, if it carried one.
+    recordedPatchId: contentOk && patchField ? patchField.sha : "",
+    signedBase: contentOk ? range.base : "",
   });
 }
 
@@ -501,7 +666,13 @@ const requiredSignatures = (() => {
 })();
 if (matching.length >= requiredSignatures) {
   const first = matching[0];
-  const how = first.field === "patch-id"
+  const how = first.field === "content"
+    ? `the diff ${first.signedBase}..${first.sha}` +
+      (first.recordedPatchId
+        ? ` (patch-id ${first.recordedPatchId} recorded, not compared; the diff's own patch-id is ${cutPatchId()})`
+        : "") +
+      `, which the gate compared to the diff being merged: same files, same changed lines in order`
+    : first.field === "patch-id"
     ? `patch-id ${first.sha}, which is the patch-id this gate computes for the diff ${patchIdRange}`
     : first.field === "tree"
       ? `tree ${first.sha}, which is the tree of the head being merged`
@@ -528,20 +699,93 @@ if (matching.length > 0 && matching.length < requiredSignatures) {
   );
 }
 
-const stale = verdicts
-  .filter((v) => !fieldOf(v, "patch-id") || !namesPatchId(fieldOf(v, "patch-id").sha))
-  .flatMap((v) =>
-    v.fields
-      // A field that names the head or its tree is the match, not a stale reference to it.
-      .filter((field) => field.field !== "patch-id" && !namesHead(field.sha) && !namesHeadTree(field.sha) && inCommits(field.sha))
-      .map((field) => ({ ...field, reviewer: v.reviewer }))
-  );
+const stale = [];
+for (const review of verdicts) {
+  const range = signedRangeOf(review);
+  const content = range && landingBase ? sameChange(range.base, range.head, landingBase, head) : null;
+  // A line whose diff is the one being merged is a signature on the content and is not stale, which
+  // the loop above has already counted. Everything else that names a commit of this pull request is
+  // a reference this gate has to answer.
+  if (content && content.same) continue;
+  for (const field of review.fields ?? []) {
+    if (field.field === "patch-id") continue;
+    if (namesHead(field.sha) || namesHeadTree(field.sha)) continue;
+    if (!inCommits(field.sha)) continue;
+    stale.push({ ...field, reviewer: review.reviewer, range, why: content ? content.why : "" });
+  }
+}
 if (stale.length > 0) {
+  const unreadable = stale.filter((entry) => !entry.range);
+  if (unreadable.length > 0) {
+    stop(
+      "a verdict line names a head and no base, so the signed diff cannot be reconstructed",
+      unreadable.map((entry) => `Verdict: ${entry.field} ${entry.sha} (${entry.reviewer})`).join("\n") +
+        (patchIdProblem ? `\n${patchIdProblem}.` : "") +
+        "\nThe parent of a commit is the change of that one commit, and the merge base moves whenever the branch it is measured against moves, so neither can stand in for the base a reviewer read. A signature this gate cannot reconstruct is one it cannot check, and it refuses rather than compare two trees the line did not name. Re-sign with the base named: `Reviewed-by: <name>, head <sha>, base <sha>` or `range <base>..<head>`."
+    );
+  }
+if (stale.length > 0 && !landingBase) {
+  // The line names a diff, and the gate cannot reconstruct the one being merged: no base was given,
+  // or the base it was given cannot be measured from. That is a stop, not a refusal - the line may be
+  // exactly right and the gate simply cannot say.
+  stop(
+    "the diff being merged could not be reconstructed, so no line can be compared to it",
+    `${patchIdProblem || "no base was given"}.\n` +
+      stale.map((entry) => `Verdict: ${entry.field} ${entry.sha} (${entry.reviewer})`).join("\n") +
+      "\nPass --base <sha> (the branch this pull request merges into) and run where both commits are present."
+  );
+}
+  const reasons = [...new Set(stale.map((entry) => entry.why).filter(Boolean))];
   fail(
-    "the verdict names a commit that is not the head being merged",
-    `Head: ${head}${headTree ? ` (tree ${headTree})` : ""}\n` +
-      stale.map((v) => `Verdict: ${v.field} ${v.sha} (${v.reviewer})`).join("\n") +
-      "\nThe tree moved after it was reviewed - a force-push or a new commit - so the verdict is stale. Review the head and write a new line."
+    "the diff being merged is not the diff this verdict names",
+    `Head: ${head}${headTree ? ` (tree ${headTree})` : ""}` +
+      `\nThe diff being merged is ${patchIdRange || `${landingBase}..${head}`}.` +
+      stale.map((entry) => `\nVerdict: ${entry.field} ${entry.sha} (${entry.reviewer}), signed ${entry.range.base}..${entry.range.head}`).join("") +
+      (reasons.length ? `\n${reasons.join("; ")}.` : "") +
+      "\nA patch-id would not settle this: it drops the hunk header, so the same lines moved to a different function carry the same id. What the gate compares instead is the file set, then the changed lines of each file in order with no line numbers, then the file blobs when both sides were cut from the same base. Review the head and write a new line."
+  );
+}
+
+// A line whose only identifying field is a patch-id names no diff: the id is a hash of the change and
+// not a pair of trees, so there is nothing for the gate to reconstruct and nothing to compare. It
+// stops rather than refuses, for the same reason a head without a base does - the line is not wrong,
+// it is uncheckable, and the reader needs to know what to write instead.
+const patchOnly = verdicts.filter((review) => {
+  const fields = review.fields ?? [];
+  const identifying = fields.filter((field) => IDENTIFYING.has(field.field));
+  // A line that names a range, a base or a merge-base has said which two trees it read, so the reason
+  // below - that it names no base - would be false about it. Those lines reach the checks above.
+  const namesABase = fields.some(
+    (field) => field.field === "range" || field.field === "base" || field.field === "merge-base",
+  );
+  return !namesABase && identifying.length > 0 && identifying.every((field) => field.field === "patch-id");
+});
+if (patchOnly.length > 0) {
+  stop(
+    "a verdict line carries a patch-id and no base, so the signed diff cannot be reconstructed",
+    patchOnly.map((review) => `Verdict: ${review.reviewer}: ${review.fields.map((field) => `${field.field} ${field.sha}`).join(", ")}`).join("\n") +
+      "\nA patch-id is a hash of the change, not a pair of trees: the gate records it and cannot compare it, because it drops where in a file the change landed. Re-sign with the head and the base named: `Reviewed-by: <name>, head <sha>, base <sha>` or `range <base>..<head>`."
+  );
+}
+
+// A line whose diff the gate could reconstruct has an answer, and that answer is worth more than
+// "none of these shas matched": it names the file, or the code the changed lines sit beside. A reader
+// told only that their line names nothing goes looking for a missing field when the real answer is
+// that the change moved.
+const compared = verdicts
+  .map((review) => ({ review, range: signedRangeOf(review) }))
+  .filter((entry) => entry.range && landingBase)
+  .map((entry) => ({ ...entry, outcome: sameChange(entry.range.base, entry.range.head, landingBase, head) }))
+  .filter((entry) => !entry.outcome.same);
+if (compared.length > 0) {
+  const why = [...new Set(compared.map((entry) => entry.outcome.why).filter(Boolean))];
+  fail(
+    "the diff being merged is not the diff this verdict names",
+    `Head: ${head}${headTree ? ` (tree ${headTree})` : ""}` +
+      `\nThe diff being merged is ${patchIdRange || `${landingBase}..${head}`}.` +
+      compared.map((entry) => `\nVerdict: head ${entry.range.head}, base ${entry.range.base} (${entry.review.reviewer})`).join("") +
+      (why.length ? `\n${why.join("; ")}.` : "") +
+      "\nWhat the gate compares is the file set, then the changed lines of each file in order with the code they sit beside, then the file blobs when both sides were cut from the same base. Review the head and write a new line."
   );
 }
 

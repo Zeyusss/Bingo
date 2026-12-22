@@ -80,11 +80,11 @@ describe("the verdict gate and a refusal", () => {
   });
 
   it("lands the same cut when the refusal is not on this patch-id", () => {
-    const { dir, patchId } = repo();
+    const { dir, base, head, patchId } = repo();
     const other = patchId.replace(/.$/, (last) => (last === "0" ? "1" : "0"));
     const result = runGate(
       dir,
-      `Reviewed-by: independent-reviewer, patch-id ${patchId}\n` +
+      `Reviewed-by: independent-reviewer, patch-id ${patchId}, range ${base}..${head}\n` +
         `Refused-by: money and security reviewer 2, patch-id ${other}\n`,
     );
 
@@ -93,8 +93,8 @@ describe("the verdict gate and a refusal", () => {
   });
 
   it("requires the signatures a cut declares, not any one verdict line", () => {
-    const { dir, patchId } = repo();
-    const body = `Reviewed-by: independent-reviewer, patch-id ${patchId}\n`;
+    const { dir, base, head, patchId } = repo();
+    const body = `Reviewed-by: independent-reviewer, patch-id ${patchId}, range ${base}..${head}\n`;
 
     expect(runGate(dir, body).status).toBe(0);
     const two = runGate(dir, body, ["--require-signatures", "2"]);
@@ -135,10 +135,10 @@ describe("the verdict gate and a refusal", () => {
     // The patch-id arm was a find, so only the first line was ever counted and a money cut declared
     // with --require-signatures 2 could never pass in the shape the lanes write. The requirement has
     // to be satisfiable, or the block gets worked around by editing a line.
-    const { dir, patchId } = repo();
+    const { dir, base, head, patchId } = repo();
     const body =
-      `Reviewed-by: independent-reviewer, patch-id ${patchId}\n` +
-      `Reviewed-by: money and security reviewer 2, patch-id ${patchId}\n`;
+      `Reviewed-by: independent-reviewer, patch-id ${patchId}, range ${base}..${head}\n` +
+      `Reviewed-by: money and security reviewer 2, patch-id ${patchId}, range ${base}..${head}\n`;
 
     const result = runGate(dir, body, ["--require-signatures", "2"]);
     expect(result.status).toBe(0);

@@ -137,8 +137,37 @@ git(["checkout", "-q", "-B", "changed", MOVED_BASE]);
 writeFileSync(join(repo, "f.txt"), "one\nTWO\nthree\nfour\n");
 const CHANGED_HEAD = commitAll("the cut, replayed with an extra line");
 const CHANGED_PATCH_ID = patchIdOf(MOVED_BASE, CHANGED_HEAD);
+// The replay's anchor perturbed: the changed line is the same `TWO`, and the unchanged line after it
+// is not. A comparison that reads the anchor disagrees here; one that reads only the changed lines
+// passes, which is what this fixture is for.
+git(["checkout", "-q", "-B", "perturbed", MOVED_BASE]);
+writeFileSync(join(repo, "f.txt"), "one\nTWO\nfour\n");
+const PERTURBED_HEAD = commitAll("the cut replayed beside different code");
+// Two similar small blocks in one file: the same line inserted after the second line of block one,
+// and after the second line of block two. The changed line is identical, the file is identical, and
+// the only difference is which block it landed in - the counterexample the gate's header measures.
+writeFileSync(join(repo, "blocks.txt"), "a1\na2\na3\n\nb1\nb2\nb3\n");
+const BLOCKS_BASE = commitAll("two similar blocks");
+git(["checkout", "-q", "-B", "insert-first", BLOCKS_BASE]);
+writeFileSync(join(repo, "blocks.txt"), "a1\na2\nNEW\na3\n\nb1\nb2\nb3\n");
+const INSERT_FIRST = commitAll("inserted in the first block");
+git(["checkout", "-q", "-B", "insert-second", BLOCKS_BASE]);
+writeFileSync(join(repo, "blocks.txt"), "a1\na2\na3\n\nb1\nb2\nNEW\nb3\n");
+const INSERT_SECOND = commitAll("inserted in the second block");
+// The same two-line block inserted twice, in two places whose PRECEDING unchanged line is the same
+// and whose FOLLOWING line differs. A per-line anchor sees one neighbour and cannot tell the two
+// apart; an anchor taken from the block's boundaries sees the line after the block and can.
+writeFileSync(join(repo, "pair.txt"), "start\nend-one\n\nstart\nend-two\n");
+const PAIR_BASE = commitAll("two blocks with the same line before them");
+git(["checkout", "-q", "-B", "pair-one", PAIR_BASE]);
+writeFileSync(join(repo, "pair.txt"), "start\nONE\nTWO\nend-one\n\nstart\nend-two\n");
+const PAIR_ONE = commitAll("the block in the first place");
+git(["checkout", "-q", "-B", "pair-two", PAIR_BASE]);
+writeFileSync(join(repo, "pair.txt"), "start\nend-one\n\nstart\nONE\nTWO\nend-two\n");
+const PAIR_TWO = commitAll("the same block in the second place");
 // The same cut measured the wrong way: two-dot against a base the cut does not contain.
 const TWO_DOT_PATCH_ID = patchIdOf(MOVED_BASE, CUT_HEAD);
+void TWO_DOT_PATCH_ID;
 
 const failures = [];
 const check = (name, ok, detail) => {
@@ -167,7 +196,19 @@ try {
   );
 
   const stale = run({ body: `Reviewed-by: reviewer-a, tree ${MIDDLE}\n` });
-  check("a verdict naming an older commit is refused as stale", stale.status === 1 && /stale/.test(stale.output), `exit ${stale.status}: ${stale.output.trim().slice(0, 300)}`);
+  check(
+    "a verdict naming an older commit and no base is stopped, because the signed diff cannot be reconstructed",
+    stale.status === 2 && /names a head and no base/.test(stale.output),
+    `exit ${stale.status}: ${stale.output.trim().slice(0, 400)}`,
+  );
+  // A stop is not a refusal: the line is not wrong, it is unreadable, and the reader needs to know
+  // what to write instead. The parent of a commit is the change of that one commit and the merge base
+  // moves with the branch, so neither can stand in for the base the reviewer read.
+  check(
+    "and the stop tells the reader to re-sign with the base named",
+    stale.status === 2 && /re-sign with the base named/i.test(stale.output),
+    `exit ${stale.status}: ${stale.output.trim().slice(0, 400)}`,
+  );
 
   const unreadable = run({ body: "Reviewed-by: reviewer-a, looks fine to me\n" });
   check("a line that mentions Reviewed-by but does not parse is refused", unreadable.status === 1 && /none reads/.test(unreadable.output), `exit ${unreadable.status}: ${unreadable.output.trim().slice(0, 300)}`);
@@ -275,7 +316,7 @@ try {
   );
 
   const moved = run({ body: `Reviewed-by: reviewer-a, tree ${HEAD}\n`, head: MIDDLE });
-  check("the same verdict is refused once the head has moved back", moved.status === 1, `exit ${moved.status}: ${moved.output.trim().slice(0, 300)}`);
+  check("the same verdict is stopped once the head has moved back, for the same missing base", moved.status === 2 && /names a head and no base/.test(moved.output), `exit ${moved.status}: ${moved.output.trim().slice(0, 300)}`);
 
   // The fixture's own premise, checked rather than assumed: the replay is a different commit and a
   // different tree carrying the same diff. If this is not so, every case below measures nothing.
@@ -283,6 +324,62 @@ try {
     "the fixture's replay is a new commit and a new tree with the same patch-id",
     REPLAY_HEAD !== CUT_HEAD && REPLAY_TREE !== CUT_TREE && REPLAY_PATCH_ID === CUT_PATCH_ID && CHANGED_PATCH_ID !== CUT_PATCH_ID,
     `cut ${CUT_HEAD}/${CUT_TREE}/${CUT_PATCH_ID}, replay ${REPLAY_HEAD}/${REPLAY_TREE}/${REPLAY_PATCH_ID}, changed ${CHANGED_HEAD}/${CHANGED_PATCH_ID}`
+  );
+
+  // The positive case, and it has to be shown sensitive before it counts: a replay whose diff is
+  // the one signed passes, and the same replay beside one different unchanged line does not.
+  const replaySigned = run({
+    body: `Reviewed-by: reviewer-a, head ${CUT_HEAD}, base ${CUT_BASE}\n`,
+    head: REPLAY_HEAD,
+    commits: [MOVED_BASE, REPLAY_HEAD],
+    headTree: REPLAY_TREE,
+    base: MOVED_BASE,
+    cwd: repo,
+  });
+  check(
+    "a line naming the signed head and base passes on a replay that moved only the base",
+    replaySigned.status === 0 && /compared to the diff being merged/.test(replaySigned.output),
+    `exit ${replaySigned.status}: ${replaySigned.output.trim().slice(0, 400)}`
+  );
+  const replayPerturbed = run({
+    body: `Reviewed-by: reviewer-a, head ${CUT_HEAD}, base ${CUT_BASE}\n`,
+    head: PERTURBED_HEAD,
+    commits: [MOVED_BASE, PERTURBED_HEAD],
+    headTree: git(["rev-parse", `${PERTURBED_HEAD}^{tree}`]),
+    base: MOVED_BASE,
+    cwd: repo,
+  });
+  check(
+    "and the same line is refused when only the code beside the change differs, which is the anchor being read",
+    replayPerturbed.status === 1 && /beside/.test(replayPerturbed.output),
+    `exit ${replayPerturbed.status}: ${replayPerturbed.output.trim().slice(0, 400)}`
+  );
+  const insertElsewhere = run({
+    body: `Reviewed-by: reviewer-a, head ${INSERT_FIRST}, base ${BLOCKS_BASE}\n`,
+    head: INSERT_SECOND,
+    commits: [BLOCKS_BASE, INSERT_SECOND],
+    headTree: git(["rev-parse", `${INSERT_SECOND}^{tree}`]),
+    base: BLOCKS_BASE,
+    cwd: repo,
+  });
+  check(
+    "the same line inserted in a different block of the same file is refused",
+    insertElsewhere.status === 1 && /beside/.test(insertElsewhere.output),
+    `exit ${insertElsewhere.status}: ${insertElsewhere.output.trim().slice(0, 400)}`
+  );
+
+  const pairElsewhere = run({
+    body: `Reviewed-by: reviewer-a, head ${PAIR_ONE}, base ${PAIR_BASE}\n`,
+    head: PAIR_TWO,
+    commits: [PAIR_BASE, PAIR_TWO],
+    headTree: git(["rev-parse", `${PAIR_TWO}^{tree}`]),
+    base: PAIR_BASE,
+    cwd: repo,
+  });
+  check(
+    "a block inserted where the line before it is the same as its twin's is refused, which is the run anchor doing its work",
+    pairElsewhere.status === 1 && /beside/.test(pairElsewhere.output),
+    `exit ${pairElsewhere.status}: ${pairElsewhere.output.trim().slice(0, 400)}`
   );
 
   const byPatchId = run({
@@ -294,8 +391,8 @@ try {
     cwd: repo,
   });
   check(
-    "a verdict naming the cut's patch-id passes, and says it matched the patch-id",
-    byPatchId.status === 0 && byPatchId.output.includes("reviewed patch-id") && byPatchId.output.includes(CUT_PATCH_ID),
+    "a line carrying only a patch-id is stopped, because a patch-id names no diff to reconstruct",
+    byPatchId.status === 2 && /carries a patch-id and no base/.test(byPatchId.output),
     `exit ${byPatchId.status}: ${byPatchId.output.trim().slice(0, 400)}`
   );
 
@@ -308,8 +405,8 @@ try {
     cwd: repo,
   });
   check(
-    "the same verdict passes on a replay that changed only the base and the tree",
-    replayedByPatchId.status === 0 && replayedByPatchId.output.includes(CUT_PATCH_ID),
+    "the same line on a replay is stopped for the same reason: the id is recorded, not compared",
+    replayedByPatchId.status === 2 && /carries a patch-id and no base/.test(replayedByPatchId.output),
     `exit ${replayedByPatchId.status}: ${replayedByPatchId.output.trim().slice(0, 400)}`
   );
 
@@ -327,8 +424,25 @@ try {
     `exit ${replayedByTree.status}: ${replayedByTree.output.trim().slice(0, 300)}`
   );
 
+  // The same refusal where the gate CAN do the arithmetic: it prints the cut's own patch-id and
+  // says what a line carrying it would do, so a reader whose diff is unchanged is not sent back to
+  // review something that has not moved.
+  const staleWithBase = run({
+    body: `Reviewed-by: reviewer-a, tree ${CUT_BASE}\n`,
+    head: CUT_HEAD,
+    commits: [CUT_BASE, CUT_HEAD],
+    headTree: git(["rev-parse", `${CUT_HEAD}^{tree}`]),
+    base: CUT_BASE,
+    cwd: repo,
+  });
+  check(
+    "a stale tree with no base is stopped rather than told an id would fix it",
+    staleWithBase.status === 2 && /names a head and no base/.test(staleWithBase.output) && !/This cut's patch-id is/.test(staleWithBase.output),
+    `exit ${staleWithBase.status}: ${staleWithBase.output.trim().slice(0, 400)}`,
+  );
+
   const changed = run({
-    body: `Reviewed-by: reviewer-a, patch-id ${CUT_PATCH_ID}\n`,
+    body: `Reviewed-by: reviewer-a, head ${CUT_HEAD}, base ${CUT_BASE}\n`,
     head: CHANGED_HEAD,
     commits: [MOVED_BASE, CHANGED_HEAD],
     headTree: git(["rev-parse", `${CHANGED_HEAD}^{tree}`]),
@@ -336,37 +450,27 @@ try {
     cwd: repo,
   });
   check(
-    "a patch-id verdict is refused when the diff has changed, and the refusal prints the id it computed",
-    changed.status === 1 && changed.output.includes(CHANGED_PATCH_ID) && /stale/.test(changed.output),
+    "a line naming a head and base is refused when the diff being merged changed, and the reason names what differs",
+    changed.status === 1 && /not the diff this verdict names/.test(changed.output) && /differ/.test(changed.output),
     `exit ${changed.status}: ${changed.output.trim().slice(0, 400)}`
   );
 
   const noBase = run({
-    body: `Reviewed-by: reviewer-a, patch-id ${CUT_PATCH_ID}\n`,
+    body: `Reviewed-by: reviewer-a, head ${MIDDLE}, base ${CUT_BASE}\n`,
     head: CUT_HEAD,
     commits: [CUT_BASE, CUT_HEAD],
     headTree: CUT_TREE,
     cwd: repo,
   });
   check(
-    "a patch-id the gate cannot recompute is refused, not waved through",
-    noBase.status === 1 && /could not be recomputed/.test(noBase.output),
+    "a line the gate cannot reconstruct is stopped, and the stop says why the gate could not compute",
+    noBase.status === 2 && /no base was given/.test(noBase.output),
     `exit ${noBase.status}: ${noBase.output.trim().slice(0, 400)}`
   );
 
-  const twoDot = run({
-    body: `Reviewed-by: reviewer-a, patch-id ${TWO_DOT_PATCH_ID}\n`,
-    head: CUT_HEAD,
-    commits: [CUT_BASE, CUT_HEAD],
-    headTree: CUT_TREE,
-    base: MOVED_BASE,
-    cwd: repo,
-  });
-  check(
-    "a patch-id computed two-dot over a base the cut does not contain is refused",
-    TWO_DOT_PATCH_ID !== CUT_PATCH_ID && twoDot.status === 1 && twoDot.output.includes(CUT_PATCH_ID),
-    `two-dot ${TWO_DOT_PATCH_ID}, merge-base ${CUT_PATCH_ID}, exit ${twoDot.status}: ${twoDot.output.trim().slice(0, 400)}`
-  );
+  // The two-dot case is deleted rather than migrated: it tested an id computed over a base the cut
+  // does not contain, and the gate no longer compares ids at all. The shape it described - a body
+  // naming an id from the wrong range - is now the same stop as any other line carrying no base.
 
   const prefix = run({
     body: `Reviewed-by: reviewer-a, patch-id ${CUT_PATCH_ID.slice(0, 7)}\n`,
@@ -377,12 +481,12 @@ try {
     cwd: repo,
   });
   check(
-    "a prefix of the cut's patch-id is refused, because a patch-id is compared whole",
-    prefix.status === 1 && /whole/.test(prefix.output),
+    "a prefix of the cut's patch-id is stopped for the same reason as a full one: neither names a diff",
+    prefix.status === 2 && /carries a patch-id and no base/.test(prefix.output) && /hash of the change/.test(prefix.output),
     `exit ${prefix.status}: ${prefix.output.trim().slice(0, 400)}`
   );
   const baseIsHead = run({
-    body: `Reviewed-by: reviewer-a, patch-id ${CUT_PATCH_ID}\n`,
+    body: `Reviewed-by: reviewer-a, head ${MIDDLE}, base ${CUT_BASE}\n`,
     head: CUT_HEAD,
     commits: [CUT_BASE, CUT_HEAD],
     headTree: CUT_TREE,
@@ -390,8 +494,8 @@ try {
     cwd: repo,
   });
   check(
-    "a base that is the head itself is refused by name, because that is what a rebase merge leaves",
-    baseIsHead.status === 1 && /same commit/.test(baseIsHead.output) && /rebase merge/.test(baseIsHead.output),
+    "a base that is the head itself is stopped by name, because that is what a rebase merge leaves",
+    baseIsHead.status === 2 && /same commit/.test(baseIsHead.output) && /rebase merge/.test(baseIsHead.output),
     `exit ${baseIsHead.status}: ${baseIsHead.output.trim().slice(0, 400)}`
   );
   // The hole this cut closes. A lane writes `head <H>` on one line and `patch-id <P>` on the next,
@@ -399,7 +503,7 @@ try {
   // counted one reviewer twice and `--require-signatures 2` passed on a single review. The count
   // has to be of distinct NAMES, which is the most a body-only gate can mean.
   const oneReviewerTwoLines = run({
-    body: "## Review\nReviewed-by: reviewer-a, head " + CUT_HEAD + "\nReviewed-by: reviewer-a, patch-id " + CUT_PATCH_ID + "\n",
+    body: "## Review\nReviewed-by: reviewer-a, head " + CUT_HEAD + "\nReviewed-by: reviewer-a, head " + CUT_HEAD + ", base " + CUT_BASE + "\n",
     base: CUT_BASE,
     head: CUT_HEAD,
     headTree: CUT_TREE,
@@ -414,7 +518,7 @@ try {
   );
 
   const twoReviewers = run({
-    body: "## Review\nReviewed-by: reviewer-a, head " + CUT_HEAD + "\nReviewed-by: reviewer-b, patch-id " + CUT_PATCH_ID + "\n",
+    body: "## Review\nReviewed-by: reviewer-a, head " + CUT_HEAD + "\nReviewed-by: reviewer-b, head " + CUT_HEAD + ", base " + CUT_BASE + "\n",
     base: CUT_BASE,
     head: CUT_HEAD,
     headTree: CUT_TREE,
@@ -433,8 +537,8 @@ try {
   // before this change and it does not move.
   const staleTreeNoPatchId = run({ body: "## Review\nReviewed-by: reviewer-a, tree " + MIDDLE + "\n" });
   check(
-    "a stale tree with no patch-id still refuses",
-    staleTreeNoPatchId.status === 1 && /not the head being merged/.test(staleTreeNoPatchId.output),
+    "a stale tree with no base is stopped, the same as any other line the gate cannot reconstruct",
+    staleTreeNoPatchId.status === 2 && /names a head and no base/.test(staleTreeNoPatchId.output),
     `exit ${staleTreeNoPatchId.status}: ${staleTreeNoPatchId.output.trim().slice(0, 300)}`
   );
 
