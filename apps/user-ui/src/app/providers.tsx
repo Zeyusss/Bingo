@@ -24,7 +24,15 @@ const AppProviders = ({ children }: { children: React.ReactNode }) => {
         <ComparisonTray />
         <ComparisonNotifications />
 
-        {process.env.NODE_ENV === "development" && <ReactQueryDevtools initialIsOpen={false} />}
+{/* Mounted only when a build asks for it by name. `next dev` is how the e2e stack serves this app,
+    so NODE_ENV alone answered "development" for a run nobody was debugging - and the launcher is a
+    fixed button in the bottom-right corner that takes the pointer from whatever is under it. On the
+    user UI that was the floating cart button: a browser flow's click was intercepted by the
+    devtools' own svg until its 15s timeout, and 41 master heads went red for an overlay. The
+    question this asks is "is somebody debugging", not "is this a dev build". */}
+        {process.env.NODE_ENV === "development" && process.env.NEXT_PUBLIC_QUERY_DEVTOOLS === "1" && (
+          <ReactQueryDevtools initialIsOpen={false} />
+        )}
       </Providers>
     </QueryClientProvider>
   );
