@@ -173,7 +173,17 @@ const flow = async (name, browser, fn, onFailure = null) => {
     try {
       if (res.status() < 400) return;
       const request = res.request();
-      const line = `${res.status()} ${request.method()} ${res.url()}`;
+      // Where the request came from and of what kind. The cart-button red of 22 Dec held three valid
+      // cookies and still sent none, which is either a server-side fetch during the Next render (the
+      // browser's jar is not there to send) or a client request on a path that does not carry
+      // credentials - two different bugs in two different files, and the block could not say which.
+      // The fallback is unexercised: no case drives a response whose request has no
+      // `resourceType`. It is visible when it happens rather than silent - every line would read
+      // `[unknown, ...]` beside a status that named the failure - so a reader sees that the method
+      // was absent instead of reading an empty field as "the page made no such request".
+      const kind = typeof request.resourceType === "function" ? request.resourceType() : "unknown";
+      const from = res.frame() === page.mainFrame() ? "main frame" : "not the main frame";
+      const line = `${res.status()} ${request.method()} ${res.url()} [${kind}, ${from}]`;
       responses.push(line);
       if (responses.length > RESPONSES_KEEP) {
         responses.shift();
