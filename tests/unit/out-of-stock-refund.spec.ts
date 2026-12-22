@@ -166,7 +166,14 @@ describe("handlePaidOrderCannotComplete", () => {
     // Each order is claimed on its own status, so only the run that closes an
     // order releases its stock.
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "o1", status: "abandoned" },
+      // The settled marker is pinned to the figure this read took, so the increment below cannot
+      // land on a marker another writer moved. This row carries no marker, which is the
+      // absent-column arm - the arm a fresh row takes.
+      where: {
+        id: "o1",
+        status: "abandoned",
+        AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }],
+      },
       data: {
         status: "Cancelled",
         refundStatus: "refunded",
@@ -183,7 +190,13 @@ describe("handlePaidOrderCannotComplete", () => {
         lastEventAt: expect.any(Date),     },
     });
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "o2", status: "abandoned" },
+      where: {
+        id: "o2",
+        status: "abandoned",
+        // The same pin. This row carries no marker either, so it takes the absent-column arm too;
+        // the 8,000 is the figure the write records, not the one it read.
+        AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }],
+      },
       data: {
         status: "Cancelled",
         refundStatus: "refunded",

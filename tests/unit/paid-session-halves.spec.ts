@@ -385,7 +385,12 @@ describe("a success on a session the buyer already replaced", () => {
       where: {
         id: "o2",
         status: "abandoned",
-        AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }],
+        AND: [
+          { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
+          // The settled marker pinned to the figure this request read. This order carries none,
+          // which is the absent-column arm - the arm a fresh row takes.
+          { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },
+        ],
       },
       data: expect.objectContaining({ status: "Cancelled", refundStatus: "refunded", paymentIntentId: "pi_1" }),
     });

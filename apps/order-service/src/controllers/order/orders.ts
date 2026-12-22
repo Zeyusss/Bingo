@@ -1575,8 +1575,15 @@ export const createOrder = async (
                 where: {
                   id: order.id,
                   status: order.status,
-                  // The refund record below is not this arm's to write over a case's figure.
-                  AND: [providerCloseNeedsNoRefundRecord()],
+                  // The refund record below is not this arm's to write over a case's figure, and
+                  // the settled marker is pinned to the figure this request read: a charge.refunded
+                  // landing between that read and this transaction raises the marker alone, so
+                  // every other term still matches and the increment lands on a marker that has
+                  // already moved. Pinned, that race makes the write match nothing.
+                  AND: [
+                    providerCloseNeedsNoRefundRecord(),
+                    sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null),
+                  ],
                 },
                 data: {
                   status: "Cancelled",
@@ -1646,8 +1653,14 @@ export const createOrder = async (
                 id: order.id,
                 status: "abandoned",
                 // The stamp is the reconciliation lock; the second arm is the refund a case or
-                // a person owns, which this close records on the log rather than over.
-                AND: [unset("needsReconciliationAt"), providerCloseNeedsNoRefundRecord()],
+                // a person owns, which this close records on the log rather than over; and the
+                // marker is pinned for the reason the claim above states - this write increments
+                // it, so it has to be the marker this request read.
+                AND: [
+                  unset("needsReconciliationAt"),
+                  providerCloseNeedsNoRefundRecord(),
+                  sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null),
+                ],
               },
               data: {
                 status: "Cancelled",
@@ -1800,7 +1813,13 @@ export const createOrder = async (
               data: { refunded, from: order.status, cause: "shop_blocked" },
             },
             {
-              where: { id: order.id, status: order.status },
+              where: {
+                id: order.id,
+                status: order.status,
+                // Pinned for the reason the replaced-session claim states: the settled write below
+                // increments the marker, so it has to be the one this request read.
+                AND: [sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null)],
+              },
               data: {
                 status: "Cancelled",
                 // The seller cannot fulfil and the provider has taken the money back:
