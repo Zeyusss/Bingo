@@ -321,12 +321,15 @@ it("prints no outstanding figure on a cash order", async () => {
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
+  // Row 3663: this used to read "Total Paid:" because the row carries a refund word. It does not
+  // any more - a refund on cash is not proof the platform took money, which is the whole reason the
+  // cancel path can record one here - so the label is the unlabelled form and the method still rides
+  // on the line.
+  await waitFor(() => expect(screen.getByText("Order total:")).toBeTruthy());
   // The cash voice and the cash refund line are on this row by design; what must not be
-  // here is a figure claiming the platform owes the buyer money it never took. The method rides on
-  // the cost line now, and the label is "Total Paid:" because the row carries a refund word.
-  expect(blockLines("Total Paid:")).toEqual([
-    "Total Paid: 500 EGP (Cash on Delivery)",
+  // here is a figure claiming the platform owes the buyer money it never took.
+  expect(blockLines("Order total:")).toEqual([
+    "Order total: 500 EGP (Cash on Delivery)",
     `Refund: ${orderCashRefundLineFor("manual")}`,
     dateLine,
   ]);
