@@ -212,6 +212,13 @@ export const refundNotRecordedLine = (fact: {
   amountMinor: number | null;
   refundOutcome: string | null;
   reason: string;
+  /**
+   * The order's refund status at the moment the write was refused, carried on the event because it
+   * is the fact the reason line needs: `settled_elsewhere` is returned for three different states,
+   * and one sentence for all three told an admin that a hand payout and a dispute were both a
+   * settled refund.
+   */
+  refusedStatus?: string | null;
 }): string => {
   const money = fact.amountMinor === null ? "a refund" : `a refund of ${formatEgp(fact.amountMinor / 100)}`;
   const where =
@@ -221,10 +228,27 @@ export const refundNotRecordedLine = (fact: {
         ? `The payment provider accepted ${money} and has not paid it out`
         : fact.refundOutcome === "manual"
           ? `Nothing at the payment provider sent ${money}`
-          : `The payment provider's answer for ${money} is not on this order`;
+          : // No arms for "disputed" or "manual_pending" here. The writer types `outcome` as
+            // "refunded" | "pending" | "manual" | null, so neither value can reach this line from
+            // production; arms for them were copy the app could not print, driven only by a spec.
+            // The state that refused the write travels on `refusedStatus`, which the reason below
+            // reads.
+            `The payment provider's answer for ${money} is not on this order`;
+  // `settled_elsewhere` is the answer for three states, so the sentence names the one that refused:
+  // "it already records a settled refund" is true of `refunded`, false of a hand payout queued and
+  // not sent, and false of a dispute the bank is still deciding. A fallback stays for a state this
+  // build does not know, so a fourth cannot borrow one of these.
+  const settledElsewhereWhy =
+    fact.refusedStatus === "disputed"
+      ? "a dispute on this order is already open, and the bank decides whether that money moves"
+      : fact.refusedStatus === "manual_pending"
+        ? "a hand payout for this order is already queued and has not been sent"
+        : fact.refusedStatus === "refunded"
+          ? "it already records a settled refund"
+          : "it already records a refund this write would have overwritten";
   const why =
     fact.reason === "settled_elsewhere"
-      ? "it already records a settled refund"
+      ? settledElsewhereWhy
       : fact.reason === "row_moved"
         ? "the order changed while the record was being written"
         : fact.reason === "write_failed"
@@ -233,5 +257,26 @@ export const refundNotRecordedLine = (fact: {
   // One statement of the fact, then the reason, then what to do. The subject used to appear twice
   // in the clause and the reason restated it a third time, which reads as a screen arguing with
   // itself - and the label above already says this is a record from the provider's side.
+  // One statement of the fact, then the reason, then what to do - and the last two follow the
+  // REASON, not the function. Every `settled_elsewhere` arm refuses because something already owns
+  // the record, so "this order never recorded it" and "write it down" are both false there: on
+  // `refunded` the order does record it, on `manual_pending` the queued payout is where it will
+  // land, and on `disputed` nothing can be written until the bank decides. `row_moved` and
+  // `write_failed` are the opposite case - the order really has no record and the provider's answer
+  // needs a home - so they keep the instruction word for word.
+  if (fact.reason === "settled_elsewhere") {
+    // The next clause refers back to the why clause and says what to do; it never restates it. Each
+    // of these used to repeat its own reason - verbatim for the dispute, near-verbatim for the hand
+    // payout, a paraphrase for the refund - and a sentence that says the same thing twice reads as
+    // though the writer did not trust the first half. Read the whole line aloud with each state
+    // substituted: repetition is audible and invisible in a diff.
+    const next =
+      fact.refusedStatus === "disputed"
+        ? "Nothing to write until that decision lands."
+        : fact.refusedStatus === "manual_pending"
+          ? "Settle that payout rather than writing a second record."
+          : "Nothing here to write.";
+    return `${where}. This order is not the record: ${why}. ${next}`;
+  }
   return `${where}. This order never recorded it: ${why}. Write it down from the payment record.`;
 };
