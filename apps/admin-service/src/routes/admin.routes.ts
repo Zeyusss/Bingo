@@ -68,6 +68,8 @@ import {
   deleteSlider,
   reorderSliders,
   uploadSliderImage,
+  getWithdrawalMinimum,
+  updateWithdrawalMinimum,
 } from "../controllers/admin";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
 import isAuthenticatedFresh from "@packages/middleware/isAuthenticatedFresh";
@@ -250,6 +252,39 @@ router.patch(
   // is the same rule the other money routes carry - a code entered in the last fifteen minutes.
   requireRecentAdminMfa,
   updatePlatformFeeRate,
+);
+// The smallest withdrawal a seller may ask for, beside the commission rate because both are the
+// platform's own money settings. The GET has a limiter in the chain for the reason the rate read
+// does; the PATCH carries the same fresh-session, CSRF and recent-factor guards, because lowering
+// a floor to zero is a money decision and a twelve-hour session is not the person at the keyboard.
+router.get(
+  "/withdrawal-minimum",
+  isAuthenticated,
+  isAdmin,
+  rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    store: new RedisRateLimitStore("admin-withdrawal-minimum-read"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req: any) =>
+      `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+    message: {
+      success: false,
+      message: "Too many reads. Please wait a minute and try again.",
+      retryAfter: 60,
+    },
+  }),
+  getWithdrawalMinimum,
+);
+router.patch(
+  "/withdrawal-minimum",
+  isAuthenticatedFresh,
+  isAdmin,
+  adminCsrf,
+  adminWriteLimiter,
+  requireRecentAdminMfa,
+  updateWithdrawalMinimum,
 );
 // Admin Notification routes
 router.get(

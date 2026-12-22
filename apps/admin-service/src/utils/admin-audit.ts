@@ -28,7 +28,10 @@ export type AdminAuditAction =
   | "review.hide"
   | "review.delete"
   | "chat.view"
-  | "settings.platform_fee_rate";
+  | "settings.platform_fee_rate"
+  // A withdrawal minimum of zero is a decision, so the row records who made it and the figure
+  // before it - the same audit the commission rate carries, for the same reason.
+  | "settings.withdrawal_minimum";
 
 export const auditAdminAction = async (
   req: any,
