@@ -213,11 +213,11 @@ describe("the script register", () => {
     expect(result.findings[0].detail).toContain("e2e.yml");
   });
 
-  it("fails the same way when ci.yml is the workflow that runs it, which another finding already caught", () => {
-    // The scan is every workflow, not only the flows. For ci.yml the register had a guard already -
-    // UNLISTED_RUN reds when a ci.yml step runs a script the register does not declare wired - so
-    // this case asserts both, and the point is that the new finding does not depend on the old one:
-    // the flows had no equivalent, which is why the two entries could sit as manual.
+  it("leaves the ci.yml cell to the finding that gives the right advice, rather than speaking twice", () => {
+    // One cell is shared by both findings: a manual entry ci.yml runs. The fix there is `guard`, which
+    // is what UNLISTED_RUN says; MANUAL_BUT_RUN would say `smoke`. Two findings and two instructions
+    // for one script, one of them wrong, and nothing red to say which - so the manual scan skips
+    // ci.yml and this cell has exactly one verdict.
     const manifest = {
       ...base(),
       "check-open-cases-per-order.mjs": { kind: "manual", documented: "DEPLOY.md", why: "A pre-deploy gate that needs a live database, so it cannot run in CI." },
@@ -228,8 +228,7 @@ describe("the script register", () => {
       steps: baseSteps + step("Run the open-case check", "node scripts/check-open-cases-per-order.mjs"),
       docs: { "DEPLOY.md": "node scripts/check-open-cases-per-order.mjs" },
     });
-    expect(codes(result)).toContain("MANUAL_BUT_RUN");
-    expect(codes(result)).toContain("UNLISTED_RUN");
+    expect(codes(result)).toEqual(["UNLISTED_RUN"]);
   });
 
   it("fails when a tool is declared with no reason", () => {
