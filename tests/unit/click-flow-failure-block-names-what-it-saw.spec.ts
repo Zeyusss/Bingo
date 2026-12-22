@@ -118,9 +118,9 @@ describe("the browser-flow failure block", () => {
     expect(source).toContain("cookies the context held (${cookies.length})");
     expect(source).toContain("values withheld deliberately");
     expect(source).toContain("page.context().cookies()");
-    // The destructure names the attributes and not `value`, which is the whole point of it.
-    expect(source).toMatch(/\(\{ name, domain, path, expires, httpOnly, secure, sameSite \}\)/);
-    expect(source).not.toMatch(/\{ name, value/);
+    // The formatting moved to `tests/ui/cookie-attrs.js` so a case can drive it; what stays here is
+    // that the block maps the context's cookies through it and never formats one inline.
+    expect(source).toContain("cookies = (await page.context().cookies()).map(describeCookie);");
   });
 
   it("prints none of it on a passing flow", () => {
