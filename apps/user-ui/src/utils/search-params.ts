@@ -35,6 +35,20 @@ export const DEFAULT_SEARCH_FILTERS: SearchFilters = {
 };
 
 /**
+ * A copy of the defaults that a caller may keep and change.
+ *
+ * `DEFAULT_SEARCH_FILTERS` is a module constant and `tags` is an array inside it, so a shallow
+ * spread hands every consumer the same array by reference. Nothing mutates it today, which is why
+ * this is latent rather than live - and why it would go unnoticed until the day something sorted or
+ * pushed into a consumer's `tags` and every later Clear All started from the mutated one. The
+ * arrays are copied here so that cannot happen.
+ */
+export const copyDefaultSearchFilters = (): SearchFilters => ({
+  ...DEFAULT_SEARCH_FILTERS,
+  tags: [...DEFAULT_SEARCH_FILTERS.tags],
+});
+
+/**
  * The filters an address carries, as the object the page and both drawers pass around.
  *
  * The inverse of `appendSearchFilters`, and the reason the address can be the source of truth: the

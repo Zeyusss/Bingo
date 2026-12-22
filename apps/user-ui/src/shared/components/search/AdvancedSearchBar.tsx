@@ -1,7 +1,7 @@
 "use client";
 import {
   appendSearchFilters,
-  DEFAULT_SEARCH_FILTERS,
+  copyDefaultSearchFilters,
   countFiltersDiffering,
   filtersDifferFromDefaults,
   filtersFromSearchParams,
@@ -66,7 +66,7 @@ const AdvancedSearchBar: React.FC<AdvancedSearchBarProps> = ({
 
   // The one definition of what a search starts with, shared with the drawer's Clear All: a second
   // literal here is how the two drifted apart in the first place.
-  const [filters, setFilters] = useState<SearchFilters>({ ...DEFAULT_SEARCH_FILTERS });
+  const [filters, setFilters] = useState<SearchFilters>(copyDefaultSearchFilters());
   // The filters this bar mounted with, which is what "changed since arrival" is measured against.
   // Seeded from the first render's `filters` rather than set in an effect, so a bar mounted with
   // filters already chosen starts with a snapshot equal to them - nothing has changed at birth, which
