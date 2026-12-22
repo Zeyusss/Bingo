@@ -191,7 +191,11 @@ function DashboardContent() {
   // as the payments and withdrawals pages, so all three name one balance.
   const wallet = useQuery({
     queryKey: SELLER_WALLET_QUERY_KEY,
-    queryFn: fetchSellerWallet,
+    // Invoked rather than passed by reference: `fetchSellerWallet` takes an options object now, and
+    // React Query calls a queryFn with a context - so passing the function itself is both a type
+    // error and, in behaviour, a read that would see `context.quiet` as undefined. This page's
+    // failure has its own surface, so it stays unquiet, which is the behaviour it had before.
+    queryFn: () => fetchSellerWallet(),
   });
   const walletAvailable = wallet.data?.availableMinor;
   // Both figures arrive as numbers or not at all: `Number(null)` is 0 and finite, so a payload that

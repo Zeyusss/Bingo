@@ -1248,7 +1248,11 @@ const WithdrawalsPage = () => {
       try {
         const before: any = await queryClient.fetchQuery({
           queryKey: SELLER_WALLET_QUERY_KEY,
-          queryFn: fetchSellerWallet,
+          // Invoked, not passed by reference: `fetchSellerWallet` takes an options object now, and
+          // React Query calls its queryFn with a context. Passing the function itself typed as a
+          // QueryFunction is what the spec type-check refused, and behaviourally it would have read
+          // `context.quiet` as undefined - the read this cut quiets would have toasted anyway.
+          queryFn: () => fetchSellerWallet({ quiet: true }),
           staleTime: 0,
         });
         availableBeforeMinor = Number.isFinite(Number(before?.availableMinor))

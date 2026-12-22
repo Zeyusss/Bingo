@@ -1,5 +1,5 @@
 'use client';
-import React, { useMemo } from 'react';
+import { useMemo } from 'react';
 import {
   useReactTable,
   getCoreRowModel,
@@ -156,7 +156,11 @@ const SellerPayments = () => {
   // their balance and found the withdrawal form offering something smaller.
   const wallet = useQuery({
     queryKey: SELLER_WALLET_QUERY_KEY,
-    queryFn: fetchSellerWallet,
+    // Invoked rather than passed by reference: `fetchSellerWallet` takes an options object now, and
+    // React Query calls a queryFn with a context - so passing the function itself is both a type
+    // error and, in behaviour, a read that would see `context.quiet` as undefined. This page's
+    // failure has its own surface, so it stays unquiet, which is the behaviour it had before.
+    queryFn: () => fetchSellerWallet(),
   });
   // A number, not something that converts to one: `Number(null)` is 0 and finite, so a payload
   // that came back without a figure would take the figure arm and print "0.00 EGP" - a balance

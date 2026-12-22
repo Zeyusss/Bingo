@@ -3,7 +3,7 @@ import { unreadCountOf } from "@packages/utils/notification-count";
 import useSeller from "apps/seller-ui/src/hooks/useSeller";
 import useSidebar from "apps/seller-ui/src/hooks/useSidebar";
 import { usePathname } from "next/navigation";
-import React, { useEffect, useRef } from "react";
+import { useEffect, useRef } from "react";
 import Link from "next/link";
 import SidebarItem from "./sidebar.item";
 import { useQuery } from "@tanstack/react-query";
