@@ -1,3 +1,5 @@
+import { civilDayIn } from "@packages/utils/day-window";
+import { MARKETPLACE_TIME_ZONE } from "@packages/utils/date";
 'use client'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import DeleteDiscountCodeModal from 'apps/seller-ui/src/shared/components/modals/delete.discount-codes';
@@ -404,7 +406,7 @@ const Page = () => {
                   <label className="text-sm font-semibold text-gray-900">Expires on (optional)</label>
                   <Input
                     type="date"
-                    min={new Date().toISOString().slice(0, 10)}
+                    min={civilDayIn(MARKETPLACE_TIME_ZONE)}
                     {...register("expiresAt")}
                     className="h-11"
                   />
