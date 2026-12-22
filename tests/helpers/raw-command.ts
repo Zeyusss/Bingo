@@ -14,10 +14,18 @@
 // its calls, answer a different version, fail the write) still overrides it with its own
 // `mockImplementation`; this is the default answer for the suites that only need it not to throw.
 //
-// What it answers is canned, not derived: the version it reports is always 1, whatever the row
-// holds. That is enough for a suite whose subject is something else, and it is not enough for a
-// suite that asks whether the version moved - those go through `prisma-double`, which answers the
-// command against its own row store and therefore shows a versionless row coming out holding 1.
+// Two doubles, and the difference is the point:
+//
+//   `rawCommandDouble` DERIVES the version from a store of its own. The first write on an order
+//   answers seed + 1, remembers it, and the next answers the next number, which is what the server
+//   does. A suite that asks whether the version moved uses this one, and it can express a row that
+//   is already ahead of the caller by seeding it.
+//
+//   `versionlessRawCommandDouble` answers 1 on every write, on purpose, for a suite whose row read
+//   models no version at all - see its own comment for why a store would be wrong there.
+//
+// Neither is the versionless-row shape the writer exists to remove: that is about the row the write
+// lands on, and `prisma-double` is what shows it, by answering the command against its own store.
 //
 // A `jest.mock(...)` factory CANNOT reference this import: the factory is hoisted above it and the
 // suite dies with "Cannot access 'raw_command_1' before initialization". Inside a factory use

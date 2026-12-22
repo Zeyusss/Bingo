@@ -224,10 +224,13 @@ const rawWrite = (command: any): { model: string; kind: WriteKind } | null => {
 export const MODELS: Record<string, Record<string, string[]>> = {
   /**
    * The order-events writer: it reads the order's last sequence number, then appends
-   * one event row. `create` writes plain fields, so order_events declares no operator;
-   * `orders` is read and its seq raised, hence "increment".
+   * one event row. `create` writes plain fields, so order_events declares no operator.
+   * `orders` is read and its claim is a plain update, so it declares none either: the
+   * version is raised by a raw `findAndModify` pipeline now, which no typed operator
+   * describes, and a bundle that still said "increment" was naming a write the writer
+   * does not make - the kind of entry a fixture trusts and then models wrongly.
    */
-  orderEvents: { order_events: [], orders: ["increment"] },
+  orderEvents: { order_events: [], orders: [] },
 };
 
 export type TransactionDouble = {

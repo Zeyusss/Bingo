@@ -2,7 +2,7 @@
 // what it reports, because `advanceVersion` treats that number as the version the row holds: a
 // canned answer told every suite the row was holding a number it never reached, and it could not
 // express a row that is already ahead of the caller at all.
-import { rawCommandDouble } from "../helpers/raw-command";
+import { rawCommandDouble, versionlessRawCommandDouble } from "../helpers/raw-command";
 
 const versionMove = (orderId: string) => ({
   findAndModify: "orders",
@@ -41,4 +41,19 @@ it("still answers the stock update and the cursor read the way it did", async ()
   const raw = rawCommandDouble();
   await expect(raw({ updates: "products" })).resolves.toEqual({ n: 1, nModified: 1, ok: 1 });
   await expect(raw({ find: "orders" })).resolves.toEqual({ cursor: { firstBatch: [] }, ok: 1 });
+});
+
+// The distinction the header now states, pinned so a later edit cannot merge the two doubles back
+// into one: a suite whose read models no version appends twice without the writer's refusal, and a
+// suite on the deriving double sees the number climb.
+it("answers 1 on every write for a versionless read, so a second append is not refused", async () => {
+  const raw = versionlessRawCommandDouble();
+  await expect(raw(versionMove("o1"))).resolves.toEqual({ value: { stateVersion: 1 }, ok: 1 });
+  await expect(raw(versionMove("o1"))).resolves.toEqual({ value: { stateVersion: 1 }, ok: 1 });
+});
+
+it("climbs on the second write for a suite that asks whether the version moved", async () => {
+  const raw = rawCommandDouble();
+  await expect(raw(versionMove("o1"))).resolves.toEqual({ value: { stateVersion: 1 }, ok: 1 });
+  await expect(raw(versionMove("o1"))).resolves.toEqual({ value: { stateVersion: 2 }, ok: 1 });
 });
