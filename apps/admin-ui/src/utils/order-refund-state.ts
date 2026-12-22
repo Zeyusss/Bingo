@@ -1,4 +1,5 @@
 import { REFUND_STATES, ledgerNamesAPayer, refundLabelFor, type RefundState } from "@packages/utils/refund-copy";
+import { formatEgp } from "@packages/utils/currency";
 
 /**
  * The word for a settled case whose payer the read did not answer for.
@@ -187,4 +188,50 @@ export const caseRefundWord = (
   // the payment method, which is the word the panel uses for the same fact.
   if (handPayoutRecorded === false) return `${refundLabelFor("refunded")} (case on this order)`;
   return `${REFUND_SETTLED_PAYER_UNKNOWN} (case on this order)`;
+};
+
+/**
+ * The line for a refund the payment provider answered and this order refused to record.
+ *
+ * The event behind it (`refund_record_refused`) is written when the record write is refused - the
+ * row moved under it, the row already records a settled refund, or the write threw - and no column
+ * says so: the refund is real at the provider and the order still does not carry it. An admin
+ * scanning a timeline must not read this as a refund that happened here, so the line says where the
+ * money stands at the provider and, in the same breath, that this order did not record it.
+ *
+ * The three outcomes are kept apart rather than blurred into one sentence. "Refunded" is money the
+ * provider sent, "pending" is money it accepted and has not paid out, and "manual" is nothing sent
+ * at all - and an admin who acts on this has to know which of the three they are looking at. An
+ * outcome this build does not know says so instead of borrowing one of them.
+ *
+ * The figure is the one the write refused to record. It is absent on the arm that refused a total
+ * it could not price, so the line names the refund without a number rather than printing a figure
+ * nobody computed.
+ */
+export const refundNotRecordedLine = (fact: {
+  amountMinor: number | null;
+  refundOutcome: string | null;
+  reason: string;
+}): string => {
+  const money = fact.amountMinor === null ? "a refund" : `a refund of ${formatEgp(fact.amountMinor / 100)}`;
+  const where =
+    fact.refundOutcome === "refunded"
+      ? `The payment provider sent ${money}`
+      : fact.refundOutcome === "pending"
+        ? `The payment provider accepted ${money} and has not paid it out`
+        : fact.refundOutcome === "manual"
+          ? `Nothing at the payment provider sent ${money}`
+          : `The payment provider's answer for ${money} is not on this order`;
+  const why =
+    fact.reason === "settled_elsewhere"
+      ? "it already records a settled refund"
+      : fact.reason === "row_moved"
+        ? "the order changed while the record was being written"
+        : fact.reason === "write_failed"
+          ? "the write to the order failed"
+          : "the order's log does not say why the write was refused";
+  // One statement of the fact, then the reason, then what to do. The subject used to appear twice
+  // in the clause and the reason restated it a third time, which reads as a screen arguing with
+  // itself - and the label above already says this is a record from the provider's side.
+  return `${where}. This order never recorded it: ${why}. Write it down from the payment record.`;
 };
