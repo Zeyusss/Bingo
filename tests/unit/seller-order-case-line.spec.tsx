@@ -105,7 +105,7 @@ const mount = async (options: Parameters<typeof route>[0] = {}) => {
   render(<SellerOrderPage />);
   // The money block is the page's own evidence that the order loaded, so every case
   // below starts from a page that is actually rendering this order.
-  await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+  await screen.findByRole("heading", { name: "Order Items" });
   return caseCalls;
 };
 
@@ -224,7 +224,7 @@ it("renders no line at all on an order with no case", async () => {
   // sentence on every order in the shop.
   await waitFor(() => expect(sellerGetMock).toHaveBeenCalledTimes(2));
   expect(screen.queryByTestId("seller-case-line")).toBeNull();
-  expect(screen.getByText("Payment Status:")).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Order Items" })).toBeTruthy();
 });
 
 it("does not read a failed case read as no case", async () => {

@@ -116,7 +116,7 @@ describe("seller order page", () => {
 
     render(<SellerOrderPage />);
 
-    await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+    await screen.findByRole("heading", { name: "Order Items" });
     expect(screen.getByText("Waiting for payment")).toBeTruthy();
     expect(screen.queryByText("pending_payment")).toBeNull();
   });
@@ -126,7 +126,7 @@ describe("seller order page", () => {
 
     render(<SellerOrderPage />);
 
-    await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+    await screen.findByRole("heading", { name: "Order Items" });
     expect(screen.getByText("Closed without payment")).toBeTruthy();
     expect(screen.queryByText("abandoned")).toBeNull();
   });
@@ -136,7 +136,7 @@ describe("seller order page", () => {
 
     render(<SellerOrderPage />);
 
-    await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+    await screen.findByRole("heading", { name: "Order Items" });
     expect(screen.getByText("Pending")).toBeTruthy();
   });
 });
