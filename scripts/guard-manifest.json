@@ -519,6 +519,14 @@
       "kind": "library",
       "why": "Plans the merge of image rows that share one file_id, so a unique index on images.file_id can be added. Pure: no database and no writes, which is what lets a spec drive every conflict shape."
     },
+    "lib/index-definition.js": {
+      "kind": "library",
+      "why": "The index two runners create, declared once: the name, the columns, and the partial filter that makes the index apply only to the rows it is about. Imported by scripts/create-open-case-index.mjs and scripts/create-withdrawal-reference-index.mjs, so the two cannot describe the same index differently, and by tests/unit/create-scripts-check-the-index-not-its-name.spec.ts."
+    },
+    "lib/index-definition.d.ts": {
+      "kind": "library",
+      "why": "The types for lib/index-definition.js, written beside it because the library is plain JavaScript imported from .mjs runners and from a .ts spec, and a declaration is what lets the spec read the definition without a cast. Types only: no runtime code, and the audit's walk sees it as a file in scripts/ that the register has to account for."
+    },
     "lib/ledger-precheck-decision.js": {
       "kind": "library",
       "why": "The decision behind the ledger idempotency pre-check, kept out of the runner so a spec can call it: the runner does the reading and this says what the reading means."
