@@ -24,6 +24,10 @@ const match = (doc: any, where: any): boolean =>
 // The reopen asks the wallet whether re-holding the order would take back money the
 // shop no longer holds. These scenarios are about the case row, so the wallet answers
 // "nothing held, nothing to take back".
+// The reopen now reaches Redis (it clears the decided marker), so this spec needs a store rather
+// than the real client: without one it gets ECONNREFUSED, answers through the route's catch, and
+// ioredis holds the process open.
+jest.mock("@packages/libs/redis", () => require("../helpers/redis-module-double").redisModuleDouble());
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   readShopLedger: jest.fn(async () => []),
   heldMinorForShop: jest.fn(async () => 0),
@@ -70,6 +74,7 @@ jest.mock("@packages/error-handler/send-api-error", () => ({
   sendApiError: jest.fn((res: any, code: number, message: string) => res.status(code).json({ message })),
 }));
 
+const redis = require("@packages/libs/redis").default;
 const { reopenCase } = require("../../apps/order-service/src/controllers/order/cases");
 const g: any = global;
 const T0 = new Date("2026-03-01T00:00:00Z");
@@ -101,10 +106,14 @@ describe("reopening a case on an order that another case holds", () => {
   });
 
   it("reopens when the order carries no mark", async () => {
+    // The marker a decided case leaves, and the reopen that ends that round: planted here so the
+    // assertion below can tell a clear that ran from a store that never had anything in it.
+    redis.__store.set("case-decision:case-A", "decided");
     seed({ fundsFrozenAt: null, openCaseId: null });
     const { r, store } = await reopen();
 
     expect(r.json).toHaveBeenCalledWith(expect.objectContaining({ reopened: true }));
+    expect(redis.__store.has("case-decision:case-A")).toBe(false);
     expect(store.case.status).toBe("open");
     expect(store.order.openCaseId).toBe("case-A");
   });

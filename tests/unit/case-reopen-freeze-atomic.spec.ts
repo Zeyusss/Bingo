@@ -14,6 +14,10 @@ const clone = (s: Store): Store => ({ case: { ...s.case }, order: { ...s.order }
 // The reopen asks the wallet whether re-holding the order would take back money the
 // shop no longer holds. These scenarios are about the case row, so the wallet answers
 // "nothing held, nothing to take back".
+// The reopen now reaches Redis (it clears the decided marker), so this spec needs a store rather
+// than the real client: without one it gets ECONNREFUSED, answers through the route's catch, and
+// ioredis holds the process open.
+jest.mock("@packages/libs/redis", () => require("../helpers/redis-module-double").redisModuleDouble());
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   readShopLedger: jest.fn(async () => []),
   heldMinorForShop: jest.fn(async () => 0),
@@ -62,6 +66,7 @@ jest.mock("@packages/error-handler/send-api-error", () => ({
   sendApiError: jest.fn((res: any, code: number, message: string) => res.status(code).json({ message })),
 }));
 
+const redis = require("@packages/libs/redis").default;
 const { reopenCase } = require("../../apps/order-service/src/controllers/order/cases");
 
 const res = () => {
@@ -101,9 +106,13 @@ describe("a reopen and its funds mark are one unit", () => {
   });
 
   it("reopens the case and marks the order in the same commit when the freeze works", async () => {
+    // The marker a decided case leaves: the reopen ends that round and clears it, and this is the
+    // assertion that notices if the clear stops running.
+    redis.__store.set("case-decision:case-1", "decided");
     const { r, state } = await reopen();
 
     expect(r.json).toHaveBeenCalledWith(expect.objectContaining({ reopened: true }));
+    expect(redis.__store.has("case-decision:case-1")).toBe(false);
     expect(state.case.status).toBe("open");
     expect(state.order.fundsFrozenAt).toBeInstanceOf(Date);
     expect(state.order.openCaseId).toBe("case-1");

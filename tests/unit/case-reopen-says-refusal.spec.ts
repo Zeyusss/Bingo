@@ -45,14 +45,21 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 jest.mock("@packages/error-handler/send-api-error", () => ({
   sendApiError: jest.fn((res: any, code: number, message: string) => res.status(code).json({ message })),
 }));
-jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
-  decideCase: jest.fn(),
-  settleManualRefund: jest.fn(),
-  setFundsFrozen: jest.fn(async () => {}),
-}));
+// The real module with only the functions this file decides about stubbed. An enumerated factory
+// here is what let `clearDecidedMarker` go missing when the reopen started calling it: the import
+// was undefined, the await threw inside the route, and the spec reported the throw as its own.
+// The reopen now reaches Redis (it clears the decided marker), so this spec needs a store rather
+// than the real client: without one it gets ECONNREFUSED, answers through the route's catch, and
+// ioredis holds the process open.
+jest.mock("@packages/libs/redis", () => require("../helpers/redis-module-double").redisModuleDouble());
+jest.mock("../../apps/order-service/src/utils/case-decision", () => {
+  const actual = jest.requireActual("../../apps/order-service/src/utils/case-decision");
+  return { ...actual, decideCase: jest.fn(), settleManualRefund: jest.fn(), setFundsFrozen: jest.fn(async () => {}) };
+});
 
 const prisma = require("@packages/libs/prisma").default;
 const ledgerWrite = require("../../apps/order-service/src/utils/seller-ledger-write");
+const redis = require("@packages/libs/redis").default;
 const { getCase, reopenCase } = require("../../apps/order-service/src/controllers/order/cases");
 
 const res = () => {
@@ -115,8 +122,12 @@ describe("the admin's case read says what a reopen would be refused for", () => 
     expect(body.reopen.refusal.code).toBe(code);
 
     arrange(order, ledger as any[]);
+    // The refusal is thrown above the clear, so the marker a decision left is still there: a
+    // refused reopen must not take it away.
+    redis.__store.set("case-decision:case-1", "decided");
     const route = await reopenMessage();
     expect(route.status).toBe(409);
+    expect(redis.__store.get("case-decision:case-1")).toBe("decided");
     expect(body.reopen.refusal.message).toBe(route.message);
   });
 

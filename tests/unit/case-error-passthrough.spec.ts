@@ -20,11 +20,17 @@ jest.mock("@packages/libs/prisma", () => {
   prisma.__tx = tx;
   return { __esModule: true, default: prisma };
 });
-jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
-  decideCase: jest.fn(),
-  settleManualRefund: jest.fn(),
-  setFundsFrozen: jest.fn(async () => {}),
-}));
+// The real module with only the functions this file decides about stubbed. An enumerated factory
+// here is what let `clearDecidedMarker` go missing when the reopen started calling it: the import
+// was undefined, the await threw inside the route, and the spec reported the throw as its own.
+// The reopen now reaches Redis (it clears the decided marker), so this spec needs a store rather
+// than the real client: without one it gets ECONNREFUSED, answers through the route's catch, and
+// ioredis holds the process open.
+jest.mock("@packages/libs/redis", () => require("../helpers/redis-module-double").redisModuleDouble());
+jest.mock("../../apps/order-service/src/utils/case-decision", () => {
+  const actual = jest.requireActual("../../apps/order-service/src/utils/case-decision");
+  return { ...actual, decideCase: jest.fn(), settleManualRefund: jest.fn(), setFundsFrozen: jest.fn(async () => {}) };
+});
 
 // The case read signs photo URLs at read time through ImageKit, which this spec does not
 // exercise: mocked so the module graph does not need the image service configured.
@@ -53,6 +59,7 @@ const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
 
 const db = prisma as any;
 const { decideCase } = require("../../apps/order-service/src/utils/case-decision");
+const redis = require("@packages/libs/redis").default;
 
 // The shape of what used to reach the client: Prisma names the call, the file and
 // the line, and quotes the schema.
@@ -109,6 +116,7 @@ const handlers: [string, any, any][] = [
 
 describe.each(handlers)("%s", (_name, handler, req) => {
   it("hands the failure to the error middleware instead of answering it", async () => {
+    redis.__store.set("case-decision:case-1", "decided");
     const { res, next } = await run(handler, req);
 
     expect(next).toHaveBeenCalledTimes(1);
@@ -116,6 +124,12 @@ describe.each(handlers)("%s", (_name, handler, req) => {
     // nothing was written: the middleware owns the response
     expect(res.status).not.toHaveBeenCalled();
     expect(res.json).not.toHaveBeenCalled();
+    // The reopen now clears a marker after its status write commits, and this row fails before
+    // that: the marker a decision left is still where it was, which is what "nothing was written"
+    // means for this route.
+    if (_name === "reopenCase") {
+      expect(redis.__store.get("case-decision:case-1")).toBe("decided");
+    }
   });
 });
 

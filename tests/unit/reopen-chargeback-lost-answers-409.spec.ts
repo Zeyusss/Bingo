@@ -36,16 +36,23 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   syncSellerLedgerQuietly: jest.fn(async () => {}),
   syncSellerLedgerInTransaction: jest.fn(async () => {}),
 }));
-jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
-  decideCase: jest.fn(),
-  settleManualRefund: jest.fn(),
-  setFundsFrozen: jest.fn(async () => {}),
-}));
+// The real module with only the functions this file decides about stubbed. An enumerated factory
+// here is what let `clearDecidedMarker` go missing when the reopen started calling it: the import
+// was undefined, the await threw inside the route, and the spec reported the throw as its own.
+// The reopen now reaches Redis (it clears the decided marker), so this spec needs a store rather
+// than the real client: without one it gets ECONNREFUSED, answers through the route's catch, and
+// ioredis holds the process open.
+jest.mock("@packages/libs/redis", () => require("../helpers/redis-module-double").redisModuleDouble());
+jest.mock("../../apps/order-service/src/utils/case-decision", () => {
+  const actual = jest.requireActual("../../apps/order-service/src/utils/case-decision");
+  return { ...actual, decideCase: jest.fn(), settleManualRefund: jest.fn(), setFundsFrozen: jest.fn(async () => {}) };
+});
 jest.mock("@packages/error-handler/send-api-error", () => ({
   sendApiError: jest.fn((res: any, code: number, message: string) => res.status(code).json({ message })),
 }));
 
 const prisma = require("@packages/libs/prisma").default;
+const redis = require("@packages/libs/redis").default;
 const { reopenCase } = require("../../apps/order-service/src/controllers/order/cases");
 
 const res = () => {
@@ -98,10 +105,14 @@ beforeEach(() => {
 it("answers 409 with the sentence, instead of throwing the refusal at next", async () => {
   const response = res();
   const next = jest.fn();
+  // A marker the refused reopen must leave where it is: the clear runs only after the status
+  // write commits, so a refusal above it cannot take a decision's marker away.
+  redis.__store.set("case-decision:case-1", "decided");
   await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: { note: "new facts" } } as any, response, next);
 
   expect(next).not.toHaveBeenCalled();
   expect(response.status).toHaveBeenCalledWith(409);
+  expect(redis.__store.get("case-decision:case-1")).toBe("decided");
   const message = String(response.json.mock.calls[0][0].message);
   // The sentence a person reads: why it stays closed, and that nothing on the order can be paid.
   expect(message).toContain("chargeback");
