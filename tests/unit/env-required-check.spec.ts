@@ -90,3 +90,38 @@ describe("the required-environment-variable check", () => {
     expect(findings).toHaveLength(1);
   });
 });
+
+// The app-level class, and the mutation that proves it is reading the refusal.
+//
+// Two trees that differ in exactly one thing: the second app's next.config.js declares no build
+// refusal over the variable its own code requires. Everything else - the page, the read, the
+// interpolation - is the same file in both. So a green on the first and a red on the second is the
+// refusal being read, not the string being found.
+describe("the public-URL build refusal", () => {
+  const scanApps = (name: string) =>
+    scan({ rootDir: materialise(name), roots: ["apps"] });
+
+  it("passes when the app's build refuses over the variable its code requires", () => {
+    const result = scanApps("app-build-refusal");
+
+    expect(result.unrefused).toEqual([]);
+  });
+
+  it("reds on the same app once the refusal is deleted, and names the variable and the config", () => {
+    const result = scanApps("app-no-build-refusal");
+
+    expect(result.unrefused).toHaveLength(1);
+    expect(result.unrefused[0].name).toBe("NEXT_PUBLIC_SERVER_URL");
+    expect(result.unrefused[0].app).toBe("apps/user-ui");
+    expect(result.unrefused[0].site).toContain("apps/user-ui/src/login.ts");
+    expect(result.unrefused[0].link).toContain("declares no build refusal");
+  });
+
+  it("does not carry a variable whose absence disables a feature rather than misdirecting traffic", () => {
+    // The Stripe key is the neighbouring case: public by design, and the config logs rather than
+    // throws for it on purpose. A class that carried it would red on a build that behaves.
+    const result = scanApps("app-build-refusal");
+
+    expect(result.unrefused.map((item: any) => item.name)).not.toContain("NEXT_PUBLIC_STRIPE_PUBLIC_KEY");
+  });
+});

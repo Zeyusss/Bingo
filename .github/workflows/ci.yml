@@ -777,7 +777,18 @@ jobs:
       # Nx Affected runs only tasks affected by the changes in this PR/commit. Learn more: https://nx.dev/ci/features/affected
       # No lint target: @nx/eslint/plugin was never registered, so `nx affected -t lint`
       # runs nothing. Lint runs in the direct `npx eslint .` step above; this line only builds.
+      # The build-time refusal in each app's next.config.js is real: an unset NEXT_PUBLIC_ value
+      # is inlined as the literal string "undefined", and the site ships alive and unable to reach
+      # its own API. This job is a check and not a deploy, and it has no real values to give it, so
+      # it passes placeholders. `.invalid` is reserved and can never resolve, so an artifact built
+      # here is visibly a check rather than a release. The refusal is unchanged; this step
+      # satisfies it rather than being excused from it.
       - run: npx nx affected -t build
+        env:
+          NEXT_PUBLIC_SERVER_URL: https://example.invalid
+          NEXT_PUBLIC_SERVER_URI: https://example.invalid
+          NEXT_PUBLIC_SELLER_SERVER_URI: https://example.invalid
+          NEXT_PUBLIC_USER_UI_LINK: https://example.invalid
       - run: npx nx affected -t test --exclude="*-e2e,@auth-service/*-e2e"
 
       # A red unit run has to say which case failed. The step above captures its output for

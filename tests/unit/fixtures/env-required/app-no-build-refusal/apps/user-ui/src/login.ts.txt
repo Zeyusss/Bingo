@@ -1,0 +1,2 @@
+// The shape that becomes a wrong address: a required public value interpolated into a URL.
+export const loginUrl = `${process.env.NEXT_PUBLIC_SERVER_URL}/api/login-user`;
