@@ -84,11 +84,23 @@ const recordSettledRefund = async (
    * appended in this write's transaction, after the columns it describes, so the two commit together
    * or not at all.
    *
-   * The amount is the caller's, not derived here: the marker column moves by this figure and the
-   * event says the same figure, and a writer that recomputed it from the row would be a second
-   * definition of what the sweep moved.
+   * The caller supplies the figure in every arm except the one that passes `settledMarker`, and
+   * there the writer derives it from `fresh` - the row this transaction read - and the event states
+   * that figure. It is derived there rather than passed in because that arm's marker is a remainder
+   * of the order's total, and a remainder priced from the row the sweep was handed is priced from a
+   * read the marker clause below cannot see: that is how a marker that rose in the window took a
+   * stale remainder on top of itself.
+   *
+   * The contract, stated rather than enforced here: `settlement?: { at: Date; amountMovedMinor:
+   * number } | { at: Date; pricedByWriter: true }`. The arm that sends money passes the first, the
+   * arm that derives its figure passes the second. `amountMovedMinor` is optional today only so
+   * this cut could land without touching the type at both call sites, and a bare `{ at }` - a
+   * future arm copying the markerless shape - would write an event stating a figure the write did
+   * not move. The union is the close: it makes that omission a type error for every shape,
+   * including the increment branch `{ increment: X }`, which a runtime refusal on the absolute
+   * shape would let through.
    */
-  settlement?: { amountMovedMinor: number; at: Date },
+  settlement?: { amountMovedMinor?: number; at: Date },
   /**
    * The figure `refundedMinor` stood at when the caller read the order.
    *
@@ -103,19 +115,39 @@ const recordSettledRefund = async (
    * a caller that did not load the row needs; every caller here loads it.
    */
   refundedMinorAsRead?: number | null,
+  /**
+   * The figure the marker must end at, priced inside this write's own transaction.
+   *
+   * The retry arm that records a refund the provider already paid out prices the marker from
+   * `total - refundSettledMinor`, off the row the sweep was handed. That row is a read taken
+   * before this transaction, and the marker clause below is pinned to the read taken inside it -
+   * so a marker that rises in that window satisfies the pin, and a remainder computed against the
+   * older figure lands on top of the newer one: the marker records more settled than the order is
+   * worth, and a later hand payout is priced from it.
+   *
+   * Given this figure, the remainder is computed here, from `fresh`, so the number and the pin it
+   * is written under come from one read. The movement entry and the order's own event then state
+   * what this write moved rather than what the caller expected it to move.
+   *
+   * Absent means the caller prices the marker itself, which is every other arm: they write a
+   * figure the provider was asked for, not a remainder of the order's total.
+   */
+  settledMarker?: { toTotalMinor: number; statusBefore: string | null },
 ): Promise<{ count: number }> => {
   let data = initialData;
   const { syncSellerLedgerInTransaction } = require("./seller-ledger-write");
   return db.$transaction(async (tx: Prisma.TransactionClient) => {
     const writtenMarker = (data as any)?.refundSettledMinor;
-    const movedMinor =
+    const writtenMovedMinor =
       typeof writtenMarker === 'number'
         ? Math.max(0, Math.round(Number(writtenMarker)))
         : Math.max(0, Math.round(Number(writtenMarker?.increment ?? 0)));
     // The row is read whenever the ids or the identity need it: the ids to refuse one already
-    // counted, and the identity to know the figure this write lands on.
+    // counted, and the identity to know the figure this write lands on - and whenever the caller
+    // gave a total to price the marker against, because that figure is the row's remainder and
+    // only this read knows what the row holds now.
     const fresh =
-      refundIds.length > 0 || movedMinor > 0
+      refundIds.length > 0 || writtenMovedMinor > 0 || settledMarker !== undefined
         ? await tx.orders.findUnique({
             where: { id: orderId },
             select: { refundSettledIds: true, refundFailedIds: true, refundSettledMinor: true },
@@ -139,6 +171,29 @@ const recordSettledRefund = async (
     // is the list and the marker stating different things - and only when the provider named no
     // refund, because a refund id is already its own identity and the refusal above covers it.
     const markerBeforeMinor = Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)));
+    // The figure this write moves: the caller's when it priced one, and otherwise what is left
+    // between the total and the marker THIS transaction read. The two reads cannot drift apart
+    // when there is only one of them.
+    const movedMinor =
+      settledMarker === undefined
+        ? writtenMovedMinor
+        : Math.max(0, Math.round(Number(settledMarker.toTotalMinor)) - markerBeforeMinor);
+    if (settledMarker !== undefined) {
+      // Built here rather than by the caller for the reason the parameter gives: the marker's
+      // arm (increment on a row that has one, absolute on a row that has none) is decided from
+      // this read, and the figure it moves is the one computed just above.
+      data = {
+        ...data,
+        ...settledMarkerFor({
+          currentMarker: fresh?.refundSettledMinor ?? null,
+          statusBefore: settledMarker.statusBefore,
+          amountMovedMinor: movedMinor,
+          committedTotalAfterMinor: Math.max(0, Math.round(Number(settledMarker.toTotalMinor))),
+          now: settlement?.at ?? new Date(),
+          refundIds,
+        }).data,
+      };
+    }
     const landedMinor =
       typeof writtenMarker === 'number' ? Math.max(0, Math.round(Number(writtenMarker))) : markerBeforeMinor + movedMinor;
     const movement =
@@ -204,7 +259,8 @@ const recordSettledRefund = async (
     // move - two such rows build the same string, and the second append on the same row would meet
     // the key it wrote and throw. Skipping keeps that row settleable on every sweep, and `full` is
     // already right without it, because the marker is at the total.
-    if (settlement && settlement.amountMovedMinor > 0) {
+    const eventMovedMinor = settlement?.amountMovedMinor ?? movedMinor;
+    if (settlement && eventMovedMinor > 0) {
       // The figures the event states, read back from the row this transaction just wrote: the
       // marker it landed on decides `full`, and the order's own total is what that is measured
       // against. `orderTotalMinor` scales the major-unit column, the same helper the marker write
@@ -244,10 +300,10 @@ const recordSettledRefund = async (
           discriminator:
             ids.length > 0
               ? `sweep-settled:${ids.join("+")}`
-              : `sweep-settled:marker:${settlement.amountMovedMinor}:${markerAfterMinor}`,
+              : `sweep-settled:marker:${eventMovedMinor}:${markerAfterMinor}`,
           at: settlement.at,
           data: {
-            amountMinor: settlement.amountMovedMinor,
+            amountMinor: eventMovedMinor,
             full: totalMinor > 0 && markerAfterMinor >= totalMinor,
             // No case decided this money: the sweep settles what the provider already paid or has
             // just been asked to pay, and the case id is the hand payout's field.
@@ -664,12 +720,7 @@ export const settlePendingRefund = async (
   }
   if (answer === 'issued' && paidOut === 'succeeded' && Number.isFinite(orderTotalMinor(order.total))) {
     // The money did move; only the status write was lost.
-    // The figure this write moves, in one place: the marker column and the event both state it.
     const recordTotalMinor = orderTotalMinor(order.total);
-    const movedMinor = Math.max(
-      0,
-      recordTotalMinor - Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)))
-    );
     const marked = await recordSettledRefund(db, order.id, {
       // The reservation and the note belong to a refund that was still waiting:
       // the money is back, so both go with it. The queue excludes refunded rows,
@@ -681,9 +732,10 @@ export const settlePendingRefund = async (
       refundNote: null,
       // This arm sends nothing: the provider already holds the refund and this write only records it.
       // It cannot read the amount either - `refundAtProvider` answers the state and the refund ids,
-      // and no figures - so the figure below is the order's remainder, which is a choice between two
-      // ways of being wrong rather than a measurement. The remainder overstates on a row whose cap
-      // sits below it; the cap understates whenever the provider paid the whole remainder. The hand
+      // and no figures - so the figure this write prices is the order's remainder, which is a
+      // choice between two ways of being wrong rather than a measurement. The remainder overstates
+      // on a row whose cap sits below it; the cap understates whenever the provider paid the whole
+      // remainder. The hand
       // payout is priced from the marker (caseHandRefundPrice), so an understatement there is a
       // double pay, while an overstatement is a figure no reader pays on. The remainder is the quiet
       // direction.
@@ -700,19 +752,20 @@ export const settlePendingRefund = async (
       // a live cap never coexist: every writer that sets a cap sets the base beside it
       // (order-cancel.ts:190, this file:368 and :547, orders.ts:2367), and every other
       // clear sets both to null.
-      ...settledMarkerFor({
-        currentMarker: order.refundSettledMinor,
-        // "pending" is what this write finds, not what the row said when it was read:
-        // recordSettledRefund matches only a row whose status is still "pending", so a row
-        // that moved in the gap matches nothing and writes nothing. Taking this from the
-        // loaded row would let a stale read decide what the write means.
-        statusBefore: 'pending',
-        amountMovedMinor: movedMinor,
-        committedTotalAfterMinor: orderTotalMinor(order.total),
-        now: new Date(now),
-        refundIds: paidOutRefundIds,
-      }).data,
-    }, paidOutRefundIds, { amountMovedMinor: movedMinor, at: new Date(now) }, order.refundedMinor);
+      // The marker is NOT built here. Its figure is the order's remainder, and a remainder priced
+      // from the row this function was handed is priced from a read taken before the transaction
+      // that writes it - while that write's marker clause is pinned to the read taken inside it.
+      // A marker that rises in that window would then satisfy the pin and take a remainder computed
+      // against the figure it has already left, landing past the order's total. So the figure and
+      // the arm both come from the transaction's own read: see `settledMarker` on the writer.
+    }, paidOutRefundIds, { at: new Date(now) }, order.refundedMinor, {
+      toTotalMinor: recordTotalMinor,
+      // "pending" is what this write finds, not what the row said when it was read:
+      // recordSettledRefund matches only a row whose status is still "pending", so a row
+      // that moved in the gap matches nothing and writes nothing. Taking this from the
+      // loaded row would let a stale read decide what the write means.
+      statusBefore: 'pending',
+    });
     if (marked.count === 1) {
       // The buyer was told we would say when it clears, so say it. Only the run
       // that actually flips the order writes, so this lands once.

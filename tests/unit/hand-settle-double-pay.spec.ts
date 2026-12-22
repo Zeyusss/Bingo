@@ -705,11 +705,16 @@ describe("the marker the sweep writes when it settles a refund", () => {
     ...over,
   });
 
-  const sweepDeps = (written: any[], events: any[] = []) => {
+  const sweepDeps = (written: any[], events: any[] = [], markerBefore: number | null = null) => {
     // The row the writes leave behind, so the read the event append makes answers what this
     // transaction wrote rather than a canned figure: the marker it lands on is what decides `full`.
+    //
+    // It starts at the marker the row under test carries, because the sweep prices its remainder
+    // from THIS read (settle-pending-refund.ts, `settledMarker`): a double that answers 0 for a row
+    // handed in with no marker describes a row that is not the one being driven, and the write then
+    // takes the increment arm on a row the case says has none.
     const row: any = {
-      refundSettledMinor: 0,
+      refundSettledMinor: markerBefore,
       total: 300,
       stateVersion: 1,
       stateProjection: null,
@@ -816,7 +821,7 @@ describe("the marker the sweep writes when it settles a refund", () => {
     // the rest: the marker rises by what moved, so it lands on 300.00 rather than being
     // set to it. Assigning the total here is the bug the marker's own doc describes.
     const written: any[] = [];
-    const deps = sweepDeps(written);
+    const deps = sweepDeps(written, [], 10000);
     mockRefundAlreadyIssued.mockResolvedValue("issued");
     mockRefundState.mockResolvedValue("succeeded");
 
@@ -975,7 +980,7 @@ describe("the marker the sweep writes when it settles a refund", () => {
       // its own key on the next sweep and throw - which would make that row throw on every run.
       const written: any[] = [];
       const events: any[] = [];
-      const deps = sweepDeps(written, events);
+      const deps = sweepDeps(written, events, 300_00);
       mockRefundAlreadyIssued.mockResolvedValue("issued");
       mockRefundState.mockResolvedValue("succeeded");
 

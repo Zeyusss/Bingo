@@ -93,6 +93,10 @@ const order = {
   refundLastAttemptAt: null,
   refundedMinor: 500_00,
   refundOwedMinor: 500_00,
+  // The marker the row carries, stated here because the double below stands for the same
+  // document: the sweep prices its remainder from the row its own transaction reads, so a
+  // row handed in with no marker and a double that answers 0 describe two different rows.
+  refundSettledMinor: 0,
 };
 
 const refundAt = (status: string) => ({
@@ -427,7 +431,9 @@ describe("settlePendingRefund only closes the order on money that is back", () =
           // The marker and a 0 base: the money is back, and the cap this clears is gone
           // in the same write, so there is no obligation left for a baseline to measure.
           refundSettledBaseMinor: 0,
-          refundSettledMinor: 500_00,
+          // An increment, not the figure: the row carries a marker of 0, so this write raises it
+          // by what moved rather than assigning the total over whatever else has settled since.
+          refundSettledMinor: { increment: 500_00 },
           refundSettledAt: expect.any(Date),
           refundNote: null,
         },
