@@ -26,7 +26,7 @@ import { execFileSync } from "child_process";
 import { createRequire } from "module";
 
 const require = createRequire(import.meta.url);
-const { parseBodyFileList, parseNameStatus, compareFileLists } = require("./lib/body-file-list.js");
+const { parseBodyFileList, parseNameStatus, compareFileLists, rowLineProblem } = require("./lib/body-file-list.js");
 
 const args = process.argv.slice(2);
 const value = (name) => {
@@ -71,6 +71,11 @@ const api = async (path) => {
 
 const pullRequest = await api(`/pulls/${pull}`);
 const head = headOverride ?? pullRequest.head.sha;
+const rowProblem = rowLineProblem(pullRequest.body);
+if (rowProblem) {
+  stop(1, `check-body-file-list: pull #${pull} - ${rowProblem}.`);
+}
+
 const parsed = parseBodyFileList(pullRequest.body, head);
 if (parsed.block === null) {
   stop(2, `check-body-file-list: pull #${pull}'s body carries no \`git diff --name-status\` block, so there is nothing to compare. Add one, or run this by hand.`);
