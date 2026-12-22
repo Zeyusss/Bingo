@@ -125,14 +125,34 @@ describe("a clear raises the settled marker", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     const writes = markerWrites();
     expect(writes).toHaveLength(1);
-    // guarded on the figure this transaction just wrote: 300.00 + 200.00
-    expect(writes[0].where).toEqual({ id: "order-1", refundedMinor: 500_00 });
+    // guarded on the figure this transaction just wrote: 300.00 + 200.00, and on the marker that
+    // transaction read - the fixture's row carries 0, so the pin names 0 rather than the absent arm.
+    expect(writes[0].where).toEqual({
+      id: "order-1",
+      refundedMinor: 500_00,
+      AND: [{ refundSettledMinor: 0 }],
+    });
     // the marker started at 0, so this write is the increment and never an assignment
     // to the total: a part refund followed by the rest has to add, not overwrite
     expect(writes[0].data).toMatchObject({
       refundSettledMinor: { increment: 200_00 },
       refundSettledAt: expect.any(Date),
     });
+  });
+
+  it("pins the marker the transaction read, not the one the route's read carried", async () => {
+    // The figure this write raises the marker by was computed from the transaction's own read. The pin
+    // has to name that same figure: a pin taken from the route's earlier read would match a row that
+    // had already moved and let the write replace a marker above what it counted.
+    // `readAs` writes both mocks, so the route's read is set AFTER it: the transaction's read says
+    // 0.00 and the route's says 150.00, and the two genuinely disagree. A pin taken from the route's
+    // read would name 150 and match a row that had already moved.
+    readAs(row({ refundSettledMinor: 0 }));
+    db.orders.findUnique.mockResolvedValue({ ...row({ refundSettledMinor: 150_00 }) });
+
+    await run({ amountMinor: 200_00 });
+
+    expect(markerWrites()[0].where.AND).toEqual([{ refundSettledMinor: 0 }]);
   });
 
   it("reads the marker and the status inside the transaction, not from the route's read", async () => {

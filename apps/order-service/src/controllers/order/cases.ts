@@ -3102,7 +3102,18 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             // attributed instead of recording an amount and nothing else.
           });
           const marked = await tx.orders.updateMany({
-            where: { id: order.id, refundedMinor: refundedTotal },
+            where: {
+              id: order.id,
+              refundedMinor: refundedTotal,
+              // The marker this write raises was read a step earlier, and the figure written here was
+              // computed from that reading. A clear that lands in between raises the marker alone, and
+              // this write would then replace it with a figure below what actually moved. The marker
+              // is the column `caseHandRefundPrice` prices a later hand payout from, so an undercounted
+              // one reads as "still owed" and a person pays out money that already settled: the failure
+              // direction here is a second payout, not a refusal. Pinned to the figure the transaction
+              // read, so the write is refused instead.
+              AND: [sameNumberAsRead("refundSettledMinor", freshRow?.refundSettledMinor ?? null)],
+            },
             data: {
               ...settledMarkerWrite.data,
               ...(settledMarkerWrite.moved
