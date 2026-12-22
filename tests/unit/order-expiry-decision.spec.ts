@@ -450,6 +450,7 @@ const fakeClient = (initial: { order?: any; row?: any; orderWriteCount?: number;
     // The figure the refund marker holds when the write lands, when a case needs it to differ from
     // the one the decision read. Absent means "unchanged", so every existing case is unaffected.
     settledNow: initial.settledNow,
+    settledApplied: false,
   };
   const calls: Call[] = [];
   let inTransaction = false;
@@ -481,7 +482,12 @@ const fakeClient = (initial: { order?: any; row?: any; orderWriteCount?: number;
         calls.push({ model: "orders", op: "updateMany", args, inTransaction });
         // A double that answered whatever it was asked would make the marker case pass with the pin
         // removed, so the refund-marker clause is honoured against the figure the row now holds.
-        if (state.settledNow !== undefined) {
+        if (state.settledNow !== undefined && !state.settledApplied) {
+          // Once, on the first write: the concurrent refund lands once, and a later write in the same
+          // decision must not put the row back. Applying it on every call reset the marker after an
+          // increment had already moved it, which erased the marked arm's effect and made its case
+          // pass for the wrong reason.
+          state.settledApplied = true;
           // The concurrent refund lands first, so the row's own marker is the figure the case set
           // apart from the one the decision read. The pin is then checked against the row, and the
           // row is what a case can assert after the refusal.
@@ -492,7 +498,23 @@ const fakeClient = (initial: { order?: any; row?: any; orderWriteCount?: number;
             if (pin.found && pin.value !== state.settledNow) return { count: 0 };
           }
         }
-        if (state.orderWriteCount === 1 && state.order) Object.assign(state.order, args.data);
+        if (state.orderWriteCount === 1 && state.order) {
+          // The three shapes Prisma accepts for a column, applied the way the database applies them:
+          // a number assigns, `{ increment: n }` adds to the figure the row holds now, `{ set: n }`
+          // assigns. This is the database's semantics and not the writer's arithmetic - which shape
+          // to send is the writer's decision, and it stays in the writer - but without it a write
+          // carrying an increment lands an object on the row and the figure a case reads is not a
+          // number the database could ever hold.
+          for (const [field, value] of Object.entries(args.data ?? {})) {
+            if (value && typeof value === "object" && "increment" in value) {
+              state.order[field] = Number(state.order[field] ?? 0) + Number(value.increment ?? 0);
+            } else if (value && typeof value === "object" && "set" in value) {
+              state.order[field] = value.set;
+            } else {
+              state.order[field] = value;
+            }
+          }
+        }
         return { count: state.orderWriteCount };
       },
     },
@@ -841,11 +863,12 @@ describe("the recorded arm writes no order field, and checks the target inside t
   });
 
   it("refuses the write when the refund marker moved between the read and the write", async () => {
-    // The decision reads a row with no marker, so the increment it records is the whole 8,000 it is
-    // about to settle. A refund of 5,000 settles in the window before the write lands. Unpinned, the
-    // increment is added to the 5,000 the row now carries and the row claims 13,000 settled when
-    // 8,000 ever moved - an overstatement, which is the direction that costs a shop money it cannot
-    // show. Pinned, the write is refused and the sweep reads again.
+    // The decision reads a row with no marker, and a markerless row takes the writer's absolute arm:
+    // it records the 8,000 it is settling as a figure, not as an addition. A refund of 5,000 settles
+    // in the window before the write lands, so the row holds 5,000 when the write arrives. Unpinned,
+    // the write replaces that with its own 8,000 and the record says 8,000 went back when 13,000 did
+    // - money the shop paid out and its own books do not show. Pinned, the write is refused, the
+    // sweep reads again, and the second read records 13,000.
     const order = {
       ...CANCELLED_REFUNDED,
       needsReconciliationAt: new Date("2026-12-01T10:00:00Z"),
@@ -857,13 +880,43 @@ describe("the recorded arm writes no order field, and checks the target inside t
 
     const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_refunded" });
 
-    // The write is refused rather than landing the increment on a figure that moved under it. The
-    // refusal is the applier's own: a claim that matched nothing is an order that moved.
+    // The row first, because the row is the money: it still carries the 5,000 that settled under it,
+    // not the 13,000 the refused increment would have made it claim. Asserting the refusal first
+    // would let a reader see "applied" and never see the figure, which is how a comment came to
+    // claim a number this case could not read.
+    expect(state.order.refundSettledMinor).toBe(5000);
+    // And the refusal is the applier's own: a claim that matched nothing is an order that moved.
     expect(result.arm).toBe("refused");
     expect(result.reason).toBe("order_moved");
-    // The row, not the write: it still carries the 5,000 that settled under it, not the 13,000 the
-    // refused increment would have made it claim.
-    expect(state.order.refundSettledMinor).toBe(5000);
+  });
+
+  it("refuses the increment when the marker moved under it, so the row cannot claim more than moved", async () => {
+    // The other arm. This row carries a marker, so the writer sends `{ increment: 8000 }` rather than
+    // a figure - the shortfall between the marker it read (5,000) and the 13,000 the record will say
+    // went back. That shortfall already covers a 5,000 refund whose own marker write is in flight;
+    // when it lands first the row holds 10,000, and an unpinned increment of 8,000 puts the row at
+    // 18,000 for money that moved 13,000. Pinned, the write is refused and the sweep reads again.
+    // The double used to place the 10,000 again on the second write of the decision, which reset the
+    // row after the increment had moved it and hid the overshoot; it places it once now.
+    const order = {
+      ...CANCELLED_REFUNDED,
+      needsReconciliationAt: new Date("2026-12-01T10:00:00Z"),
+      total: 130,
+      refundedMinor: 13000,
+      refundSettledMinor: 5000,
+    };
+    const { client, state } = fakeClient({ order, settledNow: 10000 });
+
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_refunded" });
+
+    // The row first: it holds the 10,000 that settled under it, not the 18,000 the refused increment
+    // would have added up to.
+    // The row, and it is the overshoot: with the write refused it holds the 10,000 that settled
+    // under it. With the pin removed the increment lands on that 10,000 and the row reads 18,000 for
+    // money that moved 13,000 - measured, by removing the pin, not argued from the arm.
+    expect(state.order.refundSettledMinor).toBe(10000);
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("order_moved");
   });
 
   it("confirms the refund on a cancelled, stamped order and writes no amount", async () => {
