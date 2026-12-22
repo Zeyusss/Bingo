@@ -16,6 +16,7 @@
 //
 // Creating it twice is safe: an identical index is reported as existing.
 import { PrismaClient } from "@prisma/client";
+import { sameIndex, definitionMismatchMessage } from "./lib/index-definition.js";
 
 const INDEX_NAME = "order_cases_one_open_per_order";
 const prisma = new PrismaClient();
@@ -23,10 +24,10 @@ const prisma = new PrismaClient();
 // What is actually on the collection, read rather than inferred from a reply.
 // Creating an index that exists answers ok:1 with no error, so a second run used
 // to print "Created" again: idempotent in effect, a lie in the deploy log.
-const indexNames = async () => {
+const listIndexes = async () => {
   try {
     const result = await prisma.$runCommandRaw({ listIndexes: "order_cases" });
-    return (result?.cursor?.firstBatch ?? []).map((index) => String(index?.name ?? ""));
+    return result?.cursor?.firstBatch ?? [];
   } catch (error) {
     // A collection that has never been written has no indexes to list.
     if (String(error?.message ?? error).includes("ns does not exist")) return [];
@@ -35,8 +36,21 @@ const indexNames = async () => {
 };
 
 const main = async () => {
-  if ((await indexNames()).includes(INDEX_NAME)) {
-    console.log(`${INDEX_NAME} is already present; nothing to do.`);
+  const wanted = {
+    key: { orderId: 1 },
+    name: INDEX_NAME,
+    unique: true,
+    partialFilterExpression: { status: { $in: ["open", "awaiting_seller"] } },
+  };
+  const present = (await listIndexes()).find((index) => String(index?.name ?? "") === INDEX_NAME);
+  if (present) {
+    // The name is not the guard. An index of this name with another predicate is the case this
+    // script used to report as done, and the collection was left without the constraint.
+    if (!sameIndex(present, wanted)) {
+      console.error(definitionMismatchMessage("order_cases", wanted, present));
+      return 1;
+    }
+    console.log(`${INDEX_NAME} is already present, and it is the index this script builds; nothing to do.`);
     return 0;
   }
 
@@ -44,12 +58,7 @@ const main = async () => {
     await prisma.$runCommandRaw({
       createIndexes: "order_cases",
       indexes: [
-        {
-          key: { orderId: 1 },
-          name: INDEX_NAME,
-          unique: true,
-          partialFilterExpression: { status: { $in: ["open", "awaiting_seller"] } },
-        },
+        wanted,
       ],
     });
   } catch (error) {
@@ -63,7 +72,7 @@ const main = async () => {
   }
 
   // The reply said ok; the collection says whether it is there.
-  if (!(await indexNames()).includes(INDEX_NAME)) {
+  if (!(await listIndexes()).some((index) => String(index?.name ?? "") === INDEX_NAME)) {
     console.error(`${INDEX_NAME} is not on order_cases after the create. Check the server log before deploying.`);
     return 1;
   }

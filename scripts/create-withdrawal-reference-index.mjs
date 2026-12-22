@@ -20,16 +20,17 @@
 // an index it does not declare in place), but a deploy that runs this script again costs
 // nothing.
 import { PrismaClient } from "@prisma/client";
+import { sameIndex, definitionMismatchMessage } from "./lib/index-definition.js";
 
 const INDEX_NAME = "withdrawal_requests_one_reference_per_shop";
 const prisma = new PrismaClient();
 
 // What is actually on the collection, read rather than inferred from a reply: creating an
 // index that exists answers ok:1 with no error, so a second run would print "Created" again.
-const indexNames = async () => {
+const listIndexes = async () => {
   try {
     const result = await prisma.$runCommandRaw({ listIndexes: "withdrawal_requests" });
-    return (result?.cursor?.firstBatch ?? []).map((index) => String(index?.name ?? ""));
+    return result?.cursor?.firstBatch ?? [];
   } catch (error) {
     // A collection that has never been written has no indexes to list.
     if (String(error?.message ?? error).includes("ns does not exist")) return [];
@@ -81,8 +82,25 @@ const asId = (value) => {
 };
 
 const main = async () => {
-  if ((await indexNames()).includes(INDEX_NAME)) {
-    console.log(`${INDEX_NAME} is already present; nothing to do.`);
+  // The filter is `$gt: ""` and not `$type: "string"`, which says the same thing and breaks the
+  // boot check: Prisma reads a `$`-prefixed key in a raw reply as a tagged value, so listIndexes
+  // throws "Unknown tagged value" on the index it is meant to assert. Only the rows that carry a
+  // reference are covered - BSON sorts a missing field and a null below every string.
+  const wanted = {
+    key: { shopId: 1, payoutReference: 1 },
+    name: INDEX_NAME,
+    unique: true,
+    partialFilterExpression: { payoutReference: { $gt: "" } },
+  };
+  const present = (await listIndexes()).find((index) => String(index?.name ?? "") === INDEX_NAME);
+  if (present) {
+    // The name is not the guard: an index of this name over a different key or filter is the
+    // case this script used to report as done while the shop could collide on one reference.
+    if (!sameIndex(present, wanted)) {
+      console.error(definitionMismatchMessage("withdrawal_requests", wanted, present));
+      return 1;
+    }
+    console.log(`${INDEX_NAME} is already present, and it is the index this script builds; nothing to do.`);
     return 0;
   }
 
@@ -90,17 +108,8 @@ const main = async () => {
     await prisma.$runCommandRaw({
       createIndexes: "withdrawal_requests",
       indexes: [
-        {
-          key: { shopId: 1, payoutReference: 1 },
-          name: INDEX_NAME,
-          unique: true,
-          // Only the rows that carry a reference: BSON sorts a missing field and a null below
-          // every string, so `$gt: ""` excludes both and a shop's unpaid requests do not
-          // collide on one key. Not `$type: "string"`, which says the same thing and breaks the
-          // boot check: Prisma reads a `$`-prefixed key in a raw reply as a tagged value, so
-          // listIndexes throws "Unknown tagged value" on the index it is meant to assert.
-          partialFilterExpression: { payoutReference: { $gt: "" } },
-        },
+        wanted,
+
       ],
     });
   } catch (error) {
@@ -135,7 +144,7 @@ const main = async () => {
   }
 
   // The reply said ok; the collection says whether it is there.
-  if (!(await indexNames()).includes(INDEX_NAME)) {
+  if (!(await listIndexes()).some((index) => String(index?.name ?? "") === INDEX_NAME)) {
     console.error(`${INDEX_NAME} is not on withdrawal_requests after the create. Check the server log before deploying.`);
     return 1;
   }
