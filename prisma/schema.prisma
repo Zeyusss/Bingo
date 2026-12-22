@@ -260,6 +260,15 @@ model site_config {
   // means "never set". A zero that arrived by absence would be free commission
   // on every order until somebody noticed.
   platformFeeRate Float?
+  // The smallest withdrawal a seller may ask for, in piastres.
+  //
+  // Null and zero are two different decisions here, and this is the field where the rule above
+  // must not be copied: null (or a database that never wrote it) means nobody has set a floor and
+  // the platform default in packages/utils/withdrawal-minimum answers; 0 means an admin decided
+  // there is no floor, and no refusal fires. A zero that arrived by absence would silently remove
+  // the floor; a default that arrived over a deliberate zero would hand an admin their own
+  // decision back as a number they cannot explain.
+  withdrawalMinimumMinor Int?
 }
 
 // Where a sweep that has to read "everything since last time" keeps its place.

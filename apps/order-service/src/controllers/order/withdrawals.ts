@@ -1,6 +1,11 @@
 import type { Prisma } from "@prisma/client";
 import { Response } from "express";
 import { formatEgp } from "@packages/utils/currency";
+import {
+  PLATFORM_WITHDRAWAL_MINIMUM_MINOR,
+  withdrawalMinimumRefusal,
+} from "@packages/utils/withdrawal-minimum";
+import { currentWithdrawalMinimum } from "../../utils/withdrawal-minimum";
 import { RETIRED_DESTINATION_TYPES } from "@packages/utils/seller-payout-retired";
 import prisma from "@packages/libs/prisma";
 import { sendApiError } from "@packages/error-handler/send-api-error";
@@ -121,6 +126,15 @@ export type WithdrawalRequestInput = {
   sentThisMonthMinor?: number;
   /** Whether withdrawals are open at all. Defaults to the one shared constant. */
   withdrawalsOpen?: boolean;
+  /**
+   * The smallest withdrawal in force, from `currentWithdrawalMinimum()`. Absent means the caller
+   * did not read it, which is a programming error rather than a decision - so it answers the
+   * platform default, never "no minimum". A `0` here is an admin's decision that there is no floor
+   * and the refusal below does not fire.
+   */
+  withdrawalMinimumMinor?: number | null;
+  /** Whether that figure was set by an admin, so the refusal can say where it came from. */
+  withdrawalMinimumConfigured?: boolean;
 };
 
 
@@ -202,6 +216,27 @@ export const decideWithdrawalRequest = (
 
   if (!Number.isFinite(amount) || amount <= 0) {
     return { ok: false, status: 400, message: "Enter an amount greater than zero." };
+  }
+
+  // The floor comes before the rail's own minimum and before the balance ceiling, because it is
+  // the one bound that applies to every rail: the Paymob channels state theirs below, and a manual
+  // bank transfer has none - which is how a request for one piastre reached a person typing it into
+  // a bank. Zero is a setting here, not an absence: an admin who decided there is no floor gets no
+  // refusal, and only an absent or unusable stored value falls back to the platform default.
+  const floorMinor =
+    typeof input.withdrawalMinimumMinor === "number"
+      ? input.withdrawalMinimumMinor
+      : PLATFORM_WITHDRAWAL_MINIMUM_MINOR;
+  if (floorMinor > 0 && amount < floorMinor) {
+    return {
+      ok: false,
+      status: 400,
+      message: withdrawalMinimumRefusal({
+        minimumMinor: floorMinor,
+        amountMinor: amount,
+        configured: input.withdrawalMinimumConfigured === true,
+      }),
+    };
   }
 
   // The EGP minimum and the recipient wallet's caps are stated per Paymob channel; a rail that is
@@ -318,7 +353,7 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       return sendApiError(res, 409, MONEY_REFUSALS.historyUnreadable);
     }
     const rows = ledgerRead.rows;
-    const [heldMinor, refundReservedMinor, pendingRows] = await Promise.all([
+    const [heldMinor, refundReservedMinor, pendingRows, withdrawalMinimum] = await Promise.all([
       heldMinorForShop(shopId),
       // The same hold the wallet screen subtracts, read the same way: the request route
       // must offer exactly the figure the screen shows, or a seller can be allowed to ask
@@ -332,7 +367,10 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
         where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
         select: { amountMinor: true },
       }),
+      currentWithdrawalMinimum(),
     ]);
+    // The floor, read here rather than inside the decision so the pure function stays pure and its
+    // cases can drive both states of the setting without a database.
     // A pending request whose amount was not read is not a request for nothing: this figure is
     // subtracted from available and checked against the rail's caps, so a row read as zero both
     // overstates what the seller can ask for and understates what has already been asked for.
@@ -383,6 +421,8 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       availableMinor: balance.availableMinor,
       sentTodayMinor,
       sentThisMonthMinor,
+      withdrawalMinimumMinor: withdrawalMinimum.minimumMinor,
+      withdrawalMinimumConfigured: withdrawalMinimum.configured,
     });
 
     if (!decision.ok) return sendApiError(res, decision.status, decision.message);
