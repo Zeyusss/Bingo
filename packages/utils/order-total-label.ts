@@ -12,6 +12,8 @@
 // Admin and seller both print `order.total`, the gross, on every surface. Only the word was ever
 // wrong, which is why this is one function over the row rather than a second figure.
 
+import { isCashOnDelivery } from "@packages/utils/payment-method";
+
 export type OrderTotalLabel = "Total Paid:" | "Order total:";
 
 /**
@@ -34,6 +36,10 @@ export type OrderTotalLabelRow = {
   refundUnattributedAt?: Date | string | null;
   chargebackLostAt?: Date | string | null;
   refundCaseStatus?: string | null;
+  // Read by the cash guard below. The buyer's caller already passes a row carrying it
+  // (buyer-money-block reads paymentMethodWordOf(row.paymentMethod) off the same object), so the
+  // field was there and this type was what refused it.
+  paymentMethod?: string | null;
 };
 
 /** Whether anything on this row says a refund happened or was asked for. */
@@ -48,6 +54,18 @@ export const refundIsOnRecord = (row: OrderTotalLabelRow): boolean =>
   Number(row.refundSettledMinor ?? 0) > 0 ||
   Number(row.refundOwedMinor ?? 0) > 0;
 
+/**
+ * Whether a cash order's refund says money actually moved, which on a cash row is the only such
+ * evidence there is.
+ *
+ * The settled figure is the direct answer. `refundStatus: "refunded"` is the same fact in the
+ * status vocabulary, and it is read here rather than treated as one more "refund word" - the
+ * vocabulary's other values (`manual`, `requested`, `failed`) describe a decision or an attempt,
+ * and none of them means the buyer handed anything over.
+ */
+const cashMoneyMoved = (row: OrderTotalLabelRow): boolean =>
+  Number(row.refundSettledMinor ?? 0) > 0 || row.refundStatus === "refunded";
+
 export const orderTotalLabel = (
   row: OrderTotalLabelRow,
   /**
@@ -61,8 +79,15 @@ export const orderTotalLabel = (
    */
   paid: boolean,
 ): OrderTotalLabel => {
-  // A refund is proof the order took money, so any refund fact reads "Total Paid:" whatever the
-  // status column says now - and whatever the caller passed for `paid`.
-  if (refundIsOnRecord(row)) return "Total Paid:";
+  // A refund is proof the order took money - except on cash on delivery, where the platform never
+  // took any. "Is it cash" is not the question that separates the two, though: a cash refund that
+  // SETTLED is proof money moved, because a buyer only gets cash back that they handed over at the
+  // door. What is not proof is a cash refund that is a decision rather than a payment - the
+  // dispute-cancel path writes `manual` on a COD row whose cash sits with the seller, and that is
+  // the row this cut is about. So the shortcut holds on cash only when the row says the money
+  // moved, and falls through to the caller's answer when it does not.
+  if (refundIsOnRecord(row) && (!isCashOnDelivery(row.paymentMethod) || cashMoneyMoved(row))) {
+    return "Total Paid:";
+  }
   return paid ? "Total Paid:" : "Order total:";
 };
