@@ -1,3 +1,6 @@
+import type { RefundState } from "./refund-copy";
+import { isRefundState } from "./refund-in-flight";
+
 // The sentence every reconciliation stamp carries unless a caller says something
 // more specific.
 //
@@ -231,15 +234,62 @@ export const isCancelledAfterPaymentReconciliation = (
 export type RefundRecordFacts = { refundStatus?: string | null; refundedMinor?: number | null };
 
 /**
- * Whether a refund on this order is recorded: a refund status of any kind, or an amount.
+ * The refund states where the buyer's money is not waiting on a person to send it.
+ *
+ * The sentence these gates guard says the payment "is with us and has not been refunded", so the
+ * table has to name the states where that is no longer the row's fact. It is keyed by
+ * `RefundState` and not written as a list, because a list is complete only until the union grows:
+ * a state added to `RefundState` and not decided here is a missing key and a compile error, which
+ * is the only way a decision like this stays made. The repo already does this for the same union -
+ * `refundStatesAreComplete` in refund-copy.ts - and this is the same trick one predicate over.
+ *
+ * Three states mean the opposite of money coming back, and they are `false` here: `manual` and
+ * `manual_pending` are the arms where the provider would not send it and a person still has to
+ * (order-status.ts puts both in the class of refunds the provider would not send, and refund-copy's
+ * hand family names them beside `failed`), and `failed` is an attempt that moved no money and that a
+ * person settles by hand. The buyer's money is with us on all three.
+ *
+ * The five that are `true` are the ones where it is not: `refunded` and `manual_settled` went back;
+ * `pending` is held at the provider and has not settled; `unverified` is a provider that could not
+ * be read, on a row the refund sweep selects on every pass, so a person is still asking; and
+ * `disputed` is the bank's, where "with us" would be the wrong sentence about money that is not
+ * here.
+ *
+ * An undecided state is not the safe direction, and the first version of this comment said it was.
+ * Follow it through: `false` here means `refundRecordedOnOrder` is false, so `helpRequestRefusal`
+ * returns "This order was cancelled, so there is nothing to claim for" and the message door shuts,
+ * and `caseEligibility` returns `order_cancelled_money_held`, which tells the buyer the money is
+ * still with us. That is this cut's own defect, one state further out - so the answer is to make the
+ * decision impossible to skip, which the keyed table does.
+ */
+const REFUND_STATE_COMES_BACK: Record<RefundState, boolean> = {
+  refunded: true,
+  manual_settled: true,
+  pending: true,
+  unverified: true,
+  disputed: true,
+  manual: false,
+  manual_pending: false,
+  failed: false,
+};
+
+const REFUND_NOT_WAITING_ON_A_PERSON: readonly RefundState[] = (
+  Object.keys(REFUND_STATE_COMES_BACK) as RefundState[]
+).filter((state) => REFUND_STATE_COMES_BACK[state]);
+
+/**
+ * Whether this order's record shows its money coming back, or already back: a refund in one of the
+ * states above, or an amount on the row.
  *
  * One function because two buyer gates ask the same question about the same money, and two copies
  * of a money predicate drift apart on the next edit with both copies looking right on their own.
- * What each status means is a separate question (a `failed` refund is not money that came back);
- * this answers only "is there a refund on the record".
+ * The question is not "does the column hold a word" - it is whether the buyer's money is still
+ * here - so a `manual` or a `failed` row answers no, which is what makes the cancellation sentence
+ * true of it again.
  */
 export const refundRecordedOnOrder = (order?: RefundRecordFacts | null): boolean =>
-  Boolean(order?.refundStatus) || Number(order?.refundedMinor ?? 0) > 0;
+  isRefundState(order?.refundStatus, REFUND_NOT_WAITING_ON_A_PERSON) ||
+  Number(order?.refundedMinor ?? 0) > 0;
 
 /**
  * The `where` that finds a stamp a chargeback wrote, for the two queries that match one: the
