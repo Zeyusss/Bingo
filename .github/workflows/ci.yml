@@ -188,7 +188,7 @@ jobs:
       # not record; exit 2 means the check could not run, which fails the step too -
       # a green step has to mean the compiler ran and the comparison happened.
       - name: The specs a PR changes type-check
-        run: node --max-old-space-size=2048 scripts/typecheck-changed-specs.js --base "$(git merge-base origin/master HEAD)" --evidence-out "$RUNNER_TEMP/specs-compiled.json"
+        run: node --max-old-space-size=6144 scripts/typecheck-changed-specs.js --base "$(git merge-base origin/master HEAD)" --evidence-out "$RUNNER_TEMP/specs-compiled.json"
 
       # The apps and packages a pull request changes, each from its own project. The
       # spec gate above compiles spec files, and jest strips types, so neither can see
@@ -225,7 +225,7 @@ jobs:
         id: apps-scope
         run: |
           set +e
-          node --max-old-space-size=2048 scripts/typecheck-changed-apps.js --base "$(git merge-base origin/master HEAD)" --scope-only --specs-evidence "$RUNNER_TEMP/specs-compiled.json" --evidence-out "$RUNNER_TEMP/apps-scope.json"
+          node --max-old-space-size=6144 scripts/typecheck-changed-apps.js --base "$(git merge-base origin/master HEAD)" --scope-only --specs-evidence "$RUNNER_TEMP/specs-compiled.json" --evidence-out "$RUNNER_TEMP/apps-scope.json"
           code=$?
           set -e
           if [ "$code" -eq 3 ]; then
@@ -237,7 +237,7 @@ jobs:
 
       - name: The apps a PR changes type-check
         if: steps.apps-scope.outputs.applicable != 'false'
-        run: node --max-old-space-size=2048 scripts/typecheck-changed-apps.js --base "$(git merge-base origin/master HEAD)" --specs-evidence "$RUNNER_TEMP/specs-compiled.json" --evidence-out "$RUNNER_TEMP/apps-scope.json"
+        run: node --max-old-space-size=6144 scripts/typecheck-changed-apps.js --base "$(git merge-base origin/master HEAD)" --specs-evidence "$RUNNER_TEMP/specs-compiled.json" --evidence-out "$RUNNER_TEMP/apps-scope.json"
 
       # The step above reports exit 3 as a notice, and the required `typecheck` check then reports
       # success on a run that compiled nothing - four times in one evening, each landed. The notice
@@ -756,8 +756,19 @@ jobs:
       # also measured to complete (39s). A 6 GB cap is worse than useless there: it
       # was kernel-OOM-killed twice at exit 137. The number has to fit the runner and
       # it has to be on the command line.
+      #
+      # 6144 on the GitHub runner, because 2048 stopped fitting it. Run 51108666503,
+      # step "The specs type-check against a recorded baseline", at 5742479f: `tsc exited
+      # null and reported 0 error(s)`, 101 findings dropped rather than printed, on a box
+      # with 15701 MB total - a heap abort, not a tree with errors, and it failed `main`,
+      # which is a required check. The 6 GB warning above is about a 2 GB box and does not
+      # carry over: this cap is under half the runner. The local pre-push lane keeps 2048,
+      # where the box is the one that warning was measured on. Every type-check step in
+      # this job carries the same number because the whole-tree comparison can run inside
+      # any of them when the diff changes the specs config, and the child inherits the flag
+      # from the step rather than being given one of its own.
       - name: The specs type-check against a recorded baseline
-        run: node --max-old-space-size=2048 scripts/typecheck-specs.js
+        run: node --max-old-space-size=6144 scripts/typecheck-specs.js
 
       # The register: every script in scripts/ is wired above or declared in
       # scripts/guard-manifest.json with the reason it is not. A script that is

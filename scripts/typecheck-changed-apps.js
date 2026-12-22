@@ -544,6 +544,20 @@ const writeEvidence = (file, { base, head, apps, reason }) => {
 };
 
 /**
+ * The heap cap the whole-tree child is given: the one this process was started with.
+ *
+ * A hardcoded 2048 here meant the step's own flag reached nothing - the step was raised and the
+ * child kept the number that was being killed, which is the same defect as a config entry dropped
+ * by an override, one process down. `typecheck-specs.js` already passes its own `execArgv` down to
+ * `tsc` for exactly this reason; this is the same rule for the process in between. 2048 stays as
+ * the floor so a caller that sets no flag gets the number the docs measure on a 2 GB box.
+ */
+const childHeapFlags = (execArgv = process.execArgv) => {
+  const heap = execArgv.filter((arg) => /^--max-old-space-size=\S+$/.test(arg));
+  return heap.length > 0 ? heap : ["--max-old-space-size=2048"];
+};
+
+/**
  * The whole-tree comparison, run when the specs config changes.
  *
  * Every other step in this workflow measures a slice: the changed specs, the projects they import,
@@ -561,7 +575,7 @@ const fullSpecsComparison = (spawn = spawnSync) => {
   console.log(
     `the specs config changed (${SPECS_CONFIG}), so this run measures the whole tree: that file decides how every spec resolves, and no slice below can measure it`,
   );
-  const result = spawn(process.execPath, ["--max-old-space-size=2048", "scripts/typecheck-specs.js"], {
+  const result = spawn(process.execPath, [...childHeapFlags(), "scripts/typecheck-specs.js"], {
     cwd: ROOT,
     stdio: "inherit",
   });
@@ -571,6 +585,14 @@ const fullSpecsComparison = (spawn = spawnSync) => {
   }
   return typeof result?.status === "number" ? result.status : 2;
 };
+
+/**
+ * What a scope run returns after a whole-tree comparison.
+ *
+ * `null` means no comparison was needed, which is a pass. Anything else is the comparison's own
+ * answer and is carried out unchanged, including the 2 that means the compiler was killed.
+ */
+const scopeExit = (configCode) => (configCode !== null && configCode !== 0 ? configCode : 0);
 
 /** Whether this diff changes the file that defines the measurement. */
 const needsFullComparison = (changed) => changed.includes(SPECS_CONFIG);
@@ -860,8 +882,10 @@ const main = () => {
   // the job's reading step would find nothing on every PR that does have work.
   writeEvidence(evidenceOut, { base, head, apps: chosen.map((project) => project.name), reason: "measured" });
   // The workflow runs this once to decide whether the compiling step has anything to do: same
-  // selection, no compiler. The step that follows then either runs or shows as skipped.
-  if (scopeOnly) return 0;
+  // selection, no compiler. It still answers for a whole-tree comparison it ran: returning 0 here
+  // discarded a killed compiler's exit on the one run that had just measured it, so the step read
+  // green over a NO RESULT block it had printed itself.
+  if (scopeOnly) return scopeExit(configCode);
   generate();
   const findings = [];
   let outside = 0;
@@ -899,6 +923,8 @@ module.exports = {
   nothingToCheck,
   needsFullComparison,
   fullSpecsComparison,
+  childHeapFlags,
+  scopeExit,
   SPECS_CONFIG,
   specImportPaths,
   addSpecProjects,
