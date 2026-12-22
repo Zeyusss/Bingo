@@ -106,8 +106,17 @@ export const casePanelRefundWord = (
  * see `caseRefundWord` for why.
  */
 
+/**
+ * A state this screen may print a word for. `manual_refused` is not in REFUND_STATES because no row
+ * holds it - `refundStatusOf` derives it from `manual` plus the provider's refusal stamp - but this
+ * screen reads that reader's answer, so it has to accept it; without this the refused order fell
+ * through to printing the raw value.
+ */
+const DERIVED_REFUND_STATES = ["manual_refused"] as const;
+
 const isRefundState = (value: string): value is RefundState =>
-  (REFUND_STATES as readonly string[]).includes(value);
+  (REFUND_STATES as readonly string[]).includes(value) ||
+  (DERIVED_REFUND_STATES as readonly string[]).includes(value);
 
 /**
  * The word the admin order screen prints beside "Refund:", or null for an order that

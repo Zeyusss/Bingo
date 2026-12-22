@@ -26,6 +26,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 import prisma from "@packages/libs/prisma";
 import { getAdminOrders } from "../../apps/order-service/src/controllers/order";
 import { PROVIDER_REFUSED_REFUND_OPERATOR_LINE } from "../../packages/utils/operator-refund-copy";
+import { refundLabelFor } from "../../packages/utils/refund-copy";
 
 const db = prisma as any;
 
@@ -110,11 +111,14 @@ describe("getAdminOrders second line under the payment pill", () => {
       order("refused", { refundProviderRefusedAt: new Date("2026-12-05T09:00:00.000Z"), refundStatus: "manual" }),
     ]);
 
-    // A refusal is written as `manual`, and the reader answers a manual row with its own word:
-    // "Refund by hand". So the pill and the line say the same two things - nobody has paid this
-    // back yet, and the provider is not going to - rather than the pill claiming "Paid" over a
-    // row whose money the provider refused to move.
-    expect(byId("refused").paymentWord).toBe("Refund by hand");
+    // A refusal is written as `manual`, and the reader answers it with the derived state's own
+    // word. What this case holds is that the pill and the line say the same two things - nobody has
+    // paid this back yet, and the provider is not going to - rather than the pill claiming "Paid"
+    // over a row whose money the provider refused to move. It asserts the agreement, not the word:
+    // the word belongs to the copy module and its own case, and pinning it here is what redded when
+    // the refused row got a label of its own.
+    expect(byId("refused").paymentWord).toBe(refundLabelFor("manual_refused"));
+    expect(byId("refused").paymentWord).not.toBe(refundLabelFor("manual"));
     expect(byId("refused").paymentCaveat).toBe(PROVIDER_REFUSED_REFUND_OPERATOR_LINE);
     expect(byId("refused").paymentCaveat).not.toMatch(/refunded|has been sent|is on its way/i);
   });

@@ -564,7 +564,13 @@ export const refundLabelFor = (state: RefundState): string => {
   if (state === "refunded") return "Refund issued";
   if (state === "pending") return "Refund pending";
   if (state === "unverified") return "Checking your refund";
-  if (state === "manual" || state === "manual_pending" || state === "manual_refused") return "Refund by hand";
+  if (state === "manual" || state === "manual_pending") return "Refund by hand";
+  // Its own word. The row this came from was filed because the label was the whole story on the
+  // screen a buyer scans: "Refund by hand" was true of a cash dispute, a queued hand payout and a
+  // provider refusal alike, and the one state with something different to say - the attempt was
+  // made and refused - kept the same phrase. A sentence the buyer has to open the order to read is a
+  // sentence most buyers will not read.
+  if (state === "manual_refused") return "Refund refused";
   if (state === "manual_settled") return "Refund paid by hand";
   if (state === "failed") return "Refund failed";
   if (state === "disputed") return "Payment disputed";

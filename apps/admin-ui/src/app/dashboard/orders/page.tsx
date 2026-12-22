@@ -37,8 +37,8 @@ const paymentWordOf = (order: any): string => order.paymentWord ?? order.status;
 // The second line under the pill, when the server sends one.
 //
 // The word above it is a claim about where the money is, and on a refund the provider refused it is
-// the refund reader's answer for the `manual` status a refusal writes - "Refund by hand", which
-// says nobody has paid this back yet and not why. That left the row with one pill and nothing else,
+// the refund reader's answer for the `manual` status a refusal writes - "Refund refused", which
+// says nobody has paid this back yet and why. That left the row with one pill and nothing else,
 // so a refused refund read exactly like no attempt at all on the screen of the person who has to
 // act on it. The line is the server's, from the operator's own copy module: the page does not
 // re-derive it, for the reason it does not re-derive the word. Null is the ordinary row, and an

@@ -111,7 +111,21 @@ it("says the provider refused the refund on the admin page, from the module that
   // the sentence disappears, which is exactly the defect: the field was not selected.
   expect(select.refundProviderRefusedAt).toBe(true);
   expect(payload.paymentCaveat).toBe(PROVIDER_REFUSED_REFUND_OPERATOR_LINE);
-  // The word stays the refund reader's own for a manual row.
+  // And the word above the line is the one the admin list's pill already prints for this row. A
+  // refusal is written as `manual` plus the stamp, so a payload carrying the column alone answered
+  // "Refund by hand" here while the list answered "Refund refused" for the same order - two words
+  // for one refund on two screens. The detail sends the derived answer now, and this is the caller
+  // that proves it: a case that passed `manual_refused` to the reader by hand proved the reader and
+  // nothing about what the route sends.
+  expect(payload.refundStatus).toBe("manual_refused");
+});
+
+it("leaves a hand refund the provider never refused reading as a hand refund", async () => {
+  // The other half of the same branch. The derived word is for the refusal only: a row a person
+  // queued by hand carries no stamp, so the column's own answer is what goes out. Without this a
+  // case asserting the refusal word alone would pass on a route that renamed every hand refund.
+  const { payload } = await run(row({ refundProviderRefusedAt: null }));
+
   expect(payload.refundStatus).toBe("manual");
 });
 
