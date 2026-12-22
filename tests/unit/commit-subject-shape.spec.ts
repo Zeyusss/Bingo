@@ -13,12 +13,28 @@ describe("a commit subject's pull reference", () => {
     expect(subjectShapeProblems("session: a malformed read is not a logout (#2582)")).toEqual([]);
   });
 
-  it("refuses the subject that made master red - no reference at all", () => {
+  it("refuses the subject that made master red - no reference at all - when the caller asks for one", () => {
     const problems = subjectShapeProblems(
       "seller: the wallet read is invoked at its two other call sites, because its signature changed"
     );
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain("does not end in (#<pr number>)");
+  });
+
+  it("passes a subject with no reference when the caller is judging a commit before its pull exists", () => {
+    // The number is assigned when the pull is opened, so a cut cannot carry it: requiring it before
+    // the push made every cut forecast one. What the shape still refuses without a number is the
+    // two ways a reference is wrong whatever it says - and both are refused with the option off,
+    // which is what keeps this from being "the gate does nothing".
+    expect(subjectShapeProblems("seller: a subject written before its pull existed", { requireReference: false })).toEqual([]);
+    expect(
+      subjectShapeProblems("ui: the cart button returns (#2571) (#2572)", { requireReference: false })
+    ).toHaveLength(1);
+    expect(
+      subjectShapeProblems("ui: the cart button returns (#2581) and the sheet too", { requireReference: false })
+    ).toHaveLength(1);
+    // And the default is unchanged, so a caller that says nothing still gets the presence rule.
+    expect(subjectShapeProblems("seller: a subject written before its pull existed")).toHaveLength(1);
   });
 
   it("refuses two references, because whichever a reader takes is a guess", () => {

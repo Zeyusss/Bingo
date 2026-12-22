@@ -2,10 +2,17 @@
 // The shape half of `check-commit-identity.js`, early enough to stop a push.
 //
 // `check-commit-identity.js` compares every subject in a range against the pull the event names, so
-// it cannot run before the pull exists. Its shape half can: a subject either ends in `(#<digits>)`
-// or it does not, and a lane knows that at commit time. This is that half, and only that half - the
-// number is not checked against anything here, and a subject that names the wrong pull passes this
-// gate and is refused by the post-push one.
+// it cannot run before the pull exists. Its shape half can: a subject either carries one reference
+// at the end or it does not, and a lane knows that at commit time. This is that half, and only that
+// half - the number is not checked against anything here, and a subject that names the wrong pull
+// passes this gate and is refused by the post-push one.
+//
+// A subject with no reference at all is not refused here. The number is GitHub's, assigned when the
+// pull is opened, so a cut written before its pull cannot carry it: demanding it before the push is
+// what made every cut forecast a number, and a forecast is either a red `identity` run or an amend.
+// The reference is still required where it is knowable - the landing range in
+// `check-commit-identity.js` - and this gate still refuses the two shapes that are wrong whatever
+// the number is.
 //
 // Why it is worth a hook: on 22 Dec a commit pushed without its number made master's `identity` red
 // and stopped the landing queue, and the same hole had already cost a red `main` earlier the same
@@ -50,7 +57,10 @@ if (commits.length === 0) {
   process.exit(2);
 }
 
-const findings = commits.flatMap((commit) => subjectShapeProblems(commit.subject).map((problem) => ({ commit, problem })));
+const findings = commits.flatMap((commit) =>
+  subjectShapeProblems(commit.subject, { requireReference: false }).map((problem) => ({ commit, problem })),
+);
+const withoutReference = commits.filter((commit) => !/\(#\d+\)/.test(String(commit.subject ?? "").split("\n")[0]));
 if (findings.length > 0) {
   for (const { commit, problem } of findings) {
     say(`${commit.sha.slice(0, 8)} ${problem}`);
@@ -60,5 +70,15 @@ if (findings.length > 0) {
   process.exit(1);
 }
 
-say(`${commits.length} subject(s) in ${range} end in (#<digits>). Shape only - the number itself is the post-push gate's.`, process.stdout);
+say(`${commits.length} subject(s) in ${range} carry at most one reference, at the end. Shape only - the number itself is the post-push gate's.`, process.stdout);
+if (withoutReference.length > 0) {
+  // Said rather than passed over: a green that does not mention the missing number reads as the
+  // whole rule satisfied, and the rule is not satisfied until the landing carries it.
+  say(
+    `${withoutReference.length} of ${commits.length} subject(s) carry no (#<pr number>) yet: the number is ` +
+      "assigned when the pull is opened, so it cannot be written before that. The landing range requires it, " +
+      "and a subject that names a pull must name it at the end - add the number when you know it, do not forecast one.",
+    process.stdout,
+  );
+}
 process.exit(0);

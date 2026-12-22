@@ -65,6 +65,15 @@
  * Neither range is left to a shell expression in the workflow, so the range and the rules
  * stay in one file, and tests/unit/commit-identity-gate.spec.ts measures both.
  *
+ * A subject with no reference at all is accepted on a pull request's own review range, and only
+ * there. The number is GitHub's, assigned when the pull is opened, so a commit written before that
+ * cannot carry it; requiring it there made every cut forecast a number, and a forecast is either a
+ * red run or an amend of a commit whose content is already right. Everywhere else the number is
+ * knowable - a landing push names no single pull, a merge branch is named for its pull, `--pull`
+ * names one - so the presence rule holds on those, and a reference that is present is held against
+ * the pull on all of them. A green that accepts one without saying so would
+ * read as the rule satisfied, so the count is printed.
+ *
  * The range says which commits are judged. It does not say which pull they belong to, and that
  * was the other half of the rule missing: this gate accepted any `(#<number>)` at the end of a
  * subject, so a lane that could not find its pull number wrote a plausible one instead - this
@@ -675,6 +684,13 @@ const identityProblem = (field, name, email) => {
 };
 
 const failures = [];
+// A pull request's own review range is the one place a subject may carry no reference: the commit
+// was written before the pull existed, so the number could not be in it. Everywhere else the number
+// is knowable - a landing push has no single pull, a merge branch is named for its pull, and
+// `--pull` names one - so the presence rule holds there, and a number that is present is held
+// against the pull on all of them.
+const referenceOptional = event === "pull_request";
+const withoutReference = [];
 for (const commit of judged) {
   const problems = [];
   const author = identityProblem("author", commit.an, commit.ae);
@@ -683,7 +699,8 @@ for (const commit of judged) {
   if (committer) problems.push(committer);
   const reference = PR_REFERENCE.exec(commit.subject);
   if (!reference) {
-    problems.push(`subject does not end in (#<pr number>): "${commit.subject}"`);
+    if (expected && referenceOptional) withoutReference.push(commit);
+    else problems.push(`subject does not end in (#<pr number>): "${commit.subject}"`);
   } else {
     const number = Number(reference[1]);
     if (expected && number !== expected.number) {
@@ -760,5 +777,13 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
+if (referenceOptional && withoutReference.length > 0) {
+  console.log(
+    `check-commit-identity: ${withoutReference.length} of ${judged.length} subject(s) in ${range} carry no (#<pr number>). ` +
+      `This range is pull #${expected.number} (${expected.why}), so the number is known here and the landing commit is what ` +
+      "carries it. A subject that names a different pull is still refused, and a push that lands on master still requires " +
+      "every subject to carry its own. Add the number when you know it - do not forecast one.",
+  );
+}
 console.log(`check-commit-identity: ${judged.length} commit(s) in ${range} ok, counted against ${countedAgainst}`);
 process.exit(0);

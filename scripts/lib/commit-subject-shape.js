@@ -18,8 +18,15 @@ const ANY_REFERENCE = /\(#\d+\)/g;
  * What is wrong with one subject, as a list of lines. Empty means the shape is right.
  *
  * `subject` is the commit's first line, not its whole message: a `(#n)` anywhere else is prose.
+ *
+ * `requireReference` is false for a caller judging a commit before its pull exists. The number is
+ * assigned by GitHub when the pull is opened, so a cut cannot carry it and a gate that demanded it
+ * pre-push demanded a forecast - which is how a plausible wrong number gets written. What the shape
+ * can still say without the number is everything else: two references is a guess either way, and a
+ * reference that is not at the end links the wrong text. The landing still requires the number, in
+ * `check-commit-identity.js`, where it is known.
  */
-function subjectShapeProblems(subject) {
+function subjectShapeProblems(subject, { requireReference = true } = {}) {
   // The first line is taken here rather than trusted from the caller. `%s` gives the subject and
   // `%B` gives the whole message, and the two are one character apart in a format string: a hook
   // that changed one for the other would move every reference in a body into this comparison. A
@@ -30,7 +37,7 @@ function subjectShapeProblems(subject) {
   const references = line.match(ANY_REFERENCE) ?? [];
 
   if (references.length === 0) {
-    problems.push(`subject does not end in (#<pr number>): "${line}"`);
+    if (requireReference) problems.push(`subject does not end in (#<pr number>): "${line}"`);
     return problems;
   }
 

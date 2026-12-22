@@ -217,6 +217,45 @@ function check(
   return { status: result.status ?? -1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 }
 
+// The pre-push arm's whole contract, in one place: what it lets through, and what it still refuses.
+//
+// The refusal this closes: the arm was changed to stop demanding a `(#<pr number>)` before the pull
+// exists, and nothing held that change - putting `{ requireReference: true }` back, which restores
+// the forecast this cut exists to remove, left every case green. A case that drives the script
+// itself is the only shape where a revert is visible.
+describe("the pre-push shape arm", () => {
+  const SHAPE = path.join(ROOT, "scripts/check-commit-identity-shape.mjs");
+
+  // No origin: this arm reads a range and nothing else, so a remote would only add a way for the
+  // case to fail for a reason it is not about.
+  function shapeRun(subject: string): { status: number; stdout: string; stderr: string } {
+    const dir = repo({ origin: false });
+    commit(dir, "The base (#1)");
+    commit(dir, subject);
+    const result = spawnSync(process.execPath, [SHAPE, "HEAD~1..HEAD"], { cwd: dir, encoding: "utf8", env: env() });
+    return { status: result.status ?? -1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+  }
+
+  it("lets an unreferenced subject through and says so, and still refuses the two wrong shapes", () => {
+    // What it lets through, and the line that makes the green honest: the number is assigned when
+    // the pull is opened, so a cut written before that cannot carry it.
+    const unreferenced = shapeRun("A cut written before its pull existed");
+    expect(unreferenced.status).toBe(0);
+    expect(unreferenced.stdout).toContain("1 of 1 subject(s) carry no (#<pr number>) yet");
+    expect(unreferenced.stdout).toContain("do not forecast one");
+
+    // What it still refuses. A number is not required, but two of them is a guess either way.
+    const twoReferences = shapeRun("ui: the cart button returns (#2571) (#2572)");
+    expect(twoReferences.status).toBe(1);
+    expect(twoReferences.stderr).toContain("2 pull references");
+
+    // And one that is not last links the wrong text, whatever the number is.
+    const notAtTheEnd = shapeRun("ui: the cart button returns (#2581) and the sheet too");
+    expect(notAtTheEnd.status).toBe(1);
+    expect(notAtTheEnd.stderr).toContain("not at the end");
+  });
+});
+
 describe("the identity gate in the pipeline", () => {
   const workflow = fs.readFileSync(CI_WORKFLOW, "utf8");
 
@@ -738,6 +777,42 @@ describe("--ci reads the range the event owns", () => {
     );
     expect(refused.status).toBe(1);
     expect(refused.stderr).toContain("subject names pull #39, and this range is pull #40");
+  });
+
+  it("accepts a subject with no number on the pull's own range, and still refuses it at the landing", () => {
+    // The number is GitHub's, assigned when the pull is opened: a cut written before that cannot
+    // carry it, and requiring it made every cut forecast one - a red `identity` run and an amend of
+    // a commit whose content was already right. So the pull's own range accepts it and says how
+    // many, and the landing push still requires it, which is the half that makes the acceptance safe.
+    const dir = repo();
+    const base = commit(dir, "The base the pull request is measured from (#1)");
+    const cut = commit(dir, "A cut written before its pull existed");
+    git(dir, "update-ref", "refs/remotes/origin/master", base);
+    git(dir, "update-ref", "refs/remotes/origin/pr-base", base);
+    git(dir, "update-ref", "refs/remotes/origin/pr-head", cut);
+    commitAs(dir, GITHUB, "Merge 2 into 1", [base, cut]);
+
+    const onPull = check(dir, ["--ci"], { GITHUB_EVENT_NAME: "pull_request" }, { pull_request: { number: 2 } });
+    expect(onPull.stderr).toBe("");
+    expect(onPull.status).toBe(0);
+    expect(onPull.stdout).toContain("1 of 1 subject(s) in");
+    expect(onPull.stdout).toContain("carry no (#<pr number>)");
+    expect(onPull.stdout).toContain("pull #2");
+    expect(onPull.stdout).toContain("do not forecast one");
+
+    // The same commit at a landing: no single pull is named there, so the number is knowable and
+    // required. This is the case that reds if the acceptance is widened to every range.
+    const before = commit(dir, "Already on master (#39)");
+    const landed = commit(dir, "A cut written before its pull existed");
+    git(dir, "update-ref", "refs/remotes/origin/master", landed);
+    const atLanding = check(
+      dir,
+      ["--ci"],
+      { GITHUB_EVENT_NAME: "push", GITHUB_EVENT_BEFORE: before, GITHUB_SHA: landed },
+      { ref: "refs/heads/master" },
+    );
+    expect(atLanding.status).toBe(1);
+    expect(atLanding.stderr).toContain("subject does not end in (#<pr number>)");
   });
 
   it("checks existence on a landing push, which names no single pull", () => {

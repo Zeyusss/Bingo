@@ -40,7 +40,11 @@ const git = (...args) =>
 const shape = spawnSync(process.execPath, ["scripts/check-commit-identity-shape.mjs"], { encoding: "utf8" });
 process.stdout.write(`${shape.stdout ?? ""}${shape.stderr ?? ""}`);
 if (shape.status === 1) {
-  say("a commit subject in this push does not end in (#<pr number>), and a push is the wrong place to find that out.");
+  say(
+    "a commit subject in this push carries two pull references, or one that is not at the end of the subject. " +
+      "A missing (#<pr number>) is not refused here - the number does not exist until the pull does - but a " +
+      "reference that is present has to be the only one and has to be last.",
+  );
   process.exit(1);
 }
 if (shape.status !== 0) {
