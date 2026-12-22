@@ -13,7 +13,15 @@ export type RefundRecordRefusal = {
   amountMinor: number | null;
   refundOutcome: string | null;
   reason: string;
-  detail?: string | null;
+  /**
+   * The state that refused the write. Absent on an event written before it was carried, which is why
+   * the line has a fallback rather than assuming one.
+   */
+  refusedStatus?: string | null;
+  // `detail` was here and is gone: its only producer was `recordError?.message`, whatever the driver
+  // threw, and a raw constraint or table name is jargon on the screen of the person who has to act.
+  // The arm's own sentence is the actionable half. A disclosure of the driver's text would need a
+  // translation step first, and that is a different row rather than a render.
 };
 
 export default function RefundRecordRefusals({ refusals }: { refusals?: RefundRecordRefusal[] | null }) {
@@ -28,7 +36,7 @@ export default function RefundRecordRefusals({ refusals }: { refusals?: RefundRe
           Both are true - they are different events - but a rule and a small title left an admin to
           work that out, and a screen that reads as contradicting itself gets read as broken. */}
       <div className="text-[10px] uppercase tracking-wide text-gray-500">
-        A separate record: what the payment provider answered
+        A separate refund: what the payment provider answered, and this order did not record
       </div>
       {refusals.map((refusal, index) => (
         <p key={`${refusal.at ?? ""}-${index}`} className="text-[11px] leading-snug text-red-400">

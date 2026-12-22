@@ -14,20 +14,32 @@ import RefundRecordRefusals from "../../apps/admin-ui/src/app/order/[id]/RefundR
 
 afterEach(cleanup);
 
-const refused = (over: Partial<{ amountMinor: number | null; refundOutcome: string | null; reason: string }> = {}) => ({
+const refused = (
+  over: Partial<{
+    amountMinor: number | null;
+    refundOutcome: string | null;
+    reason: string;
+    refusedStatus: string | null;
+  }> = {},
+) => ({
   amountMinor: 25_000,
   refundOutcome: "refunded" as string | null,
   reason: "settled_elsewhere",
+  // The state the write's re-read found, carried on the event since this cut. The default is the
+  // one the sentence above was always about, so the cases that predate the field keep their meaning.
+  refusedStatus: "refunded" as string | null,
   ...over,
 });
 
 describe("the admin's words for a refused refund record", () => {
   it("says the order did not record the refund, and why", () => {
-    const line = refundNotRecordedLine(refused());
+    const line = refundNotRecordedLine(refused({ reason: "write_failed", refusedStatus: null }));
     // The figure that was refused, and the fact that the order does not carry it.
     expect(line).toContain("250");
     expect(line).toContain("This order never recorded it");
-    expect(line).toContain("already records a settled refund");
+    // The instruction is only true on this reason: nothing was recorded, so the provider's answer
+    // needs a home.
+    expect(line).toContain("Write it down from the payment record");
     // And it does not read as a refund this order made.
     expect(line).not.toMatch(/\brefunded\b/i);
   });
@@ -43,7 +55,9 @@ describe("the admin's words for a refused refund record", () => {
       "Nothing at the payment provider sent",
     );
     // An outcome this build does not know says so rather than borrowing one of the three.
-    const unknown = refundNotRecordedLine(refused({ refundOutcome: "disputed" }));
+    // `disputed` has its own arm now - it was the unknown-outcome example before the provider's
+    // answer was kept on that arm - so the fallback is driven with a value this build does not know.
+    const unknown = refundNotRecordedLine(refused({ refundOutcome: "something_new" }));
     expect(unknown).toContain("is not on this order");
     expect(unknown).not.toContain("The payment provider sent");
   });
@@ -64,7 +78,13 @@ describe("the admin's words for a refused refund record", () => {
     const { rerender } = render(
       <RefundRecordRefusals
         refusals={[
-          { at: "2026-12-22T08:00:00.000Z", amountMinor: 25_000, refundOutcome: "refunded", reason: "settled_elsewhere" },
+          {
+            at: "2026-12-22T08:00:00.000Z",
+            amountMinor: 25_000,
+            refundOutcome: "refunded",
+            reason: "settled_elsewhere",
+            refusedStatus: "refunded",
+          },
           { at: "2026-12-22T09:00:00.000Z", amountMinor: null, refundOutcome: "manual", reason: "write_failed" },
         ]}
       />,
@@ -77,4 +97,108 @@ describe("the admin's words for a refused refund record", () => {
     rerender(<RefundRecordRefusals refusals={[]} />);
     expect(screen.queryByTestId("refund-record-refusals")).toBeNull();
   });
+});
+
+/* ------------------------------------------------------------------------------------------- *
+ * The reason names the state that refused the write.
+ *
+ * `settled_elsewhere` is the answer for three different states, and the line used to say "it
+ * already records a settled refund" for all three - true of `refunded`, false of a hand payout
+ * queued and not sent, and false of a dispute the bank is still deciding. Driven from the fact, not
+ * the sentence: each case asserts the word the state is about and the absence of the claim that is
+ * wrong for it, so a copy edit that keeps the fact reds nothing.
+ * ------------------------------------------------------------------------------------------- */
+describe("the reason for a refusal names the state that refused it", () => {
+  it("says a settled refund only when the order records one", () => {
+    const line = refundNotRecordedLine(refused({ refusedStatus: "refunded" }));
+    expect(line).toContain("already records a settled refund");
+  });
+
+  it("says a dispute is open, and does not claim anything was settled", () => {
+    const line = refundNotRecordedLine(refused({ refusedStatus: "disputed" }));
+    expect(line).toMatch(/dispute/i);
+    expect(line).not.toContain("settled refund");
+  });
+
+  it("says a hand payout is queued and not sent, and does not claim anything was settled", () => {
+    const line = refundNotRecordedLine(refused({ refusedStatus: "manual_pending" }));
+    expect(line).toMatch(/hand payout/i);
+    expect(line).toMatch(/not been sent/i);
+    expect(line).not.toContain("settled refund");
+  });
+
+  it("falls back rather than borrowing a state it was not told", () => {
+    for (const refusedStatus of [null, undefined, "some_future_state"]) {
+      const line = refundNotRecordedLine(refused({ refusedStatus } as any));
+      // The frame says the order is not the record, which is true for every `settled_elsewhere`
+      // arm, and the fallback names no settled refund it was not told about.
+      expect(line).not.toContain("settled refund");
+      expect(line).toContain("This order is not the record");
+    }
+  });
+});
+
+describe("the provider's answer survives on every outcome", () => {
+  it("keeps the unknown-answer fallback for an outcome this build does not know", () => {
+    expect(refundNotRecordedLine(refused({ refundOutcome: "something_new" }))).toContain(
+      "is not on this order"
+    );
+  });
+});
+
+/* ------------------------------------------------------------------------------------------- *
+ * The closing clause follows the reason, not the function.
+ *
+ * Every `settled_elsewhere` arm refuses because something already owns the record, so "this order
+ * never recorded it" and "write it down" are false exactly there - and true on the other two
+ * reasons, where the order really has no record. One sentence for all five said both.
+ * ------------------------------------------------------------------------------------------- */
+describe("what to do next follows the reason", () => {
+  it("tells an admin there is nothing to write when the order already records the refund", () => {
+    const line = refundNotRecordedLine(refused({ refusedStatus: "refunded" }));
+    expect(line).toContain("This order is not the record");
+    expect(line).toContain("Nothing here to write");
+    expect(line).not.toContain("Write it down from the payment record");
+  });
+
+  it("tells an admin nothing can be written until the bank decides", () => {
+    const line = refundNotRecordedLine(refused({ refusedStatus: "disputed" }));
+    expect(line).toMatch(/nothing to write until that decision lands/i);
+    expect(line).not.toContain("Write it down from the payment record");
+  });
+
+  it("points at the queued hand payout instead of asking for a second record", () => {
+    const line = refundNotRecordedLine(refused({ refusedStatus: "manual_pending" }));
+    expect(line).toMatch(/settle that payout/i);
+    expect(line).toContain("This order is not the record");
+    expect(line).not.toContain("Write it down from the payment record");
+  });
+
+  it("keeps the instruction where the order really has no record", () => {
+    for (const reason of ["row_moved", "write_failed"]) {
+      const line = refundNotRecordedLine(refused({ reason, refusedStatus: null }));
+      expect(line).toContain("This order never recorded it");
+      expect(line).toContain("Write it down from the payment record");
+    }
+  });
+});
+
+describe("the next step does not restate the reason", () => {
+  // Read aloud, each of these said the same thing twice: the why clause established the state and
+  // the next clause repeated it. The case is about the repetition rather than the wording, so it
+  // splits the sentence and asserts the reason's own phrase appears once.
+  const repeats = (refusedStatus: string, phrase: RegExp) => {
+    const line = refundNotRecordedLine(refused({ refusedStatus }));
+    const halves = line.split("This order is not the record:");
+    expect(halves).toHaveLength(2);
+    const rest = halves[1];
+    const why = rest.split(". ")[0];
+    const next = rest.slice(why.length + 2);
+    expect(why).toMatch(phrase);
+    expect(next.toLowerCase()).not.toMatch(phrase);
+  };
+
+  it("does not say the bank decides twice", () => repeats("disputed", /bank/));
+  it("does not say the hand payout twice", () => repeats("manual_pending", /hand payout/));
+  it("does not say the settled refund twice", () => repeats("refunded", /settled refund/));
 });

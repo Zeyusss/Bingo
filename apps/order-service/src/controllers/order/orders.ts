@@ -6468,6 +6468,8 @@ export const resolveDeliveryDispute = async (
             );
           }
           refusedAmountMinor = totalMinorForRecord;
+          // The state the write's own re-read found, so the refusal below can name it.
+          const saw: { status: string | null } = { status: null };
           const write = (client?: Pick<typeof prisma, "orders">) => recordRefundOnOrder(
             orderId,
             { refundedMinor: order.refundedMinor, refundSettledMinor: (order as any).refundSettledMinor },
@@ -6501,6 +6503,8 @@ export const resolveDeliveryDispute = async (
               refundSettledBaseMinor: refundOutcome === "refunded" ? null : refundSettledMinor,
             }),
             client,
+            undefined,
+            saw,
           );
           // Keep the reservation until the debit replacing it commits. A local
           // failure after provider settlement leaves the order pending for reconciliation.
@@ -6524,6 +6528,10 @@ export const resolveDeliveryDispute = async (
               amountMinor: refusedAmountMinor,
               outcome: refundOutcome,
               reason: "settled_elsewhere",
+              // The state that refused it. `settled_elsewhere` is the answer for `refunded`,
+              // `disputed` and `manual_pending`, and the admin's sentence has to name which - one
+              // line for all three called a queued hand payout a settled refund.
+              refusedStatus: saw.status,
             });
           } else if (recorded === "moved") {
             refundRecorded = false;
@@ -6547,7 +6555,6 @@ export const resolveDeliveryDispute = async (
             amountMinor: refusedAmountMinor,
             outcome: refundOutcome,
             reason: "write_failed",
-            detail: recordError?.message ?? null,
           });
         }
       }
@@ -7892,7 +7899,9 @@ export const getRefundsNeedingAttention = async (
  * - "moved": the row changed between this read and this write, so the figures this
  *   record was priced from are no longer the row's.
  */
-const recordRefundOnOrder = async (
+// Exported for one case: the refusal's sentence names the state this function's re-read found, and
+// the only way to hold that is to drive the function. Nothing else imports it.
+export const recordRefundOnOrder = async (
   orderId: string,
   carried: { refundedMinor?: number | null; refundSettledMinor?: number | null },
   data: (figures: { refundedMinor: number; refundSettledMinor: number }) => Record<string, unknown>,
@@ -7907,6 +7916,11 @@ const recordRefundOnOrder = async (
   // at the top of the request. An event built at the call site would be a second instant, and
   // the log and the column could then commit two different amounts (row 1300).
   event?: (figures: { refundedMinor: number; refundSettledMinor: number }) => OrderEventInput,
+  // What the re-read found, handed back to a caller that has to explain the refusal. "settled-elsewhere"
+  // is the answer for three different states, and the sentence an admin reads names which one, so the
+  // caller cannot reconstruct it from the return value alone - and must not re-read the row to guess,
+  // which would be a second instant and could name a different state than the one that refused.
+  saw?: { status: string | null },
 ): Promise<"recorded" | "settled-elsewhere" | "moved"> => {
   // Re-read here, inside this call and AFTER anything that already wrote the row, because the claim
   // below binds the status it finds: an arm that hands this a status read before its provider call
@@ -7920,6 +7934,7 @@ const recordRefundOnOrder = async (
     })
     .catch(() => null);
   const statusAsRead = asRead ? (asRead.refundStatus ?? null) : null;
+  if (saw) saw.status = statusAsRead;
   // The states that mean this money is already somebody else's answer, from the
   // refund vocabulary in packages/utils/order-status.ts: "refunded" is money back,
   // "disputed" is the bank's decision about the same money, and "manual_pending" is a
@@ -9044,7 +9059,12 @@ const recordRefusedRefundRecord = async (input: {
   amountMinor: number | null;
   outcome: "refunded" | "pending" | "manual" | null;
   reason: "settled_elsewhere" | "row_moved" | "write_failed";
-  detail?: string | null;
+  /**
+   * The state the write's own re-read found, for the one reason that covers three of them:
+   * `settled_elsewhere` is answered for `refunded`, `disputed` and `manual_pending`, and the admin's
+   * sentence has to name which. Absent on the other two reasons, where there is nothing to name.
+   */
+  refusedStatus?: string | null;
 }): Promise<void> => {
   try {
     await prisma.$transaction((tx: Prisma.TransactionClient) =>
@@ -9060,7 +9080,7 @@ const recordRefusedRefundRecord = async (input: {
           amountMinor: input.amountMinor,
           refundOutcome: input.outcome,
           reason: input.reason,
-          detail: input.detail ?? null,
+          refusedStatus: input.refusedStatus ?? null,
         },
       }),
     );
@@ -9084,7 +9104,9 @@ const refundRecordRefusalsOf = (rows: any[]) =>
       amountMinor: typeof row.data?.amountMinor === "number" ? row.data.amountMinor : null,
       refundOutcome: typeof row.data?.refundOutcome === "string" ? row.data.refundOutcome : null,
       reason: typeof row.data?.reason === "string" ? row.data.reason : "unknown",
-      detail: typeof row.data?.detail === "string" ? row.data.detail : null,
+      // Read with the same type guard as the rest: an event written before this field existed
+      // answers undefined and the line falls back rather than claiming a state it was never told.
+      refusedStatus: typeof row.data?.refusedStatus === "string" ? row.data.refusedStatus : null,
     }));
 
 // cancel order
