@@ -533,6 +533,14 @@
       "kind": "library",
       "why": "Plans the merge of image rows that share one file_id, so a unique index on images.file_id can be added. Pure: no database and no writes, which is what lets a spec drive every conflict shape."
     },
+    "lib/aggregate-reply.js": {
+      "kind": "library",
+      "why": "One reader for the reply `$runCommandRaw` gives an aggregate, so a read that did not happen and a read that found nothing cannot arrive as the same value. `?? []` made them the same, and check-objectid-columns.mjs ended on \"every column holds ObjectIds\" over a reply it could not parse. Imported by that check and available to the index scripts #2105 fixed by hand; a second spelling of this guard is how the two drift apart."
+    },
+    "lib/aggregate-reply.d.ts": {
+      "kind": "library",
+      "why": "The types for lib/aggregate-reply.js, written beside it because the library is plain JavaScript imported from an .mjs check and from a .ts spec, and a declaration is what lets the spec call the reader without a cast. Types only: no runtime code, and the audit's walk sees it as a file in scripts/ that the register has to account for."
+    },
     "lib/index-definition.js": {
       "kind": "library",
       "why": "The index two runners create, declared once: the name, the columns, and the partial filter that makes the index apply only to the rows it is about. Imported by scripts/create-open-case-index.mjs and scripts/create-withdrawal-reference-index.mjs, so the two cannot describe the same index differently, and by tests/unit/create-scripts-check-the-index-not-its-name.spec.ts."

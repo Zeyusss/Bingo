@@ -23,6 +23,18 @@
 // rows that are not, by collection and by column, so a person can decide whether they are scratch
 // data to delete or a write path nobody knows about. It reads only.
 //
+// A row that is not an ObjectId is not one kind of row, and the report used to say only that it was
+// a string. A string that is a valid 24-hex literal is convertible: a reader building an ObjectId
+// from it lands on the same row the writer meant. A 24-character value that is not hex - an order
+// number padded to the length, say - is not convertible at all: the driver throws on it while
+// building the id, so the reader fails loudly instead of missing the row. Both were printed as
+// "string", and which one a row was decided whether the answer was a repair or a rewrite. Every
+// offending row now carries its own verdict, and the column's finding carries the count.
+//
+// What this still does not check: whether an ObjectId-typed value is the id anybody meant. It reads
+// the type and, for a string, whether the driver could parse it - not whether the row points at a
+// record that exists. An orphan id of the right type is a different question with its own row.
+//
 // The two `_id` columns are acceptance-bearing and the other seven are not, because they are not
 // the same kind of fact. A string `userId`, `shopId`, `helpRequestId` or `orderId` is convertible
 // and must be a plain red. A string `_id` cannot be repaired by an update at all - the row cannot
@@ -30,8 +42,10 @@
 // to it - and one such row is kept on purpose so this guard has a real instance to red against.
 // That row is accepted in the baseline the migration already uses, keyed by row id and one
 // directionally: more than recorded is a finding named by id, fewer is printed and not failed.
+import fs from "node:fs";
 import { PrismaClient } from "@prisma/client";
 import { DEFAULT_BASELINE, readBaseline, verdict, verdictLines } from "./objectid-unaddressable-baseline.mjs";
+import { firstBatch, singleCount } from "./lib/aggregate-reply.js";
 
 const prisma = new PrismaClient();
 
@@ -74,7 +88,7 @@ const typeCounts = async (collection, column) => {
     pipeline: [{ $group: { _id: { $type: `$${column}` }, n: { $sum: 1 } } }],
     cursor: {},
   });
-  return answer?.cursor?.firstBatch ?? [];
+  return firstBatch(answer);
 };
 
 const offending = async (collection, column, label) => {
@@ -87,7 +101,7 @@ const offending = async (collection, column, label) => {
     ],
     cursor: {},
   });
-  return answer?.cursor?.firstBatch ?? [];
+  return firstBatch(answer);
 };
 
 /**
@@ -113,11 +127,7 @@ const idRows = async (collection, label) => {
   // A reply without a batch is a read that did not happen, and an empty list here means "every row
   // is addressable" - the pass this whole arm exists to withhold. It throws rather than returning
   // nothing, so a broken read is a failure beside the column, not a clean database.
-  const batch = answer?.cursor?.firstBatch;
-  if (answer?.ok !== 1 || !Array.isArray(batch)) {
-    throw new Error("the aggregate answered without a batch of rows");
-  }
-  return batch.map((row) => ({
+  return firstBatch(answer).map((row) => ({
     rowId: readable(row._id),
     label: readable(row[label]),
     collection,
@@ -142,10 +152,63 @@ const readable = (value) => {
   return String(value);
 };
 
+/**
+ * Whether a string is a 24-hex literal, which is the only string shape the driver turns into an id.
+ *
+ * Case is not part of it: the driver's parser accepts either, and a lowercase-only test would report
+ * a convertible row as a thrower.
+ */
+export const isHex24 = (value) => typeof value === "string" && /^[0-9a-fA-F]{24}$/.test(value);
+
+/** The row as the report prints it, with the one thing about the value the type count cannot say. */
+export const describeOffendingRow = (row, column, label) => {
+  const value = row?.[column];
+  const note =
+    typeof value === "string"
+      ? isHex24(value)
+        ? "  (a valid 24-hex literal: a reader that builds an ObjectId from it finds this row)"
+        : "  (NOT a valid 24-hex literal: a reader that builds an ObjectId from it throws instead of missing it)"
+      : "";
+  return `  _id ${readable(row?._id)}  ${column} ${readable(value)}  ${label} ${readable(row?.[label])}${note}`;
+};
+
+/**
+ * How many of a column's string rows the driver cannot parse as an id.
+ *
+ * Its own query because the type count cannot see it: `string` covers both shapes. A failure here is
+ * said beside the finding and not thrown, for the same reason the listing is - the count above has
+ * already measured the column, and exit 2 would deny it.
+ */
+const unparsableStrings = async (collection, column) => {
+  const answer = await prisma.$runCommandRaw({
+    aggregate: collection,
+    pipeline: [
+      { $match: { [column]: { $type: "string" } } },
+      { $match: { [column]: { $not: { $regex: "^[0-9a-fA-F]{24}$" } } } },
+      { $count: "n" },
+    ],
+    cursor: {},
+  });
+  // `?? 0` here would say "every one of them is a valid 24-hex literal" over a reply nobody read -
+  // the same collapse as `?? []`, one level down: an absent count is not the count zero.
+  return singleCount(answer);
+};
+
 const main = async () => {
   // The routing, printed as the table it is, with no database: which columns are acceptance-bearing
   // and which are not. This is what the unit case compares, so the decision is pinned as an answer
   // over nine entries rather than as three strings in the source.
+  // The row printer, as an answer over rows handed to it, with no database: this is what the unit
+  // case compares, so the difference between a convertible string and a thrower is pinned at the
+  // line the report prints rather than in the shape of the code that builds it.
+  if (process.argv.includes("--describe-rows")) {
+    const file = process.argv[process.argv.indexOf("--describe-rows") + 1];
+    for (const entry of JSON.parse(fs.readFileSync(file, "utf8"))) {
+      console.log(describeOffendingRow(entry.row, entry.column, entry.label));
+    }
+    return 0;
+  }
+
   if (process.argv.includes("--columns")) {
     console.log(
       JSON.stringify(COLUMNS.map((entry) => ({ ...entry, acceptanceBearing: isAcceptanceBearing(entry.column) }))),
@@ -179,7 +242,7 @@ const main = async () => {
     // it, with the filter to read the rows by hand.
     try {
       for (const row of await offending(collection, column, label)) {
-        console.error(`  _id ${readable(row._id)}  ${column} ${readable(row[column])}  ${label} ${readable(row[label])}`);
+        console.error(describeOffendingRow(row, column, label));
       }
     } catch (error) {
       const reason = String(error?.message ?? error).split("\n").map((line) => line.trim()).filter(Boolean)[0] ?? String(error);
@@ -187,6 +250,20 @@ const main = async () => {
     }
     const wrongTotal = wrong.reduce((sum, entry) => sum + Number(entry.n ?? 0), 0);
     if (wrongTotal > SAMPLE) console.error(`  ... and ${wrongTotal - SAMPLE} more.`);
+    // The type count says "string" for a convertible row and for a thrower alike, so the count of
+    // throwers is its own read. A column with none says so, because silence there reads as "not
+    // checked", and this line is the difference between a repair list and a rewrite list.
+    try {
+      const unparsable = await unparsableStrings(collection, column);
+      console.error(
+        unparsable === 0
+          ? "  every one of them is a valid 24-hex literal: a reader that builds an ObjectId from it finds the row, so these are convertible."
+          : `  ${unparsable} of them is not a valid 24-hex literal: a reader that builds an ObjectId from it throws instead of missing the row.`,
+      );
+    } catch (error) {
+      const reason = String(error?.message ?? error).split("\n").map((line) => line.trim()).filter(Boolean)[0] ?? String(error);
+      console.error(`  how many of them the driver can parse was not measured (${reason.slice(0, 200)}); each row above carries its own verdict.`);
+    }
     if (acceptanceBearing) {
       // One entry per row id, compared one directionally against the same file the migration uses:
       // a row that is recorded is accepted and says so, a row that is not is a finding named by id.
