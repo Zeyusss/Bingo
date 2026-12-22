@@ -619,7 +619,9 @@ it("gives a reopened case's second reversal its own event id, so it is not dropp
   const reopenRes = res();
   await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, reopenRes);
   expect(reopenRes.status).toHaveBeenCalledWith(200);
-  expect(redis.__store.has("case-decision:case-1")).toBe(false);
+  // Nothing clears the key any more: the round the reopen ended keeps its marker until its TTL, and
+  // the decision after it is admitted because that marker names a round the case has left.
+  expect(redis.__store.get("case-decision:case-1")).toBe("decided");
   prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, reopenedAt });
   prisma.orders.findUnique.mockResolvedValue({ ...order, refundedMinor: 1000 });
   prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 1000, refundStatus: null });
@@ -731,13 +733,11 @@ describe("the decided marker names its round", () => {
     }
   });
 
-  it("the reopen clears the marker for the round it ends, leaving the key empty", async () => {
-    // The case that separates the clear from the refusal covering for it: if the reopen passed the
-    // generation it is about to write instead of the one it read, the clear would delete nothing and
-    // every reopen would silently keep its marker - with the suite still green, because the refusal's
-    // stale-marker branch admits the next decision either way.
-    const marker = `decided:${ROUND}`;
-    redis.__store.set("case-decision:case-1", marker);
+  it("the reopen leaves the marker for the round it ended, because nothing clears it any more", async () => {
+    // The state the row is about, asserted rather than a clean state a delete was manufacturing. The
+    // reopen no longer touches the key: the marker it ends stays until its TTL, or until a decision on
+    // a later round clears it as spent.
+    redis.__store.set("case-decision:case-1", `decided:${ROUND}`);
     prisma.order_cases.findUnique.mockResolvedValue({
       ...openCase,
       status: "decided",
@@ -749,7 +749,31 @@ describe("the decided marker names its round", () => {
     await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
 
     expect(r.status).toHaveBeenCalledWith(200);
-    expect(redis.__store.has("case-decision:case-1")).toBe(false);
+    expect(redis.__store.get("case-decision:case-1")).toBe(`decided:${ROUND}`);
+  });
+
+  it("the next decision on the new round proceeds, and the key ends holding the new round's marker", async () => {
+    // The ordinary path this row exists for: the reopen left the ended round's marker behind, and the
+    // decision after it is admitted because the marker names a round the case has left.
+    const nextRound = new Date("2026-12-09T11:00:00.000Z");
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, reopenedAt: nextRound });
+    redis.__store.set("case-decision:case-1", `decided:${ROUND}`);
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(redis.__store.get("case-decision:case-1")).toBe(`decided:${nextRound.getTime()}`);
+  });
+
+  it("a marker naming the new round still refuses, which is what proves the compare reads rounds", async () => {
+    const nextRound = new Date("2026-12-09T11:00:00.000Z");
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, reopenedAt: nextRound });
+    redis.__store.set("case-decision:case-1", `decided:${nextRound.getTime()}`);
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "decision_in_progress" });
+    expect(redis.__store.get("case-decision:case-1")).toBe(`decided:${nextRound.getTime()}`);
   });
 });
 

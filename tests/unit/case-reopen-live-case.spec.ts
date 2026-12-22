@@ -113,7 +113,9 @@ describe("reopening a case on an order that another case holds", () => {
     const { r, store } = await reopen();
 
     expect(r.json).toHaveBeenCalledWith(expect.objectContaining({ reopened: true }));
-    expect(redis.__store.has("case-decision:case-A")).toBe(false);
+    // The reopen no longer clears the marker: it stays for the round it ended, and the next decision
+    // is admitted because that marker names a round the case has left.
+    expect(redis.__store.get("case-decision:case-A")).toBe("decided");
     expect(store.case.status).toBe("open");
     expect(store.order.openCaseId).toBe("case-A");
   });
