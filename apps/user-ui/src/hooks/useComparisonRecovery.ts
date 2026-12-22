@@ -1,5 +1,24 @@
 'use client';
 
+import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
+
+/**
+ * The day a product was last viewed, in the shop's zone rather than the device's.
+ *
+ * Extracted so a case can call it with an instant and read the string: the format sat inside a
+ * callback, which is the third of three sites in one cut and the one that would otherwise have been
+ * the third nobody verified.
+ */
+export const lastViewedDay = (lastViewed: string | number | Date, now: Date = new Date()): string => {
+  const date = new Date(lastViewed);
+  return date.toLocaleDateString("en-US", {
+    timeZone: BUSINESS_TIME_ZONE,
+    month: "short",
+    day: "numeric",
+    year: date.getFullYear() !== now.getFullYear() ? "numeric" : undefined,
+  });
+};
+
 import { useEffect, useState } from 'react';
 import { useComparisonStore } from '../store/comparisonStore';
 
@@ -141,12 +160,8 @@ export const useComparisonRecovery = () => {
       const oldestProduct = products.reduce((oldest, product) => 
         product.lastViewed < oldest.lastViewed ? product : oldest
       );
-      const date = new Date(oldestProduct.lastViewed);
-      return date.toLocaleDateString('en-US', { 
-        month: 'short', 
-        day: 'numeric',
-        year: date.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined
-      });
+      // The format lives in `lastViewedDay` so a case can drive it; this line is the site.
+      return lastViewedDay(oldestProduct.lastViewed);
     }
     
     const weeks = Math.floor(days / 7);
@@ -182,4 +197,5 @@ export const useComparisonRecovery = () => {
       return `${days} days old`;
     }
   };
+
 };

@@ -1,5 +1,36 @@
 "use client";
-import React, { useEffect, useState } from "react";
+import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
+
+/**
+ * A shop's Joined / Updated day, in the platform's zone rather than the device's.
+ *
+ * One function for the two lines that print it, so the pair cannot drift and a case can call it
+ * with an instant. `shape` picks which of the two lines' formats to print: Joined prints a month and
+ * a year and no day, Updated prints a month and a day and no year. Neither shape is decided here -
+ * both are what the page printed before this cut, kept exactly so a zone fix changes no character a
+ * seller reads.
+ */
+export const shopDay = (value: string | Date, shape: "joined" | "updated"): string => {
+  const date = new Date(value);
+  // Each line keeps the string it printed before this cut. A zone fix must not change a character a
+  // seller reads: the date was already right for every reader in the shop's zone, and the fix exists
+  // only for readers whose zone differs. Joined never printed a day; Updated never printed a year.
+  // If either shape should change, that is its own row with its own sentence, not something a zone
+  // fix decides.
+  return shape === "joined"
+    ? date.toLocaleDateString("en-US", {
+        timeZone: BUSINESS_TIME_ZONE,
+        month: "short",
+        year: "numeric",
+      })
+    : date.toLocaleDateString("en-US", {
+        timeZone: BUSINESS_TIME_ZONE,
+        month: "short",
+        day: "numeric",
+      });
+};
+
+import { useEffect, useState } from "react";
 import Image from "next/image";
 import {
   Star,
@@ -243,12 +274,7 @@ const Page = () => {
                           <span className="text-xs font-medium">
                             Joined{" "}
                             {seller?.shop?.createdAt
-                              ? new Date(
-                                  seller.shop.createdAt
-                                ).toLocaleDateString("en-US", {
-                                  month: "short",
-                                  year: "numeric",
-                                })
+                              ? shopDay(seller.shop.createdAt, "joined")
                               : "N/A"}
                           </span>
                         </div>
@@ -257,12 +283,7 @@ const Page = () => {
                           <span className="text-xs font-medium">
                             Updated{" "}
                             {seller?.shop?.updatedAt
-                              ? new Date(
-                                  seller.shop.updatedAt
-                                ).toLocaleDateString("en-US", {
-                                  month: "short",
-                                  day: "numeric",
-                                })
+                              ? shopDay(seller.shop.updatedAt, "updated")
                               : "N/A"}
                           </span>
                         </div>

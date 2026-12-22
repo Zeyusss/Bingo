@@ -1,4 +1,5 @@
 "use client";
+import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
 import React, { useEffect, useState } from "react";
 import { ArrowLeft, Loader2, CheckCircle2, XCircle } from "lucide-react";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
@@ -153,11 +154,20 @@ type CaseRead = { kind: "case"; row: CaseOnOrder } | { kind: "none" } | { kind: 
  * Read in the reader's own clock: a promise is a calendar date, which is why the
  * delivery line above pins UTC, but a deadline is an instant that already happened.
  */
-const caseMoment = (value: string | null): string | null => {
+export const caseMoment = (value: string | null): string | null => {
   if (!value) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
-  const day = date.toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
+  // The day in the shop's own zone, the same constant the buyer's pages use: a device set away
+  // from Cairo printed a different day for the same instant near midnight. The time below is still
+  // the reader's local hours and is a separate defect - this cut does not fix it, and the case it
+  // carries does not claim to.
+  const day = date.toLocaleDateString("en-GB", {
+    timeZone: BUSINESS_TIME_ZONE,
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
   const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
   return `${day} at ${time}`;
 };
