@@ -44,7 +44,12 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
 import { formatEgp } from "../../packages/utils/currency";
-import { REFUND_STATES, REFUND_PENDING_SENTENCE, type RefundState } from "../../packages/utils/refund-copy";
+import {
+  HAND_REFUND_OWED_SENTENCE,
+  REFUND_STATES,
+  REFUND_PENDING_SENTENCE,
+  type RefundState,
+} from "../../packages/utils/refund-copy";
 import { EMPTY_BUYER_SUPPORT } from "../../packages/utils/order-support";
 import {
   ABSENCE,
@@ -192,4 +197,30 @@ it("prints the money that moved, and only that, under its own label", async () =
 
   PRESENCE("Refunded");
   FIGURE(Number(fixture.refundSettledMinor), (minor) => formatEgp(minor / 100));
+});
+
+/* ------------------------------------------------------------------------------------------- *
+ * The derived state: a provider refusal, which no row holds.
+ *
+ * `manual_refused` is not in REFUND_STATES because nothing writes it - `refundStatusOf` derives it
+ * from `manual` plus `refundProviderRefusedAt`. So the walker above cannot reach it, and without
+ * this case the buyer's page could stop answering it with nothing red. The payload is the ordinary
+ * `manual` row with the stamp the refusal door writes (orders.ts:6476), which is what the page
+ * receives in production.
+ * ------------------------------------------------------------------------------------------- */
+describe("a refund the provider refused", () => {
+  it("says the attempt was refused, rather than reading as a choice somebody made", async () => {
+    await open(
+      orderRow({
+        refundStatus: "manual",
+        refundedMinor: TOTAL_MINOR,
+        refundProviderRefusedAt: "2026-12-20T10:00:00.000Z",
+      }),
+    );
+
+    const shown = text();
+    expect(shown).toMatch(/refused/i);
+    expect(shown).not.toContain(HAND_REFUND_OWED_SENTENCE);
+    ABSENCE();
+  });
 });

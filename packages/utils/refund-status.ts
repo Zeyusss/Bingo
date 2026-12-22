@@ -11,6 +11,7 @@
 
 import { formatEgp } from "@packages/utils/currency";
 import { stateOf } from "@packages/utils/refund-in-flight";
+import { providerRefusedRefund } from "@packages/utils/refund-refusal";
 
 /**
  * The ledger's answer about who paid, read from the case route's response.
@@ -58,6 +59,12 @@ export type RefundStatus = RefundState;
 type OrderRefund = {
   status?: string | null;
   refundStatus?: string | null;
+  /**
+   * The attempt record: the provider answered that it will not send this refund. Read only through
+   * `providerRefusedRefund`, which pairs it with the status a refusal leaves behind, because the
+   * stamp survives the money being paid back another way.
+   */
+  refundProviderRefusedAt?: unknown;
   paymentMethod?: string | null;
   /**
    * How the money went back, when the server can say. A hand payout is cash
@@ -171,6 +178,10 @@ export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
   // folded state this reader cannot voice falls through to the column rather than
   // inventing a word for it.
   const folded = refundStateForMoneyState(order.state?.moneyState);
+  // A refusal is `manual` plus the stamp, and the two together are a state of their own: the
+  // provider was asked and said no. `manual` alone cannot say that - it has three writers and two
+  // of them never had a card in play - so the buyer read a sentence that sounded like a choice.
+  if (folded === "manual" && providerRefusedRefund(order)) return "manual_refused";
   if (folded) return folded;
   // Trimmed, because this is where the column is read and every guard downstream assumes the
   // value it is given is one this list can hold. A status with whitespace is not an unknown state -
@@ -195,6 +206,7 @@ export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
     "disputed",
   ];
   if (!known.includes(value)) return null;
+  if (value === "manual" && providerRefusedRefund(order)) return "manual_refused";
   // A refund can be recorded on an order that still reads Paid: a refund made
   // in the Stripe dashboard moves the money and only sets refundStatus, and the
   // buyer used to see "Paid" and a total they had already been given back. The
