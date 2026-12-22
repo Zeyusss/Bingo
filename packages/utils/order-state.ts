@@ -86,6 +86,12 @@ export const ORDER_EVENT_KINDS = [
   // reason it has its own kind rather than a flag on refund_failed is that a replay
   // comparing two values against two facts cannot have one produce the other.
   "refund_unverified",
+  // The provider answered and the order refused the answer: the record write was
+  // rejected, so the money moved and the columns do not say so. Its own kind because
+  // neither of the two above is true - the refund did not fail and the provider was not
+  // unreadable - and because a refusal a person has to settle by hand is exactly the
+  // fact a reconciliation looks for.
+  "refund_record_refused",
   "chargeback_opened",
   "chargeback_won",
   "chargeback_lost",
@@ -604,6 +610,7 @@ export const KNOWN_ORDER_EVENT_KINDS = [
   "refund_settled",
   "refund_failed",
   "refund_unverified",
+  "refund_record_refused",
   "chargeback_opened",
   "chargeback_lost",
   "chargeback_won",
@@ -830,6 +837,14 @@ export const applyOrderEvent = (
       // check. It is not terminal either - the sweep asks again - so it must not
       // read as an outcome.
       return next({ moneyState: "refund_unverified" });
+    case "refund_record_refused":
+      // A fact about the record, not about the money, and it decides no field. The columns this
+      // write would have moved are exactly the ones that did not move, so an arm that set one
+      // here would disagree with the row the replay check compares it against - and the row is
+      // right: the refund is real at the provider and the order still does not carry it. What
+      // the arm is for is the log: a person reconciling this order can find the figure that was
+      // refused and why, which the columns cannot say.
+      return state;
     case "chargeback_opened":
     case "chargeback_lost":
       return next({ moneyState: "disputed" });

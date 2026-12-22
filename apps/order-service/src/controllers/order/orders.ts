@@ -6446,6 +6446,10 @@ export const resolveDeliveryDispute = async (
       // person has to write it down before anything else decides a refund on this
       // order.
       if (refundOutcome !== "pending") {
+        // The figure this write refuses to record, kept outside the try so the refusal arms below
+        // can still name it after the write that carried it has thrown. Null means there was no
+        // figure to refuse: the arm that refuses a total it cannot price.
+        let refusedAmountMinor: number | null = null;
         try {
           // The figure this write records is the order's total in minor units, and a total that
           // cannot be priced is not a figure: `refundedMinor` would hold NaN and `refundOwedMinor`
@@ -6459,6 +6463,7 @@ export const resolveDeliveryDispute = async (
               `its total cannot be priced (${String(order.total)}), and this write records the refunded figure from it`,
             );
           }
+          refusedAmountMinor = totalMinorForRecord;
           const write = (client?: Pick<typeof prisma, "orders">) => recordRefundOnOrder(
             orderId,
             { refundedMinor: order.refundedMinor, refundSettledMinor: (order as any).refundSettledMinor },
@@ -6510,17 +6515,36 @@ export const resolveDeliveryDispute = async (
             logger.error(
               `Order ${order.id}: the provider answered ${refundOutcome}, but the order now records a settled refund. Nothing was written over it; a person decides which is true.`,
             );
+            await recordRefusedRefundRecord({
+              orderId: order.id,
+              amountMinor: refusedAmountMinor,
+              outcome: refundOutcome,
+              reason: "settled_elsewhere",
+            });
           } else if (recorded === "moved") {
             refundRecorded = false;
             logger.error(
               `Could not record the refund status of order ${order.id}: the row moved under the write. The refund is ${refundOutcome} at the provider and the order does not say so.`,
             );
+            await recordRefusedRefundRecord({
+              orderId: order.id,
+              amountMinor: refusedAmountMinor,
+              outcome: refundOutcome,
+              reason: "row_moved",
+            });
           }
         } catch (recordError: any) {
           refundRecorded = false;
           logger.error(
             `Could not record the refund status of order ${order.id}: ${recordError?.message}. The refund is ${refundOutcome} at the provider and the order does not say so.`,
           );
+          await recordRefusedRefundRecord({
+            orderId: order.id,
+            amountMinor: refusedAmountMinor,
+            outcome: refundOutcome,
+            reason: "write_failed",
+            detail: recordError?.message ?? null,
+          });
         }
       }
       if (refundOutcome === "manual") {
@@ -8996,6 +9020,49 @@ const alertAdminsRefundNotRecorded = async (
   } catch (notifyError) {
     logger.error(
       `Order ${order.id} has ${words} and the order could not be updated, and the admin was not notified: ${(notifyError as Error)?.message}`,
+    );
+  }
+};
+
+// A refund the provider answered and the order refused to record, on the order's own log.
+//
+// The three refusals on the dispute resolution's refund write - the row moved under it, the row
+// already records a settled refund, or the write threw - used to leave the order's log with
+// nothing: a logger line and an admin alert, neither of which a reconciliation can read. The
+// provider's answer stands whatever the write did, so the money is somewhere and the order does
+// not say so; this appends the fact with the figure that was refused and the reason, and moves no
+// column, because no column moved.
+//
+// It never throws into the caller. The write it is recording has already failed, and a trace that
+// took the response down with it would lose the answer as well as the record.
+const recordRefusedRefundRecord = async (input: {
+  orderId: string;
+  amountMinor: number | null;
+  outcome: "refunded" | "pending" | "manual" | null;
+  reason: "settled_elsewhere" | "row_moved" | "write_failed";
+  detail?: string | null;
+}): Promise<void> => {
+  try {
+    await prisma.$transaction((tx: any) =>
+      recordOrderEventOnly(tx, {
+        orderId: input.orderId,
+        kind: "refund_record_refused",
+        actorType: "system",
+        // The cause, not a shape: this dispute resolution refusing this answer. A retry that
+        // refuses again for the same reason is the same fact and appends once; a different
+        // reason is a different fact and gets its own row.
+        discriminator: `dispute-refund-record:${input.outcome}:${input.reason}`,
+        data: {
+          amountMinor: input.amountMinor,
+          refundOutcome: input.outcome,
+          reason: input.reason,
+          detail: input.detail ?? null,
+        },
+      }),
+    );
+  } catch (traceError: any) {
+    logger.error(
+      `Order ${input.orderId}: the refund record was refused (${input.reason}) and the order's log could not be told either: ${traceError?.message}`,
     );
   }
 };
