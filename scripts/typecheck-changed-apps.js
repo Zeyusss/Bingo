@@ -48,6 +48,7 @@
 // check excludes declaration files, and it does.
 const fs = require("node:fs");
 const path = require("node:path");
+const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 const { parseErrors } = require("./typecheck-specs.js");
 const { planFor } = require("./typecheck-lib.js");
@@ -600,7 +601,103 @@ const absence = (changed, compiled, { filesGiven = true } = {}) => {
   return specs.length === 0 ? "no-changed-path" : "no-importing-project";
 };
 
-const nothingToCheck = (changed, compiled, { configMeasured = false } = {}) => {
+/**
+ * The changed files under `tests/` that no project owns, compiled scoped to themselves.
+ *
+ * `tests/helpers/*.ts` and the fixtures beside them are imported by specs and compiled by no project:
+ * the changed-specs gate compiles the spec files, and the whole-tree run that used to cover the rest
+ * cannot finish on a small box (measured: exit 2 after 43 s, 101 findings dropped). So a diff that
+ * touched a helper had no measurement at all, and this step said so - correctly - with exit 2, which
+ * the `typecheck` job reports as a failure. A gate that refuses to lie is right; a gate that cannot
+ * be satisfied by a legitimate diff is unreachable, and this compiles the files instead.
+ *
+ * The config extends the same pinned `tests/tsconfig.specs.json` the changed-specs gate uses, so the
+ * helpers resolve against the paths, libs and ambient types their importers see. `files` and
+ * `include` are both overridden and the pinned config's own root files are carried forward, for the
+ * reason that gate records: overriding `files` drops the declarations the pinned config had to add.
+ * Measured: 2.4 s for two helpers at a 2048 MB heap, and it reds with exit 2 on a real type error -
+ * the whole-project compile is what dies at ~994 MB, a scoped one never gets near it.
+ */
+/**
+ * Which generated Prisma client this run compiled against.
+ *
+ * `node_modules/.prisma/client` is shared and any lane can run `prisma generate` against a different
+ * schema, so the same `tsc` command on the same head exits 0 or 2 depending on who ran last: a
+ * worktree whose schema holds `admin_recovery_codes` reported it missing because the client present
+ * was generated from another schema, and the same cut at an earlier head had exited 0. A local
+ * type-check result is only as good as the client that happened to be there, and nothing in the
+ * output said which one that was. A scoped compile is more exposed to this than a whole-project one,
+ * because there is less else in the run to notice.
+ *
+ * The digests are printed rather than compared: two lanes checking the same head at different times
+ * can now see whether they used the same client, which is the half of the row this step can settle.
+ * Generating the client here would settle the other half and costs a `prisma generate` on every run.
+ */
+const describePrismaClient = () => {
+  const digest = (file) => {
+    try {
+      return crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex").slice(0, 12);
+    } catch {
+      return null;
+    }
+  };
+  const client = path.join(ROOT, "node_modules/.prisma/client/index.d.ts");
+  const schema = path.join(ROOT, "prisma/schema.prisma");
+  const clientDigest = digest(client);
+  const schemaDigest = digest(schema);
+  let clientMtime = null;
+  try {
+    clientMtime = fs.statSync(client).mtime.toISOString();
+  } catch {
+    clientMtime = null;
+  }
+  return (
+    `prisma client: ${clientDigest ? `node_modules/.prisma/client/index.d.ts sha256:${clientDigest} mtime ${clientMtime}` : "absent"}` +
+    ` | prisma/schema.prisma sha256:${schemaDigest ?? "absent"}`
+  );
+};
+
+const TESTS_CONFIG = "tests/tsconfig.specs.json";
+const TESTS_TEMP_CONFIG = "tests/tsconfig.changed-apps-tests.tmp.json";
+
+const compileChangedTests = (files) => {
+  const target = path.join(ROOT, TESTS_TEMP_CONFIG);
+  let pinned = [];
+  try {
+    const raw = fs.readFileSync(path.join(ROOT, TESTS_CONFIG), "utf8").replace(/^\s*\/\/.*$/gm, "");
+    pinned = (JSON.parse(raw).files || []).map((file) =>
+      path
+        .relative(path.dirname(target), path.resolve(path.dirname(path.join(ROOT, TESTS_CONFIG)), file))
+        .split(path.sep)
+        .join("/"),
+    );
+  } catch (error) {
+    throw new CannotRun(`could not read ${TESTS_CONFIG}: ${error.message}`);
+  }
+  const relative = files.map((file) =>
+    path.relative(path.dirname(target), path.join(ROOT, file)).split(path.sep).join("/"),
+  );
+  try {
+    fs.writeFileSync(
+      target,
+      `${JSON.stringify({ extends: "./tsconfig.specs.json", include: [], files: [...relative, ...pinned] }, null, 2)}\n`,
+      "utf8",
+    );
+  } catch (error) {
+    throw new CannotRun(`could not write ${TESTS_TEMP_CONFIG}: ${error.message}`);
+  }
+  try {
+    return compile(TESTS_TEMP_CONFIG);
+  } finally {
+    try {
+      fs.rmSync(target, { force: true });
+    } catch {
+      // Nothing to do: the file is overwritten by the next run and ignored by git.
+    }
+  }
+};
+
+const nothingToCheck = (changed, compiled, { configMeasured = false, scopeOnly = false } = {}) => {
   if (changed.length === 0) return 0;
   const specs = changed.filter((file) => compiled.has(file));
   // The config is measured by the full comparison rather than by either slice, so it is not an
@@ -636,9 +733,40 @@ const nothingToCheck = (changed, compiled, { configMeasured = false } = {}) => {
   // compile it - no project owns it - and the changed-specs check does not read it either, so a
   // neutral would describe it as accounted for when nothing looked at it at all.
   if (otherTests.length > 0) {
-    throw new CannotRun(
-      `${otherTests.length} changed file(s) under tests/ are not in the evidence the changed-specs step wrote (${otherTests.join(", ")}). Neither this step nor that one type-checks them, so nothing was measured.`,
-    );
+    // The specs config is not a file a scoped compile can measure: it decides how every spec
+    // resolves, and a config that lists no files compiles nothing and exits 0, which would read as
+    // clean. A change to it is measured by the whole-tree comparison or not at all, so it keeps the
+    // refusal while the helpers beside it get compiled.
+    if (otherTests.includes(SPECS_CONFIG)) {
+      throw new CannotRun(
+        `${otherTests.length} changed file(s) under tests/ are not in the evidence the changed-specs step wrote (${otherTests.join(", ")}). Neither this step nor that one type-checks them, so nothing was measured.`,
+      );
+    }
+    // The scope step decides whether the compiler runs at all, so it names the set and stops there:
+    // compiling here would make the cheap decision as expensive as the measurement it decides.
+    if (scopeOnly) {
+      console.log(
+        `will compile ${otherTests.length} changed file(s) under tests/ that no project owns, scoped to them: ${otherTests.join(", ")}`,
+      );
+      // Exit 0, not 3: the workflow reads 3 as "not applicable" and skips the step that would do the
+      // compiling. The set is named and the compile step below is the one that measures it.
+      return 0;
+    } else {
+      const { errors } = compileChangedTests(otherTests);
+      const result = verdict({ changed, errors });
+      if (result.added.length > 0) {
+        for (const entry of result.added) console.error(`  NEW_ERROR  ${entry.file}  ${entry.code} ${entry.message}`);
+        console.error(
+          `${result.added.length} error(s) in ${new Set(result.added.map((entry) => entry.file)).size} changed file(s) under tests/, compiled scoped to those files.`,
+        );
+        return 1;
+      }
+      // Measured rather than refused: the files were compiled and none of them reported an error.
+      console.log(
+        `compiled ${otherTests.length} changed file(s) under tests/ that no project owns, scoped to them: ${otherTests.join(", ")}`,
+      );
+      return 0;
+    }
   }
   // A diff with no spec in it and nothing under apps/ or packages/ is a diff this step never had a
   // claim over: docs, a workflow, a script. Failing on it would put a red on every documentation
@@ -661,6 +789,9 @@ const nothingToCheck = (changed, compiled, { configMeasured = false } = {}) => {
 
 const main = () => {
   const { base, files, scopeOnly, specsEvidence, evidenceOut } = parseArgs(process.argv.slice(2));
+  // Said before anything is compiled, so a green and a red can both be read against the client that
+  // produced them - the same command on the same head answers differently under a different client.
+  console.log(describePrismaClient());
   const head = (() => {
     try {
       return git(["rev-parse", "HEAD"])[0] ?? null;
@@ -721,7 +852,7 @@ const main = () => {
     // with nothing under apps/ or packages/ has no claim over this step, and a spec-only diff
     // compiled a set whose imports belong to no project. Both are named; neither is a pass.
     writeEvidence(evidenceOut, { base, head, apps: [], reason: absence(changed, compiled) });
-    const code = nothingToCheck(changed, compiled, { configMeasured });
+    const code = nothingToCheck(changed, compiled, { configMeasured, scopeOnly });
     return configCode !== null && configCode !== 0 ? configCode : code;
   }
   // Written before the scope-only return, because the workflow's first call is that one: the file

@@ -365,10 +365,11 @@ describe("a check that did not happen", () => {
     expect(result.stderr).toContain("left over from another diff");
   });
 
-  it("does not account for a declaration file the other check excludes", () => {
+  it("compiles scoped a declaration file the other check excludes, rather than failing it", () => {
     // The control that broke the pattern version: tests/unit/x.d.ts matches the path shape, and
     // typecheck-changed-specs.js excludes declaration files from its own selection, so nothing
-    // compiled it. Verified-empty evidence must not turn that into a skip.
+    // compiled it. The scoped compile now measures it instead, so the gate reports a compile rather
+    // than a check that did not happen - a file nothing compiles is a file nobody can be wrong in.
     //
     // The file is written for this case and removed again: a declaration file committed to the
     // tree would be a changed file in the very pull request that adds it, which this step would
@@ -379,19 +380,24 @@ describe("a check that did not happen", () => {
       const evidence = evidenceFor([]);
       const result = runGate("tests/unit/fixtures/typecheck-gate-control.d.ts", "--specs-evidence", evidence);
 
-      expect(result.status).toBe(2);
-      expect(result.stderr).toContain("are not in the evidence");
+      expect(result.status).toBe(0);
+      expect(result.stderr).not.toContain("are not in the evidence");
+      expect(result.stdout + result.stderr).toContain("scoped to them");
     } finally {
       unlinkSync(control);
     }
   });
 
-  it("fails a test file neither instrument compiles", () => {
+  it("compiles scoped a test file neither instrument compiles, rather than failing it", () => {
+    // The same shape as the declaration file above, on a real helper: neither instrument's own
+    // selection covers it, so before the scoped compile the gate could only report that nothing
+    // checked it. Reporting is not a check - the file is now compiled and its errors count.
     const evidence = evidenceFor([]);
     const result = runGate("tests/helpers/env.ts", "--specs-evidence", evidence);
 
-    expect(result.status).toBe(2);
-    expect(result.stderr).toContain("are not in the evidence");
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain("are not in the evidence");
+    expect(result.stdout + result.stderr).toContain("scoped to them");
   });
 
   // Two facts that used to be one case, and the difference is the whole point of the cut this
