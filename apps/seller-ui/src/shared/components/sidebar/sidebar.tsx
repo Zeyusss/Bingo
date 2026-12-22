@@ -38,7 +38,14 @@ const SidebarBarWrapper = () => {
   const { data: notificationsData } = useQuery({
     queryKey: ["unread-notifications-count"],
     queryFn: async () => {
-      const res = await enhancedAxiosInstance.get("/seller/api/get-seller-notifications?limit=1&status=Unread");
+      // Quiet: a poll of a badge is not news on any page. The badge holds the last count that
+      // answered, so a failed poll is already visible as a stale number, and the interceptor's
+      // toast said the same nothing about the seller's money on every dashboard screen at once -
+      // the notifications read was one of the three that stacked over the withdrawals panel.
+      const res = await enhancedAxiosInstance.get(
+        "/seller/api/get-seller-notifications?limit=1&status=Unread",
+        { requestOptions: { quiet: true } }
+      );
       return res.data;
     },
     refetchInterval: 30000, 

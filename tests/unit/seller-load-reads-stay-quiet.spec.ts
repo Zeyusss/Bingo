@@ -21,4 +21,9 @@ describe("the seller's load-time reads stay quiet", () => {
     expect(page).toContain('"/order/api/seller/payout-destinations", {\n        requestOptions: { quiet: true },');
     expect(page).toContain('"/order/api/seller/withdrawals", {\n        requestOptions: { quiet: true },');
   });
+
+  it("marks the unread-count poll quiet, app-wide, because a stale badge is the visible sign", () => {
+    const sidebar = read("apps/seller-ui/src/shared/components/sidebar/sidebar.tsx");
+    expect(sidebar).toContain('"/seller/api/get-seller-notifications?limit=1&status=Unread",\n        { requestOptions: { quiet: true } }');
+  });
 });
