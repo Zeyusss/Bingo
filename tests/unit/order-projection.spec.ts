@@ -916,12 +916,17 @@ describe("the order an admin gets", () => {
     // an operator's door, and neither the buyer nor the seller acts on it. Added here rather than
     // loosening this to a subset match: a field appearing in a payload nobody meant to send is
     // exactly what this case exists to notice.
+    //
+    // `refundRecordRefusals` is the last of them: the provider sent a refund and the order refused to
+    // record it, so the money moved and the row does not say so. The admin page prints those lines
+    // above the refund word (RefundRecordRefusals.tsx), which means the payload has to carry them -
+    // and the list of fields is where that decision is written down, not a subset match.
     expect(Object.keys(order).sort()).toEqual(
       // `paymentCaveat` is the admin detail's own second line under the refund word: the provider
       // answered and refused, and the row has not been settled since. The same sentence and the
       // same condition as the admin orders list, derived on the server so the two screens cannot
       // disagree - and admin-only, because it is an operator's fact about a door only they use.
-      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, ...STAFF_CLOSE_COD_KEYS, ...HEADLINE_KEY, ...ADMIN_HAND_PAYOUT_KEYS, "cancelHeldByCase", "paymentCaveat", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt"].sort(),
+      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, ...STAFF_CLOSE_COD_KEYS, ...HEADLINE_KEY, ...ADMIN_HAND_PAYOUT_KEYS, "cancelHeldByCase", "paymentCaveat", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt", "refundRecordRefusals"].sort(),
     );
     expect(order.items[0]).not.toHaveProperty("personalizationData");
   });
