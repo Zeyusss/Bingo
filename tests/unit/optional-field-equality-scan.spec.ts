@@ -104,49 +104,98 @@ describe("the schema it reads", () => {
 });
 
 // Findings that are real and knowingly left in place. The guard's job is to keep the tree free
-// of NEW ones, not to pretend an existing one is not there. Each entry names the file, the line,
-// the field and the exact text of the clause it covers, and says why that clause is not being
-// changed here. An entry that matches no finding fails the tree case below, so it cannot rot
-// into a permanent mute.
+// of NEW ones, not to pretend an existing one is not there. Each entry names the file, the field
+// and the exact text of the clause it covers, says how many findings it covers, and says why that
+// clause is not being changed here.
 //
-// The text matters as much as the position: file, line and field alone would follow the clause
-// through a substitution - `{ not: sessionId }` changed to `{ not: somethingElse }` is still a
-// negation on orders.sessionId at that line - and an exemption that follows its subject is the
-// mute this list exists to prevent. It is also the reason an entry here is expensive to keep:
-// one blank line above the clause turns the suite red until the line number is bumped, and that
-// is intended. Bumping it means reading the clause again and checking it is still the one the
-// reason describes.
-const EXEMPT: { file: string; line: number; field: string; text: string; reason: string }[] = [
+// The key is the file, the field and the text - and the text is what keeps this list from becoming
+// a mute. A substitution (`{ not: sessionId }` -> `{ not: somethingElse }`) changes the text, so the
+// finding matches no entry and is reported, and the entry that described it is reported stale in the
+// same run. Both directions are caught without pinning a position.
+//
+// What the key deliberately does not carry is the line number, and it used to. Every unrelated
+// insertion above the clause turned this suite red until someone bumped the number - a tax paid by
+// every edit in that file, and one that pushes a tired cutter to bump it without re-reading the
+// clause. Dropping it costs disambiguation, so `count` pays for it: an entry covers exactly the
+// number of findings it names, and one more finding with the same file, field and text is reported
+// as unexpected rather than covered by the entry that was already there.
+type Exemption = { file: string; field: string; text: string; count: number; reason: string };
+
+const EXEMPT: Exemption[] = [
   {
     file: "apps/order-service/src/controllers/order/payment.ts",
-    // Moved again when the checkout began binding its duplicate key to the order insert: the
-    // clause itself is unchanged, and it was re-read at its new line rather than bumped blind.
-    // Moved once more when this file's local `isWriteConflict` copy was deleted and the predicate
-    // came from @packages/utils/write-conflict: that is five lines above this clause, so the
-    // number went down rather than up, and the clause is the same `{ not: sessionId }` the reason
-    // describes.
-    // Moved again by the write-conflict consolidation, which split the two predicates above this
-    // clause: the clause itself is unchanged and was re-read at its new line rather than bumped
-    // blind, which is what the note above this list asks for.
-    // Moved by one when the money-refusal copy module was imported at the top of this file. The
-    // clause is the same `{ not: sessionId }` the reason describes, re-read at its new line.
-    // Moved by ten when the create-site comment block landed above `let placed` in the same file:
-    // the clause is unchanged, and it was re-read at its new line - the sweep's
-    // `sessionId: { not: sessionId }`, still the clause the reason describes.
-    // Moved by seven when the order row's create began writing its `stateVersion` - a comment
-    // above that statement and one field inside it, seven lines, nothing else - and the clause was
-    // re-read at its new line rather than bumped blind: it is still the sweep's
-    // `sessionId: { not: sessionId }` on `orders.sessionId`.
-    // Moved by three when that same create began recording the coupon's terms - a two-line comment
-    // and one field, three lines, nothing else - and the clause was re-read at 1777 rather than
-    // bumped blind: still the sweep's `sessionId: { not: sessionId }` on `orders.sessionId`.
-    line: 1777,
     field: "orders.sessionId",
     text: "sessionId: { not: sessionId }",
+    // One finding: that file holds this clause once. A second identical clause landing there is
+    // reported rather than covered - that is what the count is for.
+    count: 1,
     reason:
       "the stale-session sweep's `sessionId: { not: sessionId }` never matches a pending order with no sessionId. Adding the absent arm changes which orders the sweep abandons - an order with no session yet may be one being created right now - so it is a decision about the sweep's intent, not a clause shape. Filed as its own row.",
   },
 ];
+
+// A finding as the tree case reads it: the scan's own fields, plus the file relative to the root.
+type Site = { file: string; field: string; text: string; line: number };
+
+const keyOf = (site: { file: string; field: string; text: string }) =>
+  `${site.file} ${site.field} ${site.text}`;
+
+const describeSite = (site: Site) => `${site.file}:${site.line} ${site.field} ${site.text}`;
+
+/**
+ * What the tree case asserts, split out so the three cases below can drive it with fixtures instead
+ * of with the tree. `unexpected` is every finding the list does not cover - including the second of
+ * two identical clauses when the entry claims one - and `stale` is every entry that covers fewer
+ * findings than it claims.
+ */
+const compare = (entries: Exemption[], findings: Site[]) => {
+  const covered = new Map<string, number>();
+  const unexpected: Site[] = [];
+  for (const finding of findings) {
+    const key = keyOf(finding);
+    const entry = entries.find((e) => keyOf(e) === key);
+    const already = covered.get(key) ?? 0;
+    covered.set(key, already + 1);
+    if (!entry || already + 1 > entry.count) unexpected.push(finding);
+  }
+  const stale = entries.filter((e) => (covered.get(keyOf(e)) ?? 0) < e.count).map(keyOf);
+  return { unexpected, stale };
+};
+
+describe("the exemption list", () => {
+  const site = (over: Partial<Site> = {}): Site => ({
+    file: "apps/order-service/src/controllers/order/payment.ts",
+    field: "orders.sessionId",
+    text: "sessionId: { not: sessionId }",
+    line: 1777,
+    ...over,
+  });
+
+  it("stays green when a comment above the clause moves it", () => {
+    // The row this cut comes from: the same clause, ten lines further down, after an unrelated
+    // comment block landed above it. Nothing about the clause changed, so nothing should red - and
+    // before this cut the line in the key made exactly that red until the number was bumped.
+    const { unexpected, stale } = compare(EXEMPT, [site({ line: 1787 })]);
+    expect(unexpected).toEqual([]);
+    expect(stale).toEqual([]);
+  });
+
+  it("reds on a changed clause, and names both the site and the entry it left behind", () => {
+    const changed = site({ line: 1787, text: "sessionId: { not: otherSessionId }" });
+    const { unexpected, stale } = compare(EXEMPT, [changed]);
+    expect(unexpected.map(describeSite)).toEqual([describeSite(changed)]);
+    expect(stale).toEqual([keyOf(EXEMPT[0])]);
+  });
+
+  it("reports a second identical clause rather than letting the first entry cover it", () => {
+    // Without a count this is a false green: the entry matches by file, field and text, so the
+    // second site - a new bare equality on an optional field in the same file - is never reported.
+    const second = site({ line: 2100 });
+    const { unexpected, stale } = compare(EXEMPT, [site({ line: 1777 }), second]);
+    expect(unexpected.map(describeSite)).toEqual([describeSite(second)]);
+    expect(stale).toEqual([]);
+  });
+});
 
 describe("the tree", () => {
   it("has no bare equality on an optional field", () => {
@@ -161,28 +210,21 @@ describe("the tree", () => {
       }
       return out;
     };
-    const found = [...walk(path.join(root, "apps")), ...walk(path.join(root, "packages"))].flatMap((file) => {
+    const sites: Site[] = [...walk(path.join(root, "apps")), ...walk(path.join(root, "packages"))].flatMap((file) => {
       const rel = path.relative(root, file);
-      return findBareEqualities(fs.readFileSync(file, "utf8"), schema, file).map((f) => ({ ...f, file: rel }));
+      return findBareEqualities(fs.readFileSync(file, "utf8"), schema, file).map((f) => ({
+        file: rel,
+        field: `${f.model}.${f.field}`,
+        text: f.text,
+        line: f.line,
+      }));
     });
 
-    const key = (e: { file: string; line: number; field: string; text: string }) =>
-      `${e.file}:${e.line} ${e.field} ${e.text}`;
-    const matched = new Set<string>();
-    const unexpected = found
-      .filter((f) => {
-        const entry = EXEMPT.find((e) => key(e) === key({ ...f, field: `${f.model}.${f.field}` }));
-        if (!entry) return true;
-        matched.add(key(entry));
-        return false;
-      })
-      .map((f) => `${f.file}:${f.line} ${f.model}.${f.field} ${f.text}`);
-    expect(unexpected).toEqual([]);
-
-    // An exemption that no longer matches anything is stale: the clause moved, was fixed, or was
-    // replaced by a different one at the same place, and the entry has to go rather than sit
-    // there muting a line it no longer describes.
-    const stale = EXEMPT.filter((e) => !matched.has(key(e))).map((e) => key(e));
+    const { unexpected, stale } = compare(EXEMPT, sites);
+    expect(unexpected.map(describeSite)).toEqual([]);
+    // An entry that covers fewer findings than it claims is stale: the clause was fixed, replaced by
+    // a different one, or removed, and the entry has to go rather than sit there muting a site it no
+    // longer describes.
     expect(stale).toEqual([]);
   });
 });
