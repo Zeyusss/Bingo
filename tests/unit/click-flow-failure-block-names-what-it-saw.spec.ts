@@ -24,7 +24,7 @@ describe("the browser-flow failure block", () => {
     // The block takes both, and the caller passes both: a parameter nobody fills is the shape that
     // reads as fixed and prints "(none)" for ever.
     expect(source).toMatch(/failureBlock = \(\{ index, name, error, page, lastSaid, consoleTail = \[\], sockets = \[\], responses = \[\], droppedResponses = 0, cookies = \[\]/);
-    expect(source).toMatch(/failureBlock\(\{ index, name, error: e, page, lastSaid, consoleTail: said, sockets, responses, droppedResponses, cookies, probe, screenshot \}\)/);
+    expect(source).toMatch(/failureBlock\(\{ index, name, error: e, page, lastSaid, consoleTail: said, sockets, responses, droppedResponses, cookies, sessionReads, pageStore, probe, screenshot \}\)/);
   });
 
   it("bounds both, so a failure cannot bury the assertion it explains", () => {
@@ -110,7 +110,7 @@ describe("the browser-flow failure block", () => {
     // doing the thing the case exists to forbid. Counting reds on both mistakes - a move out of the
     // guard and a copy above it - and a copy is the likelier of the two, because nobody moves a read
     // out deliberately and people add a second one while debugging and leave it.
-    for (const line of ["res.status()", "res.request()", "request.resourceType()", "res.frame()", "request.headers()", "res.url()", "responses.push("]) {
+    for (const line of ["res.status()", "res.request()", "request.resourceType()", "res.frame()", "request.headers()", "res.url()", "responses.push(", "sessionReads.push("]) {
       const at = [];
       for (let i = code.indexOf(line); i !== -1; i = code.indexOf(line, i + 1)) at.push(i);
       // At least one, and none of them before the guard. A search from the `try`'s index proves an
@@ -161,6 +161,52 @@ describe("the browser-flow failure block", () => {
     // The formatting moved to `tests/ui/cookie-attrs.js` so a case can drive it; what stays here is
     // that the block maps the context's cookies through it and never formats one inline.
     expect(source).toContain("cookies = (await page.context().cookies()).map(describeCookie);");
+  });
+
+  it("prints the session read's own answer, because two of the three gates print the same thing without it", () => {
+    // The pair this separates: "no owner" and "a session read still pending". The header renders its
+    // login link whenever `user` is falsy, and `user` is falsy while the read is pending - so those
+    // two gates looked identical, and `signInLink` alone could not tell them apart. The tail keeps
+    // failures only, so a 200 on the read left no trace at all.
+    expect(source).toContain("session read (${SESSION_READ_PATH}):");
+    expect(source).toContain("no response in this flow - the read never completed (pending) or never fired");
+    expect(source).toContain("s before the failure");
+    // Recorded before the failure filter, which is the whole point: a success is the fact that was
+    // missing, and a record written after `status() < 400` would keep only the 401.
+    const handler = source.slice(source.indexOf('page.on("response"'), source.indexOf("try {\n    await fn(page);"));
+    expect(handler.indexOf("sessionReads.push(")).toBeLessThan(handler.indexOf("if (res.status() < 400) return;"));
+    // Bounded, like the tail it sits beside.
+    expect(source).toMatch(/const SESSION_READS_KEEP = \d+;/);
+    expect(source).toContain("if (sessionReads.length > SESSION_READS_KEEP) sessionReads.shift();");
+  });
+
+  it("asks the header's own link whether the page is signed out, not any link on the page", () => {
+    // The side cart renders its own <Link href="/login"> in its signed-out state, on the same page,
+    // so a document-wide query answered for the cart's panel and read as the header's answer.
+    expect(source).toContain("Login\\s*\\/\\s*Register");
+    expect(source).not.toContain('document.querySelector(\'a[href="/login"]\')');
+  });
+
+  it("reads the page's own store at the failure, so a missing cart button names its gate", () => {
+    // The cart button renders on three gates - an owner, a finished session read, a non-empty cart -
+    // and a block that prints only traffic and cookies cannot say which one was shut: a missing
+    // button read as "the flow's premise is wrong" when it can equally be a page with no session.
+    expect(source).toContain("page store at the failure:");
+    expect(source).toContain('window.localStorage.getItem("store-storage")');
+    expect(source).toContain("[...document.querySelectorAll('a[href=\"/login\"]')]");
+    expect(source).toContain('cartOwnerId ${pageStore.cartOwnerId ?? "none"}');
+    expect(source).toContain("isLoadingCart ${pageStore.isLoadingCart}");
+    expect(source).toContain("a sign-in link on screen:");
+    // Once, in the catch, inside its own guard: a store read on a passing flow measures nothing, and
+    // a page that has already crashed must not replace the report with its own error.
+    const flowBody = source.slice(source.indexOf("const flow = async"), source.indexOf("// next dev compiles a page"));
+    expect(flowBody.match(/page\.evaluate\(/g) ?? []).toHaveLength(1);
+    expect(flowBody.indexOf("pageStore = await page.evaluate(")).toBeGreaterThan(flowBody.indexOf("} catch (e) {"));
+    expect(flowBody).toMatch(/try \{\s*pageStore = await page\.evaluate\(\(\) => \{/);
+    // The failure text lives in the block's template, not in the catch: what the catch carries is the
+    // error object the block renders.
+    expect(source).toContain("the read failed: ${pageStore.error}");
+    expect(flowBody).toContain("pageStore = { error: String(storeError?.message || storeError)");
   });
 
   it("prints none of it on a passing flow", () => {
