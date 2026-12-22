@@ -110,14 +110,6 @@ const EXEMPT = new Map([
     },
   ],
   [
-    "apps/seller-ui/src/app/(routes)/dashboard/page.tsx",
-    {
-      clause: ") : notifications.length === 0 ? (",
-      kind: "unconverted",
-      why: "not converted yet; the sweep is todo-01MA2FZX8DPXQGAV8196GE0AW1",
-    },
-  ],
-  [
     "apps/seller-ui/src/app/page.tsx",
     {
       clauses: [
