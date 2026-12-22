@@ -13,7 +13,7 @@
 // verifies by re-reading the document before it writes; a case that still does not convert is refused
 // there, not here. There is no dismiss control, and that is the point: an incident list whose exit is
 // "make this go away" is a different instrument from one whose exit is "I fixed it and can prove it".
-import React, { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";

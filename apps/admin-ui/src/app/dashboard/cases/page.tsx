@@ -19,7 +19,7 @@
 // first. Re-sorting one page in the browser would make page 2 disagree with page 1,
 // so the row shows both times instead and the header says which order this is.
 
-import React, { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { clampPage } from "@packages/utils/list-page";
 import { orderReferenceOf } from "@packages/utils/order-number";
@@ -63,6 +63,16 @@ export type CaseQueueRow = {
   heldByAnotherCaseId?: string | null;
 };
 
+/**
+ * A case record on this page that the database could not hand over.
+ *
+ * It is not a row: a document that will not convert cannot be read, so nothing here can decide it,
+ * and the route leaves it out of `cases` rather than answering the whole page as unreadable. The
+ * sentence is the server's, and it names the case, the field and the value that is stored, because
+ * a name without the reason sends a person looking in the wrong place.
+ */
+export type UnreadableCase = { id: string; message: string };
+
 /** The opened date, short: the column's other numbers are already relative. */
 const openedOn = (stamp?: string | null): string => {
   if (!stamp) return "";
@@ -78,6 +88,7 @@ const CasesQueuePage = () => {
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [unreadable, setUnreadable] = useState<UnreadableCase[]>([]);
 
   const load = useCallback(async (nextPage: number) => {
     setLoading(true);
@@ -88,6 +99,9 @@ const CasesQueuePage = () => {
       );
       const cases: CaseQueueRow[] = Array.isArray(res?.data?.cases) ? res.data.cases : [];
       setRows(cases.filter(isUndecidedCase));
+      // The records the route could not read. Absent is an older answer and reads as none; a screen
+      // that invented rows for them would be deciding on a document nobody read.
+      setUnreadable(Array.isArray(res?.data?.unreadable) ? res.data.unreadable : []);
       const pages = Math.max(1, Number(res?.data?.totalPages ?? 1));
       setTotalPages(pages);
       setTotal(Number(res?.data?.total ?? cases.length));
@@ -101,6 +115,10 @@ const CasesQueuePage = () => {
           "The cases could not be read. Nothing has been changed; reload before working from this list."
       );
       setRows([]);
+      // A failed read says nothing about which records were unreadable, so the block goes with the
+      // rows: leaving the last answer's names on screen beside a failure would describe a page that
+      // was not read this time.
+      setUnreadable([]);
     } finally {
       setLoading(false);
     }
@@ -129,7 +147,31 @@ const CasesQueuePage = () => {
         </button>
       </div>
 
-      {!loading && !error && rows.length === 0 ? (
+      {!loading && !error && unreadable.length > 0 ? (
+        // Above the table, because it is a fact about this page of the queue and not an appendix to
+        // it: a record left out of the list with nothing said is a case nobody decides, and the
+        // empty state below must not be able to claim the queue is clean while this is non-empty.
+        <section className="mt-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+          <h2 className="text-sm font-semibold text-amber-900">
+            {unreadable.length === 1
+              ? "A case on this page could not be read"
+              : `${unreadable.length} cases on this page could not be read`}
+          </h2>
+          <p className="mt-1 text-sm text-amber-900">
+            These records are not in the list below, and nothing can be decided from them until they
+            are repaired. They are named here so they are not missed.
+          </p>
+          <ul className="mt-2 space-y-1">
+            {unreadable.map((document) => (
+              <li key={document.id} className="text-sm text-amber-900">
+                {document.message}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {!loading && !error && rows.length === 0 && unreadable.length === 0 ? (
         <div className="mt-6 rounded-xl border border-gray-200 bg-white px-6 py-12 text-center text-sm text-gray-600">
           No case is waiting on a decision.
         </div>
@@ -160,6 +202,13 @@ const CasesQueuePage = () => {
                   <tr>
                     <td colSpan={7} className="px-4 py-8 text-center text-red-600">
                       {error}
+                    </td>
+                  </tr>
+                )}
+                {!loading && !error && rows.length === 0 && unreadable.length > 0 && (
+                  <tr>
+                    <td colSpan={7} className="px-4 py-8 text-center text-gray-600">
+                      No readable case on this page.
                     </td>
                   </tr>
                 )}

@@ -63,6 +63,11 @@ const unreadableInPage = async (
       await client.order_cases.findMany({ where: { ...input.where, id: { in: chunk } } });
     } catch (error) {
       if (!isConversionFailure(error)) throw error;
+      // A conversion failure that names no column is about the read rather than about a value in
+      // a document - the same boundary #2540 gated four sites on. Naming it here would put
+      // `its "unknown" is not a value this record can convert` in front of an operator, which is
+      // a field that does not exist; the page answers as a failed read instead.
+      if (conversionFieldOf(error) === "unknown") throw error;
       if (chunk.length === 1) {
         // The row's own error, not the page's. Two documents can fail on different fields, and a
         // report that named the first one's field for both would send a person looking in the
