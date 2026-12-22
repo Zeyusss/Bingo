@@ -45,7 +45,10 @@ describe("the premise", () => {
 
 describe("every site prints the shop's day", () => {
   it("caseMoment", () => {
-    expect(caseMoment(INSTANT)).toContain("2 December 2026");
+    // The whole string, not the day alone: this case passed while the clock beside the day was
+    // read from the device, because a day assertion cannot see a clock. The clock half has its own
+    // file, `case-moment-clock-is-the-shops.spec.ts`, which runs under two device zones.
+    expect(caseMoment(INSTANT)).toBe("2 December 2026 at 01:30");
   });
 
   it("shopDay keeps each line's own shape - Joined has no day, Updated has no year", () => {

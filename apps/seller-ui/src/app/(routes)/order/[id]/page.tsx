@@ -16,7 +16,7 @@ import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-sta
 import { sellerCancelledByLine, type DerivedOrderState, type OrderCancellationCause } from "@packages/utils/order-state";
 import DeliveryProgress from "packages/ui/components/delivery-progress";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
-import { formatDay, formatMoment } from "@packages/utils/date";
+import { formatDay, formatMoment, formatTime } from "@packages/utils/date";
 import UncollectedCodCloseCard, {
   type UncollectedCodCloseAnswer,
 } from "apps/seller-ui/src/shared/components/uncollected-cod-close";
@@ -154,25 +154,31 @@ type CaseRead = { kind: "case"; row: CaseOnOrder } | { kind: "none" } | { kind: 
  * that landed four months ago. The month is a word, and the time stays because a
  * deadline is a moment rather than a day.
  *
- * Read in the reader's own clock: a promise is a calendar date, which is why the
- * delivery line above pins UTC, but a deadline is an instant that already happened.
+ * Both halves are the shop's: the day and the clock. The clock used to be read from the
+ * device - `date.getHours()` - while the day was already the shop's, so a reader behind
+ * the shop was told a moment twenty-four hours from the real one: the fixture case
+ * `2026-12-21T22:30:00Z` printed "22 December 2026 at 00:30" in Cairo and "22 December
+ * 2026 at 14:30" in Los Angeles. The page's own header read the same instant identically
+ * in both, because it formats through the shared readers in `@packages/utils/date`, and
+ * the clock half now goes through the same module (`formatTime`) rather than through a
+ * second formatter written here.
  */
 export const caseMoment = (value: string | null): string | null => {
   if (!value) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
   // The day in the shop's own zone, the same constant the buyer's pages use: a device set away
-  // from Cairo printed a different day for the same instant near midnight. The time below is still
-  // the reader's local hours and is a separate defect - this cut does not fix it, and the case it
-  // carries does not claim to.
+  // from Cairo printed a different day for the same instant near midnight. The clock beside it is
+  // the same shop zone now - it goes through `formatTime` above rather than the device's hours -
+  // so both halves of the line read the shop's moment, which is what
+  // `case-moment-clock-is-the-shops.spec.ts` pins.
   const day = date.toLocaleDateString("en-GB", {
     timeZone: BUSINESS_TIME_ZONE,
     day: "numeric",
     month: "long",
     year: "numeric",
   });
-  const time = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
-  return `${day} at ${time}`;
+  return `${day} at ${formatTime(value)}`;
 };
 
 // What the money block's colour is allowed to say, chosen per state rather than
