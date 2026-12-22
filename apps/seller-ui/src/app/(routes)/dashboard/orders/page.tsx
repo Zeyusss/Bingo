@@ -394,10 +394,28 @@ const OrdersTable = () => {
                       // row that does nothing when clicked reads as a broken list.
                       <TableRow
                         data-open={openRowId === (row.original as { id: string }).id ? "true" : undefined}
-                        className={`cursor-pointer select-none hover:bg-transparent ${
-                          openRowId === (row.original as any).id ? "bg-orange-50/60" : ""
+                        // The band is the row's own click target, so it tints like the row does in
+                        // both states - the pair below is the row's own pair, hover included,
+                        // because a hover rule beats a plain background utility: an open band that
+                        // pinned only the background went back to 30 per cent under the pointer
+                        // while the open row above it stayed at 60. It used to answer the pointer
+                        // with `hover:bg-transparent`, a strip that invites a click and then does
+                        // not move. And it is the one line a seller copies - the buyer's sentence -
+                        // so it is not `select-none`; the row above keeps it, for the drag across
+                        // the order id that the comment there explains.
+                        className={`cursor-pointer transition-colors ${
+                          openRowId === (row.original as any).id
+                            ? "bg-orange-50/60 hover:bg-orange-50/60"
+                            : "hover:bg-orange-50/30"
                         }`}
-                        onClick={() => toggleOpenRow((row.original as any).id)}
+                        onClick={() => {
+                          // The mouseup that ends a drag-select over the buyer's sentence also
+                          // dispatches a click on this band, and that click closed the panel holding
+                          // the line the seller was copying. A live selection is not a click on the
+                          // row, so it is not a toggle.
+                          if (window.getSelection()?.toString()) return;
+                          toggleOpenRow((row.original as any).id);
+                        }}
                       >
                         <TableCell
                           colSpan={table.getVisibleLeafColumns().length}
