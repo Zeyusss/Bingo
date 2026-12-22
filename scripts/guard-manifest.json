@@ -503,6 +503,17 @@
       "kind": "tool",
       "why": "One-time backfill: record a dispute's opening on the order log for the disputes that are on the row and nowhere on the log. The plan lives in scripts/lib/chargeback-open-backfill.ts so a spec can drive it; this owns the argv, the client and the exit code. One-off against a live database, so it is not a ci.yml step."
     },
+    "check-body-file-list.mjs": {
+      "kind": "manual",
+      "documented": "docs/WORKFLOW.md",
+      "why": "The body a pull request carries states which files its head changes, and nothing compared that statement with the commit until #2567 landed a commit carrying a third file its body never named - a spec its tree had captured from before another cut landed, whose deletion would have reverted a fix that had merged forty minutes earlier. The range's own diff could not show it either, because one commit added the spec and the next deleted it. It cannot be a ci.yml step as it stands: it reads the pull request body, which needs a token, and the pre-push hook runs without one. docs/WORKFLOW.md says when a lane runs it - immediately before the push that opens or updates a pull request - and making it a check that runs at check time, the way pr-verdict re-reads the body, is its own row.",
+      "covers": "Every path named in the body's own `git diff --name-status` block against the union of every commit's `--name-status` in the merge-base..head range, in both directions: a file the commit carries that the body does not name, and a file the body names that the head does not change. It reads the block that names the head when a body carries more than one listing, reads both forms a listing is written in (git's tab form and the two-space form a body is typed in), and reads a rename as both of its paths. Exit 0 agree, 1 disagree, 2 could not run - including a git call that throws, so an unreachable remote or a head missing from the clone is never reported as a disagreement about the body.",
+      "doesNotCover": "It cannot run without a token, so it is not a gate and a lane that forgets it gets no reading; it is a check on a range, so it says nothing about a file a commit changed and a later commit in the same range changed back (the union names it, the net diff does not); it does not read the body's opening row line, its ui-flows line, or any claim other than the file list, and it does not know what a path means - a file added to the wrong directory agrees with a body that names it. It reads the pull's current head unless --head is given, so a body written for a re-cut that has not been pushed yet is compared against the pushed head."
+    },
+    "lib/body-file-list.js": {
+      "kind": "library",
+      "why": "The two parsers and the comparison behind scripts/check-body-file-list.mjs, here rather than inside the CLI so a case can drive them without a token, a network or a clone. Imported by the script and by tests/unit/body-file-list-check.spec.ts, which is the case the first version did not have - the rename hole it now covers is what shipping without one cost."
+    },
     "lib/chargeback-open-backfill.ts": {
       "kind": "library",
       "why": "The plan for recording a dispute's opening on the order log, and the only place that decides which rows need one. Imported by scripts/backfill-chargeback-opens.ts and by tests/unit/chargeback-open-backfill.spec.ts."

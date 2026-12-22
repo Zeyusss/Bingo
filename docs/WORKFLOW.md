@@ -85,6 +85,10 @@ The ruleset already refuses a merge on a head whose required contexts are not su
 is not a second gate: it is the difference between a line a reader can verify and one that merely
 sounds verified.
 
+## Before a push: the body's file list
+
+`node scripts/check-body-file-list.mjs --pull <n>` compares the files a pull request's body names with the files its commits actually carry, and exits 1 on either direction. Run it immediately before the push that opens or updates a pull request - a body whose file list is shorter than its commit is a commit that reverts something, and #2567 was one: its tree had captured a spec from before another cut landed, and the range's own diff could not show it, because one commit added the file and the next deleted it.
+
 ## What "green" means
 
 - lint, build and typecheck always run.
