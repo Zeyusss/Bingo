@@ -92,7 +92,29 @@ export const EGYPT_BANK_HOLIDAYS: readonly BankHoliday[] = [
   { date: "2028-08-04", name: "Prophet Muhammad's Birthday", source: "https://www.timeanddate.com/holidays/egypt/2028", takenAt: "2026-12-21", certainty: "tentative" },
   { date: "2028-10-06", name: "Armed Forces Day", source: "https://www.timeanddate.com/holidays/egypt/2028", takenAt: "2026-12-21", certainty: "announced" },];
 
-const BY_DAY = new Set(EGYPT_BANK_HOLIDAYS.map((holiday) => holiday.date));
+/** A civil day, `n` days later, in the same `YYYY-MM-DD` calendar. */
+const addDays = (iso: string, n: number): string => {
+  const [y, m, d] = iso.split("-").map(Number);
+  const day = new Date(Date.UTC(y, m - 1, d + n));
+  return day.toISOString().slice(0, 10);
+};
+
+/**
+ * The civil days one entry occupies.
+ *
+ * A `tentative` entry is a calendar's prediction for an Islamic date, and the moon can move it a
+ * day later - never earlier. So a tentative entry covers the day after it as well, and the count
+ * treats that day as closed too: the promise then lands on the day the money is at the bank at
+ * worst, which is the direction a promise about money has to err in.
+ *
+ * This is derived from `certainty` here rather than written per entry on purpose. A field somebody
+ * has to remember to fill in on a new tentative row is exactly how a rule stops applying without
+ * anything going red; a row marked `tentative` is covered the moment it is written.
+ */
+const daysCoveredBy = (holiday: BankHoliday): string[] =>
+  holiday.certainty === "tentative" ? [holiday.date, addDays(holiday.date, 1)] : [holiday.date];
+
+const BY_DAY = new Set(EGYPT_BANK_HOLIDAYS.flatMap(daysCoveredBy));
 
 /** Whether Egypt's banks are closed on this civil day. */
 export const isEgyptBankHoliday = (iso: string): boolean => BY_DAY.has(iso);
