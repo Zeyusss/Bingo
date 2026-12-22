@@ -48,7 +48,6 @@ import {
   HAND_REFUND_OWED_SENTENCE,
   REFUND_STATES,
   REFUND_PENDING_SENTENCE,
-  type RefundState,
 } from "../../packages/utils/refund-copy";
 import { EMPTY_BUYER_SUPPORT } from "../../packages/utils/order-support";
 import {
@@ -112,7 +111,11 @@ afterEach(resetMoneyScreen);
  * ------------------------------------------------------------------------------------------- */
 
 /** One fixture per refund state, typed so a state added to the union is a compile error here. */
-const MATRIX: Record<RefundState, Record<string, unknown>> = {
+// Typed against the states a ROW can hold, not the whole union: `manual_refused` is derived from
+// `manual` plus the provider's refusal stamp and no writer stores it, so a fixture for it would be a
+// payload no server sends - and its case is the derived one below, where it belongs. Typing this
+// against `RefundState` is what demanded a `manual_refused` row here and redded the typecheck arm.
+const MATRIX: Record<(typeof REFUND_STATES)[number], Record<string, unknown>> = {
   refunded: orderRow({ refundStatus: "refunded", refundedMinor: TOTAL_MINOR, refundSettledMinor: TOTAL_MINOR }),
   pending: orderRow({ refundStatus: "pending", refundedMinor: TOTAL_MINOR }),
   unverified: orderRow({ refundStatus: "unverified", refundedMinor: TOTAL_MINOR }),
@@ -134,7 +137,7 @@ it("has a fixture for every refund state the product exports", () => {
 
 describe.each([...REFUND_STATES])("%s", (state) => {
   it("prints the money block, and no server token", async () => {
-    await open(MATRIX[state as RefundState]);
+    await open(MATRIX[state]);
 
     // FIGURE: the cost line's number is the fixture's total, through the formatter the page uses.
     FIGURE(TOTAL_MINOR, (minor) => formatEgp(minor / 100));
