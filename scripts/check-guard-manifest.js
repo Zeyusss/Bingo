@@ -228,11 +228,18 @@ function audit({ rootDir = ROOT, manifest, ciText } = {}) {
       // A manual entry says no machine runs this. Nothing compared that claim against the workflows
       // until now, and two entries sat here as manual while e2e.yml and ui-e2e.yml ran them before
       // every spec: a reader sent to DEPLOY.md for a gate that had already run twice per pull request.
-      // The scan is over every workflow file, not only ci.yml, because that is the whole claim.
+      //
+      // Every workflow except ci.yml. ci.yml is deliberately excluded, because it already has its own
+      // finding for this and it gives the other instruction: a manual entry ci.yml runs is reported by
+      // UNLISTED_RUN as "the manifest calls it a manual", whose fix is `guard` - and that is the right
+      // kind there, since a ci.yml step is what a guard is. Reporting it here as well would hand a
+      // reader two findings and two instructions for one script, one of them wrong, with nothing red
+      // to say which. The two findings are disjoint on purpose: ci.yml -> guard, any other workflow ->
+      // smoke, and no cell where both speak.
       if (workflowNames.length === 0) {
         add("MANUAL_BUT_RUN", script, "no workflow files were readable, so this cannot tell whether a machine runs it");
       }
-      for (const name of workflowNames) {
+      for (const name of workflowNames.filter((candidate) => candidate !== "ci.yml")) {
         const text = workflowText(name);
         if (text && text.includes(`scripts/${script}`)) {
           add("MANUAL_BUT_RUN", script, `declared manual, but .github/workflows/${name} runs it: declare it smoke`);
