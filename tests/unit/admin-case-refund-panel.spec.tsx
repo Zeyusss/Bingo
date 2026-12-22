@@ -674,7 +674,9 @@ describe("a completed refund on a hand-payout case", () => {
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
     await waitFor(() => expect(screen.getByText(/the order's refund reads/)).toBeTruthy());
 
-    expect(screen.getByText(/the order's refund reads "partially refunded"/)).toBeTruthy();
+    // The capitalised form, because one cell carries one style: this assertion moved with the rule
+    // rather than being edited to match whatever the code happened to print.
+    expect(screen.getByText(/the order's refund reads "Partially refunded"/)).toBeTruthy();
     expect(screen.queryByText(/the order's refund reads "no refund"/)).toBeNull();
   });
 });
