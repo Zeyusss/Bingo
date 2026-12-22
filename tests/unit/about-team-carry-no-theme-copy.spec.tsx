@@ -18,7 +18,7 @@ jest.mock("../../apps/user-ui/src/utils/axiosInstance", () => ({
   default: { get: jest.fn(async () => ({ data: { categories: [] } })) },
 }));
 
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { phraseIsWritten } from "@packages/utils/spec-tree";
 import { join } from "path";
 
@@ -26,6 +26,7 @@ const SOURCE_ROOTS = [join(__dirname, "../../apps"), join(__dirname, "../../pack
 import AboutUs from "../../apps/user-ui/src/app/(routes)/about-us/page";
 import OurTeam from "../../apps/user-ui/src/app/(routes)/our-team/page";
 import { teamMembers } from "../../apps/user-ui/src/shared/team-members";
+import axiosInstance from "../../apps/user-ui/src/utils/axiosInstance";
 
 const THEME_WORDS = [
   "handcrafted journey",
@@ -118,5 +119,25 @@ describe("the team page", () => {
     for (const asset of THEME_ASSETS) {
       expect(srcs(container).some((src) => src.includes(asset))).toBe(false);
     }
+  });
+});
+
+describe("the double this file installs", () => {
+  it("carries the footer's categories read, which is why nothing races the teardown", async () => {
+    // The pages mount the Footer and it reads its categories on mount. That read goes through the
+    // mocked instance at the top of this file - and that is the whole reason the catch's console.error
+    // cannot land after this suite's teardown. Delete the `jest.mock` and this module is the real
+    // axios instance again, `get` stops being a mock, and the assertion below throws instead of
+    // passing: the case fails for the mock's absence and says so in its name.
+    render(<AboutUs />);
+    // Named rather than left to the matcher: without the mock this module is the real instance, and
+    // the sentence below is the one a reader needs - not "received value must be a mock".
+    if (!jest.isMockFunction(axiosInstance.get)) {
+      throw new Error(
+        "the axios instance is the real one: the jest.mock at the top of this file is gone, so the footer's categories read races this suite's teardown again",
+      );
+    }
+    await waitFor(() => expect(axiosInstance.get).toHaveBeenCalled());
+    expect(axiosInstance.get).toHaveBeenCalledWith("/product/api/categories-with-count");
   });
 });
