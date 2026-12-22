@@ -26,17 +26,44 @@ export const REFUND_PARTLY_SETTLED = "Refund partly settled";
 
 /**
  * The word for a case state in the panel's voice: the shared label for a state in the vocabulary, the
- * enum's own words for a value outside it, and "no refund" for none.
+ * enum's own words for a value outside it, and a word that says the column could not be read for a
+ * value that is there and unparseable.
  *
  * A value outside the union keeps the enum's words: the order's column can read
  * `partially_refunded`, which no case row carries and no label names, and inventing a word for it
- * would be the second vocabulary this module exists to remove.
+ * would be the second vocabulary this module exists to remove. It is capitalised like the labels
+ * beside it, because one cell carries one style.
+ *
+ * A whitespace-only column is not "no refund". It is a value nobody could parse, and calling it
+ * absent makes a claim about the world out of a read that failed - the same mistake the wallet
+ * answers with "Part of your balance could not be read" and the one `adminRefundStateWord` names in
+ * this file when it says silence about a refund state is the defect.
  */
 export const caseStateWords = (status?: string | null): string => {
-  if (!status) return "no refund";
-  return (REFUND_STATES as readonly string[]).includes(status)
-    ? refundLabelFor(status as RefundState)
-    : status.replace(/_/g, " ");
+  // One reading of the column, taken here because this is where a status becomes a word: the
+  // membership test below is raw, and two of the three callers pass a row value rather than a
+  // literal. A padded `refunded` was not in the list, so the cell printed the column's own
+  // trailing-space echo instead of the label, and a value outside the vocabulary kept its padding
+  // in the words it fell back to. Reading it once here makes every caller safe instead of making
+  // each one remember.
+  // An absent value and an unparseable one are different facts, and the code says which it is
+  // looking at rather than collapsing both into one word. `null` is the ordinary state of an order
+  // that has no refund - checkout writes `refundStatus: null` on every order it creates
+  // (order-refund-record.ts:229) and the reopen path clears a case's status to null (cases.ts:2346)
+  // - so a read that found nothing says so. A value that is there and whitespace-only is a read
+  // that failed, and says that instead.
+  const raw = status ?? "";
+  const value = raw.trim();
+  if (!value) return raw ? "Refund state unreadable" : "no refund";
+  // The panel's audience is an admin reading a case about someone else's order, so the buyer's
+  // second person is wrong here: `refundLabelFor("unverified")` answers "Checking your refund", and
+  // the seller's payments table already ruled on this exact string for this exact reason
+  // (packages/utils/refund-status.ts:326 uses "Refund not confirmed"). Same audience class, same
+  // word.
+  if (value === "unverified") return "Refund not confirmed";
+  return (REFUND_STATES as readonly string[]).includes(value)
+    ? refundLabelFor(value as RefundState)
+    : value.replace(/_/g, " ").replace(/^./, (first) => first.toUpperCase());
 };
 
 /**
@@ -56,6 +83,11 @@ export const casePanelRefundWord = (
   // print "paid by hand" over an amount still owed.
   if (partlySettled === true) return REFUND_PARTLY_SETTLED;
   if (handPayoutRecorded === true) return caseStateWords("manual_settled");
+  // The trim here decides one comparison and nothing else: the raw value is handed on, so
+  // `caseStateWords` makes the one read of the column and the panel and the function cannot
+  // disagree. Trimming to decide and then passing the trimmed value on is what made a
+  // whitespace-only column answer "no refund" through this function while `caseStateWords("   ")`
+  // answered "Refund state unreadable" - the same defect one call up.
   if ((status ?? "").trim() !== "manual_settled") return caseStateWords(status);
   return handPayoutRecorded === false ? caseStateWords("refunded") : REFUND_SETTLED_PAYER_UNKNOWN;
 };
