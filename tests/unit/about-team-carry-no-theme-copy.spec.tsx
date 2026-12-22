@@ -7,6 +7,17 @@
 // handmade store: a stock banner, two flatlays, "About our online store", and a "Why choose
 // handmade" section. The rule was too narrow; the reason behind it was not. These cases are the
 // ratchet: if the words or the files come back, this reds.
+// The two pages mount the site Footer, and the Footer fetches categories on mount. Unmocked, that
+// XHR answers "Network Error" after this suite's teardown, the catch's console.error lands
+// post-teardown, and jest prints "Cannot log after tests are done" - which flips the process exit
+// code to 1 while every suite reports passed (row 3672). This file is about the words on the page,
+// not about categories arriving, so the source is mocked here rather than the component learning to
+// stay quiet: the component's log is true, it was arriving too late.
+jest.mock("../../apps/user-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: { get: jest.fn(async () => ({ data: { categories: [] } })) },
+}));
+
 import { render, screen } from "@testing-library/react";
 import { phraseIsWritten } from "@packages/utils/spec-tree";
 import { join } from "path";
