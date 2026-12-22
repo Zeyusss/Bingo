@@ -157,6 +157,12 @@ function audit({ rootDir = ROOT, manifest, ciText } = {}) {
   const smokeWorkflows = (entry) =>
     Array.isArray(entry.workflow) ? entry.workflow : entry.workflow ? [entry.workflow] : [];
 
+  // Every workflow file, so a manual entry's "no machine runs this" is compared against all of them.
+  const workflowsDir = path.join(rootDir, ".github/workflows");
+  const workflowNames = fs.existsSync(workflowsDir)
+    ? fs.readdirSync(workflowsDir).filter((name) => /\.ya?ml$/.test(name)).sort()
+    : [];
+
   const onDisk = scriptFiles(scriptsDir);
   const steps = ciSteps(ci);
   const jobs = ciJobs(ci);
@@ -219,6 +225,19 @@ function audit({ rootDir = ROOT, manifest, ciText } = {}) {
       continue;
     }
     if (entry.kind === "manual") {
+      // A manual entry says no machine runs this. Nothing compared that claim against the workflows
+      // until now, and two entries sat here as manual while e2e.yml and ui-e2e.yml ran them before
+      // every spec: a reader sent to DEPLOY.md for a gate that had already run twice per pull request.
+      // The scan is over every workflow file, not only ci.yml, because that is the whole claim.
+      if (workflowNames.length === 0) {
+        add("MANUAL_BUT_RUN", script, "no workflow files were readable, so this cannot tell whether a machine runs it");
+      }
+      for (const name of workflowNames) {
+        const text = workflowText(name);
+        if (text && text.includes(`scripts/${script}`)) {
+          add("MANUAL_BUT_RUN", script, `declared manual, but .github/workflows/${name} runs it: declare it smoke`);
+        }
+      }
       if (!entry.why || entry.why.length < MIN_WHY) add("MISSING_REASON", script, "a manual gate needs a reason a reviewer can argue with");
       if (!entry.documented) {
         add("UNDOCUMENTED_MANUAL", script, "a manual gate needs the document that says when to run it");

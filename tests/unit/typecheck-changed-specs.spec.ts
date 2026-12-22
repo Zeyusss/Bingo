@@ -11,6 +11,7 @@
 // stop is a green run that checked nothing. The fourth is that same failure at the
 // other end: a check that cannot start exits 2, never 0.
 import fs from "fs";
+import os from "os";
 import path from "path";
 import { spawnSync } from "child_process";
 
@@ -291,5 +292,41 @@ describe("typecheck-changed-specs", () => {
     } finally {
       fs.rmSync(specPath, { force: true });
       fs.rmSync(importPath, { force: true });
+    }
+  }, 30000);
+
+  it("says in the evidence file what it did not compare, not only in the line it prints", () => {
+    // The evidence file is the machine's view of the run: ci.yml writes it with --evidence-out and
+    // the apps step reads it. It carried the compiled files and nothing about the errors the run
+    // counted and did not compare, so a reader of the file could not tell this run from one that
+    // compared everything it found. That is the same shape as a check whose output fits both a pass
+    // and a failure: the distinction existed, in prose, and nowhere a machine reads.
+    const specPath = path.join(ROOT, "tests/unit/zz-evidence-uncompared.spec.ts");
+    const importPath = path.join(ROOT, "tests/fixtures/zz-evidence-uncompared-import.ts");
+    const evidencePath = path.join(os.tmpdir(), `specs-compiled-uncompared-${process.pid}.json`);
+    fs.mkdirSync(path.dirname(importPath), { recursive: true });
+    fs.writeFileSync(importPath, "export const broken: number = \"not a number\";\n");
+    fs.writeFileSync(
+      specPath,
+      "import { broken } from \"../fixtures/zz-evidence-uncompared-import\";\n\nit(\"pins the import\", () => {\n  expect(broken).toBe(1);\n});\n",
+    );
+    try {
+      const run = spawnSync(
+        process.execPath,
+        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-evidence-uncompared.spec.ts", "--evidence-out", evidencePath],
+        { cwd: ROOT, encoding: "utf8" },
+      );
+      // Imported debt, none of it in a file the run was told about: the run exits 0 and the file now
+      // carries the count, the files, and an empty inDiff - so a consumer can tell the two apart.
+      expect(run.status).toBe(0);
+      const evidence = JSON.parse(fs.readFileSync(evidencePath, "utf8"));
+      expect(evidence.uncompared.errors).toBe(1);
+      expect(evidence.uncompared.files).toEqual([{ file: "tests/fixtures/zz-evidence-uncompared-import.ts", count: 1 }]);
+      expect(evidence.uncompared.inDiff).toEqual([]);
+    } finally {
+      fs.rmSync(specPath, { force: true });
+      fs.rmSync(importPath, { force: true });
+      fs.rmSync(evidencePath, { force: true });
+      fs.rmdirSync(path.dirname(importPath), { recursive: false });
     }
   }, 30000);

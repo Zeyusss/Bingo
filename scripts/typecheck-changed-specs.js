@@ -281,10 +281,10 @@ const argument = (name, fallback) => {
  * intended and this is a claim about what happened. `base` travels with it so a file left over from
  * an earlier diff is refused rather than believed.
  */
-const writeEvidence = (file, { base, head, files, ran }) => {
+const writeEvidence = (file, { base, head, files, ran, uncompared }) => {
   if (!file) return;
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, `${JSON.stringify({ base, head, ran, files }, null, 2)}\n`);
+  fs.writeFileSync(file, `${JSON.stringify({ base, head, ran, files, ...(uncompared ? { uncompared } : {}) }, null, 2)}\n`);
 };
 
 /**
@@ -335,8 +335,9 @@ const main = () => {
   // Evidence is the intersection of what was asked for and what the program included, so a spec
   // the compiler skipped is not reported as compiled.
   const included = new Set(listedFiles(run.output));
+  const compiled = changed.filter((file) => included.has(file));
   if (!compilerDidNotFinish(run.status)) {
-    writeEvidence(evidenceOut, { base, head, files: changed.filter((file) => included.has(file)), ran: true });
+    writeEvidence(evidenceOut, { base, head, files: compiled, ran: true });
   }
   const errors = parseErrors(run.output).map((error) => ({ ...error, message: normalise(error.message, ROOT) }));
 
@@ -363,6 +364,25 @@ const main = () => {
   const touchedBase = argument("touched", null);
   const touched = new Set(touchedBase ? touchedPaths({ base: touchedBase }) : touchedPaths({ base, files }));
   const outsideInDiff = outsideFiles.filter((entry) => touched.has(entry.file));
+
+  // The evidence is the machine's view of this run, and until now it said only which specs were
+  // compiled - so a reader of the file could not tell a run that compared everything it found from
+  // one that left N errors un-compared, which is the distinction the verdict line makes in prose.
+  // Written a second time rather than moved: the first write records what the compiler proved even
+  // if the baseline read below throws, and this one adds what the run did not compare.
+  if (!compilerDidNotFinish(run.status)) {
+    writeEvidence(evidenceOut, {
+      base,
+      head,
+      files: compiled,
+      ran: true,
+      uncompared: {
+        errors: outside,
+        files: outsideFiles.map((entry) => ({ file: entry.file, count: entry.count })),
+        inDiff: outsideInDiff.map((entry) => ({ file: entry.file, count: entry.count })),
+      },
+    });
+  }
 
   // Errors in files the changed specs import are counted, never compared - the same stance the
   // whole-tree check takes about files outside the spec scopes. The verdict line carries the count
