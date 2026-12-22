@@ -50,4 +50,26 @@ const definitionMismatchMessage = (collection, expected, stored) =>
     `Drop it by hand (db.${collection}.dropIndex(${JSON.stringify(expected.name)})) once you have decided the existing one is wrong, then run this again.`,
   ].join("\n");
 
-module.exports = { sameIndex, definitionMismatchMessage };
+/**
+ * What a script should do about the index it found, as one answer instead of a branch.
+ *
+ * `sameIndex` answers a yes-or-no about a definition; the script then has three things to do with
+ * that answer - create, report done, or refuse - and the exit code that goes with each. Keeping the
+ * three in the script meant no case could drive the refusal: the script needs a MongoDB client, so
+ * the branch that returns 1 was only ever checked as source text, and a mutation that made it
+ * unreachable left every case green. The decision returns the code the caller must exit with, so a
+ * case asserts the exit each outcome produces rather than the shape of a branch.
+ *
+ * `action` is "create" when nothing of that name is stored, which is not a refusal and has no code:
+ * the caller goes on to build the index, and `code` is null so a caller that exits on it by mistake
+ * fails loudly instead of exiting 0 over an index it never built.
+ */
+const decideExistingIndex = (stored, expected) => {
+  if (!stored) return { action: "create", code: null, message: "" };
+  if (sameIndex(stored, expected)) {
+    return { action: "done", code: 0, message: `${expected.name} is already present, and it is the index this script builds; nothing to do.` };
+  }
+  return { action: "refuse", code: 1, message: definitionMismatchMessage("order_cases", expected, stored) };
+};
+
+module.exports = { sameIndex, definitionMismatchMessage, decideExistingIndex };
