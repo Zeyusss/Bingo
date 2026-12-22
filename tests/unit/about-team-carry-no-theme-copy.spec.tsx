@@ -40,6 +40,17 @@ const THEME_ASSETS = ["w-our-team-top", "il_500x500", "OIP (1)", "wd-furniture-b
 const srcs = (container: HTMLElement) =>
   Array.from(container.querySelectorAll("img")).map((img) => img.getAttribute("src") ?? "");
 
+// Row 3672's pin. The reason above says why the source is mocked; this is the case that keeps it
+// mocked. Dropping the `jest.mock` does not fail any case in this file - it fails the process, three
+// months later, in whichever chunk happens to run this file: every suite reports passed and the exit
+// code is 1, which is the least readable failure the tree has. Asserting the property - the module
+// the pages fetch through is a stub - reds here instead, on the edit that drops it, for the reason
+// it names.
+it("mocks the source the Footer fetches its categories from", () => {
+  const source = require("../../apps/user-ui/src/utils/axiosInstance").default;
+  expect(jest.isMockFunction(source.get)).toBe(true);
+});
+
 describe("the about page", () => {
   it("says none of the theme's sentences", () => {
     const { container } = render(<AboutUs />);
