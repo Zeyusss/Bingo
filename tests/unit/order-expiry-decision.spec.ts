@@ -423,11 +423,33 @@ describe("no refund on the record includes an amount owed back", () => {
 
 type Call = { model: string; op: string; args: any; inTransaction: boolean };
 
-const fakeClient = (initial: { order?: any; row?: any; orderWriteCount?: number }) => {
+/**
+ * The refund marker a where clause pins, in either shape `sameNumberAsRead` produces: the value
+ * itself, or the absent-column OR arm for a row that carries no marker.
+ */
+const markerPinOf = (clause: any): { found: boolean; value: number | null } => {
+  if (!clause || typeof clause !== "object") return { found: false, value: null };
+  if ("refundSettledMinor" in clause) {
+    const v = clause.refundSettledMinor;
+    return { found: true, value: v === null || v?.isSet === false ? null : v };
+  }
+  for (const arm of Array.isArray(clause.OR) ? clause.OR : []) {
+    if (arm && "refundSettledMinor" in arm) {
+      const v = arm.refundSettledMinor;
+      if (v === null || v?.isSet === false) return { found: true, value: null };
+    }
+  }
+  return { found: false, value: null };
+};
+
+const fakeClient = (initial: { order?: any; row?: any; orderWriteCount?: number; settledNow?: number | null }) => {
   const state: any = {
     order: initial.order ? { ...initial.order } : null,
     row: initial.row === undefined ? { id: "row-1", ownerId: null, decidedAt: null } : initial.row,
     orderWriteCount: initial.orderWriteCount ?? 1,
+    // The figure the refund marker holds when the write lands, when a case needs it to differ from
+    // the one the decision read. Absent means "unchanged", so every existing case is unaffected.
+    settledNow: initial.settledNow,
   };
   const calls: Call[] = [];
   let inTransaction = false;
@@ -457,6 +479,19 @@ const fakeClient = (initial: { order?: any; row?: any; orderWriteCount?: number 
       },
       updateMany: async (args: any) => {
         calls.push({ model: "orders", op: "updateMany", args, inTransaction });
+        // A double that answered whatever it was asked would make the marker case pass with the pin
+        // removed, so the refund-marker clause is honoured against the figure the row now holds.
+        if (state.settledNow !== undefined) {
+          // The concurrent refund lands first, so the row's own marker is the figure the case set
+          // apart from the one the decision read. The pin is then checked against the row, and the
+          // row is what a case can assert after the refusal.
+          state.order.refundSettledMinor = state.settledNow;
+          const clauses = Array.isArray(args?.where?.AND) ? args.where.AND : [args?.where];
+          for (const clause of clauses) {
+            const pin = markerPinOf(clause);
+            if (pin.found && pin.value !== state.settledNow) return { count: 0 };
+          }
+        }
         if (state.orderWriteCount === 1 && state.order) Object.assign(state.order, args.data);
         return { count: state.orderWriteCount };
       },
@@ -803,6 +838,32 @@ describe("the recorded arm writes no order field, and checks the target inside t
     // checked against is the state at the moment the row is decided.
     const reads = writes(calls, "orders", "findUnique");
     expect(reads.some((call) => call.inTransaction)).toBe(true);
+  });
+
+  it("refuses the write when the refund marker moved between the read and the write", async () => {
+    // The decision reads a row with no marker, so the increment it records is the whole 8,000 it is
+    // about to settle. A refund of 5,000 settles in the window before the write lands. Unpinned, the
+    // increment is added to the 5,000 the row now carries and the row claims 13,000 settled when
+    // 8,000 ever moved - an overstatement, which is the direction that costs a shop money it cannot
+    // show. Pinned, the write is refused and the sweep reads again.
+    const order = {
+      ...CANCELLED_REFUNDED,
+      needsReconciliationAt: new Date("2026-12-01T10:00:00Z"),
+      total: 80,
+      refundedMinor: 8000,
+      refundSettledMinor: null,
+    };
+    const { client, state } = fakeClient({ order, settledNow: 5000 });
+
+    const result = await applyExpiryDecision(deps(client), { ...INPUT, decision: "payment_refunded" });
+
+    // The write is refused rather than landing the increment on a figure that moved under it. The
+    // refusal is the applier's own: a claim that matched nothing is an order that moved.
+    expect(result.arm).toBe("refused");
+    expect(result.reason).toBe("order_moved");
+    // The row, not the write: it still carries the 5,000 that settled under it, not the 13,000 the
+    // refused increment would have made it claim.
+    expect(state.order.refundSettledMinor).toBe(5000);
   });
 
   it("confirms the refund on a cancelled, stamped order and writes no amount", async () => {
