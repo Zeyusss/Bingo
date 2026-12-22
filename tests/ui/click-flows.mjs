@@ -410,6 +410,55 @@ async function main() {
     expect(after.stock === 4, `stock is ${after.stock}, expected 4`);
   });
 
+  // The page's own overflow has to survive an overlay, and the page has to come back unlocked when
+  // that overlay closes. Four components used to write `document.body.style.overflow` themselves and
+  // three cleared it to "unset" - a value nobody had set - so a page that had its own overflow lost
+  // it on the first overlay that closed. The two overlays are not open at the same time through
+  // clicks here: the sheet's scrim is above the cart's floating button and the cart's scrim is above
+  // the sheet's trigger, so this measures each of them handing the page back, and the case for two
+  // at once lives where both can be mounted, in tests/unit/body-scroll-lock.spec.tsx.
+  await flow("customer: the cart and the filters sheet each hand the page back unlocked", browser, async (p) => {
+    await login(p, `${USER_UI}/login`, "zeyus@example.com", "Your Password", customer.email, customer.password);
+
+    let inCart = false;
+    for (let i = 0; i < 3 && !inCart; i++) {
+      await open(p, `${USER_UI}/product/${data.product.slug}`);
+      await p.getByText(/add to cart/i).first().click();
+      await p.waitForTimeout(2000);
+      await open(p, `${USER_UI}/cart`);
+      inCart = await p.getByText(/\b1 items? in your cart/i).first().isVisible().catch(() => false);
+    }
+    expect(inCart, "the cart is still empty, so the floating cart button the flow opens is not rendered");
+
+    await open(p, `${USER_UI}/search`);
+    await p.getByTestId("page-filters-button").waitFor({ timeout: 30000 });
+    const overflow = () => p.evaluate(() => document.body.style.overflow);
+    // What the page had before any overlay. The search page sets nothing, so this is "" - read
+    // rather than assumed, because a page that locks on load would make every check below pass.
+    const before = await overflow();
+    expect(before !== "hidden", `the search page is locked before any overlay opens: body overflow is "${before}"`);
+
+    await p.getByTestId("page-filters-button").click({ timeout: 15000 });
+    await p.getByLabel("Close filters").waitFor({ timeout: 15000 });
+    const sheetLocked = await overflow();
+    expect(sheetLocked === "hidden", `the filters sheet did not lock the page: body overflow is "${sheetLocked}"`);
+
+    await p.getByLabel("Close filters").click({ timeout: 15000 });
+    await p.getByLabel("Close filters").waitFor({ state: "detached", timeout: 15000 });
+    const afterSheet = await overflow();
+    expect(afterSheet === before, `after the sheet closed the page has "${afterSheet}" instead of "${before}"`);
+
+    await p.getByLabel("Open shopping cart").click({ timeout: 15000 });
+    const cartLocked = await overflow();
+    expect(cartLocked === "hidden", `the cart did not lock the page: body overflow is "${cartLocked}"`);
+
+    // The panel is 28rem wide on the right of a 1280 viewport, so this lands on the cart's scrim.
+    await p.mouse.click(40, 400);
+    await p.waitForFunction((v) => document.body.style.overflow === v, before, { timeout: 15000 }).catch(() => {});
+    const afterCart = await overflow();
+    expect(afterCart === before, `after the cart closed the page has "${afterCart}" instead of "${before}"`);
+  });
+
   // The chat socket a build opens has to arrive at the gateway, because that is
   // the only address DEPLOY.md publishes and the gateway is what turns the
   // upgrade into a connection to the chatting service. Both UIs used to be built

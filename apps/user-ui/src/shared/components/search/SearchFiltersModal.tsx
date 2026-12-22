@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { X, Filter, ChevronDown, ChevronUp } from 'lucide-react';
 import axiosInstance from '../../../utils/axiosInstance';
 import { formatEgp } from "@packages/utils/currency";
+import { lockBodyScroll } from "@packages/utils/body-scroll-lock";
 import { LAYER } from "@packages/utils/layers";
 import { useEscapeToClose } from "apps/user-ui/src/hooks/useEscapeToClose";
 import {
@@ -232,11 +233,9 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
   // value is restored rather than cleared, because the page may have been locked by something else.
   useEffect(() => {
     if (!isOpen) return;
-    const previous = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = previous;
-    };
+    // Counted rather than saved here: the sheet can be open under the cart, and the release that
+    // restores the previous value has to be the last one out, not whichever unmounts first.
+    return lockBodyScroll(document.body);
   }, [isOpen]);
 
   const toggleSection = (section: keyof typeof expandedSections) => {
