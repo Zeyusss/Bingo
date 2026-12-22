@@ -33,6 +33,7 @@
 // enter the order only once someone opens it, and the count moves with the facets and with which
 // sections are open. It is a measurement of that head with those facets; re-run it at another head,
 // or with a different facet set, rather than trusting the number there.
+import { formatEgp } from "../../packages/utils/currency";
 import { render, screen, fireEvent, cleanup } from "@testing-library/react";
 
 jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
@@ -387,4 +388,26 @@ it("names the price slider after the value it sets, not after the section it sit
   // The section keeps its own name: no slider borrows it.
   expect(screen.queryAllByRole("slider", { name: "Price Range" })).toHaveLength(0);
   expect(screen.getAllByRole("button", { name: "Price Range" })).toHaveLength(1);
+});
+
+it("announces the price slider's value as a price, and re-announces it when the value changes", async () => {
+  // The slider had a name from the case above and still announced a bare number: a screen reader
+  // said "1000", which is a quantity, not a price. aria-valuetext carries the currency.
+  //
+  // Two drives, far apart, because one drive cannot tell a computed value from a constant: the
+  // second asserts a different string, so a hardcoded aria-valuetext - or one captured at first
+  // render - reds here rather than passing twice.
+  const { rerender } = render(sheet());
+  const atDefault = await screen.findByRole("slider", { name: "Max Price" });
+  // The sheet opens at the top of the range when nothing has been chosen. Read into a string here,
+  // not compared off the node later: React reuses the same DOM element across the re-render, so a
+  // node reference taken before it reports the new attribute afterwards and the comparison would be
+  // the new string against itself.
+  const defaultText = atDefault.getAttribute("aria-valuetext");
+  expect(defaultText).toBe(formatEgp(1000));
+
+  rerender(sheet({ filters: { ...filters, maxPrice: "250" } }));
+  const chosenText = screen.getByRole("slider", { name: "Max Price" }).getAttribute("aria-valuetext");
+  expect(chosenText).toBe(formatEgp(250));
+  expect(chosenText).not.toBe(defaultText);
 });
