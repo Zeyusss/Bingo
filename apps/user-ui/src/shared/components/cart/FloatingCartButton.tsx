@@ -33,11 +33,16 @@ export default function FloatingCartButton({ onClick }: FloatingCartButtonProps)
   if (!owner || isLoading) return null;
   if (totalItems === 0 && !isLoadingCart) return null;
 
+  // The offset is two: this button floats over the bottom nav on a phone, and `bottom-6` put it
+  // over that bar's last item - the Account icon - so a signed-in buyer's last nav control was
+  // crowded by a control that is not part of the bar. `bottom-20` clears the bar's height; from
+  // `lg` the bar is hidden (`lg:hidden` on MobileBottomNav), so the button drops back to `bottom-6`
+  // and nothing moves on a desktop.
   return (
     <button
       onClick={onClick}
       style={{ zIndex: LAYER.popover }}
-      className="fixed bottom-6 right-6 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white rounded-full p-4 shadow-xl transition-all duration-300 hover:scale-110 hover:shadow-2xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 group"
+      className="fixed bottom-20 right-6 lg:bottom-6 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white rounded-full p-4 shadow-xl transition-all duration-300 hover:scale-110 hover:shadow-2xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 group"
       aria-label="Open shopping cart"
     >
       <div className="relative">
