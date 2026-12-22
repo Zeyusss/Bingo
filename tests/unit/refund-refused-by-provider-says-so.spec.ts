@@ -45,3 +45,29 @@ describe("a refund the provider refused", () => {
     expect(refundLineFor("manual")).not.toMatch(/refused/i);
   });
 });
+
+describe("the fold and the column, where they disagree", () => {
+  it("does not call a refund refused on the fold alone, because the refusal is the column", () => {
+    // `providerRefusedRefund` pairs the stamp with `refundStatus === "manual"`, which is the column
+    // the refusal is written with. So a row whose projection folds to manual, carrying the stamp,
+    // but whose column says nothing is a row where the two disagree - and this reader answers the
+    // fold rather than inventing a refusal the record does not hold. The boundary is pinned here
+    // because the alternative was an arm in `refundStatusOf` that could never fire.
+    const foldedOnly = {
+      paymentMethod: "card",
+      state: { moneyState: "refund_manual" },
+      refundProviderRefusedAt: new Date("2026-12-20T10:00:00Z"),
+    };
+    expect(refundStatusOf(foldedOnly)).toBe("manual");
+
+    // And the row the refusal is actually written on answers the new state, from either reader.
+    const written = {
+      paymentMethod: "card",
+      state: { moneyState: "refund_manual" },
+      refundStatus: "manual",
+      refundProviderRefusedAt: new Date("2026-12-20T10:00:00Z"),
+    };
+    expect(refundStatusOf(written)).toBe("manual_refused");
+    expect(refundLineFor("manual_refused")).toMatch(/refused/i);
+  });
+});
