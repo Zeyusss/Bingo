@@ -394,7 +394,12 @@ const OrdersTable = () => {
                       // row that does nothing when clicked reads as a broken list.
                       <TableRow
                         data-open={openRowId === (row.original as { id: string }).id ? "true" : undefined}
-                        className={`cursor-pointer select-none hover:bg-transparent ${
+                        // The band is the row's own click target, so it tints like the row does: it
+                        // used to answer the pointer with `hover:bg-transparent`, a strip that invites
+                        // a click and then does not move. And it is the one line a seller copies - the
+                        // buyer's sentence - so it is not `select-none`; the row above keeps it, for
+                        // the drag across the order id that the comment there explains.
+                        className={`cursor-pointer transition-colors hover:bg-orange-50/30 ${
                           openRowId === (row.original as any).id ? "bg-orange-50/60" : ""
                         }`}
                         onClick={() => toggleOpenRow((row.original as any).id)}
