@@ -11,6 +11,7 @@ import {
   reviewWindowFor,
   type ReviewWindow,
 } from "@packages/utils/review-window";
+import { readOrderLog } from "@packages/utils/order-log-rows";
 import { maskDeletedAuthors } from "@packages/utils/mask-deleted-author";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import { pathParam } from "@packages/middleware/params";
@@ -133,11 +134,14 @@ const reviewWindowsFor = async (userId: string, productId: string) => {
 
   const eventsByOrder = new Map<string, any[]>();
   if (undated.length > 0) {
-    const events = await prisma.order_events.findMany({
-      where: { orderId: { in: undated } },
-      select: { orderId: true, seq: true, kind: true, at: true },
-      orderBy: { seq: "asc" },
-    });
+    // The log through the funnel every order-service reader uses, not a typed query of this app's
+    // own. `order_events.orderId` is declared `@db.ObjectId` and holds both that and a plain
+    // string, so a typed `findMany` compares against the ObjectId half only: an order whose
+    // delivered event was written as a string had its review window computed without it, and the
+    // window then answered from the confirmation column or not at all. Nothing throws - the read
+    // simply returns fewer rows - which is why this is the one reader in the tree that had to be
+    // found by reading rather than by a failure.
+    const events = await readOrderLog(prisma as any, undated, { direction: "asc" });
     for (const event of events as any[]) {
       const key = String(event.orderId ?? "");
       const list = eventsByOrder.get(key) ?? [];
