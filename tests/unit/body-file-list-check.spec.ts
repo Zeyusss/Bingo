@@ -8,6 +8,7 @@ const {
   parseNameStatus,
   parseBodyFileList,
   compareFileLists,
+  rowLineProblem,
 } = require("../../scripts/lib/body-file-list.js");
 
 const fence = "```";
@@ -75,15 +76,20 @@ describe("the listing a body claims", () => {
   });
 
   it("reads the listing that names the head when a body carries two", () => {
+    // Ordered the way a real body is: the head's own listing first, the earlier listing it is
+    // arguing with at the bottom. The first version of this case put the head's block last, so
+    // "last block wins" and "the block that names the head" picked the same one and deleting the
+    // head rule left all eleven green - the reviewer found that, and this ordering is the fix.
     const body = [
-      `${fence}`,
-      "git diff --name-status 939d6fd7c 1111111",
-      "M  src/old-cut.ts",
-      `${fence}`,
-      "Re-cut:",
+      "Its own list:",
       `${fence}`,
       "git diff --name-status 92196c9a 2222222",
       "M  src/new-cut.ts",
+      `${fence}`,
+      "What it replaced:",
+      `${fence}`,
+      "git diff --name-status 939d6fd7c 1111111",
+      "M  src/old-cut.ts",
       `${fence}`,
     ].join("\n");
     const parsed = parseBodyFileList(body, "2222222222");
@@ -116,5 +122,24 @@ describe("the two directions a body can be wrong in", () => {
 
   it("agrees when the two lists are the same", () => {
     expect(compareFileLists(actual, new Map(actual)).agrees).toBe(true);
+  });
+});
+
+describe("the row line every body opens with", () => {
+  it("passes a body whose first line names its row", () => {
+    expect(rowLineProblem("Row 3666 (fix register)\n\nui-flows required: ...")).toBeNull();
+    expect(rowLineProblem("Row todo-01MA9E56A82602MWAK1JCWRRN1\n\nmore")).toBeNull();
+  });
+
+  it("refuses a body that opens with anything else", () => {
+    // #2564's body opened straight into a title, went to the reviewer and landed that way. A
+    // convention that lives in a body is only as good as the reader who remembers it.
+    const problem = rowLineProblem("# The review card's empty state gets the server's sentence\n");
+    expect(problem).toContain("no row line");
+    expect(problem).toContain("Row");
+  });
+
+  it("refuses an empty body for the same reason", () => {
+    expect(rowLineProblem("")).toContain("no row line");
   });
 });

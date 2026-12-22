@@ -107,4 +107,27 @@ const compareFileLists = (actual, named) => {
   };
 };
 
-module.exports = { parseNameStatus, parseBodyFileList, compareFileLists };
+/**
+ * Whether the body opens with the row line the house bar requires.
+ *
+ * Every cut arrives with one, and nothing read it: #2564's body opened straight into a title, went
+ * to the reviewer and landed that way, because a convention that lives in a body is only as good as
+ * the reader who remembers it. This is the reader.
+ *
+ * It is deliberately a separate answer from the file list, so the refusal says "no row line" rather
+ * than arriving as a file-list mismatch: the two are different defects and a person fixes them
+ * differently.
+ */
+const rowLineProblem = (body) => {
+  const first = String(body ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .find((line) => line !== "");
+  if (!first) return "the body is empty, so it has no row line";
+  if (!/^Row\b/i.test(first)) {
+    return "the body has no row line: its first line is not a `Row ...` line naming the register row or the todo this cut serves";
+  }
+  return null;
+};
+
+module.exports = { parseNameStatus, parseBodyFileList, compareFileLists, rowLineProblem };
