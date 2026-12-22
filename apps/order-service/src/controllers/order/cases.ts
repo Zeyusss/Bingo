@@ -1212,11 +1212,9 @@ const answerUnreadableCase = (
   error: any,
   input: { caseId?: string | null; audience?: "admin" | "reader" } = {},
 ): Response | void => {
-  // Two codes, one class: P2032 is "failed to deserialize a column" and P2023 is "inconsistent
-  // column data", and the shared predicate names only the first. The middleware answers both with
-  // the same vocabulary, so this route answers both too - the sentence is the only thing that
-  // differs, and it is the half the middleware cannot write.
-  if (!isConversionFailure(error) && error?.code !== "P2023") return next(error);
+  // Both codes are the predicate's business now, and it names them for the whole tree: a local
+  // clause here said the shared predicate did not, which stopped being true when it was widened.
+  if (!isConversionFailure(error)) return next(error);
   const field = conversionFieldOf(error);
   const stored = conversionValueOf(error);
   logger.error(
@@ -2454,6 +2452,14 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
       const unreadable = refusedShopId
         ? await findLedgerRowsWithoutCreatedAt(refusedShopId, prisma)
         : { count: 0, ids: [] as string[] };
+      // The widen classifies every inconsistent-column failure, and some of them are about the
+      // request rather than about a value in this shop's ledger: a malformed id raises P2023 and
+      // names no column at all. The sentence below is only true when there is a row it is about,
+      // so with no unreadable row this leaves through the middleware's own arm, which says what is
+      // true of a request fault. The count alone is the test: a row whose amount will not convert
+      // is invisible to a read that only looks for rows it cannot date, and the sentence would
+      // still print a zero about dates.
+      if (unreadable.count === 0) return next(error);
       logger.error(
         `reopen of case ${refusedCaseId} refused: shop ${refusedShopId}'s ledger has ${unreadable.count} row(s) with no readable date (${unreadable.ids.join(", ")}), so the balance cannot be read in full`,
       );

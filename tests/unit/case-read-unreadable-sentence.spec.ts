@@ -50,6 +50,17 @@ const conversionFailure = () =>
     { code: "P2023" },
   );
 
+// The other code for the same row, and the shape the schema-side deserialisation raises: the field
+// quoted, the value "null". The sentence is built from the class and not from the code, so both
+// codes have to reach it.
+const conversionFailureP2032 = () =>
+  Object.assign(
+    new Error(
+      'Error converting field "openedAt" of expected non-nullable type "DateTime", found incompatible value of "null".',
+    ),
+    { code: "P2032" },
+  );
+
 const makeRes = () => {
   const res: any = {};
   res.status = jest.fn().mockReturnValue(res);
@@ -99,6 +110,21 @@ describe("a case the database cannot convert", () => {
     expect(body.message).toMatch(/recorded in the unreadable cases panel/);
     // The vocabulary the middleware already uses for this class, so a panel keyed on the code
     // still is: `sendApiError` carries it in `details`.
+    expect(body.details).toEqual({ code: "RECORD_UNREADABLE", field: "openedAt" });
+  });
+
+  it("answers a P2032 with the same refusal, naming the field", async () => {
+    db.order_cases.findMany.mockRejectedValue(conversionFailureP2032());
+    const res = makeRes();
+    const next = jest.fn();
+
+    await listCases({ query: {} } as any, res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    const body = bodyOf(res);
+    expect(body.message).toContain("openedAt");
+    expect(body.message).toMatch(/repaired in the database/);
     expect(body.details).toEqual({ code: "RECORD_UNREADABLE", field: "openedAt" });
   });
 

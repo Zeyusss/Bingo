@@ -68,6 +68,7 @@ import { guardSharedDouble } from "../helpers/shared-double-guard";
 import { readShopLedgerWithGaps } from "../../apps/order-service/src/utils/seller-ledger-gap";
 import { getSellerWallet } from "../../apps/order-service/src/controllers/order/wallet";
 import { requestWithdrawal } from "../../apps/order-service/src/controllers/order/withdrawals";
+import { MONEY_REFUSALS } from "../../packages/utils/money-refusal-copy";
 import { reopenCase } from "../../apps/order-service/src/controllers/order/cases";
 // The mocked client is created once at module load and never re-created, so its members outlive a
 // case. The transaction handles here are built per case, so those cannot leak; the client's own
@@ -89,6 +90,11 @@ beforeEach(() => {
   db.orders.findUnique.mockReset();
   db.orders.findMany.mockReset();
   db.$transaction.mockReset();
+  // The request route's two lookups are answered per case rather than once for the file: two cases
+  // drive that route now, and a case that starts on the answer the last one installed is a case
+  // whose answer nobody re-read (the shared-double guard's own reason).
+  db.withdrawal_requests.findUnique.mockReset();
+  db.seller_payout_methods.findFirst.mockReset();
 });
 guardSharedDouble("seller-ledger-malformed client", prisma as any, [
   "withdrawal_requests.findUnique",
@@ -157,21 +163,23 @@ const malformedLedgerClient = (rows: any[], malformedId: string) => ({
 // The shop's own store: rows it can date, one it cannot, and nothing else. The malformed row is
 // the oldest, so `ledgerStartOf` meets it first - which is how the wallet answered 500 even
 // after the balance read was made tolerant.
-const conversionError = () =>
+const conversionError = (code: "P2032" | "P2023" = "P2032") =>
   Object.assign(
     new Error(
-      "Error converting field `createdAt` of expected non-nullable type `DateTime`, found incompatible value `null`.",
+      code === "P2023"
+        ? "Inconsistent column data: Failed to convert '\"2026-12-12T13:10:51.014Z\"' to 'DateTime' for the field 'createdAt'."
+        : "Error converting field `createdAt` of expected non-nullable type `DateTime`, found incompatible value `null`.",
     ),
-    { code: "P2032" },
+    { code },
   );
 
-const storeClient = (rows: any[], malformedId: string) => ({
+const storeClient = (rows: any[], malformedId: string, code: "P2032" | "P2023" = "P2032") => ({
   ledger_entries: {
     findMany: jest.fn(async ({ where, select }: any) => {
       let out = rows;
       if (where?.id?.in) out = out.filter((row) => where.id.in.includes(row.id));
       if (where?.id?.notIn) out = out.filter((row) => !where.id.notIn.includes(row.id));
-      if (select?.createdAt && out.some((row) => row.id === malformedId)) throw conversionError();
+      if (select?.createdAt && out.some((row) => row.id === malformedId)) throw conversionError(code);
       return out.map((row) => {
         const picked: any = {};
         for (const key of Object.keys(select ?? {})) picked[key] = row[key];
@@ -181,7 +189,7 @@ const storeClient = (rows: any[], malformedId: string) => ({
     findFirst: jest.fn(async ({ where, select }: any) => {
       const out = rows.filter((row) => !(where?.id?.notIn ?? []).includes(row.id));
       const oldest = out[0];
-      if (oldest && oldest.id === malformedId) throw conversionError();
+      if (oldest && oldest.id === malformedId) throw conversionError(code);
       return oldest ? { createdAt: oldest.createdAt } : null;
     }),
   },
@@ -288,13 +296,85 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
       client as any,
     );
 
-    expect(outcome.ok).toBe(false);
-    if (!outcome.ok && outcome.reason === "refused") {
-      expect(outcome.status).toBe(409);
-      expect(outcome.message).toContain("no readable date");
-    }
+    // Asserted unconditionally: a case that only checks the status inside a reason test stops
+    // checking the status the moment the reason changes, and still passes on ok false.
+    if (outcome.ok) throw new Error(`expected a refusal, got ${JSON.stringify(outcome)}`);
+    expect(outcome.reason).toBe("refused");
+    expect(outcome.status).toBe(409);
+    expect(outcome.message).toContain("no readable date");
     expect(write).not.toHaveBeenCalled();
     expect(claim).not.toHaveBeenCalled();
+  });
+
+  // The boundary of the widen, and the reason it is gated: a P2023 can be about the request
+  // rather than about a value in this shop's ledger. A malformed id raises P2023 and names no
+  // column, so the stored-data sentence would be false twice - there are no unreadable rows, and
+  // it sends an admin to repair a ledger that is fine. The route leaves it through the
+  // middleware's own arm, which answers what is true of a request fault.
+  it("does not answer a request fault with the ledger sentence", async () => {
+    const next = jest.fn();
+    const theCase = {
+      id: "case-1",
+      orderId: "order-1",
+      userId: "buyer-1",
+      shopId: "shop-1",
+      status: "decided",
+      decidedAt: new Date(),
+      refundStatus: null,
+      decisionAmountMinor: null,
+    };
+    db.order_cases.findUnique.mockResolvedValue(theCase);
+    // No row this shop cannot date: the gap read finds nothing, which is what makes the sentence
+    // untrue rather than merely unattributed.
+    db.ledger_entries.findMany.mockResolvedValue([]);
+    db.ledger_entries.findFirst.mockResolvedValue(null);
+    const malformedId = Object.assign(
+      new Error("Malformed ObjectID: invalid character 'x' was found in the provided string."),
+      { code: "P2023" },
+    );
+    db.$transaction.mockImplementation(async () => {
+      throw malformedId;
+    });
+
+    const response = res();
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, response, next);
+
+    expect(next).toHaveBeenCalledWith(malformedId);
+    expect(response.statusCode).not.toBe(409);
+    expect(response.body).toBeNull();
+  });
+
+  // The payout's own gate, at its own site: a malformed id raises P2023 and names no column, and
+  // the gap read finds nothing to date. Before the gate the payout answered with the ledger
+  // sentence and a zero in it - "0 row(s) with no readable date ... the payout was not made" -
+  // which is false about a shop whose dates are fine. It leaves instead, so the route's middleware
+  // answers what is true of a request fault.
+  it("does not refuse a payout with the ledger sentence when nothing is unreadable", async () => {
+    const { decideWithdrawalById } = require("../../apps/order-service/src/utils/withdrawal-decide");
+    const row = { id: "wd_1", shopId: "shop-1", sellerId: "seller-1", amountMinor: 50_00, currency: "EGP", status: "approved" };
+    const malformedId = Object.assign(
+      new Error("Malformed ObjectID: invalid character 'x' was found in the provided string."),
+      { code: "P2023" },
+    );
+    const client = {
+      withdrawal_requests: {
+        findUnique: jest.fn(async () => row),
+        findMany: jest.fn(async () => []),
+        findFirst: jest.fn(async () => null),
+        updateMany: jest.fn(async () => ({ count: 1 })),
+      },
+      ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
+      $transaction: jest.fn(async () => {
+        throw malformedId;
+      }),
+    };
+
+    await expect(
+      decideWithdrawalById(
+        { id: "wd_1", action: "pay", actor: "admin", actorId: "admin_1", settledMinor: 49_00, payoutReference: "PMB-1" },
+        client as any,
+      ),
+    ).rejects.toBe(malformedId);
   });
 
   it("a reopen is refused, and the case is left as it was", async () => {
@@ -404,11 +484,60 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
       client as any,
     );
 
-    expect(outcome.ok).toBe(false);
-    if (!outcome.ok && outcome.reason === "refused") {
-      expect(outcome.status).toBe(409);
-      expect(outcome.message).toContain("no readable date");
-    }
+    // Asserted unconditionally: a case that only checks the status inside a reason test stops
+    // checking the status the moment the reason changes, and still passes on ok false.
+    if (outcome.ok) throw new Error(`expected a refusal, got ${JSON.stringify(outcome)}`);
+    expect(outcome.reason).toBe("refused");
+    expect(outcome.status).toBe(409);
+    expect(outcome.message).toContain("no readable date");
+    expect(write).not.toHaveBeenCalled();
+    expect(claim).not.toHaveBeenCalled();
+  });
+
+  // The same store, the same unreadable row, and the code the driver actually raises. P2023 is
+  // "inconsistent column data" and its message says "Failed to convert"; the predicate used to
+  // accept only P2032 or the "Error converting field" wording, so this row classified as an
+  // ordinary failure and the route let a driver message become a 500. The widen is what makes the
+  // sentence below reach a seller.
+  it("refuses a payout on the driver's P2023, not only on P2032", async () => {
+    const { decideWithdrawalById } = require("../../apps/order-service/src/utils/withdrawal-decide");
+    const rows = [ledgerRow("bad", { createdAt: null }), ledgerRow("a")];
+    const outer = storeClient(rows, "bad");
+    const row = { id: "wd_1", shopId: "shop-1", sellerId: "seller-1", amountMinor: 50_00, currency: "EGP", status: "approved" };
+    const claim = jest.fn(async () => ({ count: 1 }));
+    const write = jest.fn();
+    const tx = {
+      withdrawal_requests: {
+        findMany: jest.fn(async () => []),
+        updateMany: claim,
+        findUnique: jest.fn(async () => row),
+        findFirst: jest.fn(async () => null),
+      },
+      wallet_locks: { upsert: jest.fn() },
+      ledger_entries: {
+        findMany: jest.fn(async () => {
+          throw conversionError("P2023");
+        }),
+      },
+      orders: { findMany: jest.fn(async () => []) },
+    };
+    const client = {
+      ...outer,
+      withdrawal_requests: { findUnique: jest.fn(async () => row), updateMany: claim, findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
+      $transaction: jest.fn(async (cb: any) => cb(asTransactionHandle(tx))),
+    };
+
+    const outcome = await decideWithdrawalById(
+      { id: "wd_1", action: "pay", actor: "admin", actorId: "admin_1", settledMinor: 49_00, payoutReference: "PMB-1" },
+      client as any,
+    );
+
+    // Asserted unconditionally: a case that only checks the status inside a reason test stops
+    // checking the status the moment the reason changes, and still passes on ok false.
+    if (outcome.ok) throw new Error(`expected a refusal, got ${JSON.stringify(outcome)}`);
+    expect(outcome.reason).toBe("refused");
+    expect(outcome.status).toBe(409);
+    expect(outcome.message).toContain("no readable date");
     expect(write).not.toHaveBeenCalled();
     expect(claim).not.toHaveBeenCalled();
   });
@@ -504,6 +633,40 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
     expect(response.body.message).toBe(
       "We cannot work out how much you can ask for right now: part of this shop's payment history cannot be read yet, and we will not quote a figure we cannot stand behind. Nothing was requested and nothing was changed. This is ours to repair, and the amount will be available once it is.",
     );
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  // The route a seller meets when they press request, driven through the real ledger read rather
+  // than a stubbed gap: the store throws P2023 on the row it cannot date, which is the code the
+  // driver raises. Before the widen this was a 500 carrying a driver message; the case asserts
+  // the sentence a seller reads and that nothing was requested.
+  it("answers the request route with the history sentence when the read raises P2023", async () => {
+    const rows = [ledgerRow("bad", { createdAt: null }), ledgerRow("a")];
+    const client = storeClient(rows, "bad", "P2023");
+    db.shops.findUnique.mockResolvedValue({ id: "shop-1" });
+    // Reset before arming: the earlier request case installed these two answers, and a case that
+    // starts on another case's install is a case whose answer nobody re-read.
+    db.withdrawal_requests.findUnique.mockReset().mockResolvedValue(null);
+    db.withdrawal_requests.findMany.mockReset().mockResolvedValue([]);
+    db.seller_payout_methods.findFirst.mockReset().mockResolvedValue(null);
+    db.ledger_entries.findMany.mockImplementation(client.ledger_entries.findMany);
+    db.ledger_entries.findFirst.mockImplementation(client.ledger_entries.findFirst);
+    db.orders.findMany.mockResolvedValue([]);
+    const create = jest.fn();
+    db.withdrawal_requests.create = create;
+
+    const response = res();
+    await requestWithdrawal(
+      {
+        seller: { id: "seller-1" },
+        body: { amountMinor: 50_00, currency: "EGP", methodId: "", idempotencyKey: "" },
+      } as any,
+      response,
+      jest.fn(),
+    );
+
+    expect(response.statusCode).toBe(409);
+    expect(response.body.message).toBe(MONEY_REFUSALS.historyUnreadable);
     expect(create).not.toHaveBeenCalled();
   });
 });

@@ -14,12 +14,14 @@ const {
 } = require("../../apps/order-service/src/utils/case-page-read");
 const { isConversionFailure, conversionFieldOf } = require("../../apps/order-service/src/utils/conversion-failure");
 
-const conversionError = (field: string) =>
+const conversionError = (field: string, code: "P2032" | "P2023" = "P2032") =>
   Object.assign(
     new Error(
-      `Error converting field "${field}" of expected non-nullable type "String", found incompatible value of "null".`,
+      code === "P2023"
+        ? `Inconsistent column data: Failed to convert '"not-a-date-mizan-1901"' to 'DateTime' for the field '${field}'.`
+        : `Error converting field "${field}" of expected non-nullable type "String", found incompatible value of "null".`,
     ),
-    { code: "P2032" },
+    { code },
   );
 
 type Row = Record<string, any>;
@@ -30,7 +32,11 @@ type Row = Record<string, any>;
  * that selects `id` alone cannot throw on that document at all. A fake that threw on `select`
  * too would let a reader pass that never works against a real database.
  */
-const collection = (documents: Row[], badFields: Record<string, string> = {}) => ({
+const collection = (
+  documents: Row[],
+  badFields: Record<string, string> = {},
+  code: "P2032" | "P2023" = "P2032",
+) => ({
   findMany: jest.fn(async ({ where, select, take }: any) => {
     let rows = documents;
     if (where?.id?.in) rows = rows.filter((row) => where.id.in.includes(String(row.id)));
@@ -38,7 +44,7 @@ const collection = (documents: Row[], badFields: Record<string, string> = {}) =>
     if (typeof take === "number") rows = rows.slice(0, take);
     if (!select) {
       const bad = rows.find((row) => badFields[String(row.id)]);
-      if (bad) throw conversionError(badFields[String(bad.id)]);
+      if (bad) throw conversionError(badFields[String(bad.id)], code);
     }
     return rows.map((row) => (select ? { id: row.id } : { ...row }));
   }),
@@ -80,6 +86,27 @@ describe("a page holding a document that cannot be converted", () => {
       order_cases: collection(
         [{ id: "case-1" }, { id: "case-bad" }, { id: "case-3" }],
         { "case-bad": "helpRequestId" },
+      ),
+    };
+
+    const page = await readCasePage(client, query);
+
+    expect(page.rows.map((row: any) => row.id)).toEqual(["case-1", "case-3"]);
+    expect(page.unreadable).toEqual([
+      { id: "case-bad", field: "helpRequestId", error: expect.stringContaining("helpRequestId") },
+    ]);
+  });
+
+  // The same page, the same document, and the code the driver actually raises for a stored date it
+  // cannot convert. The reader bisects on the class, not on the code, so the arm is here to keep
+  // both codes classifying: a P2023 that stopped would cost the whole page, and the page is at the
+  // head again next run.
+  it("hands back the same short page when the driver raises P2023", async () => {
+    const client = {
+      order_cases: collection(
+        [{ id: "case-1" }, { id: "case-bad" }, { id: "case-3" }],
+        { "case-bad": "helpRequestId" },
+        "P2023",
       ),
     };
 

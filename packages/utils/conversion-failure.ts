@@ -11,8 +11,27 @@
 // still re-exports it so the wallet's callers are unchanged; it moved when the seller
 // dashboard's money chart needed the same answer in another service.
 
+/**
+ * The class is "a stored value the schema cannot read", not "a deserialisation failure".
+ *
+ * Two driver codes belong to it. `P2032` is a column that failed to deserialize; `P2023` is
+ * inconsistent column data generally - the same wrong stored value seen through a different read,
+ * and also a malformed id the driver cannot turn into the declared type. Both mean the row is
+ * unreadable to the typed client for a reason no query can filter around, so a reader that treats
+ * one as ordinary rethrows on a row it exists to name.
+ *
+ * `P2023` is what the driver actually raises for a stored date it cannot convert, and the parsers
+ * beside this predicate were written for it - `conversionFieldOf` reads `for the field '...'` with
+ * a comment saying so, and `conversionValueOf` reads `Failed to convert '...' to`. Recognising only
+ * P2032 meant those two could describe an error this function refused to classify.
+ *
+ * A widening: every error that classified before still classifies, and nothing is tightened.
+ */
 export const isConversionFailure = (error: any): boolean =>
-  error?.code === "P2032" || /Error converting field/i.test(String(error?.message ?? ""));
+  error?.code === "P2032" ||
+  error?.code === "P2023" ||
+  /Error converting field/i.test(String(error?.message ?? "")) ||
+  /Failed to convert/i.test(String(error?.message ?? ""));
 
 /**
  * The value the database held, as Prisma quotes it back.
