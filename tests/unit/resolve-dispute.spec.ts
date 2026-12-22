@@ -860,6 +860,12 @@ const matches = (where: any, row: Record<string, any>): boolean => {
     db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
       if (!matches(where, row)) return { count: 0 };
       Object.assign(row, data);
+      // The version the row holds after an event write. The writer puts the log's number in the
+      // projection it writes, and the column the next append reads is that same number; a double
+      // that kept the projection and not the column modelled a row whose log had moved and whose
+      // version had not, so a second append on the row read it as versionless and refused the
+      // number it computed.
+      if (typeof data?.stateProjection?.version === "number") row.stateVersion = data.stateProjection.version;
       return { count: 1 };
     });
     db.orders.update.mockImplementation(async ({ data }: any) => {
@@ -936,6 +942,39 @@ const matches = (where: any, row: Record<string, any>): boolean => {
       expect(res.status).toHaveBeenCalledWith(200);
     },
   );
+
+  // The refusal used to live only in the logger and in the admin alert. A reconciliation after the
+  // fact had nothing to find on the order itself, and this is the shape that leaves the money real
+  // at the provider and absent from the row: the figure and the reason belong on the order's log.
+  it("writes the refused record to the order's own log", async () => {
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    const row = holdRow(paidCard);
+    // The provider settles the refund while the route is between its read and its write, and the
+    // row it lands on already records a settled refund: nothing is written over it.
+    mockProcessRefund.mockImplementation(async () => {
+      row.refundStatus = "refunded";
+      row.refundedMinor = 25_000;
+      row.refundSettledMinor = 25_000;
+      return { refunded: true, message: "ok" };
+    });
+
+    await decide();
+
+    const events = db.order_events.create.mock.calls.map((call: any[]) => call[0].data);
+    const refused = events.find((data: any) => data?.kind === "refund_record_refused");
+    expect(refused).toBeTruthy();
+    // The order it was for, the figure that was refused, and the reason it was refused: the three
+    // facts a person reconciling this order needs, and the ones the row cannot carry.
+    expect(refused.orderId).toBe("o1");
+    expect(refused.actorType).toBe("system");
+    expect(refused.data).toMatchObject({
+      amountMinor: 25_000,
+      refundOutcome: "refunded",
+      reason: "settled_elsewhere",
+    });
+    // And the figure the row already carried is the one it still carries.
+    expect(row.refundStatus).toBe("refunded");
+  });
 });
 
 it("refuses the refund write when the order's total cannot be priced", async () => {
