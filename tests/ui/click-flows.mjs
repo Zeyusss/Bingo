@@ -64,7 +64,7 @@ const results = [];
 // block to tests/ui/out/click-failures.txt, which the job already uploads as an artifact. The error's
 // own text carries Playwright's call log, which names the locator it was waiting on; the first line
 // alone (what this used to keep) throws that away.
-const failureBlock = ({ index, name, error, page, lastSaid, consoleTail = [], sockets = [], probe = null, screenshot }) => {
+const failureBlock = ({ index, name, error, page, lastSaid, consoleTail = [], sockets = [], responses = [], droppedResponses = 0, probe = null, screenshot }) => {
   const text = String(error?.message || error);
   const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
   const waiting = lines.find((line) => /waiting for|locator\(|getBy|selector/i.test(line)) ?? lines[0] ?? "(no error text)";
@@ -80,6 +80,11 @@ const failureBlock = ({ index, name, error, page, lastSaid, consoleTail = [], so
     // runs in a 25-run window must not bury the assertion it is explaining.
     `  console tail (last ${consoleTail.length}): ${consoleTail.length ? consoleTail.join(" | ") : "(nothing logged)"}`.slice(0, 900),
     `  websocket events the flow saw (last ${sockets.length}): ${sockets.length ? sockets.join(", ") : "(none)"}`.slice(0, 600),
+    // A failed flow that cannot name the request it died on reports a shape without the fact: the
+    // run that broke on the cart button carried one bare "Failed to load resource: 400" and cost an
+    // hour of reading. Only failures are kept, with the method, the URL and the body where there is
+    // one, because a wall of 200s buries them.
+    `  failed requests (last ${responses.length}${droppedResponses ? `, and ${droppedResponses} earlier 4xx not shown` : ""}): ${responses.length ? responses.join(" | ") : "(none)"}`.slice(0, 1200),
     // Only a flow that asks for one, and only on failure: a measured answer to the question the dump
     // cannot answer, bounded by the probe's own timeout rather than by this line.
     ...(probe === null ? [] : [`  probe: ${String(probe).slice(0, 400)}`]),
@@ -143,6 +148,42 @@ const flow = async (name, browser, fn, onFailure = null) => {
     sockets.push(ws.url());
     if (sockets.length > SOCKETS_KEEP) sockets.shift();
   });
+  // The last twelve responses the page got with a status of 400 or worse, with the method, the URL
+  // and the body where one can be read. A tail, not a list: a flow that dies on a button two steps
+  // after the request that broke it keeps the twelve nearest the failure, and `dropped` counts the
+  // ones the tail pushed out, so the block can say what it did not show instead of implying it saw
+  // everything.
+  const RESPONSES_KEEP = 12;
+  const responses = [];
+  let droppedResponses = 0;
+  page.on("response", (res) => {
+    // A diagnostic must not be able to change how the run dies. Everything is inside the guard,
+    // including the synchronous reads: `res.request()` can throw when the response's request is not
+    // retrievable, and a throw inside a `page.on` callback surfaces on the page's event emitter and
+    // takes the process down differently from the failure it was written to explain. The body read
+    // is its own promise with its own catch, never awaited by the flow.
+    try {
+      if (res.status() < 400) return;
+      const request = res.request();
+      const line = `${res.status()} ${request.method()} ${res.url()}`;
+      responses.push(line);
+      if (responses.length > RESPONSES_KEEP) {
+        responses.shift();
+        droppedResponses += 1;
+      }
+      res
+        .text()
+        .then((body) => {
+          const short = String(body ?? "").replace(/\s+/g, " ").slice(0, 200);
+          if (!short) return;
+          const at = responses.lastIndexOf(line);
+          if (at !== -1) responses[at] = `${line} - ${short}`;
+        })
+        .catch(() => {});
+    } catch {
+      /* a response that cannot be read is not a reason to lose the flow */
+    }
+  });
   try {
     await fn(page);
     results.push({ name, ok: true });
@@ -164,7 +205,7 @@ const flow = async (name, browser, fn, onFailure = null) => {
         probe = `the probe itself failed: ${String(probeError?.message || probeError).slice(0, 200)}`;
       }
     }
-    const block = failureBlock({ index, name, error: e, page, lastSaid, consoleTail: said, sockets, probe, screenshot });
+    const block = failureBlock({ index, name, error: e, page, lastSaid, consoleTail: said, sockets, responses, droppedResponses, probe, screenshot });
     say(`FAIL ${name}: ${why} (url ${page.url()})`);
     say(block);
     // The annotation and the artifact, in their own guard: a closed stdout or a full disk here
