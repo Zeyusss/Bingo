@@ -56,13 +56,20 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   syncSellerLedgerInTransaction: jest.fn(async () => {}),
 }));
 
-jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
-  decideCase: jest.fn(),
-  settleManualRefund: jest.fn(),
-  setFundsFrozen: jest.fn(async () => {}),
-}));
+// The real module with only the functions this file decides about stubbed. An enumerated factory
+// here is what let `clearDecidedMarker` go missing when the reopen started calling it: the import
+// was undefined, the await threw inside the route, and the spec reported the throw as its own.
+// The reopen now reaches Redis (it clears the decided marker), so this spec needs a store rather
+// than the real client: without one it gets ECONNREFUSED, answers through the route's catch, and
+// ioredis holds the process open.
+jest.mock("@packages/libs/redis", () => require("../helpers/redis-module-double").redisModuleDouble());
+jest.mock("../../apps/order-service/src/utils/case-decision", () => {
+  const actual = jest.requireActual("../../apps/order-service/src/utils/case-decision");
+  return { ...actual, decideCase: jest.fn(), settleManualRefund: jest.fn(), setFundsFrozen: jest.fn(async () => {}) };
+});
 
 const prisma = require("@packages/libs/prisma").default;
+const redis = require("@packages/libs/redis").default;
 const ledgerWrite = require("../../apps/order-service/src/utils/seller-ledger-write");
 const {
   reopenRefusalOf,
@@ -295,10 +302,13 @@ describe("the reopen route on the two shapes the release depends on", () => {
   };
 
   it("releases this case's own reservation when nothing has settled", async () => {
+    redis.__store.set("case-decision:case-1", "decided");
     const row = arrange(orderRow({ refundedMinor: 8000, refundSettledMinor: 0 }), caseRow());
     const r = res();
     await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
     expect(r.status).toHaveBeenCalledWith(200);
+    // The reopen ends the round the marker described, so the marker goes with it.
+    expect(redis.__store.has("case-decision:case-1")).toBe(false);
     expect(row.refundedMinor).toBe(0);
   });
 

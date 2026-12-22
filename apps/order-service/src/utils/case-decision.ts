@@ -107,6 +107,19 @@ const CLAIM_TTL_SECONDS = 60;
 // coupled to STRIPE_TIMEOUT_MS and STRIPE_MAX_RETRIES: if either grows, so must it.
 const PROVIDER_CLAIM_MS = 2 * 60 * 1000;
 const DECIDED_MARKER_SECONDS = 86_400;
+// The value the decided marker holds. A constant because two places have to agree on it: the write
+// at the end of a decision, and the delete the reopen runs, which is conditional on it.
+const DECIDED_MARKER_VALUE = "decided";
+
+// The reopen's delete as one step: remove the marker if this key still holds one, and leave the key
+// alone if it holds anything else. `clearDecidedMarker` says why the read and the delete cannot be
+// two calls.
+const CLEAR_DECIDED_MARKER = `
+if redis.call("get", KEYS[1]) == "${DECIDED_MARKER_VALUE}" then
+  return redis.call("del", KEYS[1])
+end
+return 0
+`;
 
 /**
  * The buyer hears what their own case decided.
@@ -3483,12 +3496,35 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   // the one effect with no guard at all, so the guard sits here, and a reader can see all four
   // accounted for rather than three guarded and one assumed.
   //
-  // What is lost when it fails is a breadcrumb: nothing reads the "decided" value of this key -
-  // the only read of `case-decision:<id>` is the claim lease's SET NX (:1415) - and the facts
-  // are the case row, the order and the ledger row, all in Mongo. Nothing a person has to
-  // repair, against a false failure on a money screen.
+  // What is lost when it fails is a breadcrumb, and it is read now: the reopen deletes it
+  // (`clearDecidedMarker` below, called from the reopen route once its status write commits), so a
+  // reopened case can be decided again instead of being refused as a decision already in progress.
+  // The marker's own question is still not a decision's: it knows one happened, not which one, so
+  // the reopen deletes rather than lets it expire out of date. The facts remain the case row, the
+  // order and the ledger row, all in Mongo, which is why a failed write here is a lost breadcrumb
+  // and not a lost decision.
+  //
+  // The write is conditional on this decision still holding the claim, and it is the same hole as
+  // the reopen's delete from the other side. The marker and the claim are one key, so an
+  // unconditional write lands "decided" on whatever is there: a decision that outlived its lease -
+  // or whose tail runs after a reopen let a second decision take the key - overwrites that
+  // decision's token. Its lease then ends by overwrite rather than by its own release, and a third
+  // caller's `SET NX` succeeds while the second decision is still running.
+  //
+  // The question asked is the lease's own, `stillOurs` (a compare on this decision's token,
+  // VERIFY_IF_OURS at cron-lock.ts:20-26), because that is what the lease offers and what the rest
+  // of this file uses; there is no set-if-ours on it. It is a check before the write rather than
+  // inside it, so a lease that expired between the two calls would still be overwritten - a gap one
+  // round trip wide that needs the TTL to run out inside it, where the unconditional write needed
+  // nothing at all.
   try {
-    await redis.set(claimKey(input.caseId), "decided", "EX", DECIDED_MARKER_SECONDS);
+    if (await claim.stillOurs()) {
+      await redis.set(claimKey(input.caseId), DECIDED_MARKER_VALUE, "EX", DECIDED_MARKER_SECONDS);
+    } else {
+      logger.warning(
+        `Case ${input.caseId} was decided and recorded, but its claim is no longer this run's, so the decided marker was not written over whatever holds it now. Nothing needs repairing: the case, the order and the ledger row carry the decision.`,
+      );
+    }
   } catch (markerError: any) {
     logger.error(
       `Case ${input.caseId} was decided and recorded, but the decided marker could not be written: ${markerError?.message || markerError}. Nothing needs repairing: the case, the order and the ledger row carry the decision.`,
@@ -3517,4 +3553,38 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     refundStatus,
     ...(lostChargeback ? { closedWithoutPayout: "chargeback" as const } : {}),
   };
+};
+
+/**
+ * Clear the decided marker a case carries, so a case reopened on new facts can be decided again.
+ *
+ * Exported because the reopen route is the only caller and it lives in another module; the marker's
+ * key is this file's, and a second place spelling `case-decision:<id>` would be a second definition
+ * of it.
+ */
+export const clearDecidedMarker = async (caseId: string): Promise<void> => {
+  // Conditional on the value, because this key is also the decision's claim lease. `decideCase`
+  // takes it with `SET NX` and holds a random token there for the length of a decision (:1937), and
+  // only a finished decision leaves the marker, the literal "decided". An unconditional delete
+  // would take a live lease with it and let a second decision start on a case that is already being
+  // decided - and the reopen route is reachable from `awaiting_seller`, which is a status a decision
+  // can be running from.
+  //
+  // It is a script rather than GET-then-DEL because the read and the delete have to be one step.
+  // Two reopens arriving together would both read "decided", the first would delete it, a decision
+  // could take the key in the gap, and the second delete would remove that live lease - the same
+  // defect this check exists to prevent, one interleaving narrower. The weaker argument, that while
+  // the key holds "decided" no claim can be taken so nothing can become live between two calls,
+  // does not survive two reopens; that is why this is not an optimisation.
+  //
+  // Best effort, like the write: the case row is the authority on whether a decision is in
+  // progress, and a marker left behind is a refusal a person can clear by acting on the reopened
+  // case's own status.
+  try {
+    await redis.eval(CLEAR_DECIDED_MARKER, 1, claimKey(caseId));
+  } catch (markerError: any) {
+    logger.error(
+      `Case ${caseId} was reopened, but its decided marker could not be cleared: ${markerError?.message || markerError}. Nothing needs repairing: the case row says the case is open, and the next decision on it writes a new marker.`,
+    );
+  }
 };

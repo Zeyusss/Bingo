@@ -74,7 +74,7 @@ import {
   announceHelpAnswer,
   helpAnswerLine,
 } from "../../utils/help-request-answer";
-import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
+import { clearDecidedMarker, decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { orderOpenForACaseArms } from "../../utils/case-order-filters";
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
@@ -2449,6 +2449,11 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
       // case stays the decided case the admin read.
       await setFundsFrozen({ orderId: orderCase.orderId, caseId: orderCase.id, frozen: true, now, tx });
     });
+    // The marker the decision wrote goes with the round the reopen just ended. It is cleared here,
+    // after the status write committed, so a reopen that was refused above leaves the marker alone -
+    // and a case reopened on new facts can be decided again instead of being refused as a decision
+    // already in progress, which is a sentence about a decision that is not happening.
+    await clearDecidedMarker(orderCase.id);
     return res.status(200).json({ reopened: true, reservationReleased: releaseRefused === null });
   } catch (error: any) {
     // Why the sentence below is allowed to say nothing was changed: no write and no externally

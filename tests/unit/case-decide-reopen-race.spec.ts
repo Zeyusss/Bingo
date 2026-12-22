@@ -91,10 +91,50 @@ jest.mock("@packages/libs/prisma", () => {
   return { __esModule: true, default: prisma };
 });
 
-jest.mock("@packages/libs/redis", () => ({
-  __esModule: true,
-  default: { set: jest.fn(), del: jest.fn(), eval: jest.fn() },
-}));
+jest.mock("@packages/libs/redis", () => {
+  // A store that behaves like the server rather than answering "OK" to everything: `SET key value
+  // EX ttl` overwrites, `SET ... NX` answers null when the key is already there, and `DEL` removes
+  // it. The previous double answered "OK" to every set, so it could not express a SET NX finding a
+  // key a decision had already written - which is exactly the state a decided case is in when an
+  // admin reopens it, and why the reopen's missing delete was invisible here.
+  const store = new Map<string, string>();
+  return {
+    __esModule: true,
+    default: {
+      __store: store,
+      set: jest.fn(async (key: string, value: string, ...rest: any[]) => {
+        const nx = rest.some((arg) => String(arg).toUpperCase() === "NX");
+        if (nx && store.has(key)) return null;
+        store.set(key, String(value));
+        return "OK";
+      }),
+      del: jest.fn(async (key: string) => (store.delete(key) ? 1 : 0)),
+      // The reopen's delete is a script, and this runs it the way the server would: the value it
+      // compares against is read out of the script itself, so a script comparing against something
+      // else compares against that, and a script that only deletes deletes.
+      eval: jest.fn(async (script: string, _keys: number, key: string, ...args: any[]) => {
+        const src = String(script);
+        const literal = /==\s*"([^"]*)"/.exec(src);
+        const againstToken = /==\s*ARGV\[1\]/.test(src);
+        // Two comparisons exist in the tree: the reopen's, against a literal written into the
+        // script, and the lease's, against the token this caller holds. Both are evaluated against
+        // the store, so a script that compares wrongly answers wrongly here as it would on the
+        // server. A script with neither comparison is one this double does not model and answers
+        // "ours", which is what this file has always done.
+        if (literal) {
+          if (store.get(key) !== literal[1]) return 0;
+        } else if (againstToken) {
+          if (store.get(key) !== String(args[0])) return 0;
+        } else {
+          return 1;
+        }
+        if (/redis\.call\("del"/.test(src)) return store.delete(key) ? 1 : 0;
+        return 1;
+      }),
+      get: jest.fn(async (key: string) => store.get(key) ?? null),
+    },
+  };
+});
 
 jest.mock("../../apps/order-service/src/utils/payment-provider", () => {
   // Only the provider lookup is faked. Every other member is the shipped one, so a test cannot
@@ -150,9 +190,8 @@ beforeEach(() => {
   prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
   prisma.__tx.order_cases.updateMany.mockResolvedValue({ count: 1 });
   prisma.ledger_entries.findFirst.mockResolvedValue(null);
-  redis.set.mockResolvedValue("OK");
-  redis.del.mockResolvedValue(1);
-  redis.eval.mockResolvedValue(1);
+  // The store starts empty for each case: it lives as long as this file's mocked client.
+  redis.__store.clear();
   resolveProvider.mockReturnValue({
     ok: true,
     provider: { name: "stripe", refund: async () => ({ provider: "stripe", refunded: true, pending: false, message: "refunded" }) },
@@ -560,10 +599,21 @@ it("gives a reopened case's second reversal its own event id, so it is not dropp
   const first = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
   expect(first).toMatchObject({ ok: true, refundStatus: "refunded" });
 
-  // The case reopens and is decided again, with part of the order already refunded so the
-  // second refund is a different amount. A reopened case is a new decision: the provider key
-  // carries the generation so it may refund again, and the ledger event has to carry it too.
+  // The case reopens through the route, which is where the decided marker is cleared. Without that
+  // delete the second decision is refused as "a decision is already in progress" - a sentence about
+  // a decision that is not happening, on a case an admin has just reopened on new facts. The
+  // double answers SET NX the way the server does, so this is the state a decided case is really in.
   const reopenedAt = new Date("2026-12-08T09:00:00.000Z");
+  prisma.order_cases.findUnique.mockResolvedValue({
+    ...openCase,
+    status: "decided",
+    decidedAt: new Date("2026-12-07T09:00:00.000Z"),
+    reopenedAt: null,
+  });
+  const reopenRes = res();
+  await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, reopenRes);
+  expect(reopenRes.status).toHaveBeenCalledWith(200);
+  expect(redis.__store.has("case-decision:case-1")).toBe(false);
   prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, reopenedAt });
   prisma.orders.findUnique.mockResolvedValue({ ...order, refundedMinor: 1000 });
   prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 1000, refundStatus: null });
@@ -587,6 +637,38 @@ it("gives a reopened case's second reversal its own event id, so it is not dropp
   expect(keys[0]).toBe("case-refund-case-1");
   expect(keys[1]).toBe(`case-refund-case-1-${reopenedAt.getTime()}`);
   expect(new Set(keys).size).toBe(2);
+});
+
+it("does not write the decided marker over a lease another decision took", async () => {
+  // The other half of the same hole. The marker and the claim lease are one key, so an
+  // unconditional write lands "decided" on whatever is there. This models a decision whose tail
+  // runs after its lease was replaced: the case row is written, and by the time the marker is
+  // written the key holds another decision's token. Overwriting it ends that decision's lease by
+  // overwrite rather than release, and a third caller's SET NX then succeeds while it is running.
+  prisma.__tx.order_cases.updateMany.mockImplementation(async () => {
+    redis.__store.set("case-decision:case-1", "another-decisions-token");
+    return { count: 1 };
+  });
+
+  const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+  expect(result).toMatchObject({ ok: true, refundStatus: "refunded" });
+  expect(redis.__store.get("case-decision:case-1")).toBe("another-decisions-token");
+});
+
+it("leaves a decision's live claim alone when the case is reopened while it is being decided", async () => {
+  // The marker and the claim lease are one key. `decideCase` holds a random token there while a
+  // decision runs (:1937), and only a finished decision leaves the literal "decided". A reopen is
+  // reachable from `awaiting_seller` - the status this fixture is in - and a decision can be
+  // running from there, so a delete that does not look at the value would take a live lease with
+  // it and let a second decision start on a case that is already being decided.
+  redis.__store.set("case-decision:case-1", "live-claim-token");
+
+  const r = res();
+  await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
+
+  expect(r.status).toHaveBeenCalledWith(200);
+  expect(redis.__store.get("case-decision:case-1")).toBe("live-claim-token");
 });
 
 it("leaves the seller's ledger alone for a hand refund, which is a reservation", async () => {

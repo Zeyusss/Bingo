@@ -19,19 +19,10 @@
 // to run a Redis. The client is replaced here so it never runs one.
 import { transactionView } from "../helpers/interactive-transaction-fixture";
 
-jest.mock("@packages/libs/redis", () => ({
-  __esModule: true,
-  default: {
-    get: jest.fn(async () => null),
-    set: jest.fn(async () => "OK"),
-    del: jest.fn(async () => 1),
-    sadd: jest.fn(async () => 1),
-    srem: jest.fn(async () => 1),
-    scard: jest.fn(async () => 0),
-    expire: jest.fn(async () => 1),
-    publish: jest.fn(async () => 1),
-  },
-}));
+// The reopen now reaches Redis (it clears the decided marker), so this spec needs a store rather
+// than the real client: without one it gets ECONNREFUSED, answers through the route's catch, and
+// ioredis holds the process open.
+jest.mock("@packages/libs/redis", () => require("../helpers/redis-module-double").redisModuleDouble());
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn() }),
 }));
@@ -52,11 +43,13 @@ jest.mock("@packages/libs/job-runs", () => ({
 jest.mock("@packages/error-handler/send-api-error", () => ({
   sendApiError: jest.fn((res: any, code: number, message: string) => res.status(code).json({ message })),
 }));
-jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
-  decideCase: jest.fn(),
-  settleManualRefund: jest.fn(),
-  setFundsFrozen: jest.fn(async () => {}),
-}));
+// The real module with only the functions this file decides about stubbed. An enumerated factory
+// here is what let `clearDecidedMarker` go missing when the reopen started calling it: the import
+// was undefined, the await threw inside the route, and the spec reported the throw as its own.
+jest.mock("../../apps/order-service/src/utils/case-decision", () => {
+  const actual = jest.requireActual("../../apps/order-service/src/utils/case-decision");
+  return { ...actual, decideCase: jest.fn(), settleManualRefund: jest.fn(), setFundsFrozen: jest.fn(async () => {}) };
+});
 
 // The subset of Prisma's Mongo filters these calls use: equality, Date equality,
 // AND, OR, in, lte, gte, not, null and isSet. Anything else is a bug in the fake, not a
@@ -201,6 +194,7 @@ jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: prisma })
 // const before it is initialised throws, and the app modules pull this one in.
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: prisma }));
 
+const redis = require("@packages/libs/redis").default;
 const { escalateCaseToAdmin } = require("../../apps/order-service/src/utils/case-escalation");
 const {
   answerHelpRequest,
@@ -355,12 +349,16 @@ it("reopens a case with the previous round's stamp and answer cleared", async ()
     }),
   );
   store.cases[0].handPayoutOverdueAt = null;
+  // The marker the refused reopen left alone, and the one this one ends: planted here so the
+  // assertion below can tell a clear that ran from a store that never had anything in it.
+  redis.__store.set(`case-decision:${CASE_A}`, "decided");
 
   const res = makeRes();
   await reopenCase({ params: { id: CASE_A }, user: { id: "admin-1" }, body: { note: "new facts" } } as any, res, next);
 
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(200);
+  expect(redis.__store.has(`case-decision:${CASE_A}`)).toBe(false);
   expect(store.cases[0]).toMatchObject({
     status: "open",
     decidedAt: null,

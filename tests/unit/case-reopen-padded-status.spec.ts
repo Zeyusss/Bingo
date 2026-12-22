@@ -21,6 +21,10 @@ const clone = (s: Store): Store => ({ case: { ...s.case }, order: { ...s.order }
 // The reopen asks the wallet whether re-holding the order would take back money the shop no
 // longer holds. These scenarios are about the reservation on the order row, so the wallet
 // answers "nothing held, nothing to take back".
+// The reopen now reaches Redis (it clears the decided marker), so this spec needs a store rather
+// than the real client: without one it gets ECONNREFUSED, answers through the route's catch, and
+// ioredis holds the process open.
+jest.mock("@packages/libs/redis", () => require("../helpers/redis-module-double").redisModuleDouble());
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   readShopLedger: jest.fn(async () => []),
   heldMinorForShop: jest.fn(async () => 0),
@@ -103,6 +107,7 @@ jest.mock("@packages/error-handler/send-api-error", () => ({
   sendApiError: jest.fn((res: any, code: number, message: string) => res.status(code).json({ message })),
 }));
 
+const redis = require("@packages/libs/redis").default;
 const { reopenCase } = require("../../apps/order-service/src/controllers/order/cases");
 
 const res = () => {
@@ -170,10 +175,13 @@ describe("a reopen of a case whose stored status carries padding", () => {
   });
 
   it("reports the reopen, because the release it owes did happen", async () => {
+    redis.__store.set("case-decision:case-1", "decided");
     const { r, next } = await reopen();
 
     expect(next).not.toHaveBeenCalled();
     expect(r.json).toHaveBeenCalledWith(expect.objectContaining({ reopened: true, reservationReleased: true }));
+    // The reopen ends the round the marker described, so the marker goes with it.
+    expect(redis.__store.has("case-decision:case-1")).toBe(false);
   });
 
   it("refuses rather than stranding when the order row is padded too", async () => {

@@ -53,11 +53,17 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-gap", () => {
   // refusal cases override it with a gap rather than building a database that has one.
   return { ...actual, readShopLedgerWithGaps: jest.fn(actual.readShopLedgerWithGaps) };
 });
-jest.mock("../../apps/order-service/src/utils/case-decision", () => ({
-  decideCase: jest.fn(),
-  settleManualRefund: jest.fn(),
-  setFundsFrozen: jest.fn(async () => {}),
-}));
+// The real module with only the functions this file decides about stubbed. An enumerated factory
+// here is what let `clearDecidedMarker` go missing when the reopen started calling it: the import
+// was undefined, the await threw inside the route, and the spec reported the throw as its own.
+// The reopen now reaches Redis (it clears the decided marker), so this spec needs a store rather
+// than the real client: without one it gets ECONNREFUSED, answers through the route's catch, and
+// ioredis holds the process open.
+jest.mock("@packages/libs/redis", () => require("../helpers/redis-module-double").redisModuleDouble());
+jest.mock("../../apps/order-service/src/utils/case-decision", () => {
+  const actual = jest.requireActual("../../apps/order-service/src/utils/case-decision");
+  return { ...actual, decideCase: jest.fn(), settleManualRefund: jest.fn(), setFundsFrozen: jest.fn(async () => {}) };
+});
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   __esModule: true,
   logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
