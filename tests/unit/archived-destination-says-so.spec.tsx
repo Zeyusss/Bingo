@@ -66,7 +66,15 @@ const renderPage = async () => {
   // the wrong reason.
   await screen.findByText(/Available balance/);
   await waitFor(() => expect(screen.getByRole("combobox")).toBeTruthy());
-  await waitFor(() => expect(http.get).toHaveBeenCalledWith(expect.stringContaining("/payout-destinations")));
+  // The two-argument form, widened the same way the sibling case pins it: the page's destinations
+  // read now carries `requestOptions: { quiet: true }`, and this matcher is exact-arity - so the
+  // cut that added the flag redded all four cases here without touching this file. The selection
+  // found it, which is the argument for running it before a head is reported.
+  await waitFor(() =>
+    expect(http.get).toHaveBeenCalledWith(expect.stringContaining("/payout-destinations"), {
+      requestOptions: { quiet: true },
+    })
+  );
 };
 
 afterEach(() => {
