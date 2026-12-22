@@ -171,6 +171,22 @@ beforeEach(() => {
   stripeRefunds.create.mockResolvedValue({ id: "re_repair", status: "pending" });
 });
 
+
+// The pin the write states, evaluated the way the server would: a where naming a figure the row no
+// longer holds matches nothing. Only the shapes this write builds are read - `AND`, `OR` and a
+// column compare - and anything else counts as matching, so the case cannot pass by accident on a
+// clause it does not understand.
+const matchesStore = (where: any, store: { refundedMinor: number }): boolean => {
+  if (!where || typeof where !== "object") return true;
+  if (Array.isArray(where.AND)) return where.AND.every((clause: any) => matchesStore(clause, store));
+  if (Array.isArray(where.OR)) return where.OR.some((clause: any) => matchesStore(clause, store));
+  if (Object.prototype.hasOwnProperty.call(where, "refundedMinor")) {
+    const pinned = where.refundedMinor;
+    return typeof pinned === "number" ? pinned === store.refundedMinor : true;
+  }
+  return true;
+};
+
 describe("refundAlreadyIssued keeps answering 'may I issue another'", () => {
   it.each(["succeeded", "pending", "requires_action"])(
     "counts a %s refund for this order as money already returned",
@@ -378,6 +394,9 @@ describe("settlePendingRefund only closes the order on money that is back", () =
                 { AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }] },
               ],
             },
+            // The column this write overwrites, pinned to the figure the pass read: the clause that
+            // keeps a raise landing in the window from being erased.
+            { refundedMinor: 500_00 },
           ],
           // No list condition here: the sweep records which refund it counted, and refuses one
           // the row already counts or already reported failed in code, from the row it loaded.
@@ -590,3 +609,32 @@ describe("settlePendingRefund only closes the order on money that is back", () =
     expect(write.data.refundNote).toContain("priced from the payment record");
   });
 });
+
+  // The interleaving nobody had driven: a raise landing between the sweep's load and this
+  // settlement. `raiseRefundedMinorToTotal` increments `refundedMinor`
+  // (order-refund-record.ts:1495, called from orders.ts:2950 and :8336), and this write sets the
+  // column absolutely from the figure it loaded - so without the pin the raise is erased and the
+  // order records less than it owes. The double evaluates the pin the way the server would: a where
+  // that names a figure the row no longer holds matches nothing.
+  it("refuses the settlement when another writer raises refundedMinor in the window", async () => {
+    stripeRefunds.list.mockResolvedValue({ data: [refundAt("succeeded")] });
+    const deps = makeDeps();
+    let store = { refundedMinor: 500_00 };
+    // Only the settlement's own write is raced: the earlier claims in the flow answer as they
+    // always did, so the case is about this write and not about the ones before it.
+    deps.prisma.orders.updateMany.mockImplementation(async (args: any) => {
+      if (args?.data?.refundStatus !== "refunded") return { count: 1 };
+      // The other writer, between this pass's read and its write.
+      store = { refundedMinor: 700_00 };
+      return matchesStore(args?.where, store) ? { count: 1 } : { count: 0 };
+    });
+
+    const result = await settlePendingRefund(order as any, deps);
+
+    // Refused, not written with the stale figure: the row keeps the raised number, no notice goes
+    // out, and the next pass reads the figure it finds. Without the pin the write lands, the raise
+    // is erased and this run answers "refunded" over money it did not record.
+    expect(result.state).not.toBe("refunded");
+    expect(store.refundedMinor).toBe(700_00);
+    expect(deps.prisma.notifications.create).not.toHaveBeenCalled();
+  });

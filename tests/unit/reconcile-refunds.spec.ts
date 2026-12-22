@@ -238,6 +238,10 @@ describe("settlePendingRefund", () => {
                 { AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }] },
               ],
             },
+            // The column this write overwrites, pinned to the figure the pass read, so a raise
+            // landing in the window makes the write miss rather than being erased by an absolute
+            // figure priced from the stale load.
+            { refundedMinor: 100_00 },
           ],
           // The marker as the transaction read it: the movement this write appends names the figure
           // it lands on, so a marker that moved in between makes the write miss rather than leaving
@@ -571,6 +575,10 @@ describe("settlePendingRefund", () => {
                 { AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }] },
               ],
             },
+            // The column this write overwrites, pinned to the figure the pass read, so a raise
+            // landing in the window makes the write miss rather than being erased by an absolute
+            // figure priced from the stale load.
+            { refundedMinor: 100_00 },
           ],
           // The marker as the transaction read it: the movement this write appends names the figure
           // it lands on, so a marker that moved in between makes the write miss rather than leaving

@@ -89,6 +89,20 @@ const recordSettledRefund = async (
    * definition of what the sweep moved.
    */
   settlement?: { amountMovedMinor: number; at: Date },
+  /**
+   * The figure `refundedMinor` stood at when the caller read the order.
+   *
+   * This write sets that column absolutely, priced from the caller's load, so without a pin a
+   * writer that raises it between the load and this write has its figure replaced while the event
+   * appended below claims `total - the stale read` - an overstatement, and nothing would red. It is
+   * the same hazard, and the same clause, as the marker pin below: `raiseRefundedMinorToTotal`
+   * increments the column (`order-refund-record.ts:1495`, called from `orders.ts:2950` and `:8336`),
+   * so a raise landing in this window is an increment this absolute write would erase.
+   *
+   * Absent means the caller has no figure to pin - the write then behaves as it did, which is what
+   * a caller that did not load the row needs; every caller here loads it.
+   */
+  refundedMinorAsRead?: number | null,
 ): Promise<{ count: number }> => {
   let data = initialData;
   const { syncSellerLedgerInTransaction } = require("./seller-ledger-write");
@@ -167,6 +181,13 @@ const recordSettledRefund = async (
               { AND: [unset("refundStatus")] },
             ],
           },
+          // The column this write overwrites, pinned to what the caller read. Inside the AND array
+          // for the reason the status clause is: `sameNumberAsRead` answers an absent column with
+          // its own `{ OR: [...] }`, and a second top-level OR key is replaced by the first rather
+          // than merged. A raise that lands in the window is an increment on this column
+          // (`order-refund-record.ts:1495`), and an absolute write that did not pin it would replace
+          // the raised figure instead of refusing. Only when the caller has a figure to pin.
+          ...(refundedMinorAsRead === undefined ? [] : [sameNumberAsRead("refundedMinor", refundedMinorAsRead)]),
         ],
         // The marker as this transaction read it. The movement this write appends names the figure
         // the marker stands at once it lands, priced from that read, so a marker that moved in
@@ -691,7 +712,7 @@ export const settlePendingRefund = async (
         now: new Date(now),
         refundIds: paidOutRefundIds,
       }).data,
-    }, paidOutRefundIds, { amountMovedMinor: movedMinor, at: new Date(now) });
+    }, paidOutRefundIds, { amountMovedMinor: movedMinor, at: new Date(now) }, order.refundedMinor);
     if (marked.count === 1) {
       // The buyer was told we would say when it clears, so say it. Only the run
       // that actually flips the order writes, so this lands once.
@@ -1209,7 +1230,7 @@ export const settlePendingRefund = async (
           now: new Date(now),
           refundIds: result.refundId ? [result.refundId] : undefined,
         }).data,
-      }, result.refundId ? [result.refundId] : [], { amountMovedMinor: owedMinor, at: new Date(now) });
+      }, result.refundId ? [result.refundId] : [], { amountMovedMinor: owedMinor, at: new Date(now) }, order.refundedMinor);
       // The money moved at the provider; whether this run is the one that records
       // it is a separate question, and this write is the answer to it. Another
       // writer moved the order off "pending" between the read and this write, so
