@@ -370,7 +370,7 @@ const describeSet = (chosen) => {
   }
   const how = chosen.consumerScan ? " (consumers by import scan)" : "";
   const specs = chosen.specImports ? ` (${chosen.specImports} file(s) a changed spec imports)` : "";
-  return `chosen ${chosen.length} project(s)${how}${specs}: ${chosen.map((project) => project.config).join(", ")}`;
+  return `compiled ${chosen.length} project(s)${how}${specs} - the projects this diff changes and the projects that import them, not every project in the tree: ${chosen.map((project) => project.config).join(", ")}`;
 };
 
 /**
@@ -455,7 +455,7 @@ const verdictLine = ({ projectCount, outside }) => {
   if (outside > 0) {
     return `no error in a changed file; ${outside} error(s) in files this branch did not change were not compared`;
   }
-  return `clean: ${projectCount} project(s), no error in a changed file`;
+  return `clean: ${projectCount} project(s) this diff changes or imports from it, no error in a changed file - not the whole tree`;
 };
 
 const tscBin = () => {
