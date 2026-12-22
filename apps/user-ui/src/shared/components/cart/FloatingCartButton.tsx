@@ -4,23 +4,33 @@ import { ShoppingBag } from "lucide-react";
 import { useStore } from "../../../store";
 import useUser from "../../../hooks/useUser";
 import { LAYER } from "@packages/utils/layers";
+import { cartOwnerLoadedInThisTab } from "../../../utils/cart-owner-this-tab";
 
 interface FloatingCartButtonProps {
   onClick: () => void;
 }
 
 export default function FloatingCartButton({ onClick }: FloatingCartButtonProps) {
-  const { getAuthenticatedCart, isLoadingCart } = useStore();
-  const { user, isLoading } = useUser();
-  
+  const { getAuthenticatedCart, isLoadingCart, cartOwnerId } = useStore();
+  const { user, isLoading, isError } = useUser();
 
-  const cart = getAuthenticatedCart(user);
+  // A session read that failed is not a signed-out buyer: the button keeps its last known count and
+  // stays the way back to what they picked, instead of disappearing mid-shop with no empty state and
+  // no error. The count comes from `cartOwnerId`, and only when **this tab** loaded that owner's cart
+  // - the id is persisted and outlives a session on a shared browser, so an ungated fallback could
+  // print one buyer's count under another buyer's session. A signed-out buyer still gets nothing,
+  // because a 401 is an answer and does not land here.
+  const owner =
+    user ??
+    (isError && cartOwnerId && cartOwnerLoadedInThisTab() === cartOwnerId ? { id: cartOwnerId } : null);
+
+  const cart = getAuthenticatedCart(owner);
   const totalItems = cart.reduce((sum, item) => sum + (item.quantity || 0), 0);
 
 
   // While the cart is loading, an empty count means "not known yet", not "empty":
   // hiding the button made a signed-in buyer think the cart was gone.
-  if (!user || isLoading) return null;
+  if (!owner || isLoading) return null;
   if (totalItems === 0 && !isLoadingCart) return null;
 
   return (
