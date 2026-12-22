@@ -16,7 +16,7 @@ import { countHeldCouponUses, couponLimitRefusal, releaseCouponClaim, retakeCoup
 import { redemptionAlreadyRecorded, redemptionDedupeKey } from "../../utils/coupon-redemption";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { drainRefundObligationBySession } from "../../utils/refund-obligations";
-import { recordRefundObligation, refundRecord, settledRefundRecord } from "../../utils/order-refund-record";
+import { recordRefundObligation, refundRecord, sameNumberAsRead, settledRefundRecord } from "../../utils/order-refund-record";
 import { syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
 import { claimableOrderWhere } from "../../utils/order-claim-filters";
 import { mergeUserAnalyticsAction } from "@packages/utils/user-analytics-actions";
@@ -158,6 +158,10 @@ export const handlePaidOrderCannotComplete = async (details: {
           openCaseId?: string | null;
           refundStatus?: string | null;
           refundedMinor?: number | null;
+          // The same column the select above reads. The fallback is what the rows are typed as
+          // when the read fails, and the pin reads the marker off the row, so the shape has to
+          // carry it or the pin cannot compile.
+          refundSettledMinor?: number | null;
           refundOwedMinor?: number | null;
           items?: Array<{ productId: string; quantity: number }>;
         }>,
@@ -499,7 +503,14 @@ export const handlePaidOrderCannotComplete = async (details: {
         data: { reason: what },
       },
       {
-      where: { id: order.id, status: order.status },
+      where: {
+        id: order.id,
+        status: order.status,
+        // The settled write below increments the marker from the value this read took, so the
+        // marker is pinned: a refund landing between the read and this write raises it alone, and
+        // an unpinned increment would land on a figure that has already moved and overshoot.
+        AND: [sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null)],
+      },
       data: {
         status: "Cancelled",
         // The commit was refused and the provider has taken the money back, so the

@@ -135,7 +135,13 @@ describe("a seller who is blocked or deleted by the time the payment lands", () 
     );
     // Claimed per order, so only the run that closes an order releases its stock.
     expect(db.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "o1", status: "pending_payment" },
+      where: {
+        id: "o1",
+        status: "pending_payment",
+        // The figure this write records is only safe over the one it read: the fixture row has no
+        // refund marker, so the pin's absent-column arm is what it matches.
+        AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }],
+      },
       data: expect.objectContaining({ status: "Cancelled", refundStatus: "refunded", paymentIntentId: "pi_1" }),
     });
     expect(res.status).toHaveBeenCalledWith(200);
