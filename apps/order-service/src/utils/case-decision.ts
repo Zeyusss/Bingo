@@ -40,7 +40,7 @@ import { buyerRefundCopy, refundMethodFor } from "./buyer-refund-copy";
 import { notifyAdminRefundNeedsManual, notifyAdminsRefundOutcomeUnconfirmed } from "./refund-notifications";
 import redis from "@packages/libs/redis";
 import { createLogger } from "@packages/libs/logs/structured-logger";
-import { claimLease } from "@packages/libs/cron-lock";
+import { claimLease, type Lease } from "@packages/libs/cron-lock";
 import { unset } from "@packages/libs/mongo/unset";
 import { stampedOrderStatuses } from "./reconciliation-statuses";
 import { handPayableWithoutRead, resolveProvider } from "./payment-provider";
@@ -107,15 +107,37 @@ const CLAIM_TTL_SECONDS = 60;
 // coupled to STRIPE_TIMEOUT_MS and STRIPE_MAX_RETRIES: if either grows, so must it.
 const PROVIDER_CLAIM_MS = 2 * 60 * 1000;
 const DECIDED_MARKER_SECONDS = 86_400;
-// The value the decided marker holds. A constant because two places have to agree on it: the write
-// at the end of a decision, and the delete the reopen runs, which is conditional on it.
-const DECIDED_MARKER_VALUE = "decided";
+// The marker a decision leaves names the round it recorded, not only that a decision happened. The
+// round is `caseGeneration(reopenedAt)`: 0 for a case's first decision, the reopen instant in
+// milliseconds for every decision after one. The prefix is what tells a marker apart from the claim
+// lease's random token on the same key.
+const DECIDED_MARKER_PREFIX = "decided:";
+// The value a decision writes. Generation 0 - a case's first decision - writes the bare word, because
+// that is what the code wrote before it tracked rounds, and a bare marker has to keep meaning the
+// same thing through a deploy: a case that has never been reopened.
+const decidedMarkerFor = (generation: number): string =>
+  generation > 0 ? `${DECIDED_MARKER_PREFIX}${generation}` : "decided";
 
-// The reopen's delete as one step: remove the marker if this key still holds one, and leave the key
-// alone if it holds anything else. `clearDecidedMarker` says why the read and the delete cannot be
-// two calls.
-const CLEAR_DECIDED_MARKER = `
-if redis.call("get", KEYS[1]) == "${DECIDED_MARKER_VALUE}" then
+/**
+ * The round a marker names, or null when the value is not a marker at all.
+ *
+ * A bare `decided` is generation 0: written by code that did not track rounds, which is exactly what
+ * generation 0 means. A suffix that is not a number is not a marker this code wrote, and neither is a
+ * lease's random token - both answer null, and null is never treated as stale.
+ */
+const generationOfMarker = (value: string | null): number | null => {
+  if (value === null) return null;
+  if (value === "decided") return 0;
+  if (!value.startsWith(DECIDED_MARKER_PREFIX)) return null;
+  const suffix = value.slice(DECIDED_MARKER_PREFIX.length);
+  return /^\d+$/.test(suffix) ? Number(suffix) : null;
+};
+
+// Clear one named marker, as one step. Two callers use it: the reopen, clearing the round it just
+// ended, and the claim, clearing a marker that names a round nobody is in any more. Both compare the
+// value before deleting, so neither can take a live lease token with it.
+const CLEAR_ONE_MARKER = `
+if redis.call("get", KEYS[1]) == ARGV[1] then
   return redis.call("del", KEYS[1])
 end
 return 0
@@ -1917,6 +1939,37 @@ export const completeTheOrderTheCaseKept = async (input: {
   }
 };
 
+/**
+ * Take the claim for one decision round, treating a marker from a round this case has left as spent
+ * rather than as a decision in progress.
+ *
+ * The claim itself is one `SET NX`, and it is what makes exactly one caller the winner. What it cannot
+ * tell on its own is a marker from an ended round from one written by this round: both are the same
+ * key, so both refuse. That is the defect this exists for - a reopen that lands inside a decision's
+ * post-commit tail leaves that tail's marker behind, and the next decision on the new round would then
+ * be refused for a day by a marker naming a round nobody is in.
+ *
+ * So: try the claim; if the key holds a marker naming an EARLIER round, delete exactly that value and
+ * try once more; if it holds this round's marker, a later one, or anything that is not a marker at all
+ * (a live lease token, a value this code did not write), refuse. The second claim is still the only
+ * thing that hands out the key, so two callers racing here cannot both win - one loses the `SET NX` as
+ * it always would.
+ */
+const claimDecisionRound = async (caseId: string, round: number): Promise<Lease | null> => {
+  const key = claimKey(caseId);
+  const first = await claimLease(key, CLAIM_TTL_SECONDS * 1000);
+  if (first) return first;
+
+  const held = await redis.get(key);
+  const heldRound = generationOfMarker(held);
+  // Nothing held: another caller took and released between our SET NX and this read, so the answer is
+  // still "not ours" rather than a second attempt on a guess. Unreadable values keep the refusal too.
+  if (held === null || heldRound === null || heldRound >= round) return null;
+
+  await redis.eval(CLEAR_ONE_MARKER, 1, key, held);
+  return claimLease(key, CLAIM_TTL_SECONDS * 1000);
+};
+
 export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   const now = input.now ?? new Date();
   const actorType = input.actorType ?? "admin";
@@ -1947,7 +2000,11 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   // closed: if Redis cannot answer, the decision does not start. The claim
   // releases only while it is still ours, so a decision that outlived its TTL
   // cannot clear the claim a later caller took.
-  const claim = await claimLease(claimKey(input.caseId), CLAIM_TTL_SECONDS * 1000);
+  // The round this decision is written under: 0 for a case's first decision, the reopen instant in
+  // milliseconds after one. It is the same number the refund keys and the event ids carry, so "which
+  // round" has one definition rather than two.
+  const round = caseGeneration(existing.reopenedAt);
+  const claim = await claimDecisionRound(input.caseId, round);
   if (!claim) {
     return {
       ok: false,
@@ -2204,7 +2261,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   // The key belongs to this decision, not to the case: a reopened case is a new
   // decision and must be able to refund again, while a retry of one decision
   // replays instead of refunding twice.
-  const generation = caseGeneration(existing.reopenedAt);
+  const generation = round;
   const refundKey = caseRefundKey(input.caseId, generation);
 
   let refundStatus = "none";
@@ -3517,7 +3574,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   // later caller holds - the window this gate exists to close, one round trip narrower. The lease's
   // own token is the thing compared, so a key holding another decision's token is left alone.
   try {
-    const marked = await claim.setIfOurs(DECIDED_MARKER_VALUE, DECIDED_MARKER_SECONDS * 1000);
+    const marked = await claim.setIfOurs(decidedMarkerFor(round), DECIDED_MARKER_SECONDS * 1000);
     if (!marked) {
       logger.warning(
         `Case ${input.caseId} was decided and recorded, but its claim is no longer this run's, so the decided marker was not written over whatever holds it now. Nothing needs repairing: the case, the order and the ledger row carry the decision.`,
@@ -3560,7 +3617,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
  * key is this file's, and a second place spelling `case-decision:<id>` would be a second definition
  * of it.
  */
-export const clearDecidedMarker = async (caseId: string): Promise<void> => {
+export const clearDecidedMarker = async (caseId: string, endedGeneration = 0): Promise<void> => {
   // Conditional on the value, because this key is also the decision's claim lease. `decideCase`
   // takes it with `SET NX` and holds a random token there for the length of a decision (:1937), and
   // only a finished decision leaves the marker, the literal "decided". An unconditional delete
@@ -3579,7 +3636,7 @@ export const clearDecidedMarker = async (caseId: string): Promise<void> => {
   // progress, and a marker left behind is a refusal a person can clear by acting on the reopened
   // case's own status.
   try {
-    await redis.eval(CLEAR_DECIDED_MARKER, 1, claimKey(caseId));
+    await redis.eval(CLEAR_ONE_MARKER, 1, claimKey(caseId), decidedMarkerFor(endedGeneration));
   } catch (markerError: any) {
     logger.error(
       `Case ${caseId} was reopened, but its decided marker could not be cleared: ${markerError?.message || markerError}. Nothing needs repairing: the case row says the case is open, and the next decision on it writes a new marker.`,

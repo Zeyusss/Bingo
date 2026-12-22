@@ -143,7 +143,9 @@ jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   // `eval` answers 1 by default: the lease scripts and the marker write all ask "did it land", and a
   // bare jest.fn() answers undefined, which reads as "not ours" and silently skips the marker.
-  default: { set: jest.fn(), del: jest.fn(), eval: jest.fn(async () => 1) },
+  // `get` answers absent by default: the claim reads the key only after a failed SET NX, and an
+  // absent read is the "someone else holds it" answer these cases are about.
+  default: { set: jest.fn(), del: jest.fn(), get: jest.fn(async () => null), eval: jest.fn(async () => 1) },
 }));
 
 jest.mock("../../apps/order-service/src/utils/payment-provider", () => {
