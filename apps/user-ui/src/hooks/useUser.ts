@@ -13,17 +13,35 @@ const fetchUser = async ({ signal }: { signal?: AbortSignal } = {}) => {
     
     return response.data.user ?? null;
   } catch (error: any) {
-    // Handle cancellation gracefully without logging
+    // A cancelled request is not an answer about who the buyer is. Rethrown so this hook does not
+    // answer `null` - which reads as "signed out" to every surface below it - for a request nobody
+    // answered. What preserves react-query's cancellation semantics is query-core's own
+    // `CancelledError`, which it records before this rejection is read; the rethrow is here so the
+    // hook stays honest, not so the library is given a job it does not already do.
     if (error.name === 'AbortError' || error.name === 'CanceledError') {
-      return null;
+      throw error;
     }
-    
+
     if (error.code === 'ECONNREFUSED' || error.code === 'NETWORK_ERROR') {
       console.warn("Backend connection failed - running in offline mode");
-    } else if (error?.response?.status !== 401 && error?.response?.status !== 400) {
-      console.error("Failed to fetch user data:", error);
+      return null;
     }
-    return null;
+
+    // 401 is the only status that answers the question this request asks: it means the server says
+    // this buyer is not signed in. Every other failure is a request that did not work - a 400 means
+    // it was malformed, which is our bug - and none of them is evidence about who is signed in.
+    //
+    // Returning `null` for those made a malformed session read indistinguishable from a signed-out
+    // buyer. Every surface keyed on the user then read as signed out, and the store was told so:
+    // one wrong request signed a buyer out of the whole UI. The throw is what gives that case its
+    // own path - react-query records an error, the user is unknown rather than absent, and the
+    // session the store already holds is left alone.
+    if (error?.response?.status === 401) {
+      return null;
+    }
+
+    console.error("Failed to fetch user data:", error);
+    throw error;
   }
 };
 
@@ -49,13 +67,19 @@ const useUser = () => {
   });
 
   React.useEffect(() => {
-    if (!hasInitialized && (user !== undefined || isError)) {
+    if (hasInitialized) return;
+
+    // The read failed for a reason that is not an answer about this buyer. Stop the loading state
+    // so the page is usable, and leave the session exactly as the store has it: setting it false
+    // here is what turned a failed read into a logout.
+    if (isError) {
       setHasInitialized(true);
-      if (user) {
-        setLoggedIn(true);
-      } else {
-        setLoggedIn(false);
-      }
+      return;
+    }
+
+    if (user !== undefined) {
+      setHasInitialized(true);
+      setLoggedIn(Boolean(user));
     }
   }, [user, isError, hasInitialized, setLoggedIn]);
 

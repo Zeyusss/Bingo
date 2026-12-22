@@ -7,6 +7,7 @@ import { errorMessage, isClientRejection } from "../utils/api-error";
 import toast from "react-hot-toast";
 import { isLine, lineKeyOf, type SelectedOptions } from "../utils/variant-key";
 import { mergeCartLines, mergeWishlist, pendingKeyOf } from "../utils/cart-merge";
+import { rememberCartOwnerThisTab, forgetCartOwnerThisTab } from "../utils/cart-owner-this-tab";
 
 // The newest quantity request for each cart line, keyed by product and variant.
 // A line's buttons can be clicked again before the first answer arrives; without
@@ -579,7 +580,8 @@ export const useStore = create<Store>()(
         });
       },
       clearSessionData: () => {
-       
+        // The cart is gone, so the tab has nothing left to fall back to.
+        forgetCartOwnerThisTab();
         set({ 
           cart: [], 
           cartOwnerId: null,
@@ -638,6 +640,9 @@ export const useStore = create<Store>()(
             // browser whose previous session expired without a logout would
             // otherwise show the last buyer's cart to the next person.
             const otherBuyer = state.cartOwnerId !== null && state.cartOwnerId !== user.id;
+            // This tab has now loaded this buyer's cart, which is what lets the floating button
+            // fall back to the count on a failed session read without naming another buyer.
+            rememberCartOwnerThisTab(user.id);
             return {
               cart: otherBuyer ? response.cart : mergeCartLines(state.cart, response.cart, pending),
               cartOwnerId: user.id,

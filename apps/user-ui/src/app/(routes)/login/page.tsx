@@ -11,6 +11,7 @@ import React, { useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "react-hot-toast";
 import { afterLogin } from "../../../utils/after-login";
+import { forgetCartOwnerThisTab } from "../../../utils/cart-owner-this-tab";
 import { useAuthStore } from "../../../store/authStore";
 import useRedirectIfAuthenticated from "../../../hooks/useRedirectIfAuthenticated";
 import { useStore } from "../../../store";
@@ -47,6 +48,10 @@ const Login = () => {
     },
     onSuccess: async (data) => {
       setServerError(null);
+      // A sign-in is the moment the previous buyer's identity stops being relevant. Without this a
+      // login whose cart load fails leaves the marker naming the previous buyer, and a failed
+      // session read would then fall back to their count.
+      forgetCartOwnerThisTab();
       setLoggedIn(true);
       queryClient.invalidateQueries({ queryKey: ["user"] });
 

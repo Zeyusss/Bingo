@@ -9,6 +9,7 @@ import { useRouter } from 'next/navigation';
 import React, { useRef, useState } from 'react';
 import { useForm } from "react-hook-form";
 import axios,{AxiosError} from "axios";
+import { forgetCartOwnerThisTab } from "../../../utils/cart-owner-this-tab";
 import { useAuthStore } from "../../../store/authStore";
 import useRedirectIfAuthenticated from "../../../hooks/useRedirectIfAuthenticated";
 import PhoneNumberInput from '../../../shared/components/forms/PhoneNumberInput';
@@ -95,6 +96,10 @@ const verifyOtpMutation = useMutation({
     return response.data;
   },
   onSuccess: () => {
+    // A sign-in is the moment the previous buyer's identity stops being relevant: a new buyer in
+    // this tab has not loaded a cart, so the floating button must not fall back to the marker the
+    // last buyer left there.
+    forgetCartOwnerThisTab();
     setLoggedIn(true);
     queryClient.invalidateQueries({ queryKey: ["user"] });
     router.push("/");
