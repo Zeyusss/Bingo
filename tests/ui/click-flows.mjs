@@ -322,10 +322,30 @@ const flow = async (name, browser, fn, onFailure = null) => {
   await ctx.close();
 };
 // next dev compiles a page on first visit; clicking before it is ready submits nothing, so open every page once first
+// The query devtools launcher is a fixed button in the bottom-right corner of all three UIs, and it
+// takes the pointer from whatever sits under it. It is mounted in a development build, and the e2e
+// stack serves every UI with `next dev` - so it was mounted in CI, it intercepted the floating cart
+// button's click until the 15s timeout, and 41 master heads were red for an overlay rather than for
+// a missing button. A page that mounts it is a page these flows cannot measure, so it is refused
+// here rather than clicked through: a flow that clicks through an overlay is measuring the overlay.
+const assertNoDevtoolsOverlay = async (p, url) => {
+  const mounted = await p
+    .evaluate(() => Boolean(document.querySelector(".tsqd-parent-container")))
+    .catch(() => false);
+  if (mounted) {
+    throw new Error(
+      `the TanStack Query devtools launcher is mounted on ${url}, and it sits over the bottom-right corner ` +
+        "where the floating cart button is. Leave NEXT_PUBLIC_QUERY_DEVTOOLS unset for the e2e stack: it is " +
+        "what mounts the launcher, and this run cannot measure a button the launcher covers",
+    );
+  }
+};
+
 const open = async (p, url) => {
   await p.goto(url, { waitUntil: "domcontentloaded", timeout: 90000 });
   await p.waitForLoadState("networkidle", { timeout: 30000 }).catch(() => {});
   await p.waitForTimeout(1000);
+  await assertNoDevtoolsOverlay(p, url);
 };
 const warmUp = async (browser, urls) => {
   // The same locale as `flow()`: this is the warm-up context, and a page that throws on Intl here
