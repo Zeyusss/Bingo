@@ -174,7 +174,14 @@ axiosInstance.interceptors.response.use(
       // answered with the reason. The three lines below are for a 429 whose body
       // carries no sentence to show.
       const refusal = refusalMessageOf(error);
-      if (showToast) {
+      // A quiet request is one whose page states this refusal itself, in its own words and in a
+      // place that stays: the withdrawals screen renders the reason and the countdown above the
+      // button. Three reads failing on one load used to stack three toasts over that panel, each
+      // saying what it already said. The 5xx branch has read `quiet` since it was added; this one
+      // did not, and a rate limit is exactly the failure a page is most likely to render itself.
+      // Nothing is marked as toasted on this path either: the marker tells a page "the answer has
+      // already been shown", and here it has not.
+      if (showToast && !quiet) {
         // The marker the pages read: whatever this branch shows, the answer has been toasted, so a
         // caller that catches the same error must not show it again.
         markToastShown(error);

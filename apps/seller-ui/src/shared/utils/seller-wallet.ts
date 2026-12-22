@@ -11,8 +11,11 @@ import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
  */
 export const SELLER_WALLET_QUERY_KEY = ["seller-wallet"];
 
-export const fetchSellerWallet = async () => {
-  const res = await axiosInstance.get("/order/api/seller/wallet");
+export const fetchSellerWallet = async (options: { quiet?: boolean } = {}) => {
+  const res = await axiosInstance.get(
+    "/order/api/seller/wallet",
+    options.quiet ? { requestOptions: { quiet: true } } : undefined
+  );
   const body = res.data ?? {};
   // `statement` sits beside `wallet` in the body, not inside it, so unwrapping `.wallet`
   // alone threw the rows away - which is why the list under the figures stayed empty.

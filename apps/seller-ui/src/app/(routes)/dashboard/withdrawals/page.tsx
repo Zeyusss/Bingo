@@ -954,7 +954,9 @@ const WithdrawalsPage = () => {
 
   const wallet = useQuery({
     queryKey: SELLER_WALLET_QUERY_KEY,
-    queryFn: fetchSellerWallet,
+    // Quiet: this screen renders the reason a read failed and how long it lasts, in words that
+    // stay on the page. The interceptor's toast said the same thing for four seconds on top of it.
+    queryFn: () => fetchSellerWallet({ quiet: true }),
     ...REFUSAL_BEARING_QUERY,
   });
 
@@ -967,7 +969,9 @@ const WithdrawalsPage = () => {
     queryKey: ["seller-payout-destinations"],
     ...REFUSAL_BEARING_QUERY,
     queryFn: async () => {
-      const res = await axiosInstance.get("/order/api/seller/payout-destinations");
+      const res = await axiosInstance.get("/order/api/seller/payout-destinations", {
+        requestOptions: { quiet: true },
+      });
       return {
         rows: (res.data?.destinations ?? []) as Destination[],
         // A fact about the shop rather than about any row: the picker's empty option says which of
@@ -982,7 +986,9 @@ const WithdrawalsPage = () => {
     queryKey: ["seller-withdrawals"],
     ...REFUSAL_BEARING_QUERY,
     queryFn: async () => {
-      const res = await axiosInstance.get("/order/api/seller/withdrawals");
+      const res = await axiosInstance.get("/order/api/seller/withdrawals", {
+        requestOptions: { quiet: true },
+      });
       return (res.data?.withdrawals ?? []) as Withdrawal[];
     },
   });
