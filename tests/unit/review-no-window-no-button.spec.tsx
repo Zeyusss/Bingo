@@ -18,7 +18,7 @@
 import React from "react";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { reviewWindowDay } from "@packages/utils/review-window";
+import { reviewNeedsADeliveredOrder, reviewWindowDay } from "@packages/utils/review-window";
 
 const getMock = jest.fn();
 
@@ -65,10 +65,15 @@ const renderWith = async (reviewWindow: any) => {
 beforeEach(() => getMock.mockClear());
 afterEach(cleanup);
 
-it("offers no review button to a buyer with no delivered order", async () => {
+it("offers no review button to a buyer with no delivered order, and says why in the server's words", async () => {
   await renderWith({ open: null, closesAt: null });
   expect(screen.queryByText("Write a Review")).toBeNull();
   expect(screen.queryByText("Submit Review")).toBeNull();
+  // The sentence is the refusal the server would have answered with, read from the module that holds
+  // the review window's other sentences - one copy, so the page cannot promise a buyer something the
+  // refusal then contradicts.
+  expect(screen.getByText(reviewNeedsADeliveredOrder)).toBeTruthy();
+  expect(reviewNeedsADeliveredOrder).toBe("You can review a product once its order has been delivered.");
 });
 
 it("still tells a buyer whose window closed the day it closed", async () => {
@@ -80,4 +85,26 @@ it("still tells a buyer whose window closed the day it closed", async () => {
     ),
   ).toBeTruthy();
   expect(screen.queryByText("Write a Review")).toBeNull();
+});
+
+it("says nothing about a delivered order until the read that answers it has answered", async () => {
+  // The state the reviewer drove: the user-review read never answers. `reviewWindow` is null both
+  // while that read is in flight and after it answers "no window", so a block gated on the window
+  // alone tells every buyer without a review that their order has not been delivered - and a buyer
+  // who can actually review watches the sentence disappear when the payload lands.
+  getMock.mockImplementation((url: string) => {
+    if (String(url).includes("get-user-review")) return new Promise(() => {});
+    return Promise.resolve({ data: { reviews: [] } });
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <ProductReviews productId="p1" />
+    </QueryClientProvider>,
+  );
+  await waitFor(() =>
+    expect(getMock.mock.calls.some((call: any[]) => String(call[0]).includes("get-user-review"))).toBe(true),
+  );
+  // Asked, and not yet answered: the page does not know which buyer it has, so it says nothing.
+  expect(screen.queryByText(reviewNeedsADeliveredOrder)).toBeNull();
 });

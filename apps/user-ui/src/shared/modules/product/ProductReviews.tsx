@@ -7,7 +7,7 @@ import { useState } from "react";
 import axiosInstance from "../../../utils/axiosInstance";
 import useUser from "../../../hooks/useUser";
 import { formatDay } from "@packages/utils/date";
-import { reviewWindowDay } from "@packages/utils/review-window";
+import { reviewNeedsADeliveredOrder, reviewWindowDay } from "@packages/utils/review-window";
 
 const ProductReviews = ({ productId }: { productId: string }) => {
   const { user } = useUser();
@@ -34,7 +34,7 @@ const ProductReviews = ({ productId }: { productId: string }) => {
   // review can no longer be changed instead of offering a button the server will refuse. `open`
   // is null when this buyer has no delivered order of the product yet, which is a different
   // answer from a window that has closed.
-  const { data: userReviewPayload } = useQuery({
+  const { data: userReviewPayload, status: userReviewStatus } = useQuery({
     queryKey: ["product-user-review", productId, user?.id],
     queryFn: async () => {
       if (!user?.id) return null;
@@ -59,13 +59,12 @@ const ProductReviews = ({ productId }: { productId: string }) => {
   // only on `open === false`, so both fell through to the button and the buyer filled a form whose
   // only outcome was the server's refusal - the dead end the closed branch exists to avoid.
   const reviewWindowKnown = reviewWindow?.open === true || reviewWindow?.open === false;
-
-// Zeyad's to decide, and it is the only copy this page does not yet have: what a buyer who has no
-// delivered order of this product is told where every other buyer sees the review control. Empty
-// today, and the page renders nothing while it is - the card disappears rather than saying something
-// a lane invented about a purchase. His answer is this line, and the block that reads it is the only
-// place it is used.
-const NO_DELIVERED_ORDER_COPY = "";
+  // Whether the read that answers the window has answered at all - not whether it is busy. A paused
+  // query is pending and not fetching, and `reviewWindow` is null in every one of these states and
+  // after the answer "no window" as well, so the window alone cannot tell a buyer who has no
+  // delivered order from one whose answer has not arrived. Without this the sentence below was true
+  // on first paint for every buyer without a review, and vanished under the ones who can review.
+  const userReviewAnswered = userReviewStatus === "success";
 
   const createReviewMutation = useMutation({
     mutationFn: async () => {
@@ -226,12 +225,12 @@ const NO_DELIVERED_ORDER_COPY = "";
         </div>
       )}
 
-      {/* The buyer who has no delivered order of this product: no control, and no sentence until
-          Zeyad writes one - `NO_DELIVERED_ORDER_COPY` above is where it goes, and this block is what
-          renders it. Empty is the honest default, because a page about a purchase should not invent
-          the words for a buyer who has not made one. */}
-      {user && !userReview && !reviewWindowKnown && NO_DELIVERED_ORDER_COPY ? (
-        <p className="mb-6 text-sm text-slate-600">{NO_DELIVERED_ORDER_COPY}</p>
+      {/* The buyer who has no delivered order of this product: no control, and the sentence the server
+          would refuse them with, from the module that holds the review window's other sentences. One
+          copy of it, read by the page and by both refusals in product-service, so a buyer cannot be
+          told one thing here and another after they act. */}
+      {user && !userReview && userReviewAnswered && !reviewWindowKnown ? (
+        <p className="mb-6 text-sm text-slate-600">{reviewNeedsADeliveredOrder}</p>
       ) : null}
 
       {/* Review Form */}
