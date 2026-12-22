@@ -51,6 +51,15 @@ describe("a withdrawal promise whose working days span Eid", () => {
     expect(businessDaysAfter("2027-03-08", 3)).toBe("2027-03-15");
   });
 
+  it("lands after a tentative date's later candidate, not its predicted day", () => {
+    // Mawlid 2027 is a tentative entry at 2027-08-15 - the calendar's prediction, which the moon
+    // can move a day later and never a day earlier. A promise given on Tuesday the 10th counts the
+    // 11th, 12th and 13th as its three working days and lands on the 16th, which is the day after
+    // the prediction; the seller is told the 17th instead, because that is the day the money is at
+    // the bank at worst. Without the certainty handling this reads 2027-08-16.
+    expect(businessDaysAfter("2027-08-10", 3)).toBe("2027-08-17");
+  });
+
   it("still counts a plain week the way it always did", () => {
     expect(businessDaysAfter("2027-02-01", 3)).toBe("2027-02-04");
   });
