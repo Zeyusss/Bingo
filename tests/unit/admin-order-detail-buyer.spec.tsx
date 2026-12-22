@@ -74,3 +74,28 @@ it("shows no shop line when the response carries no shop", async () => {
   await waitFor(() => expect(screen.getByText("Order status:")).toBeTruthy());
   expect(screen.queryByText("Shop:")).toBeNull();
 });
+
+// The refused refund record, on the screen an admin reads. The event carries no column, so the
+// payload is the only way it reaches the page: a page that dropped the field would leave the trace
+// to a query again, which is the state this cut exists to end.
+it("shows a refused refund record on the admin order detail", async () => {
+  getMock.mockResolvedValue({
+    data: {
+      order: order({
+        refundRecordRefusals: [
+          { at: "2026-12-22T08:00:00.000Z", amountMinor: 25_000, refundOutcome: "refunded", reason: "settled_elsewhere" },
+        ],
+      }),
+    },
+  });
+  render(React.createElement(OrderPage));
+  await waitFor(() => expect(screen.getByTestId("refund-record-refusals")).toBeTruthy());
+  expect(screen.getByTestId("refund-record-refusals").textContent).toContain("This order never recorded it");
+});
+
+it("draws no refusal line when the order refused nothing", async () => {
+  getMock.mockResolvedValue({ data: { order: order() } });
+  render(React.createElement(OrderPage));
+  await waitFor(() => expect(screen.getByText("Order status:")).toBeTruthy());
+  expect(screen.queryByTestId("refund-record-refusals")).toBeNull();
+});

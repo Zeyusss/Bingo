@@ -15,6 +15,7 @@ import { formatEgp } from "@/utils/format-currency";
 import { ledgerNamesAPayer } from "@packages/utils/refund-copy";
 import { orderTotalMinorOf } from "@packages/utils/order-total-minor";
 import CaseRefundPanel from "./CaseRefundPanel";
+import RefundRecordRefusals from "./RefundRecordRefusals";
 import { orderCouponUsedLabel, orderDiscountLine, orderDiscountParts } from "../../../utils/order-discount-line";
 import { adminRefundStateWord, caseRefundWord } from "../../../utils/order-refund-state";
 import { DELIVERY_STEPS, deliveryProgressOf, isCancellableDeliveryStatusByOperator } from "@packages/utils/delivery-status";
@@ -108,6 +109,19 @@ interface Order {
    * still unsettled. Null on every other row, and the page prints what it is sent rather than
    * reading the columns again - the same rule the word above it follows. */
   paymentCaveat?: string | null;
+  /**
+   * The refunds the payment provider answered and this order refused to record, from the order's
+   * own log. No column says so - the refund is real at the provider and the row still does not
+   * carry it - so the screen that answers "what happened to this order" reads them here. Admin
+   * audience only: a buyer waiting on a refund is not the person who can write it down.
+   */
+  refundRecordRefusals?: {
+    at?: string | null;
+    amountMinor: number | null;
+    refundOutcome: string | null;
+    reason: string;
+    detail?: string | null;
+  }[];
   // Row 1442: set when a person recorded that this order's refund was paid by hand and never
   // recorded here. The sweep skips an order that carries it, and the control below disables.
   handPayoutUnrecordedDeclaredAt?: string | null;
@@ -858,6 +872,7 @@ const Page = () => {
                   {order.paymentCaveat}
                 </div>
               ) : null}
+              <RefundRecordRefusals refusals={order?.refundRecordRefusals} />
               {order && (
                 // The money, as its own row rather than inside the word above (row 1354):
                 // the figure is the order's, the word is the state, and a reader looking

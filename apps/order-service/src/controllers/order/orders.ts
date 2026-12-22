@@ -5318,6 +5318,10 @@ export const getOrderDetails = async (
         // orders list uses, so the two screens cannot say different things about one order - and
         // the condition is the module's, not a second reading of the columns here.
         ...(audience === "admin" ? { paymentCaveat: operatorRefundCaveatOf(order) } : {}),
+        // The refunds the provider answered and this order refused to record, for the admin. No
+        // column says so, so the screen that answers "what happened to this order" reads the log.
+        // Facts, not a sentence: the words belong to the page, the same way the case lines' do.
+        ...(audience === "admin" ? { refundRecordRefusals: refundRecordRefusalsOf(orderEventRows) } : {}),
         ...(audience === "buyer" ? { orderSupport } : {}),
         cancelledBy,
         // The seller's page is the only one whose sentence branches on the money, so the field
@@ -9066,6 +9070,22 @@ const recordRefusedRefundRecord = async (input: {
     );
   }
 };
+
+// The refused refund records on an order's log, as the order screen reads them.
+//
+// A refund the provider answered and the order refused to write leaves no column behind - that is
+// the whole reason the event exists - so the only place to read it is the log. Facts only: the page
+// owns the words, the same way it owns the words for the case lines beside them.
+const refundRecordRefusalsOf = (rows: any[]) =>
+  rows
+    .filter((row) => row?.kind === "refund_record_refused")
+    .map((row) => ({
+      at: row.at instanceof Date ? row.at.toISOString() : (row.at ?? null),
+      amountMinor: typeof row.data?.amountMinor === "number" ? row.data.amountMinor : null,
+      refundOutcome: typeof row.data?.refundOutcome === "string" ? row.data.refundOutcome : null,
+      reason: typeof row.data?.reason === "string" ? row.data.reason : "unknown",
+      detail: typeof row.data?.detail === "string" ? row.data.detail : null,
+    }));
 
 // cancel order
 export const cancelOrder = async (
