@@ -35,6 +35,9 @@ const REFUND_LINE_SENTENCES = [
   "HAND_REFUND_SETTLED_SENTENCE",
   "HAND_REFUND_OWED_SENTENCE",
   "HAND_REFUND_OWED_AFTER_REFUSAL_BY_PERSON_SENTENCE",
+  // The derived state's sentence. Declared here because this guard is about `refundLineFor`'s arms,
+  // and this arm returns a named constant like every other one.
+  "HAND_REFUND_OWED_AFTER_PROVIDER_REFUSAL_SENTENCE",
   "REFUND_PENDING_SENTENCE",
   "REFUND_UNVERIFIED_SENTENCE",
   "REFUND_DISPUTED_SENTENCE",
@@ -332,7 +335,13 @@ describe("the buyer-facing words", () => {
     const body = source.slice(start, source.indexOf("\n};", start));
     const states = [...body.matchAll(/state === "([a-z_]+)"/g)].map((m) => m[1]);
     const methods = [...body.matchAll(/method === "([a-z_]+)"/g)].map((m) => m[1]);
-    for (const state of states) expect(REFUND_STATES).toContain(state as any);
+    // `manual_refused` is a state `refundLineFor` answers that no row holds: `refundStatusOf`
+    // derives it from `manual` plus the provider's refusal stamp. It is named here rather than
+    // added to REFUND_STATES, because that list is what the money-screen walkers render as rows,
+    // and no server sends this one. A derived state in the row list would make those walkers build
+    // a payload that cannot exist.
+    const DERIVED_STATES = ["manual_refused"] as const;
+    for (const state of states) expect([...REFUND_STATES, ...DERIVED_STATES]).toContain(state as any);
     expect([...new Set(methods)]).toEqual(["cash"]);
     // And no arm returns an inline sentence: every one is a named constant, which is what makes the
     // membership test total. A new hand sentence written straight into an arm would be a string the

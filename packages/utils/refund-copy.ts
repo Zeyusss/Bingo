@@ -87,6 +87,14 @@ export type RefundState =
   // half is true because the refund sweep selects this state on every pass.
   | "unverified"
   | "manual"
+  // A provider answered that it will not send this refund, so a person owes the money instead.
+  // Derived, never written: `refundStatusOf` answers this for a row that is `manual` and carries
+  // `refundProviderRefusedAt`, through `providerRefusedRefund`, which is the only supported way to
+  // ask. It is a state rather than a clause on `manual` because `manual` has three writers and two
+  // of them never had a card in play - a sentence naming the refused attempt would be true of this
+  // writer and false of a cash dispute, which is why the clause was removed from `manual` in row
+  // 1376 and why that comment asked for its own state.
+  | "manual_refused"
   | "manual_pending"
   | "manual_settled"
   | "failed"
@@ -101,6 +109,17 @@ export type RefundState =
  * spec is a list that misses the state added after it was written. This is the runtime
  * twin, and the assertion under it makes a state that exists in the type and not in the
  * array a compile error rather than a hole in whatever walks it.
+ */
+/**
+ * The states a ROW can hold. `manual_refused` is deliberately absent: no writer stores it. It is
+ * derived by `refundStatusOf` from `manual` plus the provider's refusal stamp, and it exists so the
+ * buyer gets a sentence that says the attempt was refused rather than one that reads as a choice.
+ *
+ * The walkers that iterate this list render each state through every money screen and assert a
+ * sentence, and that is a rule about rows - a row can hold `manual`, never `manual_refused`. Adding
+ * a derived state here would make those walkers render a payload no server sends, and would demand
+ * an arm from the admin panel, which reads a case row's own status and can never see this one. What
+ * holds `manual_refused` instead is its own case, beside the readers that ask for it.
  */
 export const REFUND_STATES = [
   "refunded",
@@ -250,6 +269,16 @@ export const HAND_REFUND_SETTLED_SENTENCE =
  * person has to settle, and one a person has started - and the second half of the sentence is the same
  * in both: it did not come through the payment method.
  */
+/**
+ * The provider refused to send this refund, and a person will pay it back instead.
+ *
+ * The refusal is the news: the buyer asked for their money and an automatic attempt was made and
+ * turned down. Without it the same situation reads as a decision somebody made on their behalf.
+ * The second half promises no date, because the hand payout has none.
+ */
+export const HAND_REFUND_OWED_AFTER_PROVIDER_REFUSAL_SENTENCE =
+  "We tried to send your refund back to your payment provider and it was refused, so our team will pay the money back to you by hand instead. It is still owed to you.";
+
 export const HAND_REFUND_OWED_SENTENCE =
   "The money is still owed to you. Our team pays these back by hand rather than through your payment method.";
 
@@ -420,6 +449,14 @@ export const refundLineFor = (
     // its own state, which is the state-vocabulary row and not this one.
     return HAND_REFUND_OWED_SENTENCE;
   }
+  if (state === "manual_refused") {
+    // The attempt happened and the provider said no. That is the fact `manual` cannot carry, and it
+    // is the difference between a buyer reading "we will arrange the refund with you" as a choice
+    // and reading it as the fallback it is. It still promises no date and names no rail, for the
+    // reasons the two arms below give: the record cannot say whether the hand-back is cash or a
+    // transfer.
+    return HAND_REFUND_OWED_AFTER_PROVIDER_REFUSAL_SENTENCE;
+  }
   if (state === "manual_pending") {
     // The case recorded the amount as owed, and the refund queue exists to pay it
     // by hand. Say the money is still owed and how it travels; do not promise a
@@ -520,7 +557,7 @@ export const refundLabelFor = (state: RefundState): string => {
   if (state === "refunded") return "Refund issued";
   if (state === "pending") return "Refund pending";
   if (state === "unverified") return "Checking your refund";
-  if (state === "manual" || state === "manual_pending") return "Refund by hand";
+  if (state === "manual" || state === "manual_pending" || state === "manual_refused") return "Refund by hand";
   if (state === "manual_settled") return "Refund paid by hand";
   if (state === "failed") return "Refund failed";
   if (state === "disputed") return "Payment disputed";
