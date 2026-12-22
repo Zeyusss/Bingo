@@ -96,13 +96,40 @@ describe("the browser-flow failure block", () => {
     // from the failure it was written to explain. So every line is inside the guard, the synchronous
     // reads included, and the body read carries its own catch.
     const handler = source.slice(source.indexOf('page.on("response"'), source.indexOf("try {\n    await fn(page);"));
-    const tryAt = handler.indexOf("try {");
+    // Comment lines are removed before anything is counted. The guard's own comment explains that
+    // "`res.request()` can throw", and a name mentioned in prose is not a read that can throw.
+    const code = handler
+      .split("\n")
+      .filter((line) => !line.trim().startsWith("//"))
+      .join("\n");
+    const tryAt = code.indexOf("try {");
     expect(tryAt).toBeGreaterThan(-1);
-    expect(handler).toContain("} catch {");
-    for (const line of ["res.status()", "res.request()", "res.url()", "responses.push("]) {
-      expect(handler.indexOf(line, tryAt)).toBeGreaterThan(tryAt);
+    expect(code).toContain("} catch {");
+    // Exactly once, and inside the guard. A search from the `try`'s index proves an occurrence after
+    // it and says nothing about one before: a read duplicated above the `try` passed this case while
+    // doing the thing the case exists to forbid. Counting reds on both mistakes - a move out of the
+    // guard and a copy above it - and a copy is the likelier of the two, because nobody moves a read
+    // out deliberately and people add a second one while debugging and leave it.
+    for (const line of ["res.status()", "res.request()", "request.resourceType()", "res.frame()", "res.url()", "responses.push("]) {
+      const at = [];
+      for (let i = code.indexOf(line); i !== -1; i = code.indexOf(line, i + 1)) at.push(i);
+      // At least one, and none of them before the guard. A search from the `try`'s index proves an
+      // occurrence after it and says nothing about one before, which is how a read duplicated above
+      // the `try` stayed green while doing the thing this case forbids. `res.status()` legitimately
+      // appears twice inside the guard, so the rule is "no occurrence before it", not "exactly one".
+      expect({ name: line, before: at.filter((i) => i < tryAt) }).toEqual({ name: line, before: [] });
+      expect({ name: line, seen: at.length > 0 }).toEqual({ name: line, seen: true });
     }
-    expect(handler).toContain(".catch(() => {});");
+    expect(code).toContain(".catch(() => {});");
+  });
+
+  it("says what kind of request failed and whether it came from the main frame", () => {
+    // The cart-button red held three valid cookies and sent none, and the block could not say
+    // whether that was a server-side fetch during the render or a client request on a path that
+    // does not carry credentials - two bugs in two files. These two fields are what separate them.
+    expect(source).toContain("request.resourceType()");
+    expect(source).toContain("res.frame() === page.mainFrame()");
+    expect(source).toContain("${kind}, ${from}");
   });
 
   it("records the failed requests per flow, from the page the flow drives", () => {
