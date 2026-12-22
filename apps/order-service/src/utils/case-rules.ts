@@ -499,8 +499,10 @@ export const caseEligibility = (input: {
     // the reconciliation queue already owns the decision, so the case gate still refuses - in
     // words that are true of it (packages/utils/reconciliation-reason.ts, the stamp the paid
     // -intent webhook arm writes).
-    // A refund recorded after the stamp is the money coming back, so the sentence that says it
-    // is still with us is no longer true of that row.
+    // A refund whose money came back - or is on its way, or is the bank's - makes the sentence that
+    // says it is still with us untrue of that row. A refund state where a person still has to send
+    // the money (`manual`, `manual_pending`, `failed`) does not: the stamp and the status describe
+    // the same money, still here, and the row keeps the sentence that says so.
     const moneyHeld = isCancelledAfterPaymentReconciliation(order) && !refundRecordedOnOrder(order);
     return {
       allowed: false,

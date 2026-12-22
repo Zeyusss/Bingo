@@ -71,8 +71,10 @@ export const helpRequestRefusal = (order: ReconciliationStamp & {
     // tells the two apart, and the case gate keeps the decision itself (case-rules.ts) because
     // the reconciliation queue already owns that money. Everything else keeps the old sentence,
     // which is true of it.
-    // A refund recorded after the stamp took the money back: the message door is not this
-    // buyer's problem any more, and the cancellation sentence is true of them again.
+    // A refund whose money went back (or is on its way, or is the bank's) took the money back: the
+    // message door is not this buyer's problem any more, and the cancellation sentence is true of
+    // them again. A refund state where a person still has to send it is not that - the money is
+    // here, and this door stays open.
     // The predicate is the shared one, so this gate and the case gate cannot drift apart.
     if (isCancelledAfterPaymentReconciliation(order) && !refundRecordedOnOrder(order)) return null;
     return "This order was cancelled, so there is nothing to claim for.";
