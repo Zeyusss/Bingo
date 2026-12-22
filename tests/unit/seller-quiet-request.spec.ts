@@ -59,11 +59,13 @@ describe("a quiet request", () => {
     expect(errorToastText(error, "Could not delete the product")).toBe("Could not delete the product");
   });
 
-  // The 429 branch is deliberately not gated. A rate limit's own line names the remedy -
-  // "Server is busy. Please wait a moment..." - and the page's line names the object but
-  // says nothing about waiting. Both are true; the remedy is the one that helps.
-  it("still shows the remedy on a 429 that carries no sentence", async () => {
-    const error = answer(429, { quiet: true, message: "" });
+  // A 429 used to toast even for a quiet request, on the argument that the remedy line helps.
+  // That held while the page that raised it had nothing to say; the withdrawals screen does, and
+  // three refused reads stacked three toasts over its own panel. The remedy still belongs to a
+  // request nobody claimed, which is what these two cases now drive - the quiet half moved to
+  // seller-429-quiet-load-toasts.spec.ts.
+  it("still shows the remedy on a 429 nobody claimed and that carries no sentence", async () => {
+    const error = answer(429, { message: "" });
 
     await expect(rejected(error)).rejects.toBe(error);
 
@@ -74,9 +76,8 @@ describe("a quiet request", () => {
     expect(errorToastText(error, "Could not delete the product")).toBeNull();
   });
 
-  it("shows the route's own sentence on a 429 that wrote one", async () => {
+  it("shows the route's own sentence on a 429 nobody claimed that wrote one", async () => {
     const error = answer(429, {
-      quiet: true,
       message: "You have tried to withdraw ten times this hour. Wait an hour before trying again.",
     });
 
@@ -116,13 +117,14 @@ describe("the flag travels from the page to the interceptor", () => {
     expect(manager).toMatch(/options\.quiet \? \{ quiet: true \}/);
   });
 
-  it("is read off the request config, and gates the 5xx branch only", () => {
+  it("is read off the request config, and gates the rate-limit branch too", () => {
     const client = read("axiosInstance.tsx");
     expect(client).toContain("const quiet = Boolean((originalRequest as any)?.quiet);");
     expect(client).toContain("status >= 500 && showToast && !quiet");
-    // The rate-limit branch stays open: gating it would trade the remedy line for the
-    // page's line on the one status where waiting is the thing to do.
-    expect(client).not.toMatch(/if \(showToast && !quiet\)/);
+    // The rate-limit branch reads it too. It used to stay open on the argument that the remedy
+    // line helps; on a page that states the reason and the countdown itself, the pair is noise
+    // over the answer. A 429 nobody claimed still gets the remedy, held above.
+    expect(client).toMatch(/if \(showToast && !quiet\)/);
   });
 
   it("is asked for by the all-products page on every write it owns", () => {

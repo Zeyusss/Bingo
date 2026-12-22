@@ -80,7 +80,11 @@ const renderPage = async () => {
   // destinations query resolves would read the field in its default state and pass for the wrong
   // reason.
   await screen.findByText(/Available balance/);
-  await waitFor(() => expect(http.get).toHaveBeenCalledWith(expect.stringContaining("/payout-destinations")));
+  await waitFor(() =>
+    expect(http.get).toHaveBeenCalledWith(expect.stringContaining("/payout-destinations"), {
+      requestOptions: { quiet: true },
+    })
+  );
 };
 
 const amountField = () => screen.getByPlaceholderText("0.00") as HTMLInputElement;
