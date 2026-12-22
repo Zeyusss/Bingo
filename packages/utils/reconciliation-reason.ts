@@ -271,6 +271,10 @@ const REFUND_STATE_COMES_BACK: Record<RefundState, boolean> = {
   manual: false,
   manual_pending: false,
   failed: false,
+  // Derived, never stored: the provider was asked and refused, so the money did not come back and
+  // the order carries no record of it - the same answer its `manual` row gives, which is the state
+  // it is derived from.
+  manual_refused: false,
 };
 
 const REFUND_NOT_WAITING_ON_A_PERSON: readonly RefundState[] = (

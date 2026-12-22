@@ -136,7 +136,14 @@ export const REFUND_STATES = [
 // Exclude below is no longer never and this line stops compiling - which is the only way a
 // list like this stays complete. (An empty array typed by the Exclude would not do it: `[]` is
 // a valid array of anything, so it compiles happily while the state is missing.)
-type RefundStatesAreComplete = Exclude<RefundState, (typeof REFUND_STATES)[number]>;
+// The derived state is excluded by name, which is the one way a state may be absent from the array:
+// it is computed from `manual` plus the provider's refusal stamp and no writer stores it, so a
+// walker that rendered it as a row would be rendering a payload no server sends. Any OTHER state
+// added to the union and not to the array still makes this line stop compiling.
+type RefundStatesAreComplete = Exclude<
+  RefundState,
+  (typeof REFUND_STATES)[number] | "manual_refused"
+>;
 export const refundStatesAreComplete: RefundStatesAreComplete extends never ? true : never = true;
 
 /**
