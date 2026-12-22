@@ -222,6 +222,10 @@ const EXPECTED: Record<string, Expectation> = {
   },
   refund_failed: { from: PAID, to: { ...PAID, moneyState: "refund_manual" } },
   refund_unverified: { from: PAID, to: { ...PAID, moneyState: "refund_unverified" } },
+  // A fact about the record rather than about the money: the provider answered and the order
+  // refused the answer. The columns it would have moved are the ones that did not move, so the
+  // arm decides nothing and the row it lands on is the row it leaves.
+  refund_record_refused: { from: PAID, to: { ...PAID } },
   chargeback_opened: { from: PAID, to: { ...PAID, moneyState: "disputed" } },
   chargeback_lost: { from: PAID, to: { ...PAID, moneyState: "disputed" } },
   chargeback_won: { from: PAID, to: { ...PAID, moneyState: "paid" } },
