@@ -107,6 +107,13 @@ const db = prisma as any;
 // is most rows. So the expected where carries no id clause; what the claim does is pinned by
 // the refusal case in this file and by provider-refund-write-settled-marker.spec.ts.
 const claimWhere = (..._ids: string[]) => ({});
+// The marker the allocation pins, in the shape `sameNumberAsRead` produces: the figure the plan
+// read, or the absent/null pair for a row that carries none. Written out here for the same reason
+// the figure clause is: a copy in the test is what makes a dropped pin red.
+const markerPin = (value: number | null) =>
+  value === null
+    ? { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }
+    : { refundSettledMinor: value };
 const claimData = (...ids: string[]) => ({ refundSettledIds: { push: ids } });
 
 // The status clause both allocation writes carry, written out here rather than imported:
@@ -743,7 +750,7 @@ describe("charge.refunded", () => {
         // Guarded on the figure the plan was built from, so a write that lands
         // after another writer has recorded money matches nothing instead of
         // overwriting it.
-        where: { id: "o1", AND: [{ OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, ownedByAnotherWriter(FIGURE_OWNED)], ...claimWhere("re_1") },
+        where: { id: "o1", AND: [{ OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, ownedByAnotherWriter(FIGURE_OWNED), markerPin(null)], ...claimWhere("re_1") },
         data: { refundedMinor: 1000, refundSettledMinor: 1000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") },
       },
     ]);
@@ -817,7 +824,7 @@ describe("charge.refunded", () => {
       .map((c: any) => c[0])
       .filter((w: any) => !w?.data?.stateProjection);
     expect(writes.filter((w: any) => !(w?.data ?? w)?.stateProjection)).toEqual([
-      { where: { id: "o2", AND: [{ OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, ownedByAnotherWriter(FIGURE_OWNED)], ...claimWhere("re_1") }, data: { refundedMinor: 30000, refundSettledMinor: 30000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") } },
+      { where: { id: "o2", AND: [{ OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, ownedByAnotherWriter(FIGURE_OWNED), markerPin(null)], ...claimWhere("re_1") }, data: { refundedMinor: 30000, refundSettledMinor: 30000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") } },
     ]);
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
   });
@@ -951,7 +958,7 @@ describe("charge.refunded", () => {
     // One write, guarded on the figure the plan read, with no ownership clause on it: this
     // write is allowed to reach a case's row.
     expect(onO1).toHaveLength(1);
-    expect(onO1[0].where).toEqual({ id: "o1", refundedMinor: 20000 });
+    expect(onO1[0].where).toEqual({ id: "o1", AND: [{ refundedMinor: 20000 }, markerPin(0)] });
     // It carries the money that moved and not the figure, which is what makes it safe there.
     expect(onO1[0].data.refundedMinor).toBeUndefined();
     expect(onO1[0].data.refundSettledMinor).toEqual({ increment: 20000 });
@@ -1024,8 +1031,8 @@ describe("charge.refunded", () => {
       .map((c: any) => c[0])
       .filter((w: any) => !w?.data?.stateProjection);
     expect(writes.filter((w: any) => !(w?.data ?? w)?.stateProjection)).toEqual([
-      { where: { id: "o1", AND: [{ OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, ownedByAnotherWriter(FIGURE_OWNED)], ...claimWhere("re_1") }, data: { refundedMinor: 15000, refundSettledMinor: 15000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") } },
-      { where: { id: "o2", AND: [{ OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, ownedByAnotherWriter(FIGURE_OWNED)], ...claimWhere("re_1") }, data: { refundedMinor: 15000, refundSettledMinor: 15000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") } },
+      { where: { id: "o1", AND: [{ OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, ownedByAnotherWriter(FIGURE_OWNED), markerPin(null)], ...claimWhere("re_1") }, data: { refundedMinor: 15000, refundSettledMinor: 15000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") } },
+      { where: { id: "o2", AND: [{ OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }, { refundedMinor: 0 }] }, ownedByAnotherWriter(FIGURE_OWNED), markerPin(null)], ...claimWhere("re_1") }, data: { refundedMinor: 15000, refundSettledMinor: 15000, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date), ...claimData("re_1") } },
     ]);
     const message = db.notifications.create.mock.calls.map((c: any) => c[0].data.message).join(" ");
     expect(message).toContain("recorded across order o1, o2");

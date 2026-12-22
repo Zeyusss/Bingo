@@ -3359,15 +3359,30 @@ export const createOrder = async (
                         ],
                       }
                     : { refundedMinor: allocation.alreadyMinor };
+                // The marker this write increments, pinned to the figure the plan read it at. The
+                // increment below is computed from that reading, so a settlement that lands in the
+                // window raises the column alone and the increment lands on a figure that has
+                // already moved: the row then claims more settled than ever moved, which is the
+                // direction `caseHandRefundPrice` refuses a hand payout on but does not correct.
+                // Pinned, that write matches nothing and the handler re-plans from the row that moved.
+                const markerPin = sameNumberAsRead(
+                  "refundSettledMinor",
+                  markerById.get(allocation.orderId) ?? null,
+                );
                 const written = await tx.orders.updateMany({
                   where: {
                     id: allocation.orderId,
-                    // Two questions, each with its own OR, so they are joined rather than
-                    // written as one key: the figure the plan was built from, and whether
-                    // this row is another writer's to close (row 888).
-                    ...(movesTheFigure
-                      ? { AND: [figureWhere, notOwnedByAnotherWriter(REFUND_FIGURE_OWNED_BY_ANOTHER_WRITER)] }
-                      : figureWhere),
+                    // Each question carries its own OR, so they are joined rather than written as
+                    // sibling keys: the figure the plan was built from, whether this row is another
+                    // writer's to close (row 888), and the marker this write increments. A sibling
+                    // key would let one OR overwrite the other, which is the shape row 2589 fixed.
+                    AND: [
+                      figureWhere,
+                      ...(movesTheFigure
+                        ? [notOwnedByAnotherWriter(REFUND_FIGURE_OWNED_BY_ANOTHER_WRITER)]
+                        : []),
+                      markerPin,
+                    ],
                     // The claim, on the ids this allocation placed and the provider says moved:
                     // an id already counted or already failed cannot be counted again, which is
                     // what makes a redelivered charge.refunded write nothing.
