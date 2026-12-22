@@ -104,4 +104,24 @@ describe("whether the browser checks run", () => {
   it("runs them when the diff is empty, because an unread diff is not evidence", () => {
     expect(decide([]).needed).toBe(true);
   });
+
+  it("writes needed=true when the diff cannot be read, rather than only saying so in prose", () => {
+    // The path that matters: a base that does not resolve. The workflow gates the browser job on the
+    // output, and an empty output is not `false`, so today the job runs by accident. This case holds
+    // the file to saying it in the output the workflow reads - the same omission the exit code has,
+    // since the documented exit 1 on this path was never produced.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ui-flows-scope-"));
+    try {
+      const outputFile = path.join(dir, "output.txt");
+      const stdout = execFileSync(
+        process.execPath,
+        [SCRIPT, "--base", "no-such-ref-for-this-case", "--event", "pull_request", "--github-output", outputFile],
+        { encoding: "utf8" },
+      );
+      expect(stdout).toContain("could not be read");
+      expect(fs.readFileSync(outputFile, "utf8")).toBe("needed=true\n");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -29,9 +29,12 @@
 //
 // Usage (the ui-e2e.yml ui-scope job):
 //   node scripts/ui-flows-scope.mjs --base origin/master --event pull_request [--github-output <file>]
-// Exit: 0 always for a decision; 1 only when the diff itself cannot be read, which
-// the caller treats as "run" because an unread diff is not evidence of a spec-only
-// change.
+// Exit: 0 always, for a decision and for an unreadable diff alike. The decision is not
+// carried by the exit code - it is carried by the line this prints and by `needed=` in
+// the file named by --github-output, and the unreadable-diff path writes `needed=true`
+// there rather than only saying so in prose. A caller that gates on the output therefore
+// runs the checks when the diff could not be read, which is the direction this file
+// wants: an unread diff is not evidence of a spec-only change.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 
@@ -76,8 +79,14 @@ if (invokedDirectly()) {
           .map((line) => line.trim())
           .filter(Boolean);
   } catch (error) {
-    // A base that cannot be resolved is not an empty diff. Say so, and run.
-    console.log(`ui-flows scope: the diff against ${base} could not be read (${String(error?.message ?? error).split("\n")[0]}), so the checks run.`);
+    // A base that cannot be resolved is not an empty diff. Say so, and run - and say it in the
+    // output the workflow reads, not only in prose. An empty output is not `false`, so today the
+    // job runs the suite anyway, but it runs because the gate tests `!= 'false'` rather than
+    // because this file told it anything: flip that test to `== 'true'` and this path would skip
+    // the browser checks, which is the opposite of what this file exists to decide.
+    const reason = `the diff against ${base} could not be read (${String(error?.message ?? error).split("\n")[0]})`;
+    console.log(`ui-flows scope: ${reason}, so the checks run.`);
+    if (outputFile) fs.appendFileSync(outputFile, "needed=true\n");
     process.exit(0);
   }
   const decision = scope({ files, event });

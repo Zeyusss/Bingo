@@ -194,6 +194,44 @@ describe("the script register", () => {
     expect(codes(result)).toEqual(["UNDOCUMENTED_MANUAL"]);
   });
 
+  it("fails when an e2e workflow runs a gate the register calls manual", () => {
+    // The hole this closed: two entries sat as manual while e2e.yml and ui-e2e.yml ran them before
+    // every spec. `manual` means no machine runs this, and nothing compared that claim with the
+    // workflows, so a reader was sent to DEPLOY.md for a gate that had already run twice.
+    const manifest = {
+      ...base(),
+      "check-open-cases-per-order.mjs": { kind: "manual", documented: "DEPLOY.md", why: "A pre-deploy gate that needs a live database, so it cannot run in CI." },
+    };
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF, "check-open-cases-per-order.mjs"],
+      manifest,
+      steps: baseSteps,
+      workflows: { "e2e.yml": step("Run the open-case check", "node scripts/check-open-cases-per-order.mjs") },
+      docs: { "DEPLOY.md": "node scripts/check-open-cases-per-order.mjs" },
+    });
+    expect(codes(result)).toEqual(["MANUAL_BUT_RUN"]);
+    expect(result.findings[0].detail).toContain("e2e.yml");
+  });
+
+  it("fails the same way when ci.yml is the workflow that runs it, which another finding already caught", () => {
+    // The scan is every workflow, not only the flows. For ci.yml the register had a guard already -
+    // UNLISTED_RUN reds when a ci.yml step runs a script the register does not declare wired - so
+    // this case asserts both, and the point is that the new finding does not depend on the old one:
+    // the flows had no equivalent, which is why the two entries could sit as manual.
+    const manifest = {
+      ...base(),
+      "check-open-cases-per-order.mjs": { kind: "manual", documented: "DEPLOY.md", why: "A pre-deploy gate that needs a live database, so it cannot run in CI." },
+    };
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF, "check-open-cases-per-order.mjs"],
+      manifest,
+      steps: baseSteps + step("Run the open-case check", "node scripts/check-open-cases-per-order.mjs"),
+      docs: { "DEPLOY.md": "node scripts/check-open-cases-per-order.mjs" },
+    });
+    expect(codes(result)).toContain("MANUAL_BUT_RUN");
+    expect(codes(result)).toContain("UNLISTED_RUN");
+  });
+
   it("fails when a tool is declared with no reason", () => {
     const manifest = { ...base(), "backfill-sale-price.js": { kind: "tool", why: "" } };
     const result = tree({ scripts: ["count-guard-check.js", SELF, "backfill-sale-price.js"], manifest, steps: baseSteps });
