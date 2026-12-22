@@ -864,6 +864,19 @@ const deadEndReasonOf = (code: string | null): string => {
  * it. Gating on the facts covers both arms and any future refusal that writes its own full sentence,
  * and it keeps the instruction alive for a refusal that writes a bare one.
  */
+/**
+ * Where a seller goes when a refusal is a dead end, or null when this deploy cannot say.
+ *
+ * seller-ui has no support route; the contact form is user-ui's, and the only thing that names that
+ * app's origin here is `NEXT_PUBLIC_USER_UI_LINK` - the same variable the product links read. Unset
+ * or empty returns null rather than a string ending in `/contact`, because a link built from nothing
+ * is `undefined/contact`, and a broken link dressed as a way out is worse than the sentence alone.
+ */
+export const supportLinkFor = (link: string | null | undefined): string | null => {
+  const base = String(link ?? "").trim().replace(/\/+$/, "");
+  return base ? `${base}/contact` : null;
+};
+
 const SAYS_SUPPORT = /\bcontact support\b/i;
 const SAYS_A_RETRY_CANNOT_CLEAR = /\b(?:will not|won't|will never|cannot) (?:be )?clear(?:ed)?\b/i;
 
@@ -1345,6 +1358,9 @@ const WithdrawalsPage = () => {
   const waitSeconds =
     retryDeadline === null ? null : Math.max(0, Math.ceil((retryDeadline - now) / 1000));
   const waiting = waitSeconds !== null && waitSeconds > 0;
+  // Read once at render: the variable is inlined at build time, and a test that changes it between
+  // renders would otherwise be reading a different value from the one the branch used.
+  const supportHref = supportLinkFor(process.env.NEXT_PUBLIC_USER_UI_LINK);
 
   if (readRefusal || anyReadFailed) {
     // A read failed and no refusal could be read out of it, which is a different state from a server
@@ -1439,12 +1455,23 @@ const WithdrawalsPage = () => {
               three reads into the same limiter, which can push the window out further than the
               sentence beside it says. */}
           {refusal.deadEnd ? (
-            // No control here, deliberately. seller-ui has no support route - its pages are the
-            // dashboard, orders, settings, auth and setup flows - and `/contact` belongs to
-            // user-ui, so a link would be a 404 dressed as a way out. The panel says what to do in
-            // words, which is what the two other seller screens that ask for support already do
-            // (ClientRestrictionWrapper, VerificationStatusCard).
-            null
+            // A way out, when the deploy can point at one. seller-ui has no support route of its
+            // own - `/contact` belongs to user-ui - so the link is built from the same
+            // `NEXT_PUBLIC_USER_UI_LINK` the product links use, and it is rendered only when that
+            // variable is set. Unset is the state the sentence above already covers: the words say
+            // what to do, which is what the two other seller screens that ask for support do
+            // (ClientRestrictionWrapper, VerificationStatusCard). A link built from an unset
+            // variable would be "undefined/contact", which is the 404 this arm was written to avoid.
+            supportHref ? (
+              <a
+                href={supportHref}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-3 inline-block rounded-xl border border-rose-300 bg-white px-3 py-2 text-sm font-medium text-rose-800 hover:bg-rose-50"
+              >
+                Contact support
+              </a>
+            ) : null
           ) : (
             <button
               type="button"
