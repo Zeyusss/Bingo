@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { sameNumberAsRead } from "./order-refund-record";
 // What a person's decision on an expiry row does to the order. Row 1139.
 //
 // Until this module existed the queue row was a record and nothing else: the decide route wrote
@@ -744,7 +745,14 @@ const orderWriteFor = (
         // writer's input type only demands the failed list from a caller that names ids.
       });
       if ("refused" in refund) return null;
-      const where = refund.where ? { AND: [base, refund.where] } : base;
+      // The marker this write increments was read a step earlier, and the increment is what is left
+      // between that reading and the figure the write records: a refund that settles in between
+      // raises the column alone, and the increment would then land on the newer figure and claim
+      // more settled than ever moved. Pinned to the figure the decision read, so the write is
+      // refused instead of overstating. This arm only: the cancel arm reaches the row through
+      // cancelOrderClaim, whose cancelRefundPriceArms already pins both refund figures.
+      const markerPin = sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null);
+      const where = refund.where ? { AND: [base, refund.where, markerPin] } : { AND: [base, markerPin] };
       const data = { ...cleared, ...refund.data };
       if (landing === "cancel_refunded") {
         // The note the cancel write would leave says the refund is with the provider and has not
