@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import useSeller from "../../../hooks/useSeller";
 import { useQuery } from "@tanstack/react-query";
+import { readStateIsWaiting, readStateOf } from "@packages/utils/query-read-state";
 import { SELLER_WALLET_QUERY_KEY, fetchSellerWallet } from "../../../shared/utils/seller-wallet";
 import enhancedAxiosInstance from "../../../utils/axiosInstance";
 import { useRouter } from "next/navigation";
@@ -203,6 +204,16 @@ function DashboardContent() {
   // money is released on delivery when the shop waits a week. A payload with no term passes none
   // on, and the card says no term; it does not print the platform default over this shop's term.
   const sentDelay = wallet.data?.releaseDelayDays;
+  // The wallet's own answer about whether it has answered: `isPending`, `isError` and `fetchStatus`
+  // read together, the way `payments/page.tsx` and `withdrawals/page.tsx` read them, because
+  // `isLoading` alone cannot tell a paused read from a failed one.
+  const walletReadState = readStateOf({
+    isPending: wallet.isPending,
+    isLoading: wallet.isLoading,
+    isError: wallet.isError,
+    fetchStatus: wallet.fetchStatus,
+    data: wallet.data,
+  });
   const walletReading: WalletReading =
     typeof walletAvailable === "number" && Number.isFinite(walletAvailable)
       ? {
@@ -210,7 +221,13 @@ function DashboardContent() {
           availableMinor: walletAvailable,
           ...(typeof sentDelay === "number" && Number.isFinite(sentDelay) ? { releaseDelayDays: sentDelay } : {}),
         }
-      : wallet.isLoading
+      // Asked rather than inferred. `isLoading` is `isPending && isFetching` in this React Query
+      // version, so a PAUSED read is pending and not fetching - `isLoading` is false, and this arm
+      // printed "unreadable" over a read that had simply not started. The arm was right only when
+      // the payload happened to carry no figure, which is a coincidence of the data rather than a
+      // guard. The two screens beside this one already ask the read state properly; this is the
+      // same question in the same shape, not a fourth one.
+      : readStateIsWaiting(walletReadState)
         ? { state: "reading" }
         : { state: "unreadable" };
 
