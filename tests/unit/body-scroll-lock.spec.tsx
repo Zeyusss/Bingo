@@ -7,9 +7,24 @@
 // "unset", a value nobody had set. A single lock passes under either scheme, so the case that
 // proves the fix is two: a page that had set its own overflow, a lock taken over it, a second lock
 // taken over that, and both released - in either order - must leave the page exactly as it was.
+import fs from "fs";
+import path from "path";
 import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 import { lockBodyScroll, resetBodyScrollLocksForTests } from "../../packages/utils/body-scroll-lock";
 import CategoryFilterButton from "../../apps/user-ui/src/shared/components/filters/CategoryFilterButton";
+import { Modal } from "../../packages/ui/modal";
+import SearchFiltersModal from "../../apps/user-ui/src/shared/components/search/SearchFiltersModal";
+
+// The sheet loads its facets through this on open. Mocked so the case is about the lock and not an
+// XHR that lands after the test has finished.
+jest.mock("../../apps/user-ui/src/utils/axiosInstance", () => ({
+  __esModule: true,
+  default: {
+    get: jest.fn().mockResolvedValue({
+      data: { filters: { categories: [], brands: [], priceRange: { min: 0, max: 1000, average: 50 }, tags: [], sortOptions: [] } },
+    }),
+  },
+}));
 
 afterEach(() => {
   cleanup();
@@ -96,4 +111,83 @@ it("takes a target rather than the document, so a server render locks nothing an
   expect(typeof release).toBe("function");
   release();
   expect(document.body.style.overflow).toBe("scroll");
+});
+
+it("holds the lock through the ui package's modal, and gives the page back when it closes", () => {
+  // The fourth writer. It set `hidden` on open and `unset` on cleanup - a value nobody had set -
+  // and it did that even when it had never taken the lock, so a closed modal's effect could unlock
+  // the page under a sheet that was still open.
+  document.body.style.overflow = "scroll";
+  const { rerender } = render(<Modal isOpen onClose={() => {}}>panel</Modal>);
+  expect(document.body.style.overflow).toBe("hidden");
+
+  rerender(<Modal isOpen={false} onClose={() => {}}>panel</Modal>);
+  expect(document.body.style.overflow).toBe("scroll");
+});
+
+it("does not unlock the page when a modal closes over an overlay that still holds the lock", () => {
+  document.body.style.overflow = "scroll";
+  const releaseSheet = lockBodyScroll(document.body);
+  expect(document.body.style.overflow).toBe("hidden");
+
+  // A modal that was never open, and then one that opens and closes over the sheet: the page stays
+  // locked for the sheet, which is the state two overlays put it in.
+  const { rerender } = render(<Modal isOpen={false} onClose={() => {}}>panel</Modal>);
+  expect(document.body.style.overflow).toBe("hidden");
+  rerender(<Modal isOpen onClose={() => {}}>panel</Modal>);
+  rerender(<Modal isOpen={false} onClose={() => {}}>panel</Modal>);
+  expect(document.body.style.overflow).toBe("hidden");
+
+  releaseSheet();
+  expect(document.body.style.overflow).toBe("scroll");
+});
+
+it("locks the page for the filters sheet and gives it back when the sheet closes", () => {
+  // The second hand-rolled writer: it saved whatever overflow it found and wrote it back, so a
+  // second overlay opening or closing under it put back a value that was already stale.
+  document.body.style.overflow = "scroll";
+  const props = {
+    onClose: () => {},
+    filters: {},
+    onFiltersChange: () => {},
+    onApplyFilters: () => {},
+    activeCount: 0,
+  };
+  // Another overlay is already open when the sheet opens, and that one closes first. The sheet's old
+  // code wrote back the value it had saved at open, so it unlocked the page on behalf of a lock it
+  // did not hold; the sheet's own close then locked it again, and it never came off.
+  const releaseOuter = lockBodyScroll(document.body);
+  const { rerender } = render(<SearchFiltersModal isOpen {...props} />);
+  expect(document.body.style.overflow).toBe("hidden");
+
+  releaseOuter();
+  expect(document.body.style.overflow).toBe("hidden");
+
+  rerender(<SearchFiltersModal isOpen={false} {...props} />);
+  expect(document.body.style.overflow).toBe("scroll");
+});
+
+it("leaves no writer of the body's overflow outside the module that owns it", () => {
+  // The census is four files today - the two blog panels, the filters sheet, and the ui package's
+  // Modal. A fifth writer would pass every behavioural case above until it closed over an open
+  // overlay, which is how this one was found, so the tree is read instead: nothing under apps/ or
+  // packages/ assigns `document.body.style.overflow` except the module that counts the holders.
+  const offenders: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "node_modules" || entry.name === ".next" || entry.name === "dist") continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!/\.(ts|tsx|js|jsx)$/.test(entry.name)) continue;
+      const source = fs.readFileSync(full, "utf8");
+      if (/document\.body\.style\.overflow\s*=/.test(source) && !full.endsWith("body-scroll-lock.ts")) {
+        offenders.push(path.relative(path.join(__dirname, "../.."), full));
+      }
+    }
+  };
+  for (const root of ["apps", "packages"]) walk(path.join(__dirname, "../..", root));
+  expect(offenders).toEqual([]);
 });

@@ -1,5 +1,6 @@
 "use client";
 import React, { useState, useEffect } from "react";
+import { lockBodyScroll } from "@packages/utils/body-scroll-lock";
 import {
   PlusCircle,
   FileText,
@@ -21,15 +22,11 @@ const BlogPage = () => {
   const router = useRouter();
 
 
+  // Counted, so the page stays locked while anything else holds it too - and a second overlay
+  // closing cannot unlock the page under this one.
   useEffect(() => {
-    if (viewingBlog) {
-      document.body.style.overflow = "hidden";
-    } else {
-      document.body.style.overflow = "auto";
-    }
-    return () => {
-      document.body.style.overflow = "auto";
-    };
+    if (!viewingBlog) return;
+    return lockBodyScroll(document.body);
   }, [viewingBlog]);
 
   const handleDelete = (blogId: string) => {

@@ -1,3 +1,4 @@
+import { lockBodyScroll } from "@packages/utils/body-scroll-lock"
 import * as React from "react"
 import { cn } from "../utils/cn"
 import { X } from "lucide-react"
@@ -28,14 +29,21 @@ const Modal: React.FC<ModalProps> = ({
 
     if (isOpen) {
       document.addEventListener("keydown", handleEscape)
-      document.body.style.overflow = "hidden"
     }
 
     return () => {
       document.removeEventListener("keydown", handleEscape)
-      document.body.style.overflow = "unset"
     }
   }, [isOpen, onClose])
+
+  // The lock is counted, in the module the other overlays use. It used to be written here and
+  // cleared to "unset" - a value nobody had set - so closing this modal gave back "unset" whatever
+  // was there before, and it did that even when it had never taken the lock: a closed modal's
+  // cleanup unlocked the page under a sheet that was still open.
+  React.useEffect(() => {
+    if (!isOpen) return
+    return lockBodyScroll(document.body)
+  }, [isOpen])
 
   if (!isOpen) return null
 

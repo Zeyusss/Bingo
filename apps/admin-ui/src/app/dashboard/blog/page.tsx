@@ -1,5 +1,6 @@
 "use client";
 import { useState, useEffect } from "react";
+import { lockBodyScroll } from "@packages/utils/body-scroll-lock";
 import {
   useAllBlogs,
   usePublishBlog,
@@ -31,15 +32,11 @@ const AdminBlogReviewPage = () => {
   const [selectedReport, setSelectedReport] = useState<any>(null);
 
 
+  // The lock is counted, so a modal the panel opens over it cannot unlock the page under it: the
+  // release below gives back what was there only when the last holder lets go.
   useEffect(() => {
-    if (selectedBlog || selectedReport) {
-      document.body.style.overflow = "hidden";
-    } else {
-      document.body.style.overflow = "auto";
-    }
-    return () => {
-      document.body.style.overflow = "auto";
-    };
+    if (!selectedBlog && !selectedReport) return;
+    return lockBodyScroll(document.body);
   }, [selectedBlog, selectedReport]);
 
   const handlePublish = (blogId: string) => {
