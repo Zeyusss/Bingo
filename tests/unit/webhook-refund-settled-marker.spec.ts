@@ -140,12 +140,29 @@ const makeRes = () => {
  * nothing, which is what the handler's conflict retry is built on. Reading the mock's
  * call arguments instead would not tell the two apart.
  */
-const orderRows = (rows: Record<string, any>[]) => {
+const orderRows = (
+  rows: Record<string, any>[],
+  options: {
+    moveMarkerBeforeClaim?: { id: string; to: number };
+    stalePlanMarker?: { id: string; as: number };
+  } = {},
+) => {
   const byId: Record<string, any> = {};
   for (const row of rows) byId[row.id] = { ...row };
   const writes: any[] = [];
 
   const armMatches = (row: any, arm: any): boolean => {
+    if ("refundSettledMinor" in arm) {
+      // The marker's two shapes: a number, or `unset()`'s absent/null pair. A row holding 0
+      // matches neither arm of the pair, which is the distinction the pin turns on.
+      const want = arm.refundSettledMinor;
+      if (want === null) return row.refundSettledMinor === null || row.refundSettledMinor === undefined;
+      if (want && typeof want === "object" && "isSet" in want) {
+        const held = row.refundSettledMinor !== null && row.refundSettledMinor !== undefined;
+        return held === Boolean(want.isSet);
+      }
+      return Math.round(Number(row.refundSettledMinor ?? 0)) === Math.round(Number(want));
+    }
     if ("refundedMinor" in arm) {
       const want = arm.refundedMinor;
       if (want === null) return row.refundedMinor === null || row.refundedMinor === undefined;
@@ -180,8 +197,21 @@ const orderRows = (rows: Record<string, any>[]) => {
         return false;
       }
     }
-    const ors = where.OR ?? (Array.isArray(where.AND) ? where.AND.flatMap((c: any) => c.OR ?? []) : null);
+    if ("refundSettledMinor" in where && !armMatches(row, where)) return false;
+    const ors = Array.isArray(where.OR) ? where.OR : null;
     if (ors && ors.length > 0 && !ors.some((arm: any) => armMatches(row, arm))) return false;
+    // Each AND entry is a condition of its own: one carrying an OR must match one of its arms, and a
+    // plain one is evaluated as a where. Flattening every OR in the array into one `some` would let a
+    // row satisfy the figure's clause with the marker's, which is the confusion the single-key form
+    // created in the query itself.
+    for (const entry of Array.isArray(where.AND) ? where.AND : []) {
+      if (!entry || typeof entry !== "object") continue;
+      if (Array.isArray(entry.OR)) {
+        if (!entry.OR.some((arm: any) => armMatches(row, arm))) return false;
+        continue;
+      }
+      if (!matches(row, entry)) return false;
+    }
     // The id claim, which is one condition under each NOT inside an AND: a row carrying an id
     // that is already counted, or already reported failed, must not match. Evaluated rather
     // than ignored - a fake that skipped this would let the claim be dropped without a case
@@ -223,17 +253,43 @@ const orderRows = (rows: Record<string, any>[]) => {
     }
   };
 
-  db.orders.findMany.mockImplementation(async ({ where }: any) =>
-    Object.values(byId)
+  db.orders.findMany.mockImplementation(async ({ where }: any) => {
+    const answered = Object.values(byId)
       .filter(
         (row: any) =>
           (where.paymentIntentId === undefined || row.paymentIntentId === where.paymentIntentId) &&
           (where.shopId === undefined || row.shopId === where.shopId) &&
           !row.isDeleted
       )
-      .map((row: any) => ({ ...row }))
-  );
+      .map((row: any) => ({ ...row }));
+    // A plan read that took its figure before a settlement committed: the row already holds the
+    // newer one. This is the window a transaction cannot close, because the plan is read before the
+    // transaction opens - unlike a move placed inside it, which the conflict machinery already
+    // answers. Once only: the handler's second attempt re-plans and has to see the truth.
+    if (options.stalePlanMarker && !planReadStale) {
+      planReadStale = true;
+      for (const row of answered) {
+        if (row.id === options.stalePlanMarker.id) row.refundSettledMinor = options.stalePlanMarker.as;
+      }
+    }
+    return answered;
+  });
   db.orders.findUnique.mockImplementation(async ({ where }: any) => (byId[where.id] ? { ...byId[where.id] } : null));
+  let movedMarker = false;
+  let planReadStale = false;
+  db.orders.findUnique.mockImplementation(async ({ where, select }: any) => {
+    // The settlement lands between the plan's read and the claim's, and it is placed as the claim's
+    // own read is answered: the claim selects the settled columns, and the plan's marker map was
+    // built before this point. Applying it at the write instead would leave both reads holding the
+    // same figure, and a pin built from either would then pass - which is the difference this
+    // fixture exists to be able to tell apart.
+    if (options.moveMarkerBeforeClaim && !movedMarker && select && "refundSettledMinor" in select) {
+      movedMarker = true;
+      const target = byId[where?.id];
+      if (target) target.refundSettledMinor = options.moveMarkerBeforeClaim.to;
+    }
+    return byId[where.id] ? { ...byId[where.id] } : null;
+  });
   db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
     const targets =
       where?.id !== undefined
@@ -361,9 +417,12 @@ describe("a provider refund on an order that already carries the money", () => {
     // absent - which is what an omitted String[] is, on most rows - so a where-side claim
     // refuses the writes it exists to let through. The refusal itself is pinned by the
     // allocation's own case and by provider-refund-write-settled-marker.spec.ts.
+    // The marker is pinned beside the figure, at the value the plan read it: this write's
+    // increment was computed from that reading, so a settlement landing in the window has to
+    // make the write match nothing rather than land on a figure that already moved.
     expect(onO1[0].where).toEqual({
       id: "o1",
-      refundedMinor: 30000,
+      AND: [{ refundedMinor: 30000 }, { refundSettledMinor: 0 }],
     });
     // And the id rides the same write as the marker it explains.
     expect(onO1[0].data.refundSettledIds).toEqual({ push: ["re_1"] });
@@ -371,6 +430,50 @@ describe("a provider refund on an order that already carries the money", () => {
     // settles it, so its status is not this handler's to move.
     expect(rows.o1.refundedMinor).toBe(30000);
     expect(rows.o1.refundStatus).toBe("manual_pending");
+  });
+
+  it("refuses the write when the marker moved between the plan and the write, so the row keeps what settled", async () => {
+    // The decision row carries 300.00 committed with the marker at 0. A settlement raises the marker
+    // to 200.00 between the plan's read and the claim's read of the same row. The increment was
+    // computed from the plan's figure, so landing it on the claim's would claim less settled than
+    // moved - the direction a hand payout is priced from, which is the second payment this column
+    // exists to prevent.
+    const { rows, writes } = orderRows([decisionRow(), siblingRow()], {
+      moveMarkerBeforeClaim: { id: "o1", to: 20000 },
+    });
+
+    await run(partialCharge(30000, [settledRefund("re_1", 30000, "o1")]));
+
+    // The pinned write matched nothing and the handler re-planned from the row that had moved, so the
+    // 200.00 that settled in the window is still on the row and the provider's 300.00 is added to it.
+    // The truth is the whole 300.00: 200.00 that settled in the window plus the 100.00 this refund
+    // still had to add. Without the pin the first attempt lands its 300.00 increment on the row that
+    // already held 200.00 and the row claims 500.00 settled for money that moved 300.00.
+    expect(rows.o1.refundSettledMinor).toBe(30000);
+    const onO1 = writes.filter((write) => write.where.id === "o1");
+    expect(onO1).toHaveLength(1);
+    expect(onO1[0].where.AND).toContainEqual({ refundSettledMinor: 20000 });
+    expect(onO1[0].data.refundSettledMinor).toEqual({ increment: 10000 });
+  });
+
+  it("refuses a plan read taken before a settlement committed, which the transaction cannot close", async () => {
+    // The plan's read happens before the transaction opens, so a settlement that commits in that
+    // window is not something the transaction's own conflict machinery can see: the claim's read and
+    // the write both sit inside it, and both would answer the newer figure. Only the pin, carrying the
+    // figure the increment was computed from, refuses the write - and the re-plan then prices from the
+    // row that moved.
+    const { rows, writes } = orderRows([decisionRow({ refundSettledMinor: 20000 }), siblingRow()], {
+      stalePlanMarker: { id: "o1", as: 0 },
+    });
+
+    await run(partialCharge(30000, [settledRefund("re_1", 30000, "o1")]));
+
+    // 20,000 that settled before the plan plus the 10,000 this refund still had to add.
+    expect(rows.o1.refundSettledMinor).toBe(30000);
+    const onO1 = writes.filter((write) => write.where.id === "o1");
+    expect(onO1).toHaveLength(1);
+    expect(onO1[0].where.AND).toContainEqual({ refundSettledMinor: 20000 });
+    expect(onO1[0].data.refundSettledMinor).toEqual({ increment: 10000 });
   });
 
   it("records what moved, not the reservation it landed on", async () => {
