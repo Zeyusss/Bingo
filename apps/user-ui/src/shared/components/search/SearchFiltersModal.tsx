@@ -450,6 +450,14 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
                         <input
                           type="range"
                           aria-labelledby="search-filters-max-price-label"
+                          // The name says which value this is; without a value text the reader
+                          // announces the raw number and the buyer cannot tell a price from a
+                          // count. Computed from the same expression the input is set to, so the
+                          // two cannot disagree, and re-rendered on every change because it is
+                          // read from `filters` at render rather than captured.
+                          aria-valuetext={formatEgp(
+                            Number(filters.maxPrice || filterData.priceRange.max)
+                          )}
                           min={filterData.priceRange.min}
                           max={filterData.priceRange.max}
                           value={filters.maxPrice || filterData.priceRange.max}
