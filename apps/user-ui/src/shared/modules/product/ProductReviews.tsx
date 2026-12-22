@@ -225,12 +225,23 @@ const ProductReviews = ({ productId }: { productId: string }) => {
                 : "A review of this order can no longer be written here."}
             </p>
           ) : !showReviewForm ? (
-            <button
-              onClick={() => setShowReviewForm(true)}
-              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition"
-            >
-              Write a Review
-            </button>
+            <>
+              {reviewClosesOn ? (
+                // The day belongs where the buyer can still act on it. The closed branch above
+                // prints it, and the review row prints it once one exists, so the one state that
+                // omitted it was the only one where knowing the date can change a decision. Same
+                // words as the closed branch, without the clause that says it has closed.
+                <p className="mb-2 text-xs text-gray-500">
+                  {`A review of this order can be written until ${reviewClosesOn}.`}
+                </p>
+              ) : null}
+              <button
+                onClick={() => setShowReviewForm(true)}
+                className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition"
+              >
+                Write a Review
+              </button>
+            </>
           ) : (
             <div className="space-y-4">
               <div className="flex items-center gap-2">
