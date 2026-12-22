@@ -110,11 +110,13 @@ afterEach(resetMoneyScreen);
  * The matrix, derived from the product.
  * ------------------------------------------------------------------------------------------- */
 
-/** One fixture per refund state, typed so a state added to the union is a compile error here. */
-// Typed against the states a ROW can hold, not the whole union: `manual_refused` is derived from
-// `manual` plus the provider's refusal stamp and no writer stores it, so a fixture for it would be a
-// payload no server sends - and its case is the derived one below, where it belongs. Typing this
-// against `RefundState` is what demanded a `manual_refused` row here and redded the typecheck arm.
+// One fixture per state a ROW can hold - not per state the union names. `manual_refused` is derived
+// from `manual` plus the provider's refusal stamp and no writer stores it, so a fixture for it would
+// be a payload no server sends, and the case that asks about it is the derived one below.
+//
+// Completeness is held in `packages/utils/refund-copy.ts`: a state added to the union and not to
+// `REFUND_STATES` stops compiling at `RefundStatesAreComplete`, not here. Typing this against the
+// union is what demanded a `manual_refused` row here and redded the typecheck arm.
 const MATRIX: Record<(typeof REFUND_STATES)[number], Record<string, unknown>> = {
   refunded: orderRow({ refundStatus: "refunded", refundedMinor: TOTAL_MINOR, refundSettledMinor: TOTAL_MINOR }),
   pending: orderRow({ refundStatus: "pending", refundedMinor: TOTAL_MINOR }),
