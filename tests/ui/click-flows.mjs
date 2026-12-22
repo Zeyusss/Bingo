@@ -64,7 +64,7 @@ const results = [];
 // block to tests/ui/out/click-failures.txt, which the job already uploads as an artifact. The error's
 // own text carries Playwright's call log, which names the locator it was waiting on; the first line
 // alone (what this used to keep) throws that away.
-const failureBlock = ({ index, name, error, page, lastSaid, consoleTail = [], sockets = [], responses = [], droppedResponses = 0, probe = null, screenshot }) => {
+const failureBlock = ({ index, name, error, page, lastSaid, consoleTail = [], sockets = [], responses = [], droppedResponses = 0, cookies = [], probe = null, screenshot }) => {
   const text = String(error?.message || error);
   const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
   const waiting = lines.find((line) => /waiting for|locator\(|getBy|selector/i.test(line)) ?? lines[0] ?? "(no error text)";
@@ -85,6 +85,11 @@ const failureBlock = ({ index, name, error, page, lastSaid, consoleTail = [], so
     // hour of reading. Only failures are kept, with the method, the URL and the body where there is
     // one, because a wall of 200s buries them.
     `  failed requests (last ${responses.length}${droppedResponses ? `, and ${droppedResponses} earlier 4xx not shown` : ""}): ${responses.length ? responses.join(" | ") : "(none)"}`.slice(0, 1200),
+    // Which cookies this context held at the failure, with every attribute that decides whether a
+    // request carried a session - and never a value. A cookie value is a session token, an
+    // annotation is published and an artifact is kept, so a diagnostic that printed one would leak a
+    // credential to explain a red.
+    `  cookies the context held (${cookies.length}): ${cookies.length ? cookies.join(" | ") : "(none)"} - values withheld deliberately`.slice(0, 1200),
     // Only a flow that asks for one, and only on failure: a measured answer to the question the dump
     // cannot answer, bounded by the probe's own timeout rather than by this line.
     ...(probe === null ? [] : [`  probe: ${String(probe).slice(0, 400)}`]),
@@ -205,7 +210,18 @@ const flow = async (name, browser, fn, onFailure = null) => {
         probe = `the probe itself failed: ${String(probeError?.message || probeError).slice(0, 200)}`;
       }
     }
-    const block = failureBlock({ index, name, error: e, page, lastSaid, consoleTail: said, sockets, responses, droppedResponses, probe, screenshot });
+    // Names and attributes only. `expires` -1 is a session cookie; the rest is what decides
+    // whether the failing request could have carried a session at all.
+    let cookies = [];
+    try {
+      cookies = (await page.context().cookies()).map(
+        ({ name, domain, path, expires, httpOnly, secure, sameSite }) =>
+          `${name} (domain=${domain} path=${path} expires=${expires === -1 ? "session" : new Date(expires * 1000).toISOString()} httpOnly=${httpOnly} secure=${secure} sameSite=${sameSite})`,
+      );
+    } catch {
+      /* a context that cannot be read is not a reason to lose the report */
+    }
+    const block = failureBlock({ index, name, error: e, page, lastSaid, consoleTail: said, sockets, responses, droppedResponses, cookies, probe, screenshot });
     say(`FAIL ${name}: ${why} (url ${page.url()})`);
     say(block);
     // The annotation and the artifact, in their own guard: a closed stdout or a full disk here

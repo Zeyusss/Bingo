@@ -23,8 +23,8 @@ describe("the browser-flow failure block", () => {
     expect(source).toContain("websocket events the flow saw (last ${sockets.length})");
     // The block takes both, and the caller passes both: a parameter nobody fills is the shape that
     // reads as fixed and prints "(none)" for ever.
-    expect(source).toMatch(/failureBlock = \(\{ index, name, error, page, lastSaid, consoleTail = \[\], sockets = \[\], responses = \[\], droppedResponses = 0/);
-    expect(source).toMatch(/failureBlock\(\{ index, name, error: e, page, lastSaid, consoleTail: said, sockets, responses, droppedResponses, probe, screenshot \}\)/);
+    expect(source).toMatch(/failureBlock = \(\{ index, name, error, page, lastSaid, consoleTail = \[\], sockets = \[\], responses = \[\], droppedResponses = 0, cookies = \[\]/);
+    expect(source).toMatch(/failureBlock\(\{ index, name, error: e, page, lastSaid, consoleTail: said, sockets, responses, droppedResponses, cookies, probe, screenshot \}\)/);
   });
 
   it("bounds both, so a failure cannot bury the assertion it explains", () => {
@@ -108,6 +108,19 @@ describe("the browser-flow failure block", () => {
   it("records the failed requests per flow, from the page the flow drives", () => {
     const flowBody = source.slice(source.indexOf("const flow = async"), source.indexOf("// next dev compiles a page"));
     expect(flowBody).toContain('page.on("response"');
+  });
+
+
+  it("names the cookies the context held, and never a value", () => {
+    // A cookie value is a session token, and an annotation is published while an artifact is kept:
+    // printing one would leak a credential to explain a red. The attributes are what decide whether
+    // the failing request could have carried a session at all.
+    expect(source).toContain("cookies the context held (${cookies.length})");
+    expect(source).toContain("values withheld deliberately");
+    expect(source).toContain("page.context().cookies()");
+    // The destructure names the attributes and not `value`, which is the whole point of it.
+    expect(source).toMatch(/\(\{ name, domain, path, expires, httpOnly, secure, sameSite \}\)/);
+    expect(source).not.toMatch(/\{ name, value/);
   });
 
   it("prints none of it on a passing flow", () => {
