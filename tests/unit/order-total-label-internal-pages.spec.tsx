@@ -89,7 +89,7 @@ describe("seller order page", () => {
 
     render(<SellerOrderPage />);
 
-    await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+    await screen.findByRole("heading", { name: "Order Items" });
     expect(screen.getByText("Order total:")).toBeTruthy();
     expect(screen.queryByText("Total Paid:")).toBeNull();
     expect(screen.getByText("Pending").className).not.toContain("green");
@@ -129,7 +129,7 @@ describe("seller order page", () => {
 
     render(<SellerOrderPage />);
 
-    await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+    await screen.findByRole("heading", { name: "Order Items" });
     expect(screen.getByText("Total Paid:")).toBeTruthy();
     expect(screen.queryByText("Order total:")).toBeNull();
     expect(screen.queryByText("Paid")).toBeNull();

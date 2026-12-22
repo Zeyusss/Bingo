@@ -14,7 +14,7 @@
 // "was I paid" and "what was this order worth". The arithmetic is not the page's
 // own - it is `netRevenueOf`, the same function the dashboards use - so a test
 // that pins the numbers here also pins the page to the dashboards.
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup } from "@testing-library/react";
 
 jest.mock("next/navigation", () => ({
   useParams: () => ({ id: "64b7f0f0f0f0f0f0f0f0f0f0" }),
@@ -61,7 +61,7 @@ const order = (extra: any = {}) => ({
 const renderWith = async (row: any) => {
   sellerGetMock.mockResolvedValue({ data: { order: row } });
   render(<SellerOrderPage />);
-  await waitFor(() => expect(screen.getByText("Payment Status:")).toBeTruthy());
+  await screen.findByRole("heading", { name: "Order Items" });
 };
 
 afterEach(() => {
