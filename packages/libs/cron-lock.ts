@@ -24,6 +24,18 @@ end
 return 0
 `;
 
+// Write a value under the caller's own token, only while the caller still holds the key. The
+// compare and the write are one step for the reason the release is: a caller that checks and then
+// writes can be overtaken by its own expiry between the two calls, and its write would land on a
+// lease a later caller holds - the window a set-under-our-token closes rather than narrows.
+export const SET_IF_OURS = `
+if redis.call("get", KEYS[1]) == ARGV[1] then
+  redis.call("set", KEYS[1], ARGV[2], "PX", ARGV[3])
+  return 1
+end
+return 0
+`;
+
 // Push the expiry out, only while this caller still holds the key.
 export const EXTEND_IF_OURS = `
 if redis.call("get", KEYS[1]) == ARGV[1] then
@@ -43,6 +55,25 @@ export type Lease = {
   stillOurs: () => Promise<boolean>;
   /** Move the expiry out, only while this caller still holds it. False when it does not. */
   extend: (ttlMs: number) => Promise<boolean>;
+  /**
+   * Write `value` on the key under this caller's token, only while this caller still holds it, and
+   * set the expiry to `ttlMs` **in milliseconds** - the unit the lease itself is taken with
+   * (`PX`), not the seconds a marker may be expressed in at the call site. A caller holding seconds
+   * multiplies before it gets here. The unit is a convention and the type does not enforce it: both
+   * 86400 and 86400000 are numbers, so nothing here can tell them apart. What pins it is the case at
+   * `case-decision.spec.ts` that asserts the argument this call passes ("86400000"), which reds if
+   * the multiplication goes.
+   *
+   * False when the lease is no longer ours - expired or taken by another caller - in which case
+   * nothing was written. One step rather than a check followed by a write, because a caller that
+   * checks first can be overtaken by its own expiry between the two calls.
+   *
+   * A fail-open lease answers true, for the same reason it answers true to `stillOurs`: it never
+   * held anything, and its caller has already decided that a Redis outage does not stop its work.
+   * That is harmless for a breadcrumb and is not harmless for anything else - a caller that must not
+   * write unguarded must not ask for a fail-open lease, because this member cannot tell it no.
+   */
+  setIfOurs: (value: string, ttlMs: number) => Promise<boolean>;
 };
 
 /**
@@ -78,6 +109,10 @@ export async function claimLease(
       release: async () => undefined,
       stillOurs: async () => true,
       extend: async () => true,
+      // Answers "ours" for the same reason the other two do: this lease never held anything, and the
+      // caller has already decided that a Redis outage does not stop this work. A caller that must
+      // not write unguarded does not ask for a fail-open lease.
+      setIfOurs: async () => true,
     };
   }
   if (got !== "OK") return null;
@@ -87,6 +122,8 @@ export async function claimLease(
     stillOurs: async () => Number(await redis.eval(VERIFY_IF_OURS, 1, key, token)) === 1,
     extend: async (ttlMs: number) =>
       Number(await redis.eval(EXTEND_IF_OURS, 1, key, token, String(ttlMs))) === 1,
+    setIfOurs: async (value: string, ttlMs: number) =>
+      Number(await redis.eval(SET_IF_OURS, 1, key, token, value, String(ttlMs))) === 1,
     release: async () => {
       if (released) return;
       released = true;

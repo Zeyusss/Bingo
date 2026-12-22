@@ -3511,16 +3511,14 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   // decision's token. Its lease then ends by overwrite rather than by its own release, and a third
   // caller's `SET NX` succeeds while the second decision is still running.
   //
-  // The question asked is the lease's own, `stillOurs` (a compare on this decision's token,
-  // VERIFY_IF_OURS at cron-lock.ts:20-26), because that is what the lease offers and what the rest
-  // of this file uses; there is no set-if-ours on it. It is a check before the write rather than
-  // inside it, so a lease that expired between the two calls would still be overwritten - a gap one
-  // round trip wide that needs the TTL to run out inside it, where the unconditional write needed
-  // nothing at all.
+  // The compare and the write are one step, `claim.setIfOurs` (`SET_IF_OURS`, cron-lock.ts), for the
+  // same reason the reopen's delete is one script: a caller that checks its lease and then writes can
+  // be overtaken by its own expiry between the two calls, and the write would then land on a lease a
+  // later caller holds - the window this gate exists to close, one round trip narrower. The lease's
+  // own token is the thing compared, so a key holding another decision's token is left alone.
   try {
-    if (await claim.stillOurs()) {
-      await redis.set(claimKey(input.caseId), DECIDED_MARKER_VALUE, "EX", DECIDED_MARKER_SECONDS);
-    } else {
+    const marked = await claim.setIfOurs(DECIDED_MARKER_VALUE, DECIDED_MARKER_SECONDS * 1000);
+    if (!marked) {
       logger.warning(
         `Case ${input.caseId} was decided and recorded, but its claim is no longer this run's, so the decided marker was not written over whatever holds it now. Nothing needs repairing: the case, the order and the ledger row carry the decision.`,
       );

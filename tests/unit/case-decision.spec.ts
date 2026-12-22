@@ -141,7 +141,9 @@ jest.mock("@packages/libs/notify/admins", () => ({
 
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
-  default: { set: jest.fn(), del: jest.fn(), eval: jest.fn() },
+  // `eval` answers 1 by default: the lease scripts and the marker write all ask "did it land", and a
+  // bare jest.fn() answers undefined, which reads as "not ours" and silently skips the marker.
+  default: { set: jest.fn(), del: jest.fn(), eval: jest.fn(async () => 1) },
 }));
 
 jest.mock("../../apps/order-service/src/utils/payment-provider", () => {
@@ -2125,7 +2127,18 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
       where: { id: ORDER_ID, OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
       data: { refundedMinor: 80_00, refundSettledMinor: 80_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date)      },
     });
-    expect(redis.set).toHaveBeenLastCalledWith("case-decision:case-1", "decided", "EX", 86400);
+    // The marker is written under the decision's own claim, in one step, and the TTL arrives in
+    // MILLISECONDS: 86400 seconds is 86400000 here, and that multiplication is the only thing that
+    // turns the marker's day into a day. Asserted as the argument rather than as a stored value
+    // because this file's redis double keeps no store.
+    expect(redis.eval).toHaveBeenCalledWith(
+      expect.stringContaining('redis.call("set", KEYS[1], ARGV[2], "PX", ARGV[3])'),
+      1,
+      "case-decision:case-1",
+      expect.any(String),
+      "decided",
+      "86400000",
+    );
   });
 
   it("tells the buyer what was refunded, so the case does not close silently", async () => {
