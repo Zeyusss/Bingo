@@ -183,7 +183,19 @@ const flow = async (name, browser, fn, onFailure = null) => {
       // was absent instead of reading an empty field as "the page made no such request".
       const kind = typeof request.resourceType === "function" ? request.resourceType() : "unknown";
       const from = res.frame() === page.mainFrame() ? "main frame" : "not the main frame";
-      const line = `${res.status()} ${request.method()} ${res.url()} [${kind}, ${from}]`;
+      // Whether the request carried a session at all, as a presence and never a value: a cookie is a
+      // session token, an annotation is published and an artifact is kept. A same-origin request
+      // sends cookies whether or not `withCredentials` is set, so "the browser attached one" and "the
+      // service received one" are different facts - the first sends the reader to the rewrite or the
+      // proxy between them, the second to a call site that left the origin.
+      const carried = (() => {
+        try {
+          return request.headers()["cookie"] ? "cookie sent: yes" : "cookie sent: no";
+        } catch {
+          return "cookie sent: unknown";
+        }
+      })();
+      const line = `${res.status()} ${request.method()} ${res.url()} [${kind}, ${from}, ${carried}]`;
       responses.push(line);
       if (responses.length > RESPONSES_KEEP) {
         responses.shift();
