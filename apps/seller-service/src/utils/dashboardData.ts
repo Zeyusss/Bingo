@@ -27,7 +27,7 @@ import {
 import { ORDER_HEADLINE_UNAVAILABLE } from "@packages/utils/order-headline";
 import { readOrderLog } from "@packages/utils/order-log-rows";
 import { orderStateForScreen, projectionIsCurrent, type StoredOrderEvent } from "@packages/utils/order-state";
-import { isConversionFailure } from "@packages/utils/conversion-failure";
+import { conversionFieldOf, isConversionFailure } from "@packages/utils/conversion-failure";
 import { stringKeyedOrderIds, withShopScope } from "@packages/utils/shop-scoped-orders";
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
@@ -264,7 +264,10 @@ const unreadableLedgerRows = async (shopId: string): Promise<string[]> => {
         select: { id: true, ...MONEY_CHART_SELECT },
       });
     } catch (error) {
-      if (!isConversionFailure(error)) throw error;
+      // A failure that names no column is about the request (a malformed id raises P2023 and
+      // names none), not about a value in a row: bisecting on it would attribute the failure to a
+      // row that is fine, and the page would say a row could not be read.
+      if (!isConversionFailure(error) || conversionFieldOf(error) === "unknown") throw error;
       if (chunk.length === 1) {
         bad.push(chunk[0]);
         return;
@@ -290,7 +293,7 @@ const ledgerRowsForChart = async (
     const rows = (await prisma.ledger_entries.findMany({ where, select: MONEY_CHART_SELECT })) as MoneyChartRow[];
     return { rows, gap: { count: 0, ids: [] } };
   } catch (error) {
-    if (!isConversionFailure(error)) throw error;
+    if (!isConversionFailure(error) || conversionFieldOf(error) === "unknown") throw error;
     const unreadable = await unreadableLedgerRows(shopId);
     const rows = unreadable.length
       ? ((await prisma.ledger_entries.findMany({

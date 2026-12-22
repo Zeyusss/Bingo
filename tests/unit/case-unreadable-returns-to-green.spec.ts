@@ -33,11 +33,13 @@ import {
 
 // The failure Prisma raises on a document it cannot convert: the row's own field, named the way
 // conversionFieldOf reads it.
-const conversionFailure = (field: string) => {
+const conversionFailure = (field: string, code: "P2032" | "P2023" = "P2032") => {
   const error: any = new Error(
-    `Error converting field "${field}" of expected non-nullable type "String", found incompatible value of "null"`,
+    code === "P2023"
+      ? `Inconsistent column data: Failed to convert '"not-a-date-mizan-1901"' to 'DateTime' for the field '${field}'.`
+      : `Error converting field "${field}" of expected non-nullable type "String", found incompatible value of "null"`,
   );
-  error.code = "P2032";
+  error.code = code;
   return error;
 };
 
@@ -250,6 +252,49 @@ describe("an unreadable case, and the way back to green", () => {
     expect(refused.ok).toBe(false);
     expect(String((refused as any).reason)).toContain("still does not convert");
     expect(db.events).toHaveLength(0);
+  });
+
+  // The code the driver raises, at the question the sweep asks before it opens an incident: a case
+  // it cannot read answers true, so the pass records a failure instead of throwing on the row it is
+  // there to name.
+  it("answers true for a P2023, so the sweep records a failure rather than throwing", async () => {
+    const { stillUnreadable } = require("../../apps/order-service/src/utils/case-unreadable-incidents");
+    const db = {
+      order_cases: {
+        findUnique: jest.fn(async () => {
+          throw conversionFailure("openedAt", "P2023");
+        }),
+      },
+    };
+
+    await expect(stillUnreadable(db, "case-1")).resolves.toBe(true);
+  });
+
+  // And at the repair: a document that still does not convert is the module's own refusal, in the
+  // module's words, not the driver's message quoted at an admin.
+  it("refuses a repair for a P2023 in the module's words, not the driver's", async () => {
+    const db = {
+      order_cases: {
+        findUnique: jest.fn(async () => {
+          throw conversionFailure("openedAt", "P2023");
+        }),
+      },
+      case_events: { create: jest.fn() },
+      case_unreadable_incidents: { updateMany: jest.fn() },
+      $transaction: jest.fn(),
+    };
+
+    const refused = await recordVerifiedRepair({
+      db: db as any,
+      caseId: "case-1",
+      adminId: "admin-1",
+      note: "checked by hand",
+    });
+
+    expect(refused.ok).toBe(false);
+    expect(String((refused as any).reason)).toContain("still does not convert");
+    expect(String((refused as any).reason)).not.toContain("Failed to convert");
+    expect(db.$transaction).not.toHaveBeenCalled();
   });
 
   it("refuses to record a repair for a case that does not exist", async () => {

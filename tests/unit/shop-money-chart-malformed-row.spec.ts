@@ -204,6 +204,58 @@ it("does not record a bad row when the bisection itself fails for another reason
   await expect(fetchShopMoneyChart("seller-1", "30d")).rejects.toThrow("connection reset");
 });
 
+// The two chart sites are gated on the failure naming no column, because neither has a gap read to
+// ask a second question with. A malformed id raises P2023 and names no column at all: it is about
+// the request, not about a value in a row, and both arms below would otherwise turn it into a page
+// that says a row could not be read.
+it("does not answer a request fault as a row it cannot read", async () => {
+  const prisma = require("@packages/libs/prisma").default;
+  state().ledger = [good(), unreadable];
+  const malformedId = Object.assign(
+    new Error("Malformed ObjectID: invalid character 'x' was found in the provided string."),
+    { code: "P2023" },
+  );
+  // The chart's own read fails; everything after it answers with nothing, so the only way this
+  // case can reject is the gate. Without it the route builds a chart of no rows and no gap, which
+  // is a page that says a seller's ledger is empty when the read was refused.
+  let first = true;
+  prisma.ledger_entries.findMany.mockImplementation(async () => {
+    if (first) {
+      first = false;
+      throw malformedId;
+    }
+    return [];
+  });
+
+  await expect(fetchShopMoneyChart("seller-1", "30d")).rejects.toBe(malformedId);
+});
+
+it("does not bisect on a request fault, so no row is recorded as unreadable", async () => {
+  const prisma = require("@packages/libs/prisma").default;
+  state().ledger = [good(), unreadable];
+  const malformedId = Object.assign(
+    new Error("Malformed ObjectID: invalid character 'x' was found in the provided string."),
+    { code: "P2023" },
+  );
+  // The chart's read fails on the unreadable row, as it does above; the id-only read answers; and
+  // the probe - the one read that asks for the id and the chart's columns together - carries the
+  // malformed id. Without the gate the bisection walks it down to a single id and records a row
+  // that is fine as unreadable.
+  prisma.ledger_entries.findMany.mockImplementation(async (args: any) => {
+    const keys = Object.keys(args?.select ?? {});
+    const asksForChart = keys.includes("amountMinor");
+    const asksForId = keys.includes("id");
+    if (asksForChart && asksForId) throw malformedId;
+    if (asksForId) return [{ id: "bad-row-1" }];
+    throw Object.assign(
+      new Error('Error converting field "amountMinor" of expected non-nullable type "Float", found incompatible value of "500.00"'),
+      { code: "P2032" },
+    );
+  });
+
+  await expect(fetchShopMoneyChart("seller-1", "30d")).rejects.toBe(malformedId);
+});
+
 it("answers a seller with no shop in the same shape, so a reader never tests for the field", async () => {
   const prisma = require("@packages/libs/prisma").default;
   prisma.shops.findUnique.mockResolvedValue(null);

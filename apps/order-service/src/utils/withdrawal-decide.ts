@@ -301,6 +301,11 @@ export const decideWithdrawalById = async (
       // payout.
       const refusedShopId = String(row.shopId);
       const unreadable = await findLedgerRowsWithoutCreatedAt(refusedShopId, client);
+      // Same boundary as the reopen route, and the same test: with no unreadable row there is
+      // nothing for the ledger sentence to be true of, whatever column the error named. A row whose
+      // amount will not convert is invisible to a read that only looks for rows it cannot date, and
+      // the sentence would print a zero about dates. It leaves as it did before the widen.
+      if (unreadable.count === 0) throw error;
       logger.error(
         `withdrawal ${request.id} refused: shop ${refusedShopId}'s ledger has ${unreadable.count} row(s) with no readable date (${unreadable.ids.join(", ")}), so the balance cannot be read in full`,
       );
