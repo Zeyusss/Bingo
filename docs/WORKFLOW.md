@@ -124,6 +124,14 @@ check could not run, prints a warning and lets the push through, because a hook 
 environment is one people learn to bypass. `git push --no-verify` skips it once, deleting
 `.git/hooks/pre-push` stops it, and `node scripts/install-pre-push.mjs` puts it back.
 
+The hook also runs the aggregate, `node scripts/typecheck.js`, when the pushed diff changes
+something that can move a type another project compiles - `packages/`, `prisma/`, `tests/`, or a
+`tsconfig*.json`, `package.json` or `package-lock.json` at any level - and only then. The per-app
+arms compile the projects a diff touches, and none of them compiles the tree as a set, so a shared
+type written from one caller's shape passed every local arm and reddened the `typecheck` job, which
+compiles all seventeen projects in three inline steps. A docs or scripts change cannot move a type,
+so it keeps the fast path; the aggregate costs 73 seconds warm on a 1-CPU box.
+
 It takes the changed spec files from `git diff origin/master...HEAD`, the working tree's uncommitted
 edits to tracked specs, and untracked ones, writes
 the temp config described below, compiles only those, and compares the result with the recorded

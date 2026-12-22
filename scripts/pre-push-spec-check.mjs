@@ -8,7 +8,11 @@
 // wrong, it is merely unused, and the typecheck job caught it a full cycle later.
 //
 // So this is the same command, in the one place a lane cannot forget it. It is the hook body
-// `scripts/install-pre-push.mjs` writes, and it runs nothing else.
+// `scripts/install-pre-push.mjs` writes. It runs four arms: the specs the branch changes, the apps it
+// changes, the specs the change reaches, and - only when a changed path can move a type another
+// project compiles, which is `packages/`, `prisma/`, `tests/`, or a tsconfig or package manifest at
+// any level including under `apps/` - the aggregate `node scripts/typecheck.js`, because that is the
+// only one of the four that compiles the tree as a set.
 //
 // Exit 1 blocks the push and names the file and the code. Exit 2 - the check could not run: no
 // origin/master to compare against, no node_modules, prisma generate failed, the compiler did not
@@ -172,11 +176,77 @@ if (selected.status === 0) {
   say(`the affected set could not be selected (exit ${selected.status ?? "none"}), so this push is going out unchecked by it`);
 }
 
+// The aggregate, and only when a shared package moved.
+//
+// The three arms above compile the projects a diff touches. None of them compiles the tree, so a
+// shared type written from one caller's shape - `OrderTotalLabelRow` typed from the admin payload
+// while the seller's row carries a `Date` - passes all three and reds CI's `typecheck` job, which
+// compiles all seventeen projects in three inline steps. That was four days of a row
+// (todo-01MA57R4G8YS1DMGDFMVMJK4TN): the lane could not see it until after the push.
+//
+// Gated rather than run on every push, because an app-only diff cannot create it: the defect is a
+// change under packages/ compiled by a caller that packages/ itself does not compile. The cost is
+// paid where the defect can come from, and an app-only push keeps the fast path.
+//
+// The list is what can move a type another project compiles, and nothing else: `packages/` (where a
+// shared type lives), `prisma/` (the generated client every service compiles against), `tests/` (the
+// spec tree, which no app project includes), and the config that decides what compiles -
+// `tsconfig*.json`, `package.json` and `package-lock.json` at any level. A docs or scripts change
+// cannot move a type, and the first draft of this arm charged them 75s for it.
+const SHARED_PREFIXES = ["packages/", "prisma/", "tests/"];
+const COMPILE_CONFIG = /(^|\/)(tsconfig[^/]*\.json|package\.json|package-lock\.json)$/;
+const movesAType = (path) => SHARED_PREFIXES.some((prefix) => path.startsWith(prefix)) || COMPILE_CONFIG.test(path);
+let aggregateState = "not run (no changed path that decides what compiles)";
+// No `--diff-filter=d` on this listing, and that is deliberate: every other listing this hook's
+// gates run drops deletions because a deleted file cannot be compiled - see
+// scripts/typecheck-changed-specs.js:99,105,122 - but this one decides whether the tree changed
+// shape, and deleting a shared type is the largest way a diff can move one. With the filter, a push
+// whose only shared-path change was a deletion reached the predicate as a diff with nothing shared
+// in it, and the arm declined in silence.
+const touched = git("diff", "--name-only", base, "HEAD");
+const deleted = git("diff", "--name-only", "--diff-filter=D", base, "HEAD");
+if (touched.status !== 0) {
+  say(`the changed paths could not be listed (exit ${touched.status ?? "none"}), so the aggregate type-check did not run`);
+  aggregateState = "could not list the changed paths";
+} else {
+  const paths = String(touched.stdout ?? "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const deletedCount = deleted.status === 0 ? String(deleted.stdout ?? "").split("\n").filter(Boolean).length : 0;
+  const deletedNote = deletedCount > 0 ? `, ${deletedCount} of them deleted` : "";
+  const shared = paths.filter(movesAType);
+  if (shared.length === 0) {
+    say(`the aggregate type-check did not run: none of the ${paths.length} changed path(s)${deletedNote} is under packages/, prisma/ or tests/, or decides what compiles, and a diff like that cannot move a type another project compiles`);
+  } else {
+    const aggregateStartedAt = Date.now();
+    const aggregate = spawnSync(process.execPath, ["scripts/typecheck.js"], { encoding: "utf8" });
+    process.stdout.write(`${aggregate.stdout ?? ""}${aggregate.stderr ?? ""}`);
+    const seconds = Math.round((Date.now() - aggregateStartedAt) / 1000);
+    // Cost beside the blind spot, as the arms above do: the aggregate compiles the seventeen
+    // projects CI's type-check job compiles, and it does not compile tests/unit, so a spec-only
+    // error is not in this set.
+    say(`the aggregate type-check compiled the 17 projects the gate covers in ${seconds}s: every service, the three UI apps and the three package projects. It does not compile tests/unit.`);
+    aggregateState = `checked, no error (${seconds}s, ${shared.length} changed path(s) that decide what compiles${deletedCount > 0 ? `, ${deletedCount} deleted` : ""})`;
+    if (aggregate.status === 1) {
+      say("the tree does not type-check as a set, and a push is the wrong place to find that out.");
+      say("Each failing project is named above; the error is often in a project this diff does not change, which is what the per-app arms cannot see.");
+      say("Nothing was pushed. `git push --no-verify` skips this once, and the typecheck job will refuse it there instead.");
+      process.exit(1);
+    }
+    if (aggregate.status !== 0) {
+      say(`the aggregate type-check did not run (exit ${aggregate.status ?? "none"}), so this push is going out unchecked by it`);
+      aggregateState = `did not run (exit ${aggregate.status ?? "none"})`;
+    }
+  }
+}
+
 // One line per arm, and it names which arms actually looked. "Nothing to check" and "checked and
 // found nothing" both exit 0 and both used to print nothing from here, so a push that changed no
 // spec file read exactly like a push whose specs compiled.
 say(
   `pre-push type-check against ${base}: specs ${specLooked ? "checked, no error" : "nothing to check (no spec file changed)"}; ` +
-    `apps ${appsLooked ? "checked, no error" : apps.status === 3 ? "not applicable (a changed path no project owns)" : "nothing to check (no changed path under apps/ or packages/)"}.`,
+    `apps ${appsLooked ? "checked, no error" : apps.status === 3 ? "not applicable (a changed path no project owns)" : "nothing to check (no changed path under apps/ or packages/)"}; ` +
+    `aggregate ${aggregateState}.`,
 );
 process.exit(0);
