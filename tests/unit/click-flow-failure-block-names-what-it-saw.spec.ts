@@ -23,8 +23,8 @@ describe("the browser-flow failure block", () => {
     expect(source).toContain("websocket events the flow saw (last ${sockets.length})");
     // The block takes both, and the caller passes both: a parameter nobody fills is the shape that
     // reads as fixed and prints "(none)" for ever.
-    expect(source).toMatch(/failureBlock = \(\{ index, name, error, page, lastSaid, consoleTail = \[\], sockets = \[\]/);
-    expect(source).toMatch(/failureBlock\(\{ index, name, error: e, page, lastSaid, consoleTail: said, sockets, probe, screenshot \}\)/);
+    expect(source).toMatch(/failureBlock = \(\{ index, name, error, page, lastSaid, consoleTail = \[\], sockets = \[\], responses = \[\], droppedResponses = 0/);
+    expect(source).toMatch(/failureBlock\(\{ index, name, error: e, page, lastSaid, consoleTail: said, sockets, responses, droppedResponses, probe, screenshot \}\)/);
   });
 
   it("bounds both, so a failure cannot bury the assertion it explains", () => {
@@ -76,6 +76,38 @@ describe("the browser-flow failure block", () => {
     expect(source).toContain("handshake to ${LOG_SOCKET} at failure time:");
     expect(source).toContain("gateway serve this path now");
     expect(source).toContain("does not answer");
+  });
+
+
+  it("prints the failed requests too, and says how many the tail dropped", () => {
+    // A flow that dies on a button two steps after the request that broke it keeps the twelve
+    // nearest the failure, so the block has to say what it did not show rather than imply it saw
+    // everything.
+    expect(source).toContain("failed requests (last ${responses.length}");
+    expect(source).toContain("earlier 4xx not shown");
+    expect(source).toMatch(/const RESPONSES_KEEP = \d+;/);
+    expect(source.match(/responses\.push\(/g) ?? []).toHaveLength(1);
+    expect(source).toContain("droppedResponses += 1;");
+  });
+
+  it("cannot change how the run dies, because the whole handler is inside its own guard", () => {
+    // `res.request()` can throw when the response's request is not retrievable, and a throw inside a
+    // `page.on` callback surfaces on the page's event emitter and takes the process down differently
+    // from the failure it was written to explain. So every line is inside the guard, the synchronous
+    // reads included, and the body read carries its own catch.
+    const handler = source.slice(source.indexOf('page.on("response"'), source.indexOf("try {\n    await fn(page);"));
+    const tryAt = handler.indexOf("try {");
+    expect(tryAt).toBeGreaterThan(-1);
+    expect(handler).toContain("} catch {");
+    for (const line of ["res.status()", "res.request()", "res.url()", "responses.push("]) {
+      expect(handler.indexOf(line, tryAt)).toBeGreaterThan(tryAt);
+    }
+    expect(handler).toContain(".catch(() => {});");
+  });
+
+  it("records the failed requests per flow, from the page the flow drives", () => {
+    const flowBody = source.slice(source.indexOf("const flow = async"), source.indexOf("// next dev compiles a page"));
+    expect(flowBody).toContain('page.on("response"');
   });
 
   it("prints none of it on a passing flow", () => {
