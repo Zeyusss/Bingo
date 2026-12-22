@@ -89,7 +89,7 @@ import {
 } from "./case-release";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { driftStampFor } from "@packages/utils/payment-drift";
-import { countOrderCasesWhere, readOrderCases } from "./order-case-rows";
+import { countOrderCasesWhere, readOrderCases, readOrderItemsEitherType } from "./order-case-rows";
 import { handPayoutRecordedForOrder } from "./case-hand-payout";
 import { HAND_PAYOUT_SECOND_CASE_MESSAGE } from "./case-refusal-messages";
 
@@ -2189,10 +2189,11 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   // replayed decision cannot add a second allocation here.
   let decisionLines: DecisionLineAllocation[] = [];
   if (check.refunds) {
-    const lines = await prisma.order_items.findMany({
-      where: { orderId: existing.orderId },
-      select: { id: true, productId: true, quantity: true, price: true },
-    });
+    // Both types `order_items.orderId` holds, through the same match the case reads below use:
+    // a line written with a plain string is invisible to the typed filter, and its absence caps
+    // this allocation at zero - a full refund refused on an order that has lines, which is the
+    // permissive direction wearing a refusal's clothes.
+    const lines = await readOrderItemsEitherType(prisma, existing.orderId);
     // Every case on the order, in both types the column holds: a case stored with a plain
     // string orderId is invisible to the typed filter, and its absence is silent in two
     // places at once - its id never reaches the case_events read below, so the allocation

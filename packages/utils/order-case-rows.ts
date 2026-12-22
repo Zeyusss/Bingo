@@ -1,4 +1,5 @@
-// One way to read `order_cases` by `orderId`, for a column that holds two types.
+// One way to read `order_cases` and `order_items` by `orderId`, for a column that holds two
+// types.
 //
 // `order_cases.orderId` is declared `@db.ObjectId`, so Prisma casts a filter value to an
 // ObjectId and a row holding a plain string can never match it. Six live rows hold a string,
@@ -124,6 +125,52 @@ export const parseMongoValue = (value: unknown): unknown => {
   const parsed: Record<string, unknown> = {};
   for (const [key, inner] of Object.entries(value)) parsed[key] = parseMongoValue(inner);
   return parsed;
+};
+
+/** Anything with `order_items.aggregateRaw`: the module client, or a transaction client. */
+export type OrderItemRowsClient = {
+  order_items: { aggregateRaw: (args: any) => PromiseLike<unknown> };
+};
+
+/**
+ * Every line of an order, whichever type its `orderId` holds.
+ *
+ * The same column shape as `order_cases.orderId` and the same two types: `order_items.orderId`
+ * is `@db.ObjectId`, so a typed filter answers nothing for a row that was written with a plain
+ * string. A miss here is not a stricter guard, it is a permissive one - the case decision prices
+ * a refund from these lines, so no lines reads as an order worth nothing, and a full refund on an
+ * order that has lines is refused with "nothing left to refund".
+ *
+ * Four fields, because those are the four the decision prices from; a line's options and its
+ * personalisation are not money. Rows come back with `id` set from `_id` and BSON values parsed,
+ * the shape `readOrderCases` answers.
+ */
+export const readOrderItemsEitherType = async (
+  client: OrderItemRowsClient,
+  orderId: string,
+): Promise<Array<{ id: string; productId: string; quantity: number; price: number }>> => {
+  const answer = await client.order_items.aggregateRaw({
+    pipeline: [
+      { $match: { orderId: orderIdEitherType(orderId) } },
+      { $project: { _id: 1, productId: 1, quantity: 1, price: 1 } },
+    ],
+  });
+  // No line at all is the ordinary answer for an order that never had one, and the engine may
+  // render an empty result as null rather than []. Any other non-list reply is a failed read,
+  // and reading that as "no lines" is the miss this reader exists to stop.
+  if (answer === null || answer === undefined) return [];
+  if (!Array.isArray(answer)) {
+    throw new Error(`order items for order ${orderId}: the database reply was not a list of rows`);
+  }
+  return answer.map((row) => {
+    const parsed = parseMongoValue(row) as Record<string, any>;
+    return {
+      id: String(parsed?._id ?? ""),
+      productId: String(parsed?.productId ?? ""),
+      quantity: Number(parsed?.quantity ?? 0),
+      price: Number(parsed?.price ?? 0),
+    };
+  });
 };
 
 /**

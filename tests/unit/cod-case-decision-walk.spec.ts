@@ -36,7 +36,8 @@ jest.mock("@packages/libs/prisma", () => {
   const prisma: any = {
     order_cases: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn(), aggregateRaw: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
-    order_items: { findMany: jest.fn() },
+    // The decision reads lines through the both-types raw path now.
+    order_items: { findMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
     case_events: { create: jest.fn(), findMany: jest.fn() },
     notifications: { create: jest.fn() },
     shops: { findUnique: jest.fn() },
@@ -88,7 +89,7 @@ jest.mock("../../apps/order-service/src/utils/payment-capture", () => ({
 }));
 
 const prisma = require("@packages/libs/prisma").default;
-const { caseRowsAggregateRaw } = require("./helpers/order-case-rows-double");
+const { caseRowsAggregateRaw, orderItemRowsAggregateRaw } = require("./helpers/order-case-rows-double");
 const redis = require("@packages/libs/redis").default;
 const { resolveProvider } = require("../../apps/order-service/src/utils/payment-provider");
 const { decideCase } = require("../../apps/order-service/src/utils/case-decision");
@@ -131,9 +132,12 @@ beforeEach(() => {
   prisma.$transaction.mockImplementation(async (fn: any) => fn(asTransactionHandle(prisma.__tx)));
   prisma.order_cases.findUnique.mockResolvedValue({ ...openCase });
   prisma.orders.findUnique.mockResolvedValue({ ...cashOrderRow });
-  prisma.order_items.findMany.mockResolvedValue([
-    { id: "line-1", productId: "product-1", quantity: 1, price: 80 },
-  ]);
+  prisma.order_items.aggregateRaw.mockImplementation(
+    orderItemRowsAggregateRaw({
+      orderId: "order-1",
+      rows: [{ id: "line-1", productId: "product-1", quantity: 1, price: 80 }],
+    }),
+  );
   prisma.order_cases.findMany.mockResolvedValue([{ id: "case-1" }]);
   prisma.order_cases.aggregateRaw.mockImplementation(
     caseRowsAggregateRaw([{ id: "case-1", orderId: "order-1" }]),
