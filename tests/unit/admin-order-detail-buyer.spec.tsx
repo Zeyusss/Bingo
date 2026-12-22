@@ -90,7 +90,16 @@ it("shows a refused refund record on the admin order detail", async () => {
   });
   render(React.createElement(OrderPage));
   await waitFor(() => expect(screen.getByTestId("refund-record-refusals")).toBeTruthy());
-  expect(screen.getByTestId("refund-record-refusals").textContent).toContain("This order never recorded it");
+  // The frame follows the reason now: "settled_elsewhere" refuses because something already owns the
+  // record, so "never recorded it" was false precisely on the reason that raised it - and "write it
+  // down from the payment record" was the instruction the refusal had just prevented. This asserts
+  // the sentence the admin reads instead.
+  const refusals = screen.getByTestId("refund-record-refusals").textContent ?? "";
+  // Two clauses, not a fragment: the frame says the record belongs to something else, and the
+  // reason says which - a fragment pin is what left this case asserting a sentence the frame no
+  // longer prints.
+  expect(refusals).toContain("This order is not the record");
+  expect(refusals).toContain("already records a refund this write would have overwritten");
 });
 
 it("draws no refusal line when the order refused nothing", async () => {
