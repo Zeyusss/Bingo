@@ -108,17 +108,21 @@ describe("the verdict gate", () => {
       "-m",
       "empty commit",
     ]);
-    const bodyFile = writeBody(dir, `Reviewed-by: independent-reviewer, patch-id ${fabricated}`);
+    const bodyFile = writeBody(
+      dir,
+      `Reviewed-by: independent-reviewer, patch-id ${fabricated}, range ${base}..${empty}`,
+    );
     const commitsFile = writeCommits(dir, [empty]);
 
     const result = runGate(dir, bodyFile, empty, base, commitsFile);
 
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("could not be recomputed");
-    expect(result.stderr).toContain("there is no patch-id to compare");
+    expect(result.stderr).toContain("neither the head, its tree, nor the cut's patch-id");
+    // An empty commit has no diff, so no line about it can name the cut it lands.
+    expect(result.stderr).not.toContain("pr verdict: OK");
   });
 
-  it("passes a one-commit cut whose body names the patch-id the gate recomputes", () => {
+  it("passes a one-commit cut whose body names the range the gate reads, and records the patch-id", () => {
     const dir = scratchRepo();
     const base = git(dir, ["rev-parse", "HEAD"]);
     writeFileSync(path.join(dir, "file.txt"), "one\ntwo\n");
@@ -128,12 +132,41 @@ describe("the verdict gate", () => {
     const patchId = patchIdOf(dir, base, head);
     expect(patchId).toMatch(/^[0-9a-f]{40}$/);
 
-    const bodyFile = writeBody(dir, `Reviewed-by: independent-reviewer, patch-id ${patchId}`);
+    const bodyFile = writeBody(
+      dir,
+      `Reviewed-by: independent-reviewer, patch-id ${patchId}, range ${base}..${head}`,
+    );
     const commitsFile = writeCommits(dir, [head]);
 
     const result = runGate(dir, bodyFile, head, base, commitsFile);
 
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("pr verdict: OK");
+  });
+
+  it("prints the patch-id of the diff it compared, so the number in the message is a fact about the cut", () => {
+    // The gate records a body's patch-id rather than comparing it, and a message that printed only
+    // the recorded id read as though the gate had checked it: a body naming forty ones passed and
+    // the output repeated the forty ones. The number a reader takes as a fact about the cut has to
+    // be the one computed from the diff that was compared.
+    const dir = scratchRepo();
+    const base = git(dir, ["rev-parse", "HEAD"]);
+    writeFileSync(path.join(dir, "file.txt"), "one\ntwo\n");
+    git(dir, ["add", "file.txt"]);
+    git(dir, ["commit", "-q", "-m", "the cut"]);
+    const head = git(dir, ["rev-parse", "HEAD"]);
+    const patchId = patchIdOf(dir, base, head);
+
+    const bodyFile = writeBody(
+      dir,
+      `Reviewed-by: independent-reviewer, patch-id ${fabricated}, range ${base}..${head}`,
+    );
+    const commitsFile = writeCommits(dir, [head]);
+
+    const result = runGate(dir, bodyFile, head, base, commitsFile);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(`the diff's own patch-id is ${patchId}`);
+    expect(result.stdout).toContain(fabricated);
   });
 });
