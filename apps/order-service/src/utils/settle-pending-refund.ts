@@ -131,8 +131,22 @@ const recordSettledRefund = async (
    *
    * Absent means the caller prices the marker itself, which is every other arm: they write a
    * figure the provider was asked for, not a remainder of the order's total.
+   *
+   * Two forms, and a caller must pick one. The absolute form names the figure the marker must
+   * end at, and only a caller that can price a remainder of the order's total knows it. The
+   * delta form names what this pass asked the provider to send, which is a figure the row's own
+   * remainder does not always equal: a cap below the total asks for the cap. Both are priced
+   * against the read this transaction takes, so neither can be a figure the caller read before
+   * it; what differs is the quantity, not the read.
+   *
+   * Neither figure may be absent and both may not be given: `never` on the other's field makes
+   * that a type error at the call rather than a runtime fallback here, because a writer that
+   * silently picked one would price the marker from the wrong quantity - which is the defect
+   * both forms exist to close.
    */
-  settledMarker?: { toTotalMinor: number; statusBefore: string | null },
+  settledMarker?:
+    | { toTotalMinor: number; amountMovedMinor?: never; statusBefore: string | null }
+    | { amountMovedMinor: number; toTotalMinor?: never; statusBefore: string | null },
 ): Promise<{ count: number }> => {
   let data = initialData;
   const { syncSellerLedgerInTransaction } = require("./seller-ledger-write");
@@ -174,21 +188,38 @@ const recordSettledRefund = async (
     // The figure this write moves: the caller's when it priced one, and otherwise what is left
     // between the total and the marker THIS transaction read. The two reads cannot drift apart
     // when there is only one of them.
+    // Three sources, and the caller's form names which one: the figure it priced itself (no
+    // marker), the delta it sent (`amountMovedMinor`, what this pass asked the provider for),
+    // and otherwise what is left between the total and the marker THIS transaction read. The
+    // last two are priced against that read, so neither can be computed from a figure the row
+    // has already left.
     const movedMinor =
       settledMarker === undefined
         ? writtenMovedMinor
-        : Math.max(0, Math.round(Number(settledMarker.toTotalMinor)) - markerBeforeMinor);
+        : settledMarker.amountMovedMinor !== undefined
+          ? Math.max(0, Math.round(Number(settledMarker.amountMovedMinor)))
+          : Math.max(0, Math.round(Number(settledMarker.toTotalMinor)) - markerBeforeMinor);
     if (settledMarker !== undefined) {
       // Built here rather than by the caller for the reason the parameter gives: the marker's
       // arm (increment on a row that has one, absolute on a row that has none) is decided from
       // this read, and the figure it moves is the one computed just above.
+      //
+      // The landing figure is the one each form names, and the two forms are the same quantity
+      // written two ways: an absolute caller knows where the marker ends, a delta caller knows
+      // only what this pass moved, so its landing is the figure this transaction read plus that
+      // delta. `settledMarkerFor` is handed the landing either way, and its arm is decided by
+      // the read, never by which form the caller picked.
+      const landingMinor =
+        settledMarker.amountMovedMinor !== undefined
+          ? markerBeforeMinor + movedMinor
+          : Math.max(0, Math.round(Number(settledMarker.toTotalMinor)));
       data = {
         ...data,
         ...settledMarkerFor({
           currentMarker: fresh?.refundSettledMinor ?? null,
           statusBefore: settledMarker.statusBefore,
           amountMovedMinor: movedMinor,
-          committedTotalAfterMinor: Math.max(0, Math.round(Number(settledMarker.toTotalMinor))),
+          committedTotalAfterMinor: landingMinor,
           now: settlement?.at ?? new Date(),
           refundIds,
         }).data,
@@ -1271,19 +1302,22 @@ export const settlePendingRefund = async (
         // orders.ts:2367) - and the cap this write clears goes in the same data, so nothing is left
         // for a baseline to be a baseline of. A base and a live cap never coexist: every writer that
         // sets a cap sets the base beside it, and every other clear sets both to null.
-        ...settledMarkerFor({
-          currentMarker: order.refundSettledMinor,
-          // "pending" is what this write finds, not what the row said when it was read:
-          // recordSettledRefund matches only a row whose status is still "pending", so a row
-          // that moved in the gap matches nothing and writes nothing. Taking this from the
-          // loaded row would let a stale read decide what the write means.
-          statusBefore: 'pending',
-          amountMovedMinor: owedMinor,
-          committedTotalAfterMinor: committedMinor,
-          now: new Date(now),
-          refundIds: result.refundId ? [result.refundId] : undefined,
-        }).data,
-      }, result.refundId ? [result.refundId] : [], { amountMovedMinor: owedMinor, at: new Date(now) }, order.refundedMinor);
+      }, result.refundId ? [result.refundId] : [], { amountMovedMinor: owedMinor, at: new Date(now) }, order.refundedMinor, {
+        // The marker is NOT built here, and its form is the delta: what this pass moved is the
+        // figure the provider was asked for, and the row it is added to may have moved since
+        // the sweep loaded it. Built here, the arm (increment on a row that has one, absolute on
+        // a row that has none) was decided from the loaded row: a row whose marker was absent at
+        // the load and has since settled took the absolute arm and had the newer figure replaced
+        // by this pass's delta - money that had settled, un-counted, on the column a hand payout
+        // is priced from. The writer decides the arm from the read its own transaction takes.
+        //
+        // "pending" is what this write finds, not what the row said when it was read:
+        // recordSettledRefund matches only a row whose status is still "pending", so a row that
+        // moved in the gap matches nothing and writes nothing. Taking this from the loaded row
+        // would let a stale read decide what the write means.
+        amountMovedMinor: owedMinor,
+        statusBefore: 'pending',
+      });
       // The money moved at the provider; whether this run is the one that records
       // it is a separate question, and this write is the answer to it. Another
       // writer moved the order off "pending" between the read and this write, so
