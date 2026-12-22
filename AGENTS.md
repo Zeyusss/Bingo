@@ -167,3 +167,15 @@ that is the only check there is.
 
 Check: none mechanical. A missing handoff is visible on the PR, and a payment without his yes is
 visible on the statement.
+
+## Pushing
+
+- Never `git push HEAD:<branch>`. Name the sha. After a checkout, a cherry-pick or a failed
+  rebase, `HEAD` is whatever happens to be checked out, and a push of it is a push of an accident.
+  On 22 Dec that pushed master over a pull's branch, and GitHub closed the pull at zero changed
+  files. The recovery was possible only because the patch-id of the rebuilt cut was identical: the
+  patch-id is the thing to compare, and a rebuilt cut that produces a different one is a different
+  change wearing the same name.
+
+Check: none mechanical. A pull whose creation time is later than its commits is the trace to look
+for.

@@ -35,6 +35,34 @@
 // requirements or excuse real ones.
 //
 // ---------------------------------------------------------------------------
+// The two classes that are not "required", and the difference between them
+//
+// `silent` - the variable HAS a fallback, and the fallback is a real destination. A
+// deployment that forgets it sends traffic to a live host instead of failing, which is
+// its own defect and a different one.
+//
+// `unrefused` - the variable has NO fallback and nothing refuses over it, and its value
+// is interpolated into a string. This is the shape that ships a site which looks alive
+// and cannot reach its own API: Next inlines a `NEXT_PUBLIC_` value at build time, so an
+// unset one becomes the literal string "undefined" inside every URL that interpolates
+// it, with no compile error, no warning and no runtime error.
+//
+// The question for `unrefused` is asked of the APP, not of each site: does this app's own
+// next.config.js refuse over the variable its own code requires? One refusal covers every
+// page in the app, including pages written later; a fix per site covers one site and is
+// re-broken by the next page. The list is parsed out of next.config.js rather than
+// imported, because that file loads plugins and the check reads what it declares, not
+// what it does.
+//
+// Three things are deliberately outside the class: a read passed straight into a helper
+// (chatSocketUrl(process.env.X)), because the default may live in the helper; a
+// variable whose absence disables a feature rather than misdirecting traffic
+// (NEXT_PUBLIC_STRIPE_PUBLIC_KEY, whose config logs rather than throws, on purpose); and a
+// read under `packages/`, which has no build of its own and no next.config.js to refuse
+// over it - the class reports an app that could carry the refusal, not a directory that
+// cannot.
+
+// ---------------------------------------------------------------------------
 // What counts as documented
 //
 // Two files, both of which a deploy needs:
@@ -272,6 +300,22 @@ function readFileIfPresent(file) {
  * @param {{ rootDir?: string, roots?: string[] }} [options]
  * @returns {{ required: any[], findings: any[], undecided: any[], silent: any[] }}
  */
+
+// A variable whose absence disables a feature rather than misdirecting traffic is not this class.
+// `NEXT_PUBLIC_STRIPE_PUBLIC_KEY` is the case: it is public by design, and the config logs rather
+// than throws for it on purpose - a marketplace that still takes cash on delivery beats an outage
+// over a payment misconfiguration. It is the neighbouring case, not a member.
+const DISABLES_A_FEATURE = new Set(["NEXT_PUBLIC_STRIPE_PUBLIC_KEY"]);
+
+// The names an app's build refuses over, read from that app's own next.config.js. The list is
+// parsed rather than imported: next.config.js is CommonJS that loads plugins, and the check should
+// read what it declares, not run it.
+function buildRefusalsOf(source) {
+  const list = source.match(/REQUIRED_PUBLIC_URL_VARS\s*=\s*\[([\s\S]*?)\]/);
+  if (!list) return null;
+  return new Set([...list[1].matchAll(/"([A-Za-z_0-9]+)"|'([A-Za-z_0-9]+)'/g)].map((m) => m[1] || m[2]));
+}
+
 function scan({ rootDir = process.cwd(), roots = ROOTS } = {}) {
   const files = [];
   for (const root of roots) walk(path.join(rootDir, root), files);
@@ -369,7 +413,61 @@ function scan({ rootDir = process.cwd(), roots = ROOTS } = {}) {
 
   const variables = [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
   const findings = variables.filter((variable) => !variable.envExample || !variable.deploy);
-  return { required: variables, findings, undecided, silent };
+  // A `NEXT_PUBLIC_` value is inlined at build time: unset, it becomes the literal string
+  // "undefined" inside every URL that interpolates it, and the site ships alive and unable to reach
+  // its own API. No refusal inside a page can stop that - the build is the only place that can - so
+  // the question is asked of the app, not of each site: does this app's own next.config.js refuse
+  // over the variable its own code requires? A baseline of apps is a list someone can argue about;
+  // a baseline of the thirty-eight sites that interpolate one is the check not existing.
+  //
+  // This is a different bucket from `silent` above, and the two must not be confused: `silent` means
+  // a fallback that points somewhere real, so a deployment that forgets the variable sends traffic
+  // to a live host instead of failing. `unrefused` means there is no fallback and nothing refuses.
+  const unrefused = [];
+  const publicReadsByApp = new Map();
+  for (const read of reads) {
+    if (!read.name.startsWith("NEXT_PUBLIC_")) continue;
+    if (read.fallback !== null) continue;
+    if (DISABLES_A_FEATURE.has(read.name)) continue;
+    // The shape that becomes a wrong address is the value interpolated into a string. A read passed
+    // straight into a helper - chatSocketUrl(process.env.X) - is neither, for the reason the two
+    // required clauses give above: the default may live inside the helper, and this reader does not
+    // follow a call into its body.
+    const escaped = read.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const interpolated = new RegExp(
+      "\\$\\{\\s*process\\.env(?:\\.|\\[\\s*[\"'])" + escaped + "(?:[\"']\\s*\\])?\\s*\\}",
+    ).test(read.code);
+    if (!interpolated) continue;
+    // An app, not a site: `apps/<app>/...`. A read in `packages/` has no build of its own and no
+    // next.config.js to refuse over it, so it is out of this class rather than reported against a
+    // directory that cannot carry the refusal.
+    const segments = String(read.file).split("/");
+    if (segments[0] !== "apps" || segments.length < 3) continue;
+    const app = `apps/${segments[1]}`;
+    if (!publicReadsByApp.has(app)) publicReadsByApp.set(app, new Map());
+    const byName = publicReadsByApp.get(app);
+    if (!byName.has(read.name)) byName.set(read.name, `${read.file}:${read.line}`);
+  }
+  for (const [app, byName] of publicReadsByApp) {
+    const configSource = readFileIfPresent(path.join(rootDir, app, "next.config.js"));
+    const refused = configSource === null ? null : buildRefusalsOf(configSource);
+    for (const [name, site] of byName) {
+      if (refused !== null && refused.has(name)) continue;
+      unrefused.push({
+        app,
+        name,
+        site,
+        link:
+          configSource === null
+            ? `${app}/next.config.js is not there`
+            : refused === null
+              ? `${app}/next.config.js declares no build refusal`
+              : `${app}/next.config.js refuses over ${[...refused].join(", ") || "nothing"}`,
+      });
+    }
+  }
+
+  return { required: variables, findings, undecided, silent, unrefused };
 }
 
 function main() {
@@ -402,12 +500,18 @@ function main() {
         "      the fallback is a real destination, so an unconfigured deployment sends there instead of failing",
       );
     }
+    for (const item of result.unrefused) {
+      console.log(`  UNREFUSED ${item.name}  (${item.site})`);
+      console.log(
+        `      the app requires it and nothing refuses: ${item.link}. An unset NEXT_PUBLIC_ value is inlined as the literal string "undefined"`,
+      );
+    }
     console.log(
       `\ndocumented: ${result.required.length - result.findings.length} of ${result.required.length} required variable(s) in both files`,
     );
   }
 
-  return result.findings.length > 0 || result.silent.length > 0 ? 1 : 0;
+  return result.findings.length > 0 || result.silent.length > 0 || result.unrefused.length > 0 ? 1 : 0;
 }
 
 if (require.main === module) process.exit(main());
