@@ -56,6 +56,26 @@ describe("the absence this step reports", () => {
     expect(absence(["tests/unit/a.spec.ts"], new Set(["tests/unit/a.spec.ts"]))).toBe("no-importing-project");
     expect(nothingToCheck(["tests/unit/a.spec.ts"], new Set(["tests/unit/a.spec.ts"]))).toBe(3);
   });
+
+  it("names the harness trees it does not compile, and claims nothing else under tests/", () => {
+    // The browser and E2E suites run these; tsc never compiles them. A `.mjs` anywhere else under
+    // tests/ is still a file neither instrument measured.
+    expect(nothingToCheck(["tests/ui/click-flows.mjs"], new Set())).toBe(0);
+    expect(nothingToCheck(["tests/e2e/seed.mjs"], new Set())).toBe(0);
+    expect(() => nothingToCheck(["tests/helpers/run.mjs"], new Set())).toThrow(CannotRunFromModule);
+  });
+
+  it("does not claim the browser flows, which no jest project compiles", () => {
+    // `tests/ui/click-flows.mjs` is a path under tests/ that the changed-specs check never selects,
+    // so neither instrument was ever going to compile it. Reading every path under tests/ as a spec
+    // made this arm refuse a diff that touched only the flows - the failure-block instrument among
+    // them - so a required check was unreachable for the cuts that own them.
+    expect(nothingToCheck(["tests/ui/click-flows.mjs"], new Set())).toBe(0);
+  });
+
+  it("still refuses a spec nothing compiled", () => {
+    expect(() => nothingToCheck(["tests/unit/a.spec.ts"], new Set())).toThrow(CannotRunFromModule);
+  });
 });
 
 describe("what the step writes, and what the job reads back", () => {

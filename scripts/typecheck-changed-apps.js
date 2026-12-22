@@ -606,9 +606,32 @@ const nothingToCheck = (changed, compiled, { configMeasured = false } = {}) => {
   // The config is measured by the full comparison rather than by either slice, so it is not an
   // unaccounted file when that comparison ran. Without the comparison it is exactly the shape this
   // refusal was written for: a changed file under tests/ that nothing looked at.
-  const otherTests = changed.filter(
-    (file) => file.startsWith("tests/") && !compiled.has(file) && !(configMeasured && file === SPECS_CONFIG),
+  // Which changed files this step has a claim over: the jest specs the changed-specs check selects,
+  // by the same pattern that check uses, plus the specs config. A path under tests/ that is not one
+  // of those - the browser flows in `tests/ui/*.mjs`, a fixture - is a file neither instrument was
+  // ever going to compile, and it belongs with docs and scripts in the branch below rather than in
+  // this refusal. Reading every path under tests/ as a spec made this arm refuse a diff that touched
+  // only the flows, so a required check was unreachable for the cuts that own them.
+  // The two test trees whose files are harness scripts run by the browser and E2E suites rather than
+  // compiled by tsc. Named here, as a list, rather than inferred from an extension: an exception that
+  // a path has to be added to is visible, and a `.mjs` dropped anywhere else under tests/ is still
+  // the shape this refusal was written for.
+  const HARNESS_TEST_DIRS = ["tests/ui/", "tests/e2e/"];
+  const harness = changed.filter(
+    (file) => !compiled.has(file) && HARNESS_TEST_DIRS.some((dir) => file.startsWith(dir)),
   );
+  if (harness.length > 0) {
+    // Said in the output, so the exception is a fact in the log rather than a silent pass.
+    console.log(
+      `covered by the browser and E2E suites, not by tsc: ${harness.join(", ")} - so a diff that touches only these has nothing for this step to measure`,
+    );
+  }
+  const otherTests = changed.filter((file) => {
+    if (file === SPECS_CONFIG) return !configMeasured;
+    if (compiled.has(file)) return false;
+    if (!file.startsWith("tests/")) return false;
+    return !HARNESS_TEST_DIRS.some((dir) => file.startsWith(dir));
+  });
   // A test file neither instrument compiles is the one shape that must fail here. This step cannot
   // compile it - no project owns it - and the changed-specs check does not read it either, so a
   // neutral would describe it as accounted for when nothing looked at it at all.
