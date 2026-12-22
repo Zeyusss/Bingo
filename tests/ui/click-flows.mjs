@@ -67,7 +67,8 @@ const results = [];
 // block to tests/ui/out/click-failures.txt, which the job already uploads as an artifact. The error's
 // own text carries Playwright's call log, which names the locator it was waiting on; the first line
 // alone (what this used to keep) throws that away.
-const failureBlock = ({ index, name, error, page, lastSaid, consoleTail = [], sockets = [], responses = [], droppedResponses = 0, cookies = [], probe = null, screenshot }) => {
+const failureBlock = ({ index, name, error, page, lastSaid, consoleTail = [], sockets = [], responses = [], droppedResponses = 0, cookies = [], sessionReads = [], pageStore = null, probe = null, screenshot }) => {
+  const blockAt = Date.now();
   const text = String(error?.message || error);
   const lines = text.split("\n").map((line) => line.trim()).filter(Boolean);
   const waiting = lines.find((line) => /waiting for|locator\(|getBy|selector/i.test(line)) ?? lines[0] ?? "(no error text)";
@@ -93,6 +94,31 @@ const failureBlock = ({ index, name, error, page, lastSaid, consoleTail = [], so
     // annotation is published and an artifact is kept, so a diagnostic that printed one would leak a
     // credential to explain a red.
     `  cookies the context held (${cookies.length}): ${cookies.length ? cookies.join(" | ") : "(none)"} - values withheld deliberately`.slice(0, 1200),
+    // The session read's own answer, which is what separates the two gates a page can share. The
+    // header renders its login link whenever `user` is falsy, and `user` is falsy while the read is
+    // still pending, so "no owner" and "a read that has not answered" printed identically until this
+    // line: a 200 says the read answered and the gate hiding the button is elsewhere, a 401 says the
+    // page was told it is not signed in, and no entry says nothing came back at all.
+    `  session read (${SESSION_READ_PATH}): ${
+      sessionReads.length === 0
+        ? "no response in this flow - the read never completed (pending) or never fired"
+        : sessionReads
+            .map((entry) => `${entry.status} at ${Math.max(0, Math.round((blockAt - entry.at) / 1000))}s before the failure`)
+            .join(" | ")
+    }`.slice(0, 400),
+    // Which of the cart button's gates was shut, which nothing above can say: requests, cookies,
+    // sockets and console describe the page's traffic, not its component state, so a missing button
+    // reads the same whether the page had no session, was still loading one, or held an empty cart.
+    // `cart lines` and `cartOwnerId` come from the store the page persists; the sign-in link is the
+    // header's own `user ? profile : login` branch, so its presence is the page's answer to whether
+    // this render thinks it has a session. Read at the failure, so it describes the page then.
+    `  page store at the failure: ${
+      pageStore === null
+        ? "(not read)"
+        : pageStore.error
+          ? `the read failed: ${pageStore.error}`
+          : `cart lines ${pageStore.cartLines} (the store's own cart, which the button only counts for the owner it knows), cartOwnerId ${pageStore.cartOwnerId ?? "none"}, isLoadingCart ${pageStore.isLoadingCart}, a sign-in link on screen: ${pageStore.signInLink ? "yes" : "no"}`
+    }`.slice(0, 500),
     // Only a flow that asks for one, and only on failure: a measured answer to the question the dump
     // cannot answer, bounded by the probe's own timeout rather than by this line.
     ...(probe === null ? [] : [`  probe: ${String(probe).slice(0, 400)}`]),
@@ -162,6 +188,13 @@ const flow = async (name, browser, fn, onFailure = null) => {
   // ones the tail pushed out, so the block can say what it did not show instead of implying it saw
   // everything.
   const RESPONSES_KEEP = 12;
+  // The session read's own answer, kept apart from the failed-request tail. The tail keeps failures
+  // only, so a 200 on this path left no trace at all - and a 200, a 401 and no answer at all are the
+  // three states that decide whether the page is still waiting on the read or has been told it is
+  // not signed in. Two of them printed the same thing before this line existed.
+  const SESSION_READS_KEEP = 4;
+  const SESSION_READ_PATH = "/api/logged-in-user";
+  const sessionReads = [];
   const responses = [];
   let droppedResponses = 0;
   page.on("response", (res) => {
@@ -171,6 +204,11 @@ const flow = async (name, browser, fn, onFailure = null) => {
     // takes the process down differently from the failure it was written to explain. The body read
     // is its own promise with its own catch, never awaited by the flow.
     try {
+      // Recorded before the failure filter, because a success is the fact that was missing.
+      if (res.url().includes(SESSION_READ_PATH)) {
+        sessionReads.push({ at: Date.now(), status: res.status() });
+        if (sessionReads.length > SESSION_READS_KEEP) sessionReads.shift();
+      }
       if (res.status() < 400) return;
       const request = res.request();
       // Where the request came from and of what kind. The cart-button red of 22 Dec held three valid
@@ -245,7 +283,31 @@ const flow = async (name, browser, fn, onFailure = null) => {
     } catch {
       /* a context that cannot be read is not a reason to lose the report */
     }
-    const block = failureBlock({ index, name, error: e, page, lastSaid, consoleTail: said, sockets, responses, droppedResponses, cookies, probe, screenshot });
+    // The page's own store, read at the failure. The cart button renders on three gates and none of
+    // the lines above can see one of them. This answers two from the store the page persists and the
+    // third from the header's own sign-in branch - without the app carrying a diagnostic for a test,
+    // and without a flow asserting on state it does not own. Guarded like the probe: a page that has
+    // already crashed must not take the report down with it.
+    let pageStore = null;
+    try {
+      pageStore = await page.evaluate(() => {
+        const raw = window.localStorage.getItem("store-storage");
+        const state = raw ? JSON.parse(raw).state ?? null : null;
+        return {
+          cartLines: Array.isArray(state?.cart) ? state.cart.length : null,
+          cartOwnerId: state?.cartOwnerId ?? null,
+          isLoadingCart: typeof state?.isLoadingCart === "boolean" ? state.isLoadingCart : null,
+          // The header's own link, by its own copy. A document-wide query matched the side cart's
+          // "Sign In" as well, so it was true on a page whose header was not signed out at all.
+          signInLink: [...document.querySelectorAll('a[href="/login"]')].some((link) =>
+            /Login\s*\/\s*Register/i.test(link.textContent || ""),
+          ),
+        };
+      });
+    } catch (storeError) {
+      pageStore = { error: String(storeError?.message || storeError).slice(0, 200) };
+    }
+    const block = failureBlock({ index, name, error: e, page, lastSaid, consoleTail: said, sockets, responses, droppedResponses, cookies, sessionReads, pageStore, probe, screenshot });
     say(`FAIL ${name}: ${why} (url ${page.url()})`);
     say(block);
     // The annotation and the artifact, in their own guard: a closed stdout or a full disk here
