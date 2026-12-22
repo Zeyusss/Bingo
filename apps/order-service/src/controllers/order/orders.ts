@@ -5318,6 +5318,20 @@ export const getOrderDetails = async (
         // orders list uses, so the two screens cannot say different things about one order - and
         // the condition is the module's, not a second reading of the columns here.
         ...(audience === "admin" ? { paymentCaveat: operatorRefundCaveatOf(order) } : {}),
+        // The word above that line, for the same row. A refusal is written as `manual` plus the
+        // stamp, so the column answers "Refund by hand" for a refund the provider refused - while
+        // the admin orders list already answers "Refund refused" for the same order, because its
+        // pill is chosen by the reader that folds the two facts. One order read two ways on two
+        // screens is the defect; this sends the derived answer so the detail prints what the list
+        // prints, and the page's own reader turns it into the word.
+        //
+        // From `providerRefusedRefund` rather than from `refundStatusOf`, and the difference is
+        // deliberate: that reader's null arms - cash on delivery, and a case that refused the
+        // refund - are rules about what a BUYER may be told, and an operator still has to see the
+        // row's own status. Only the refusal answer changes here; every other row sends the column.
+        ...(audience === "admin"
+          ? { refundStatus: providerRefusedRefund(order) ? "manual_refused" : order.refundStatus }
+          : {}),
         // The refunds the provider answered and this order refused to record, for the admin. No
         // column says so, so the screen that answers "what happened to this order" reads the log.
         // Facts, not a sentence: the words belong to the page, the same way the case lines' do.

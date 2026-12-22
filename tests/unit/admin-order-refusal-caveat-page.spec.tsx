@@ -48,7 +48,15 @@ afterEach(() => {
 });
 
 it("draws the refusal under the refund word on a refused row", async () => {
-  await renderPage(order({ paymentCaveat: PROVIDER_REFUSED_REFUND_OPERATOR_LINE }));
+  // The payload the route sends for a refused row: `refundStatus` carries the derived state, not
+  // the column, so the word and the line below it describe the same fact. The page's reader has to
+  // accept that state - it is not in the column's own vocabulary - and this is the case that says
+  // so, because a reader keyed to the column's list printed the raw token instead.
+  await renderPage(
+    order({ refundStatus: "manual_refused", paymentCaveat: PROVIDER_REFUSED_REFUND_OPERATOR_LINE }),
+  );
+
+  expect(await screen.findByText("Refund refused")).toBeTruthy();
 
   const line = await screen.findByText(PROVIDER_REFUSED_REFUND_OPERATOR_LINE);
   expect(line).toBeTruthy();
@@ -58,12 +66,15 @@ it("draws the refusal under the refund word on a refused row", async () => {
 });
 
 it("draws nothing on a hand refund the provider never refused", async () => {
-  // The same word - "Refund by hand" - on a row where a person chose the hand payout and no
-  // provider refusal was recorded. The line must not appear there: it would invent an answer the
-  // provider never gave, and the two rows are the distinction this whole line exists to draw.
+  // The other payload: a row where a person chose the hand payout and no provider refusal was
+  // recorded. The word is the column's own - "Refund by hand" - and the line must not appear: it
+  // would invent an answer the provider never gave. The two rows are the distinction this whole
+  // line exists to draw, and they differ in the word as well as in the line now.
   await renderPage(order({ refundStatus: "manual", paymentCaveat: null }));
 
+  expect(await screen.findByText("Refund by hand")).toBeTruthy();
   expect(screen.queryByText(PROVIDER_REFUSED_REFUND_OPERATOR_LINE)).toBeNull();
+  expect(screen.queryByText("Refund refused")).toBeNull();
 });
 
 it("draws nothing once the refused row has been settled", async () => {

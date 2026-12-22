@@ -29,8 +29,13 @@ describe("a refund the provider refused", () => {
     expect(line).toMatch(/by hand/i);
     // And it is not the ordinary hand-refund sentence, which reads as a choice.
     expect(line).not.toBe(HAND_REFUND_OWED_SENTENCE);
-    // The list keeps the label the queue uses for a hand payout.
-    expect(refundLabelFor("manual_refused")).toBe("Refund by hand");
+    // The label distinguishes the derived state from the two states where a person genuinely owes
+    // the money - it does not assert a string, because the string is what was wrong here: this case
+    // shipped with `manual_refused` and pinned the hand-refund label for it. A distinction holds; a
+    // copied label reds on the next copy change for no reason.
+    expect(refundLabelFor("manual_refused")).not.toBe(refundLabelFor("manual"));
+    expect(refundLabelFor("manual_refused")).not.toBe(refundLabelFor("manual_pending"));
+    expect(refundLabelFor("manual")).toBe(refundLabelFor("manual_pending"));
   });
 
   it("does not reach a cash order, where no provider was ever asked", () => {
