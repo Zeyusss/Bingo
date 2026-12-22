@@ -130,3 +130,30 @@ it("shows nothing when no promise is set", async () => {
   await waitFor(() => expect(screen.getByText(/Update Delivery Status/)).toBeTruthy());
   expect(screen.queryByText(/Promised delivery/)).toBeNull();
 });
+
+// Row 3670-adjacent, the date-input half: the field's floor and ceiling are the
+// shop's calendar days, not UTC's. The input only renders while the order sits on
+// the step before Shipped ("Packed"), which is a property of the order the case
+// hands the page, not an interaction it has to drive.
+//
+// The clock is frozen at 23:30 UTC on 5 Dec, which is 01:30 on the 6th in Cairo -
+// the two hours of the day where a UTC slice and the shop's day disagree. Both
+// literals are hard-coded from that clock on purpose: with `new Date().toISOString()
+// .slice(0, 10)` the floor reads "2026-12-05" and this case goes red, and with
+// formatDay it reads "6 Dec 2026", which a date input silently discards.
+it("floors the delivery-date field on the shop's day, not UTC's", async () => {
+  jest.useFakeTimers({ now: new Date("2026-12-05T23:30:00Z") });
+  try {
+    sellerGetMock.mockResolvedValue({ data: { order: order({ deliveryStatus: "Packed" }) } });
+
+    const { container } = render(<SellerOrderPage />);
+
+    await waitFor(() => expect(screen.getByText(/Promised delivery/)).toBeTruthy());
+    const field = container.querySelector('input[type="date"]') as HTMLInputElement | null;
+    expect(field).not.toBeNull();
+    expect(field!.getAttribute("min")).toBe("2026-12-06");
+    expect(field!.getAttribute("max")).toBe("2027-02-04");
+  } finally {
+    jest.useRealTimers();
+  }
+});
