@@ -36,6 +36,11 @@ const path = require("node:path");
 const ROOT = path.join(__dirname, "..");
 const SELF = "check-guard-manifest.js";
 const MIN_WHY = 20;
+
+// How a document shows a command: a runtime named before the script. `node scripts/x.mjs`,
+// `npx ts-node scripts/x.ts`, `DATABASE_URL=... node scripts/x.mjs` all carry one before the name;
+// a sentence that mentions `scripts/x.mjs` while describing what it does does not.
+const RUNNER = /\b(?:node|npx|ts-node|tsx|bun|deno)\b/;
 const KINDS = new Set(["guard", "manual", "tool", "library", "smoke"]);
 
 // Every script the register can see, keyed the way the manifest keys it: the bare
@@ -171,7 +176,20 @@ function audit({ rootDir = ROOT, manifest, ciText } = {}) {
   const add = (code, script, detail) => findings.push({ code, script, detail });
 
   for (const script of onDisk) {
-    if (!entries[script]) add("UNLISTED", script, "no entry in scripts/guard-manifest.json: wire it into ci.yml or declare why not");
+    if (!entries[script]) {
+      // The message offers the kinds that exist, and it offers the one the path points at first. A
+      // file under scripts/lib is code other scripts use: telling its author to "wire it into ci.yml
+      // or declare why not" leaves out the answer that fits, so the reader picks one of the two and
+      // `manual` is the one that looks like "declare why not" - which is how a module with a CLI came
+      // to be declared a step a person runs at a moment no document has.
+      add(
+        "UNLISTED",
+        script,
+        script.startsWith("lib/")
+          ? "no entry in scripts/guard-manifest.json: a file under scripts/lib is code other scripts use, so declare it a library - or, if a workflow runs it, name that workflow as smoke"
+          : "no entry in scripts/guard-manifest.json: wire it into ci.yml as a guard, name the workflow that runs it as smoke, document the moment a person runs it as manual, or declare it a library or tool with the reason why not",
+      );
+    }
   }
   for (const script of Object.keys(entries)) {
     if (!onDisk.includes(script)) add("DEAD_ENTRY", script, "the manifest names a script that is not in scripts/ any more");
@@ -253,6 +271,22 @@ function audit({ rootDir = ROOT, manifest, ciText } = {}) {
         const text = fs.existsSync(doc) ? fs.readFileSync(doc, "utf8") : null;
         if (text === null) add("UNDOCUMENTED_MANUAL", script, `${entry.documented} does not exist`);
         else if (!text.includes(script)) add("UNDOCUMENTED_MANUAL", script, `${entry.documented} never names ${script}`);
+        else {
+          // The name is not the moment. A document that mentions a script while describing what it
+          // does satisfies a name check and still leaves a reader with no command to run - the gate
+          // promised "the document that says when to run it" and held only that the string occurs.
+          // One line has to both name it and show a runtime before the name, which is what a step
+          // looks like; the prose that names it without one is what this now refuses to count.
+          const shown = text
+            .split("\n")
+            .some((line) => {
+              const at = line.indexOf(script);
+              return at !== -1 && RUNNER.test(line.slice(0, at));
+            });
+          if (!shown) {
+            add("UNDOCUMENTED_INVOCATION", script, `${entry.documented} names it but no line shows how to run it`);
+          }
+        }
       }
       continue;
     }
