@@ -382,6 +382,28 @@ try {
     `exit ${pairElsewhere.status}: ${pairElsewhere.output.trim().slice(0, 400)}`
   );
 
+  // A landing that carries a file the signed diff did not. The file-set arm is the only one that can
+  // catch it: the run comparison walks the files the signed diff names, so a file the landing added
+  // is invisible to every arm below it. The branch is built here because no other commit in this
+  // fixture adds one, which is exactly why the arm had no case.
+  git(["checkout", "-q", "-B", "adds-a-file", MOVED_BASE]);
+  git(["checkout", CUT_HEAD, "--", "f.txt"]);
+  writeFileSync(join(repo, "sneaky.txt"), "nobody signed this\n");
+  const ADDED_FILE_HEAD = commitAll("the cut, replayed, with a file the cut never carried");
+  const addedFile = run({
+    body: `Reviewed-by: reviewer-a, head ${CUT_HEAD}, base ${CUT_BASE}\n`,
+    head: ADDED_FILE_HEAD,
+    commits: [MOVED_BASE, ADDED_FILE_HEAD],
+    headTree: git(["rev-parse", `${ADDED_FILE_HEAD}^{tree}`]),
+    base: MOVED_BASE,
+    cwd: repo,
+  });
+  check(
+    "a landing that carries a file the signed diff did not is refused, naming both file sets",
+    addedFile.status === 1 && /the file sets differ/.test(addedFile.output) && /sneaky\.txt/.test(addedFile.output),
+    `exit ${addedFile.status}: ${addedFile.output.trim().slice(0, 400)}`
+  );
+
   const byPatchId = run({
     body: `Reviewed-by: reviewer-a, patch-id ${CUT_PATCH_ID}\n`,
     head: CUT_HEAD,
