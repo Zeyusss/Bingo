@@ -9047,7 +9047,7 @@ const recordRefusedRefundRecord = async (input: {
   detail?: string | null;
 }): Promise<void> => {
   try {
-    await prisma.$transaction((tx: any) =>
+    await prisma.$transaction((tx: Prisma.TransactionClient) =>
       recordOrderEventOnly(tx, {
         orderId: input.orderId,
         kind: "refund_record_refused",
