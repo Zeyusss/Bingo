@@ -80,6 +80,12 @@ jest.mock("@packages/libs/prisma", () => {
     // allocations earlier decisions made are read from their case events.
     order_items: {
       findMany: jest.fn(async () => [{ id: "line-1", productId: "product-1", quantity: 1, price: 100 }]),
+      // The decision reads lines through the both-types raw path now, so this answers the same
+      // line through the pipeline double rather than a typed query.
+      aggregateRaw: require("./helpers/order-case-rows-double").orderItemRowsAggregateRaw({
+        orderId: "order-1",
+        rows: [{ id: "line-1", productId: "product-1", quantity: 1, price: 100 }],
+      }),
     },
     case_events: { create: jest.fn(), findMany: jest.fn(async () => []) },
     notifications: { create: jest.fn() },

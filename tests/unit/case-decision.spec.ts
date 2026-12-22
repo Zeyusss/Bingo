@@ -111,7 +111,10 @@ jest.mock("@packages/libs/prisma", () => {
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     // Row 804: a refunding decision names the order lines it gives back, so the
     // path reads the order's lines and the allocations earlier decisions made.
-    order_items: { findMany: jest.fn() },
+    // The decision reads lines through the both-types raw path now, so the double answers a
+    // pipeline rather than a typed query: `orderItemRowsAggregateRaw` refuses a shape it does
+    // not recognise and keeps the two id arms apart.
+    order_items: { findMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
     case_events: { create: jest.fn(), findMany: jest.fn() },
     notifications: { create: jest.fn() },
     // The seller's copy of the decision is resolved through their shop.
@@ -299,9 +302,12 @@ beforeEach(() => {
   // The order's lines. One line worth the order's own total, so a decision has a
   // line to name and its cap is the order's remaining amount - which is what
   // these cases were written against before a refund had to name its lines.
-  prisma.order_items.findMany.mockResolvedValue([
-    { id: "line-1", productId: "product-1", quantity: 1, price: 80 },
-  ]);
+  prisma.order_items.aggregateRaw.mockImplementation(
+    require("./helpers/order-case-rows-double").orderItemRowsAggregateRaw({
+      orderId: ORDER_ID,
+      rows: [{ id: "line-1", productId: "product-1", quantity: 1, price: 80 }],
+    }),
+  );
   prisma.order_cases.findMany.mockResolvedValue([{ id: "case-1" }]);
   // The same case, on the raw path the cap now reads: its id is what the earlier-decision
   // read below is keyed on, so a double that answered nothing would let every case refund

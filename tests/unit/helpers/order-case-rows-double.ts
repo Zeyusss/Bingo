@@ -151,3 +151,62 @@ export const waitingCasesAggregateRaw = (
     const answered = options.ignoreLimit ? waiting : waiting.slice(0, limit.$limit);
     return answered.map((row) => ({ _id: { $oid: row.id } }));
   });
+
+export type OrderItemRowFixture = { id: string; productId: string; quantity: number; price: number };
+
+/**
+ * A double for `order_items.aggregateRaw` that models the pipeline `readOrderItemsEitherType`
+ * sends.
+ *
+ * The same doctrine as the case double above: it reads the `$match`, refuses a pipeline it does
+ * not recognise, keeps the two arms apart, and answers in the encoding the database uses
+ * (`{ $oid }` for ids, `{ $numberInt }`/`{ $numberDouble }` for the figures) so the decoder is
+ * exercised on every use rather than bypassed. A double that answered every query would let a
+ * reader that spelled only the ObjectId arm stay green, which is the defect this reader exists
+ * to remove.
+ *
+ * `orderId` is the id the reader is asked about, in whichever form the fixture row holds: a plain
+ * string models the row a script wrote, `{ $oid }` the row the app writes.
+ */
+export const orderItemRowsAggregateRaw = (input: {
+  orderId: string | { $oid: string };
+  rows: OrderItemRowFixture[] | (() => OrderItemRowFixture[]);
+}) =>
+  jest.fn(async (args: { pipeline?: unknown[] }) => {
+    const pipeline = args?.pipeline;
+    if (!Array.isArray(pipeline) || pipeline.length !== 2) {
+      throw new Error(
+        `order_items.aggregateRaw double: expected a two-stage read, got ${JSON.stringify(pipeline)}`,
+      );
+    }
+    const [match, project] = pipeline as any[];
+    const inList = match?.$match?.orderId?.$in;
+    if (!Array.isArray(inList)) {
+      throw new Error(
+        `order_items.aggregateRaw double: the first stage is not the both-types orderId match: ${JSON.stringify(match)}`,
+      );
+    }
+    if (JSON.stringify(project?.$project) !== JSON.stringify({ _id: 1, productId: 1, quantity: 1, price: 1 })) {
+      throw new Error(
+        `order_items.aggregateRaw double: the projection is not the four figures the decision prices from: ${JSON.stringify(project?.$project)}`,
+      );
+    }
+    const arms = inList.map((value: any) =>
+      value && typeof value === "object" && "$oid" in value ? { oid: String(value.$oid) } : { plain: String(value) },
+    );
+    const rowOid =
+      input.orderId && typeof input.orderId === "object" && "$oid" in input.orderId
+        ? String((input.orderId as { $oid: string }).$oid)
+        : null;
+    const matches = arms.some((arm: any) =>
+      rowOid !== null ? arm.oid === rowOid : arm.plain === String(input.orderId),
+    );
+    if (!matches) return [];
+    const source = typeof input.rows === "function" ? input.rows() : input.rows;
+    return source.map((row) => ({
+      _id: { $oid: row.id },
+      productId: { $oid: row.productId },
+      quantity: { $numberInt: String(row.quantity) },
+      price: { $numberDouble: String(row.price) },
+    }));
+  });

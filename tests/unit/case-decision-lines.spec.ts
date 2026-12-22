@@ -53,7 +53,9 @@ jest.mock("@packages/libs/prisma", () => {
     // conflict; the assertions here are about the release inside the transaction, which is
     // the `__tx` client.
     orders: { findUnique: jest.fn(), updateMany: jest.fn().mockResolvedValue({ count: 1 }) }, // decision-touch
-    order_items: { findMany: jest.fn() },
+    // The decision reads lines through the both-types raw path now; see the helper for what
+    // this double refuses.
+    order_items: { findMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
     case_events: { create: jest.fn(), findMany: jest.fn() },
     notifications: { create: jest.fn() },
     shops: { findUnique: jest.fn() },
@@ -88,7 +90,7 @@ const prisma = require("@packages/libs/prisma").default;
 const redis = require("@packages/libs/redis").default;
 const { resolveProvider } = require("../../apps/order-service/src/utils/payment-provider");
 const { decideCase } = require("../../apps/order-service/src/utils/case-decision");
-const { caseRowsAggregateRaw } = require("./helpers/order-case-rows-double");
+const { caseRowsAggregateRaw, orderItemRowsAggregateRaw } = require("./helpers/order-case-rows-double");
 
 const openCase = {
   id: "case-1",
@@ -143,7 +145,9 @@ beforeEach(() => {
     caseRowsAggregateRaw([{ id: "case-1", orderId: "order-1" }]),
   );
   prisma.orders.findUnique.mockResolvedValue({ ...order });
-  prisma.order_items.findMany.mockResolvedValue([lineA, lineB]);
+  prisma.order_items.aggregateRaw.mockImplementation(
+    orderItemRowsAggregateRaw({ orderId: "order-1", rows: [lineA, lineB] }),
+  );
   prisma.case_events.findMany.mockResolvedValue([]);
   prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: null });
   (prisma as any).__orderEventRows.length = 0;
@@ -226,11 +230,16 @@ describe("what a decision records about the lines it refunded", () => {
     // rounded shares read 79.99 - so a full refund was refused as above what the
     // lines held. The shares come from the splitter now and add up to the total.
     prisma.orders.findUnique.mockResolvedValue({ ...order, total: 80 });
-    prisma.order_items.findMany.mockResolvedValue([
-      { id: "line-a", productId: "product-a", quantity: 1, price: 33.33 },
-      { id: "line-b", productId: "product-b", quantity: 1, price: 33.33 },
-      { id: "line-c", productId: "product-c", quantity: 1, price: 33.34 },
-    ]);
+    prisma.order_items.aggregateRaw.mockImplementation(
+      orderItemRowsAggregateRaw({
+        orderId: "order-1",
+        rows: [
+          { id: "line-a", productId: "product-a", quantity: 1, price: 33.33 },
+          { id: "line-b", productId: "product-b", quantity: 1, price: 33.33 },
+          { id: "line-c", productId: "product-c", quantity: 1, price: 33.34 },
+        ],
+      }),
+    );
 
     const result = await decideCase({
       caseId: "case-1",
