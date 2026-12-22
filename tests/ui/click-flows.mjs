@@ -6,6 +6,9 @@
 import { createRequire } from "module";
 import { totp } from "../e2e/totp.mjs";
 import fs from "fs";
+import cookieAttrs from "./cookie-attrs.js";
+
+const { describeCookie } = cookieAttrs;
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
 const { PrismaClient } = require("@prisma/client");
@@ -214,10 +217,9 @@ const flow = async (name, browser, fn, onFailure = null) => {
     // whether the failing request could have carried a session at all.
     let cookies = [];
     try {
-      cookies = (await page.context().cookies()).map(
-        ({ name, domain, path, expires, httpOnly, secure, sameSite }) =>
-          `${name} (domain=${domain} path=${path} expires=${expires === -1 ? "session" : new Date(expires * 1000).toISOString()} httpOnly=${httpOnly} secure=${secure} sameSite=${sameSite})`,
-      );
+      // `describeCookie` is a module so the formatting can be driven by a case; `click-flows.mjs`
+      // runs its flows when imported, so nothing here can be tested from outside.
+      cookies = (await page.context().cookies()).map(describeCookie);
     } catch {
       /* a context that cannot be read is not a reason to lose the report */
     }

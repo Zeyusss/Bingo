@@ -155,7 +155,10 @@ describe("the ending-writers, against the arms that write them", () => {
     // non-ending, which the naming case cannot miss because it only covers endings - would still
     // have passed at a floor of 25 against today's 31. The parse-versus-fold case below closes the
     // ending half of that; this floor closes the other half.
-    expect(arms.length).toBeGreaterThanOrEqual(29);
+    // Equal to the vocabulary, not a floor with slack: every kind in ORDER_EVENT_KINDS has exactly
+    // one arm, so the parse sees one arm per kind or it has stopped reading them. A floor of 25
+    // against 31 passed a parse that had silently lost five non-ending arms.
+    expect(arms.length).toBe(ORDER_EVENT_KINDS.length);
     expect(arms.filter((a) => a.writesAnEnding).length).toBeGreaterThanOrEqual(3);
     // And the fold itself answered a log, so the module imported above is the one being read.
     expect(deriveOrderState([{ seq: 1, kind: "cancelled" }])?.axis).toBe("cancelled");
