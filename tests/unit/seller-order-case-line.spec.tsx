@@ -122,9 +122,12 @@ it("says a case is waiting on the seller, with the deadline that is real", async
   expect(line.textContent).toContain("A case is open on this order and waiting on your answer.");
   // The month is written out, because 12/12 is 12 December here and 12 December to a
   // reader who expects MM/DD only by luck - 08/12 is the case that differs. The hour is
-  // left out of the assertion: it is the reader's own clock, and a test that pins it
-  // fails in another timezone without anything being wrong.
-  expect(line.textContent).toMatch(/Answer by 12 December 2026 at \d\d:\d\d\./);
+  // pinned too, and to the shop's clock rather than the device's: the fixture is
+  // 2026-12-12T12:00:00Z, which is 14:00 in Cairo and 12:00 UTC, so a device-clock reader
+  // reds here. The comment that used to sit here said the hour was "the reader's own
+  // clock, and a test that pins it fails in another timezone without anything being
+  // wrong" - it was the device's clock, and pinning it is what caught that.
+  expect(line.textContent).toContain("Answer by 12 December 2026 at 14:00.");
   // Who acts next is said once, in the state sentence, and the deadline stands alone.
   expect(line.textContent).toContain("If you do not answer, an admin decides it.");
 });
@@ -174,7 +177,7 @@ it("sends the answer for the request the case was opened from, then re-reads the
   expect(screen.queryByText(/has been told/)).toBeNull();
   const line = await screen.findByTestId("seller-case-line");
   await waitFor(() =>
-    expect(line.textContent).toMatch(/You answered on 10 December 2026 at \d\d:\d\d.*with an admin/),
+    expect(line.textContent).toContain("You answered on 10 December 2026 at 14:30. The case is with an admin"),
   );
 });
 
@@ -196,7 +199,7 @@ it("says the seller already answered, so the wait is the admin's", async () => {
   });
 
   const line = await screen.findByTestId("seller-case-line");
-  expect(line.textContent).toMatch(/You answered on 10 December 2026 at \d\d:\d\d/);
+  expect(line.textContent).toContain("You answered on 10 December 2026 at 14:30");
   expect(line.textContent).toContain("The case is with an admin for a decision.");
 });
 
@@ -212,7 +215,7 @@ it("says when a case was decided and that nothing is needed", async () => {
   const line = await screen.findByTestId("seller-case-line");
   // The decided date is the one that was ambiguous on screen: 08/12 reads as 8 December
   // or 12 August, and the second one tells a seller the decision is months old.
-  expect(line.textContent).toMatch(/A case on this order was decided on 8 December 2026 at \d\d:\d\d/);
+  expect(line.textContent).toContain("A case on this order was decided on 8 December 2026 at 14:00");
   expect(line.textContent).toContain("Nothing is needed from you.");
   expect(screen.queryByTestId("seller-case-answer-accept")).toBeNull();
 });
