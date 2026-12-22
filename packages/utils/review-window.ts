@@ -130,6 +130,15 @@ export const reviewWindowDay = (closesAt: Date): string =>
     timeZone: "UTC",
   });
 
+/**
+ * The refusal a buyer reads when they have no delivered order of this product at all - which is not a
+ * closed window, and not an unreadable one: there is nothing to review yet. The page shows it where the
+ * review control would be and the server refuses with it, so the two cannot come to say different
+ * things about the same state.
+ */
+export const reviewNeedsADeliveredOrder =
+  "You can review a product once its order has been delivered.";
+
 /** The refusal a buyer reads when the window on a review they have not written yet has closed. */
 export const reviewWindowClosedForNewReview = (closesAt: Date | null): string =>
   closesAt

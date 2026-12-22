@@ -6,6 +6,7 @@ import { STANDING_ORDER_WHERE } from "@packages/libs/ratings/standing-reviews";
 import { PUBLIC_REVIEW_WHERE } from "@packages/libs/reviews/moderation";
 import {
   loggedDeliveryInstantOf,
+  reviewNeedsADeliveredOrder,
   reviewWindowClosedForChange,
   reviewWindowClosedForNewReview,
   reviewWindowFor,
@@ -300,7 +301,7 @@ export const createProductReview = async (
     if (windows.length === 0) {
       return next(
         new ValidationError(
-          "You can review a product once its order has been delivered.",
+          reviewNeedsADeliveredOrder,
         ),
       );
     }
@@ -431,7 +432,7 @@ export const updateProductReview = async (
     if (windows.length === 0) {
       return next(
         new ValidationError(
-          "You can review a product once its order has been delivered.",
+          reviewNeedsADeliveredOrder,
         ),
       );
     }
