@@ -829,4 +829,20 @@ describe("an unlisted finding, and the entry that would satisfy the gate", () =>
     expect(second.findings).toHaveLength(1);
     expect(second.findings[0].allow).toBeTruthy();
   });
+
+  it("refuses an entry whose reason is empty or only whitespace, which is the one field it cannot omit", () => {
+    // The reason is the only record of why an allow-listed write is safe, and it sits inside
+    // `claimHash` - so an entry with no reason hashes the empty string and round-trips through the
+    // claim check without a word, which is why the reason has a refusal of its own rather than
+    // being left to the hash. Nothing in this file built a reasonless entry, so deleting that
+    // refusal left the spec green: this case is what holds it.
+    const finding = scan({ rootDir: root(), roots: ["."], allow: [] }).findings[0];
+    const base = { rule: finding.rule, file: finding.file, fn: finding.fn, stmt: finding.statement, fnHash: finding.fnHash };
+    for (const reason of ["", "   "]) {
+      const entry = { ...base, reason, claimHash: claimHashOf(reason, finding.resolvedReading) };
+      const { problems } = scan({ rootDir: root(), roots: ["."], allow: [entry] });
+      expect(problems).toEqual([`entry without a reason: ${finding.file} in ${finding.fn}`]);
+    }
+  });
+
 });
