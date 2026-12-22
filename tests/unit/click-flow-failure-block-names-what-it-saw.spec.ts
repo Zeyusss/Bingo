@@ -110,7 +110,7 @@ describe("the browser-flow failure block", () => {
     // doing the thing the case exists to forbid. Counting reds on both mistakes - a move out of the
     // guard and a copy above it - and a copy is the likelier of the two, because nobody moves a read
     // out deliberately and people add a second one while debugging and leave it.
-    for (const line of ["res.status()", "res.request()", "request.resourceType()", "res.frame()", "res.url()", "responses.push("]) {
+    for (const line of ["res.status()", "res.request()", "request.resourceType()", "res.frame()", "request.headers()", "res.url()", "responses.push("]) {
       const at = [];
       for (let i = code.indexOf(line); i !== -1; i = code.indexOf(line, i + 1)) at.push(i);
       // At least one, and none of them before the guard. A search from the `try`'s index proves an
@@ -129,7 +129,20 @@ describe("the browser-flow failure block", () => {
     // does not carry credentials - two bugs in two files. These two fields are what separate them.
     expect(source).toContain("request.resourceType()");
     expect(source).toContain("res.frame() === page.mainFrame()");
-    expect(source).toContain("${kind}, ${from}");
+    expect(source).toContain("${kind}, ${from}, ${carried}");
+    // Presence only. A cookie value is a session token and the annotation is published, so the block
+    // says whether one was attached and never what it was. What this holds, exactly: the read
+    // appears once in the file and only as the condition of the ternary that chooses the word, so it
+    // is never bound to a variable, passed as an argument or interpolated - bind-then-print is how a
+    // value actually escapes, and it needs a second occurrence. A negative match on one spelling
+    // would have blocked `request.headers()["cookie"])` and nothing else.
+    expect(source).toContain('"cookie sent: yes"');
+    expect(source).toContain('"cookie sent: no"');
+    expect(source).toContain('"cookie sent: unknown"');
+    const cookieReads = source.split('request.headers()["cookie"]').length - 1;
+    expect(cookieReads).toBe(1);
+    const readAt = source.indexOf('request.headers()["cookie"]');
+    expect(source.slice(readAt, readAt + 120)).toMatch(/^request\.headers\(\)\["cookie"\]\s*\?/);
   });
 
   it("records the failed requests per flow, from the page the flow drives", () => {
