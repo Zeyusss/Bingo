@@ -2,10 +2,12 @@
 // safe. The bug these cases exist for: a run whose lease expired mid-flight
 // releasing the lease a later run had taken.
 
-import { RELEASE_IF_OURS } from "@packages/libs/cron-lock";
+import { EXTEND_IF_OURS, RELEASE_IF_OURS, SET_IF_OURS, VERIFY_IF_OURS } from "@packages/libs/cron-lock";
 
 jest.mock("@packages/libs/redis", () => {
   const store = new Map<string, string>();
+  // The expiry each key was last given, so a case can state what a write or an extend asked for.
+  const expiry = new Map<string, number>();
   const api = {
     set: jest.fn(async (key: string, value: string, _mode?: string, _ttl?: number, nx?: string) => {
       if (nx === "NX" && store.has(key)) return null;
@@ -20,8 +22,9 @@ jest.mock("@packages/libs/redis", () => {
     // we meant to write: a script that compares the token deletes only on a
     // match, a bare delete deletes anyway, and anything else is refused. So a
     // mutated script fails the behavioural cases, not just a text assertion.
-    eval: jest.fn(async (script: string, keys: number, key: string, token: string) => {
+    eval: jest.fn(async (script: string, keys: number, key: string, ...args: any[]) => {
       if (keys !== 1) throw new Error(`expected 1 key, got ${keys}`);
+      const token = String(args[0]);
       const comparesToken = /redis\.call\("get", KEYS\[1\]\) == ARGV\[1\]/.test(script);
       const deletesInsideBranch = /then\s+return redis\.call\("del", KEYS\[1\]\)/.test(script);
       const deletesAnyway = /^\s*return redis\.call\("del", KEYS\[1\]\)\s*;?\s*$/.test(script);
@@ -36,9 +39,29 @@ jest.mock("@packages/libs/redis", () => {
         store.delete(key);
         return 1;
       }
+      // The other three scripts this module ships, modelled from their text rather than by name: a
+      // script that compares the token and then answers, one that compares and pushes the expiry
+      // out, and one that compares and writes a value. A script that does none of these is refused,
+      // so a mutated one fails here rather than passing on a default.
+      const verifies = /then\s+return 1/.test(script);
+      const extendsTtl = /then\s+return redis\.call\("pexpire", KEYS\[1\], ARGV\[2\]\)/.test(script);
+      const writesValue = /redis\.call\("set", KEYS\[1\], ARGV\[2\], "PX", ARGV\[3\]\)\s*return 1/s.test(script);
+      if (comparesToken && writesValue) {
+        if (store.get(key) !== token) return 0;
+        store.set(key, String(args[1]));
+        expiry.set(key, Number(args[2]));
+        return 1;
+      }
+      if (comparesToken && extendsTtl) {
+        if (store.get(key) !== token) return 0;
+        expiry.set(key, Number(args[1]));
+        return 1;
+      }
+      if (comparesToken && verifies) return store.get(key) === token ? 1 : 0;
       throw new Error("eval called with a script this test does not understand");
     }),
     __store: store,
+    __expiry: expiry,
   };
   return { __esModule: true, default: api };
 });
@@ -109,6 +132,10 @@ describe("the cron claim", () => {
     (redis.set as jest.Mock).mockRejectedValueOnce(new Error("redis down"));
     const claim = await claimCronRun("probe", 60_000);
     expect(claim).not.toBeNull();
+    // A fail-open lease answers "ours" to every question, including this one: it never held
+    // anything, and a caller that asked for fail-open has already decided a Redis outage does not
+    // stop its work. Pinned because the member is new and the docblock says which way it answers.
+    expect(await claim!.setIfOurs("decided", 1000)).toBe(true);
     await claim!.release();
     expect(redis.eval).not.toHaveBeenCalled();
   });
@@ -116,6 +143,53 @@ describe("the cron claim", () => {
   it("fails closed for a lease that is not a cron claim", async () => {
     (redis.set as jest.Mock).mockRejectedValueOnce(new Error("redis down"));
     await expect(claimLease("case-decision:abc", 60_000)).rejects.toThrow("redis down");
+  });
+});
+
+describe("the verify, extend and set programs", () => {
+  it("the verify program answers for our token and not for another run's", async () => {
+    const ours = await claimLease("cron-lock:probe", 60_000);
+    expect(await ours!.stillOurs()).toBe(true);
+    // What an expiry followed by a fresh claim looks like from the first run's side.
+    store.set("cron-lock:probe", "another-run");
+    expect(await ours!.stillOurs()).toBe(false);
+  });
+
+  it("the extend program moves the expiry only while the token is ours", async () => {
+    const ours = await claimLease("cron-lock:probe", 60_000);
+    expect(await ours!.extend(120_000)).toBe(true);
+    expect((redis as any).__expiry.get("cron-lock:probe")).toBe(120_000);
+    store.set("cron-lock:probe", "another-run");
+    expect(await ours!.extend(120_000)).toBe(false);
+  });
+
+  it("the set program writes under our token, and refuses once the lease is gone", async () => {
+    const ours = await claimLease("cron-lock:probe", 60_000);
+    expect(await ours!.setIfOurs("decided", 86_400_000)).toBe(true);
+    expect(store.get("cron-lock:probe")).toBe("decided");
+    expect((redis as any).__expiry.get("cron-lock:probe")).toBe(86_400_000);
+
+    // The window this member exists to close: the lease expires while the caller is still running,
+    // so the key is gone. A check followed by a write would have written here; one step does not.
+    store.delete("cron-lock:probe");
+    expect(await ours!.setIfOurs("decided", 86_400_000)).toBe(false);
+    expect(store.has("cron-lock:probe")).toBe(false);
+  });
+
+  it("the set program refuses to write over a lease another run took", async () => {
+    const ours = await claimLease("cron-lock:probe", 60_000);
+    store.set("cron-lock:probe", "another-run");
+    expect(await ours!.setIfOurs("decided", 86_400_000)).toBe(false);
+    expect(store.get("cron-lock:probe")).toBe("another-run");
+  });
+
+  it("every one of the four scripts compares the token before it acts", () => {
+    expect(RELEASE_IF_OURS).toMatch(/redis\.call\("get", KEYS\[1\]\) == ARGV\[1\]/);
+    expect(VERIFY_IF_OURS).toMatch(/redis\.call\("get", KEYS\[1\]\) == ARGV\[1\]/);
+    expect(EXTEND_IF_OURS).toMatch(/redis\.call\("get", KEYS\[1\]\) == ARGV\[1\]/);
+    expect(EXTEND_IF_OURS).toMatch(/then\s+return redis\.call\("pexpire", KEYS\[1\], ARGV\[2\]\)/);
+    expect(SET_IF_OURS).toMatch(/redis\.call\("get", KEYS\[1\]\) == ARGV\[1\]/);
+    expect(SET_IF_OURS).toMatch(/redis\.call\("set", KEYS\[1\], ARGV\[2\], "PX", ARGV\[3\]\)/);
   });
 });
 

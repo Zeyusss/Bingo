@@ -129,6 +129,12 @@ jest.mock("@packages/libs/redis", () => {
           return 1;
         }
         if (/redis\.call\("del"/.test(src)) return store.delete(key) ? 1 : 0;
+        // SET_IF_OURS: compare the token, then write the value it was given. The value is the
+        // second argument after the key, because the call passes the token first.
+        if (/redis\.call\("set"/.test(src)) {
+          store.set(key, String(args[1]));
+          return 1;
+        }
         return 1;
       }),
       get: jest.fn(async (key: string) => store.get(key) ?? null),

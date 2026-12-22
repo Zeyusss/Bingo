@@ -88,8 +88,11 @@ export const redisModuleDouble = (): RedisModuleDouble => {
       expiresAt.set(key, Date.now() + ms);
       return 1;
     }
+    // A set-under-our-token: the value and the TTL are ARGV[2] and ARGV[3] (PX, milliseconds), and
+    // the expiry is recorded rather than assumed - a caller asking for a TTL expects one.
     if (/redis\.call\("set"/.test(src)) {
-      store.set(key, String(args[args.length - 1]));
+      store.set(key, String(args[1]));
+      expiresAt.set(key, Date.now() + Number(args[2]));
       return 1;
     }
     // A script that compares and then only answers (VERIFY_IF_OURS) - the compare above already
