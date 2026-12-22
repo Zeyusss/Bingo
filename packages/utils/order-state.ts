@@ -103,6 +103,28 @@ export const ORDER_EVENT_KINDS = [
 
 export type OrderEventKind = (typeof ORDER_EVENT_KINDS)[number];
 
+/**
+ * The kinds whose arm can end an order - the ones that write `wasCancelled` or the cancelled status.
+ *
+ * A reader that needs "did this event end the order" asks this list rather than keeping its own. It
+ * is checked against `applyOrderEvent`'s arms in both directions by
+ * `tests/unit/order-ending-writers.spec.ts`, which reads the switch rather than trusting this
+ * comment: a kind that starts writing an ending reds until it is named here, and a kind named here
+ * that stops writing one reds too.
+ *
+ * Two of these are conditional, and the condition is in the event's payload rather than in the kind:
+ * `payment_expired` ends an order only when the money already came back, and `dispute_resolved` only
+ * with `outcome: "cancelled"`. They are listed because a list of endings that omits the kinds which
+ * end conditionally is the list that drifts.
+ */
+export const ORDER_ENDING_KINDS = [
+  "cancelled",
+  "completion_refused",
+  "order_closed",
+  "payment_expired",
+  "dispute_resolved",
+] as const;
+
 export type OrderEventActor = "buyer" | "seller" | "admin" | "system" | "provider";
 
 /**
