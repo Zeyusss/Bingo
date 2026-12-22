@@ -14,6 +14,13 @@
 // any level including under `apps/` - the aggregate `node scripts/typecheck.js`, because that is the
 // only one of the four that compiles the tree as a set.
 //
+// It runs one arm before any of those, and it is not a type-check: the shape half of
+// `check-commit-identity.js`. That gate compares every subject in a range against the pull the event
+// names, so it cannot run before the pull exists - but the shape can, and a commit whose subject ends
+// in no `(#<digits>)` is knowable at commit time. On 22 Dec one was pushed without its number and
+// made master's `identity` red, stopping the landing queue; the same hole had already cost a red
+// `main` that day. Shape only: whether the number names the right pull stays the post-push gate's.
+//
 // Exit 1 blocks the push and names the file and the code. Exit 2 - the check could not run: no
 // origin/master to compare against, no node_modules, prisma generate failed, the compiler did not
 // finish - prints what happened and lets the push through. A hook that blocks on an environment
@@ -27,6 +34,20 @@ const say = (line) => process.stderr.write(`pre-push: ${line}\n`);
 
 const git = (...args) =>
   spawnSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+
+// The commit-subject shape, first because it is the cheapest and the only arm a lane can still fix
+// without a new push: a subject that names no pull is refused before it lands anywhere.
+const shape = spawnSync(process.execPath, ["scripts/check-commit-identity-shape.mjs"], { encoding: "utf8" });
+process.stdout.write(`${shape.stdout ?? ""}${shape.stderr ?? ""}`);
+if (shape.status === 1) {
+  say("a commit subject in this push does not end in (#<pr number>), and a push is the wrong place to find that out.");
+  process.exit(1);
+}
+if (shape.status !== 0) {
+  // Exit 2 is the check saying it could not look - no origin/master, no commits in the range. That
+  // is not a finding, and a hook that blocks on its own environment is a hook people bypass.
+  say("the commit-subject shape could not be checked, so the push continues without it");
+}
 
 const mergeBase = git("merge-base", "origin/master", "HEAD");
 if (mergeBase.status !== 0 || !mergeBase.stdout.trim()) {
