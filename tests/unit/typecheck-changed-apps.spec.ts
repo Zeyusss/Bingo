@@ -12,11 +12,18 @@
 //
 // The fifth is the refusal: a changed path under apps/ that no project covers exits 2,
 // because an unmapped path is a gap in the script rather than a clean project.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+const scriptSource = readFileSync(join(__dirname, "../../scripts/typecheck-changed-apps.js"), "utf8");
+
 const {
   absence,
   writeEvidence,
   needsFullComparison,
   fullSpecsComparison,
+  childHeapFlags,
+  scopeExit,
   nothingToCheck,
   SPECS_CONFIG,
   CannotRun: CannotRunFromModule,
@@ -429,6 +436,38 @@ describe("a diff that changes the specs config", () => {
     expect(command).toBe(process.execPath);
     expect(argv).toContain("--max-old-space-size=2048");
     expect(argv).toContain("scripts/typecheck-specs.js");
+  });
+
+  it("gives the whole-tree child the step's own heap cap, not a number of its own", () => {
+    // The step's cap was raised and the child kept 2048: the number that was being killed reached
+    // nothing, which is a config entry dropped by an override one process down. The step's flag is
+    // the child's flag, and the floor is the number the docs measure on a 2 GB box.
+    expect(childHeapFlags(["--max-old-space-size=6144"])).toEqual(["--max-old-space-size=6144"]);
+    expect(childHeapFlags([])).toEqual(["--max-old-space-size=2048"]);
+    expect(childHeapFlags(["--inspect", "--max-old-space-size=6144", "--enable-source-maps"])).toEqual(["--max-old-space-size=6144"]);
+    // And the spawn uses it: a helper the child never receives would be a comment with a function
+    // around it.
+    const calls: any[] = [];
+    fullSpecsComparison((...args: any[]) => {
+      calls.push(args);
+      return { status: 0 };
+    });
+    expect(calls[0][1]).toEqual([...childHeapFlags(), "scripts/typecheck-specs.js"]);
+    // Behaviour alone cannot separate inheritance from a second hardcoded 2048, because on a runner
+    // with no heap flag the two arrays are equal. So the wiring is pinned as text as well.
+    expect(scriptSource).toContain('[...childHeapFlags(), "scripts/typecheck-specs.js"]');
+  });
+
+  it("carries a killed whole-tree comparison out of the scope run instead of reporting 0", () => {
+    // The scope run measured the whole tree and then returned 0, so the one step that had just
+    // printed NO RESULT went green over it. A comparison that did not run is still a pass.
+    expect(scopeExit(null)).toBe(0);
+    expect(scopeExit(0)).toBe(0);
+    expect(scopeExit(1)).toBe(1);
+    expect(scopeExit(2)).toBe(2);
+    // The helper is only worth its case if the scope run calls it: `return 0` beside a correct
+    // `scopeExit` is the defect with a green unit case sitting on top of it.
+    expect(scriptSource).toContain("if (scopeOnly) return scopeExit(configCode);");
   });
 
   it("carries the comparison's own failure out, and does not turn a killed run into a pass", () => {
