@@ -12,6 +12,7 @@ import { Eye, X, Check, XCircle, AlertTriangle, Trash2 } from "lucide-react";
 import SafeHtml from "packages/ui/components/safe-html";
 import { authorStateOf } from "../../../shared/author-state";
 import { formatDay, formatMoment } from "@packages/utils/date";
+import { lockBodyScroll } from "@packages/utils/body-scroll-lock";
 
 const AdminBlogReviewPage = () => {
   const [activeTab, setActiveTab] = useState<"blogs" | "reports">("blogs");
@@ -31,15 +32,13 @@ const AdminBlogReviewPage = () => {
   const [selectedReport, setSelectedReport] = useState<any>(null);
 
 
+  // The module owns the lock, not this page: it counts the overlays that hold the body and gives
+  // back the value that was there when the last one releases. This used to clear the body to "auto"
+  // on every close, which is one of the values the page could have had rather than the one it had,
+  // so closing this modal released a lock another overlay was holding.
   useEffect(() => {
-    if (selectedBlog || selectedReport) {
-      document.body.style.overflow = "hidden";
-    } else {
-      document.body.style.overflow = "auto";
-    }
-    return () => {
-      document.body.style.overflow = "auto";
-    };
+    if (!selectedBlog && !selectedReport) return;
+    return lockBodyScroll(document.body);
   }, [selectedBlog, selectedReport]);
 
   const handlePublish = (blogId: string) => {

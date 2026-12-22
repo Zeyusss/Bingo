@@ -12,6 +12,7 @@ import { useMyBlogs, useDeleteBlog, Blog } from "../../../../hooks/useBlogs";
 import { useRouter } from "next/navigation";
 import SafeHtml from "packages/ui/components/safe-html";
 import { formatDay, formatMoment } from "@packages/utils/date";
+import { lockBodyScroll } from "@packages/utils/body-scroll-lock";
 
 const BlogPage = () => {
   const { data: blogs, isLoading, isError, error } = useMyBlogs();
@@ -21,15 +22,10 @@ const BlogPage = () => {
   const router = useRouter();
 
 
+  // Same lock as the admin page's: the module counts the holders and restores what was there.
   useEffect(() => {
-    if (viewingBlog) {
-      document.body.style.overflow = "hidden";
-    } else {
-      document.body.style.overflow = "auto";
-    }
-    return () => {
-      document.body.style.overflow = "auto";
-    };
+    if (!viewingBlog) return;
+    return lockBodyScroll(document.body);
   }, [viewingBlog]);
 
   const handleDelete = (blogId: string) => {
