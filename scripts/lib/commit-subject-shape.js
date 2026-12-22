@@ -1,0 +1,48 @@
+// The shape rule behind scripts/check-commit-identity-shape.mjs, kept here so a case can drive it
+// without git, a clone or a pull number.
+//
+// Why it exists: `check-commit-identity.js` runs in CI, after the push, and it needs the pull number
+// to exist before it can compare anything - so it cannot move into the pre-push hook as it stands.
+// What can move is the shape: every subject in the push range ends in `(#<digits>)`. That catches
+// the commit that made master's `identity` red on 22 Dec, whose subject named no pull at all, and it
+// catches the two-subject case where a lane wrote a plausible number for the wrong pull. It does
+// **not** check that the number is the right one; only the post-push gate has the event to do that.
+//
+// The rule is deliberately the same one the CI gate applies to the reference itself: one reference,
+// at the end, digits only. Anything else is a subject a reader cannot trace to a pull.
+
+const REFERENCE_AT_END = /\(#(\d+)\)\s*$/;
+const ANY_REFERENCE = /\(#\d+\)/g;
+
+/**
+ * What is wrong with one subject, as a list of lines. Empty means the shape is right.
+ *
+ * `subject` is the commit's first line, not its whole message: a `(#n)` anywhere else is prose.
+ */
+function subjectShapeProblems(subject) {
+  const line = String(subject ?? "");
+  const problems = [];
+  const references = line.match(ANY_REFERENCE) ?? [];
+
+  if (references.length === 0) {
+    problems.push(`subject does not end in (#<pr number>): "${line}"`);
+    return problems;
+  }
+
+  if (references.length > 1) {
+    // Two numbers in one subject is two pulls claimed for one commit, and whichever a reader takes
+    // is a guess.
+    problems.push(`subject carries ${references.length} pull references (${references.join(", ")}): "${line}"`);
+    return problems;
+  }
+
+  if (!REFERENCE_AT_END.test(line)) {
+    // One reference, but not at the end: something after it reads as part of the subject and the
+    // link GitHub makes lands on the wrong text.
+    problems.push(`subject's (#<pr number>) is not at the end: "${line}"`);
+  }
+
+  return problems;
+}
+
+module.exports = { subjectShapeProblems, REFERENCE_AT_END };
