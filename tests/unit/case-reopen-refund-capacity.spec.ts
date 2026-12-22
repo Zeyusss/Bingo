@@ -400,6 +400,50 @@ describe("a reopened case and the lines its abandoned round took", () => {
     }
   });
 
+  // The clock fallback, which every row written before a decision recorded its generation still
+  // goes through. One case proves nothing here: a fallback that returned "live" for everything
+  // passes the first and a fallback that returned "dead" for everything passes the second. The
+  // pair pins the comparison, and it is the comparison - the reopen instant - that decides.
+  it("counts a pre-cut decision stamped after the reopen, which is the round the case is on", async () => {
+    const reopenedAt = new Date("2026-12-20T09:00:00.000Z");
+    store.order_cases[0].reopenedAt = reopenedAt;
+    store.case_events.push({
+      id: "event-1",
+      caseId: "case-1",
+      // No `generation`: this row was written before a decision recorded one, so the clock is all
+      // there is - and this stamp is after the reopen, so it belongs to the round the case is on.
+      at: new Date(reopenedAt.getTime() + 60_000),
+      actorType: "admin",
+      kind: "decision",
+      metadata: { lines: [{ lineId: "line-1", productId: "product-1", amountMinor: 250_00 }] },
+    });
+
+    const second = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    // Its 250.00 is a live commitment, so it caps the line and a 500.00 ask is refused.
+    expect(second).toMatchObject({ ok: false, code: 400, reason: "amount_above_lines" });
+  });
+
+  it("does not count a pre-cut decision stamped before the reopen, because the reopen took it back", async () => {
+    const reopenedAt = new Date("2026-12-20T09:00:00.000Z");
+    store.order_cases[0].reopenedAt = reopenedAt;
+    store.case_events.push({
+      id: "event-1",
+      caseId: "case-1",
+      // No `generation` either, and this stamp is before the reopen: the round it belongs to was
+      // abandoned, the reopen released the reservation it took, so it must not cap this decision.
+      at: new Date(reopenedAt.getTime() - 60_000),
+      actorType: "admin",
+      kind: "decision",
+      metadata: { lines: [{ lineId: "line-1", productId: "product-1", amountMinor: 250_00 }] },
+    });
+
+    const second = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    // The line is free, so the 500.00 ask is allowed rather than capped by an abandoned round.
+    expect(second).toMatchObject({ ok: true });
+  });
+
   it("still counts a decision written under the round the case is on", async () => {
     // The other direction, and the one that matters: the filter may not be loosened. A decision
     // that recorded the case's current generation is a live commitment, whatever the clock says,
