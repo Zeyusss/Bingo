@@ -677,6 +677,82 @@ it("leaves a decision's live claim alone when the case is reopened while it is b
   expect(redis.__store.get("case-decision:case-1")).toBe("live-claim-token");
 });
 
+// The marker names the round it recorded, and the claim's refusal compares that round against the
+// case's current one. These cases drive that comparison from the store side, because the orderings it
+// exists for - a marker written before the round moved, a marker written after it - are both states
+// of the key rather than sequences a spec can schedule.
+describe("the decided marker names its round", () => {
+  const REOPENED_AT = new Date("2026-12-08T09:00:00.000Z");
+  const ROUND = REOPENED_AT.getTime();
+
+  const onAReopenedRound = () => {
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, reopenedAt: REOPENED_AT });
+  };
+
+  it("proceeds when the marker is the bare word a pre-round build wrote, on a case that has been reopened", async () => {
+    // The deploy window: a marker written by code that did not track rounds, on a case whose round is
+    // now above 0. A bare marker means generation 0, so it names a round this case has left.
+    onAReopenedRound();
+    redis.__store.set("case-decision:case-1", "decided");
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(redis.__store.get("case-decision:case-1")).toBe(`decided:${ROUND}`);
+  });
+
+  it("proceeds when the marker names an earlier round", async () => {
+    onAReopenedRound();
+    redis.__store.set("case-decision:case-1", "decided:1");
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(redis.__store.get("case-decision:case-1")).toBe(`decided:${ROUND}`);
+  });
+
+  it("refuses when the marker names this round", async () => {
+    onAReopenedRound();
+    redis.__store.set("case-decision:case-1", `decided:${ROUND}`);
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "decision_in_progress" });
+    expect(redis.__store.get("case-decision:case-1")).toBe(`decided:${ROUND}`);
+  });
+
+  it("refuses on a live lease token, and on any value it cannot read as a marker", async () => {
+    onAReopenedRound();
+    for (const held of ["6f1c2b7a-0d1e-4a3b-9c8d-2e5f7a9b1c3d", "decided:not-a-number", "tok:en", ""]) {
+      redis.__store.set("case-decision:case-1", held);
+      const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "no_refund" });
+      expect(result).toMatchObject({ ok: false, code: 409, reason: "decision_in_progress" });
+      expect(redis.__store.get("case-decision:case-1")).toBe(held);
+    }
+  });
+
+  it("the reopen clears the marker for the round it ends, leaving the key empty", async () => {
+    // The case that separates the clear from the refusal covering for it: if the reopen passed the
+    // generation it is about to write instead of the one it read, the clear would delete nothing and
+    // every reopen would silently keep its marker - with the suite still green, because the refusal's
+    // stale-marker branch admits the next decision either way.
+    const marker = `decided:${ROUND}`;
+    redis.__store.set("case-decision:case-1", marker);
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "decided",
+      decidedAt: new Date("2026-12-07T09:00:00.000Z"),
+      reopenedAt: REOPENED_AT,
+    });
+
+    const r = res();
+    await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
+
+    expect(r.status).toHaveBeenCalledWith(200);
+    expect(redis.__store.has("case-decision:case-1")).toBe(false);
+  });
+});
+
 it("leaves the seller's ledger alone for a hand refund, which is a reservation", async () => {
   resolveProvider.mockReturnValue({
     ok: true,
