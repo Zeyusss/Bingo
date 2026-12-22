@@ -18,12 +18,12 @@
  * enumerated module factory does.
  *
  * The throw is a guarantee about this double, not about the route. It only reaches a caller that does
- * not swallow it: `clearDecidedMarker` wraps its `eval` in a try/catch that logs and returns, so an
- * unmodelled script there would throw inside this file, be swallowed by the route, and the reopen
- * would still answer 200 with the spec green - the same shape as everything else this row closed,
- * one layer below the helper. What holds that path is the marker assertions in the reopen specs,
- * which check the store rather than trusting the call; that is why removing the clear reds eight
- * tests instead of none. Do not read the throw as covering a route whose caller catches.
+ * not swallow it, and the decision path does wrap its cache writes in try/catch blocks that log and
+ * carry on - the marker write is best effort by design, because the case row is the authority. So an
+ * unmodelled script there would throw inside this file, be swallowed by the route, and the decision
+ * would still answer 200 with the spec green: the same shape as everything else this row closed, one
+ * layer below the helper. What holds those paths is the store assertions in the specs, which check the
+ * key rather than trusting the call. Do not read the throw as covering a route whose caller catches.
  *
  * `eval` models the scripts the tree has - the lease's compare on `ARGV[1]`, and the reopen's compare
  * on a literal written into the script - and performs the `del` or `pexpire` each of them performs,

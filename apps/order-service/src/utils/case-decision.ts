@@ -133,9 +133,10 @@ const generationOfMarker = (value: string | null): number | null => {
   return /^\d+$/.test(suffix) ? Number(suffix) : null;
 };
 
-// Clear one named marker, as one step. Two callers use it: the reopen, clearing the round it just
-// ended, and the claim, clearing a marker that names a round nobody is in any more. Both compare the
-// value before deleting, so neither can take a live lease token with it.
+// Clear one named marker, as one step. One caller uses it: the claim, clearing a marker that names a
+// round nobody is in any more. It compares the value before deleting, so it cannot take a live lease
+// token with it - and the reopen no longer touches the key at all, so there is no second caller to
+// keep that in step with.
 const CLEAR_ONE_MARKER = `
 if redis.call("get", KEYS[1]) == ARGV[1] then
   return redis.call("del", KEYS[1])
@@ -3553,13 +3554,13 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   // the one effect with no guard at all, so the guard sits here, and a reader can see all four
   // accounted for rather than three guarded and one assumed.
   //
-  // What is lost when it fails is a breadcrumb, and it is read now: the reopen deletes it
-  // (`clearDecidedMarker` below, called from the reopen route once its status write commits), so a
-  // reopened case can be decided again instead of being refused as a decision already in progress.
-  // The marker's own question is still not a decision's: it knows one happened, not which one, so
-  // the reopen deletes rather than lets it expire out of date. The facts remain the case row, the
-  // order and the ledger row, all in Mongo, which is why a failed write here is a lost breadcrumb
-  // and not a lost decision.
+  // What is lost when it fails is a breadcrumb, and it is read: the claim compares the round the
+  // marker names against the case's current one, so a marker that cannot be written leaves a case
+  // whose next decision finds no marker at all - which is admitted, because the row is the authority
+  // on whether a decision is in progress. The marker names a round rather than a bare fact, and
+  // nothing deletes it on a reopen: it stays until its TTL or until a decision on a later round
+  // clears it as spent. The facts remain the case row, the order and the ledger row, all in Mongo,
+  // which is why a failed write here is a lost breadcrumb and not a lost decision.
   //
   // The write is conditional on this decision still holding the claim, and it is the same hole as
   // the reopen's delete from the other side. The marker and the claim are one key, so an
@@ -3608,38 +3609,4 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
     refundStatus,
     ...(lostChargeback ? { closedWithoutPayout: "chargeback" as const } : {}),
   };
-};
-
-/**
- * Clear the decided marker a case carries, so a case reopened on new facts can be decided again.
- *
- * Exported because the reopen route is the only caller and it lives in another module; the marker's
- * key is this file's, and a second place spelling `case-decision:<id>` would be a second definition
- * of it.
- */
-export const clearDecidedMarker = async (caseId: string, endedGeneration = 0): Promise<void> => {
-  // Conditional on the value, because this key is also the decision's claim lease. `decideCase`
-  // takes it with `SET NX` and holds a random token there for the length of a decision (:1937), and
-  // only a finished decision leaves the marker, the literal "decided". An unconditional delete
-  // would take a live lease with it and let a second decision start on a case that is already being
-  // decided - and the reopen route is reachable from `awaiting_seller`, which is a status a decision
-  // can be running from.
-  //
-  // It is a script rather than GET-then-DEL because the read and the delete have to be one step.
-  // Two reopens arriving together would both read "decided", the first would delete it, a decision
-  // could take the key in the gap, and the second delete would remove that live lease - the same
-  // defect this check exists to prevent, one interleaving narrower. The weaker argument, that while
-  // the key holds "decided" no claim can be taken so nothing can become live between two calls,
-  // does not survive two reopens; that is why this is not an optimisation.
-  //
-  // Best effort, like the write: the case row is the authority on whether a decision is in
-  // progress, and a marker left behind is a refusal a person can clear by acting on the reopened
-  // case's own status.
-  try {
-    await redis.eval(CLEAR_ONE_MARKER, 1, claimKey(caseId), decidedMarkerFor(endedGeneration));
-  } catch (markerError: any) {
-    logger.error(
-      `Case ${caseId} was reopened, but its decided marker could not be cleared: ${markerError?.message || markerError}. Nothing needs repairing: the case row says the case is open, and the next decision on it writes a new marker.`,
-    );
-  }
 };

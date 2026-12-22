@@ -358,7 +358,9 @@ it("reopens a case with the previous round's stamp and answer cleared", async ()
 
   expect(next).not.toHaveBeenCalled();
   expect(res.status).toHaveBeenCalledWith(200);
-  expect(redis.__store.has(`case-decision:${CASE_A}`)).toBe(false);
+  // The reopen no longer clears the marker: it stays for the round it ended, and the next decision
+  // is admitted because that marker names a round the case has left.
+  expect(redis.__store.get(`case-decision:${CASE_A}`)).toBe("decided");
   expect(store.cases[0]).toMatchObject({
     status: "open",
     decidedAt: null,

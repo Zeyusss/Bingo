@@ -74,7 +74,7 @@ import {
   announceHelpAnswer,
   helpAnswerLine,
 } from "../../utils/help-request-answer";
-import { clearDecidedMarker, decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
+import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case-decision";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { orderOpenForACaseArms } from "../../utils/case-order-filters";
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
@@ -2223,12 +2223,6 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
     if (!canTransition(orderCase.status, "open")) {
       return sendApiError(res, 409, `A case that is ${orderCase.status} cannot be reopened.`);
     }
-    // The round this reopen ends, computed from the row as it was read - before the transaction and
-    // before anything writes `reopenedAt`. The stamp the reopen sets belongs to the round that starts
-    // here, not to the one whose reservation this route takes back, and the clear has to name the
-    // round that ENDED. Reading it after the write, or off the row object once the write has touched
-    // it, names the new round and the clear then deletes nothing.
-    const endedGeneration = caseGeneration(orderCase.reopenedAt);
     const now = new Date();
     // A cash decision held its amount as a reservation until an admin paid it out.
     // Reopening says the payout is not happening, so the reservation has to come
@@ -2455,16 +2449,12 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
       // case stays the decided case the admin read.
       await setFundsFrozen({ orderId: orderCase.orderId, caseId: orderCase.id, frozen: true, now, tx });
     });
-    // The marker the decision wrote goes with the round the reopen just ended. It is cleared here,
-    // after the status write committed, so a reopen that was refused above leaves the marker alone -
-    // and a case reopened on new facts can be decided again instead of being refused as a decision
-    // already in progress, which is a sentence about a decision that is not happening.
-    // The round this reopen ends, read from the row at the top of the handler - not from `now` and not
-    // from a re-read after the transaction. `orderCase.reopenedAt` is the stamp the decision being
-    // undone was written under, and it is the same value the release's discriminator above uses. Read
-    // from the wrong one and the clear deletes nothing: every reopen would silently keep its marker,
-    // and the suite would stay green because the refusal's stale-marker branch covers for it.
-    await clearDecidedMarker(orderCase.id, endedGeneration);
+    // Nothing is cleared here, and that is the cut rather than an omission. The marker a decision
+    // left names the round it recorded; the next decision's claim reads that round and treats an
+    // earlier one as spent, so a reopened case is decidable again without the reopen deleting
+    // anything. While the reopen did delete, the compare was exercised only by a mutation - a reopen
+    // landing inside a decision's post-commit tail cleared a marker that was about to be rewritten -
+    // and never by the ordinary path.
     return res.status(200).json({ reopened: true, reservationReleased: releaseRefused === null });
   } catch (error: any) {
     // Why the sentence below is allowed to say nothing was changed: no write and no externally

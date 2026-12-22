@@ -180,8 +180,9 @@ describe("a reopen of a case whose stored status carries padding", () => {
 
     expect(next).not.toHaveBeenCalled();
     expect(r.json).toHaveBeenCalledWith(expect.objectContaining({ reopened: true, reservationReleased: true }));
-    // The reopen ends the round the marker described, so the marker goes with it.
-    expect(redis.__store.has("case-decision:case-1")).toBe(false);
+    // The reopen no longer clears the marker: it stays for the round it ended, and the next decision
+    // is admitted because that marker names a round the case has left.
+    expect(redis.__store.get("case-decision:case-1")).toBe("decided");
   });
 
   it("refuses rather than stranding when the order row is padded too", async () => {

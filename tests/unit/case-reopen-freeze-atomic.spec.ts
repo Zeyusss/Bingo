@@ -112,7 +112,9 @@ describe("a reopen and its funds mark are one unit", () => {
     const { r, state } = await reopen();
 
     expect(r.json).toHaveBeenCalledWith(expect.objectContaining({ reopened: true }));
-    expect(redis.__store.has("case-decision:case-1")).toBe(false);
+    // The reopen no longer clears the marker: it stays for the round it ended, and the next decision
+    // is admitted because that marker names a round the case has left.
+    expect(redis.__store.get("case-decision:case-1")).toBe("decided");
     expect(state.case.status).toBe("open");
     expect(state.order.fundsFrozenAt).toBeInstanceOf(Date);
     expect(state.order.openCaseId).toBe("case-1");

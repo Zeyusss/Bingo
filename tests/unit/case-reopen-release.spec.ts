@@ -111,8 +111,9 @@ describe("reopening a cash case", () => {
       data: { refundedMinor: 0, updatedAt: expect.any(Date) },
     });
     expect(r.status).toHaveBeenCalledWith(200);
-    // The reopen ends the round the marker described, so the marker goes with it.
-    expect(redis.__store.has("case-decision:case-1")).toBe(false);
+    // The reopen no longer clears the marker: it stays for the round it ended, and the next decision
+    // is admitted because that marker names a round the case has left.
+    expect(redis.__store.get("case-decision:case-1")).toBe("decided");
     expect(r.json).toHaveBeenCalledWith({ reopened: true, reservationReleased: true });
     // The reopen writes only the row the admin read: its status and the decidedAt
     // it carried. A decision landing in the window changes both, so a loosened
