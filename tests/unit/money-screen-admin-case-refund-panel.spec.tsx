@@ -48,7 +48,7 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
 import CaseRefundPanel from "../../apps/admin-ui/src/app/order/[id]/CaseRefundPanel";
 import { casePanelRefundWord } from "../../apps/admin-ui/src/utils/order-refund-state";
 import { formatEgp } from "../../apps/admin-ui/src/utils/format-currency";
-import { REFUND_STATES, type RefundState } from "../../packages/utils/refund-copy";
+import { REFUND_STATES } from "../../packages/utils/refund-copy";
 import {
   ABSENCE,
   FIGURE,
@@ -115,8 +115,11 @@ afterEach(resetMoneyScreen);
  * The matrix, derived from the product.
  * ------------------------------------------------------------------------------------------- */
 
-/** One fixture per refund state, typed so a state added to the union is a compile error here. */
-const MATRIX: Record<RefundState, Record<string, unknown>> = {
+// One fixture per state a row can hold. Completeness is held in `packages/utils/refund-copy.ts`:
+// a state added to the union and not to `REFUND_STATES` stops compiling at `RefundStatesAreComplete`.
+// Typing this against the union is what demanded a fixture for `manual_refused`, which no writer
+// stores - the admin panel reads a case row's own status and can never see a derived state.
+const MATRIX: Record<(typeof REFUND_STATES)[number], Record<string, unknown>> = {
   refunded: caseRow("refunded"),
   pending: caseRow("pending"),
   unverified: caseRow("unverified"),
@@ -135,7 +138,7 @@ it("has a fixture for every refund state the product exports", () => {
 
 describe.each([...REFUND_STATES])("%s", (state) => {
   it("prints a state the person can read, and no server token", async () => {
-    await open(panelBody(MATRIX[state as RefundState]));
+    await open(panelBody(MATRIX[state]));
 
     // FIGURE-class in kind: the word is the shared reader's, not a literal typed here. A panel whose
     // cell disagrees with the reader the order list also uses is the row 2617 defect.
