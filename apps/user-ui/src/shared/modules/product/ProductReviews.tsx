@@ -53,6 +53,19 @@ const ProductReviews = ({ productId }: { productId: string }) => {
   // the reader's, so a window closing at 22:30 UTC read "12 March" in the refusal and "13 Mar" on
   // the page. One fact, one day.
   const reviewClosesOn = reviewWindow?.closesAt ? reviewWindowDay(new Date(reviewWindow.closesAt)) : null;
+  // Whether this buyer has a window at all. `open` is null when no delivered order of the product
+  // exists, which the endpoint's own comment calls a different answer from a closed window, and
+  // undefined before the payload arrives; neither can take a review. The block below used to gate
+  // only on `open === false`, so both fell through to the button and the buyer filled a form whose
+  // only outcome was the server's refusal - the dead end the closed branch exists to avoid.
+  const reviewWindowKnown = reviewWindow?.open === true || reviewWindow?.open === false;
+
+// Zeyad's to decide, and it is the only copy this page does not yet have: what a buyer who has no
+// delivered order of this product is told where every other buyer sees the review control. Empty
+// today, and the page renders nothing while it is - the card disappears rather than saying something
+// a lane invented about a purchase. His answer is this line, and the block that reads it is the only
+// place it is used.
+const NO_DELIVERED_ORDER_COPY = "";
 
   const createReviewMutation = useMutation({
     mutationFn: async () => {
@@ -213,8 +226,16 @@ const ProductReviews = ({ productId }: { productId: string }) => {
         </div>
       )}
 
+      {/* The buyer who has no delivered order of this product: no control, and no sentence until
+          Zeyad writes one - `NO_DELIVERED_ORDER_COPY` above is where it goes, and this block is what
+          renders it. Empty is the honest default, because a page about a purchase should not invent
+          the words for a buyer who has not made one. */}
+      {user && !userReview && !reviewWindowKnown && NO_DELIVERED_ORDER_COPY ? (
+        <p className="mb-6 text-sm text-slate-600">{NO_DELIVERED_ORDER_COPY}</p>
+      ) : null}
+
       {/* Review Form */}
-      {user && !userReview && (
+      {user && !userReview && reviewWindowKnown && (
         <div className="mb-6 p-4 bg-white rounded-lg border">
           {reviewWindow?.open === false ? (
             // A window that has closed says so before the click, rather than offering a button
