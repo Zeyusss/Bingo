@@ -15,6 +15,7 @@ import { Prisma } from "@prisma/client";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { caseUnreadableMessage } from "@packages/error-handler/unreadable-record";
 import { conversionFieldOf, conversionValueOf } from "../../utils/conversion-failure";
+import { readCasePage, type UnreadableCaseDocument } from "../../utils/case-page-read";
 import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 import { HAND_PAYOUT_SECOND_CASE_MESSAGE } from "../../utils/case-refusal-messages";
 import { handPayoutMemoForOrder, handPayoutRecordedForCase, handPayoutRecordedForOrder, type HandPayoutMemo } from "../../utils/case-hand-payout";
@@ -1215,6 +1216,10 @@ const answerUnreadableCase = (
   // Both codes are the predicate's business now, and it names them for the whole tree: a local
   // clause here said the shared predicate did not, which stopped being true when it was widened.
   if (!isConversionFailure(error)) return next(error);
+  // The same boundary the page reader applies: a failure that names no column is about the read,
+  // not about a value in a document, and the sentence below would name a field that does not
+  // exist. It answers as a failed read, which is what the four sites in #2540 do.
+  if (conversionFieldOf(error) === "unknown") return next(error);
   const field = conversionFieldOf(error);
   const stored = conversionValueOf(error);
   logger.error(
@@ -1240,21 +1245,54 @@ const answerUnreadableCase = (
   );
 };
 
+/**
+ * The documents a queue page could not convert, in the words the operator's other surfaces use.
+ *
+ * The raw error goes to the log with the document's id, exactly as `answerUnreadableCase` does, and
+ * never into the response: the sentence a person reads names the field, the value stored in it and
+ * what clears it, and it is the same sentence the single-case read answers with, so the two routes
+ * cannot drift into two vocabularies for one failure.
+ */
+const unreadableCasesOnPage = (documents: UnreadableCaseDocument[]) =>
+  documents.map((document) => {
+    const stored = conversionValueOf({ message: document.error });
+    logger.error(
+      `[cases] the queue's page could not convert case ${document.id} on the field "${document.field}" ` +
+        `(stored ${stored === null ? "unknown" : JSON.stringify(stored)}): ${document.error}`,
+    );
+    return {
+      id: document.id,
+      message: caseUnreadableMessage({ field: document.field, stored, caseId: document.id, audience: "admin" }),
+    };
+  });
+
 export const listCases = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const status = String(req.query.status ?? "open,awaiting_seller");
-    const page = Math.max(1, Number(req.query.page ?? 1));
+    const asked = Math.max(1, Number(req.query.page ?? 1));
     const limit = Math.min(50, Math.max(1, Number(req.query.limit ?? 20)));
     const where = { status: { in: status.split(",").map((s) => s.trim()).filter(Boolean) } };
-    const [cases, total] = await Promise.all([
-      prisma.order_cases.findMany({
-        where,
-        orderBy: [{ adminRequestDueAt: "asc" }, { openedAt: "asc" }],
-        skip: (page - 1) * limit,
-        take: limit,
-      }),
-      prisma.order_cases.count({ where }),
-    ]);
+    // The count first, because the page cannot be cut without it. `readCasePage` takes no skip - its
+    // page is the head of the ordering - so a page past the first is read as the prefix up to it and
+    // sliced, and this clamp is what keeps that prefix inside the collection: a page number past the
+    // end must not ask the database for a page the size of the page number.
+    const total = await prisma.order_cases.count({ where });
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const page = Math.min(asked, totalPages);
+    const offset = (page - 1) * limit;
+    // The queue reads through the page reader the sweep reads through, not a bare findMany: one
+    // document the database cannot convert used to cost this route the whole page, and the route
+    // answered 409 to every admin about a row none of them had asked for. The reader hands back the
+    // rows it could read and names the documents it could not, so the queue keeps working for the
+    // cases it can read and the ones it cannot are reported beside them instead of taking the page
+    // down with them.
+    const read = await readCasePage(prisma, {
+      where,
+      orderBy: [{ adminRequestDueAt: "asc" }, { openedAt: "asc" }],
+      take: offset + limit,
+    });
+    const cases = read.rows.slice(offset);
+    const unreadable = unreadableCasesOnPage(read.unreadable);
     // The queue's one question about the money: is this case's order frozen, and does
     // another case hold it. Two open cases on one order are possible where the
     // one-open-per-order index is missing (a hand-run deploy step), and the second case
@@ -1290,12 +1328,12 @@ export const listCases = async (req: Request, res: Response, next: NextFunction)
         orderNumber: order?.orderNumber ?? null,
       };
     });
-    return res.status(200).json({ cases: rows, page, total, totalPages: Math.max(1, Math.ceil(total / limit)) });
+    return res.status(200).json({ cases: rows, unreadable, page, total, totalPages });
   } catch (error: any) {
-    // The page's own row is not named: a `findMany` that throws does not say which document it
-    // failed on, and `case-page-read.ts` is the reader that bisects a page for the id. Naming the
-    // field and the value is what a reader can act on; naming a case this cannot identify would be
-    // a guess.
+    // What reaches here is a read the page reader could not narrow: a failure that is not a
+    // conversion, or one whose page named no document. It is answered as a failed read, never as an
+    // empty queue - a database that is down and a document that will not convert are different
+    // facts, and a screen that showed them the same way would report a broken queue as a clean one.
     //
     // Admin-only route (`order.routes.ts`: `isAdmin`), so this reader has the panel.
     return answerUnreadableCase(res, next, error, { audience: "admin" });
