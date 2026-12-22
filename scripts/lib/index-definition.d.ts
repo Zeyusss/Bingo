@@ -8,3 +8,7 @@ export declare const definitionMismatchMessage: (
   expected: { name: string; key?: Record<string, number>; unique?: boolean; partialFilterExpression?: unknown },
   stored: { name?: string; key?: Record<string, number>; unique?: boolean; partialFilterExpression?: unknown } | null | undefined,
 ) => string;
+export declare const decideExistingIndex: (
+  stored: { name?: string; key?: Record<string, number>; unique?: boolean; partialFilterExpression?: unknown } | null | undefined,
+  expected: { name: string; key?: Record<string, number>; unique?: boolean; partialFilterExpression?: unknown },
+) => { action: "create" | "done" | "refuse"; code: 0 | 1 | null; message: string };

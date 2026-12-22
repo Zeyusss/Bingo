@@ -23,7 +23,7 @@ const code = (source: string) =>
 // The comparator is driven directly: it is a CommonJS module for exactly this reason, so a case can
 // call it with two real definitions and assert the answer. A substring check cannot tell a correct
 // canonical sort from a wrong one, and the sort is the whole of what makes a healthy deploy pass.
-import { sameIndex, definitionMismatchMessage } from "../../scripts/lib/index-definition";
+import { sameIndex, definitionMismatchMessage, decideExistingIndex } from "../../scripts/lib/index-definition";
 
 const openCase = {
   key: { orderId: 1 },
@@ -86,28 +86,90 @@ describe("the comparator", () => {
   });
 });
 
-describe("the two scripts that checked a name", () => {
-  it.each(["create-open-case-index.mjs", "create-withdrawal-reference-index.mjs"])(
-    "%s compares the stored index instead of its name",
-    (name) => {
-      const body = code(read(name));
-      // The comparison, and the refusal that goes with it.
-      expect(body).toContain("sameIndex(present, wanted)");
-      expect(body).toContain("definitionMismatchMessage(");
-      expect(body).toMatch(/return 1;/);
-      // The name-only early return is gone: "already present" is now said only after the compare.
-      expect(body).not.toMatch(/if \(\(await indexNames\(\)\)\.includes\(INDEX_NAME\)\)/);
-    },
-  );
+describe("what a script does about the index it found", () => {
+  // The three outcomes and the exit each produces, driven through the function rather than read out
+  // of a branch: the script needs a MongoDB client, so the branch that returns 1 could only ever be
+  // checked as source text - and a mutation making it unreachable left every case green.
+  it("creates when nothing of that name is stored, and gives no code to exit with", () => {
+    const decision = decideExistingIndex(undefined, openCase);
+    expect(decision.action).toBe("create");
+    // null, not 0: a caller that exits on this by mistake must fail loudly rather than exit clean
+    // over an index it never built.
+    expect(decision.code).toBeNull();
+  });
 
-  it.each(["create-open-case-index.mjs", "create-withdrawal-reference-index.mjs"])(
-    "%s sends the same definition it compares against",
-    (name) => {
-      const body = code(read(name));
-      // One object, used for the create and for the comparison: two spellings of one index is how
-      // a check passes over a definition the create never sent.
-      expect(body).toContain("indexes: [\n        wanted,");
-      expect(body).toMatch(/partialFilterExpression: \{/);
-    },
-  );
+  it("exits 0 when the stored index is the one the script builds", () => {
+    const decision = decideExistingIndex(openCase, openCase);
+    expect(decision.action).toBe("done");
+    expect(decision.code).toBe(0);
+    expect(decision.message).toContain("already present");
+  });
+
+  it("exits 1 when the stored index has another predicate under the same name", () => {
+    const stored = { ...openCase, partialFilterExpression: { status: { $in: ["open"] } } };
+    const decision = decideExistingIndex(stored, openCase);
+    expect(decision.action).toBe("refuse");
+    expect(decision.code).toBe(1);
+    expect(decision.message).toContain("not the index this script builds");
+    expect(decision.message).toContain("stored:");
+  });
+
+  it("exits 1 when the stored index has the name and no filter at all", () => {
+    const decision = decideExistingIndex({ key: { orderId: 1 }, name: openCase.name, unique: true }, openCase);
+    expect(decision.code).toBe(1);
+    expect(decision.action).toBe("refuse");
+  });
+
+  it("returns the code the decision gives it, which a source read can check and a run cannot (source pin)", () => {
+    // The other half of the property: a function that answers `refuse` and a caller that ignores it
+    // is the same defect one layer up. This one is a source pin, not a case - the script cannot run
+    // without a MongoDB client, so what is checked here is that the call and the return are present,
+    // not that an exit happens.
+    const body = code(read("create-order-case-help-request-index.mjs"));
+    expect(body.match(/return decision\.code;/g)?.length).toBe(2);
+    expect(body).not.toContain("sameIndex(");
+  });
+});
+
+describe("the three scripts that checked a name", () => {
+  it.each([
+    "create-open-case-index.mjs",
+    "create-withdrawal-reference-index.mjs",
+    "create-order-case-help-request-index.mjs",
+  ])("%s asks for the decision about the stored index rather than checking its name (source pin)", (name) => {
+    const body = code(read(name));
+    // The comparison, and the refusal that goes with it. The help-request script asks the library
+    // for the whole decision rather than calling the comparator itself, so that its refusal has an
+    // exit a case can drive; either way the stored index is what gets compared.
+    expect(body).toMatch(/sameIndex\(\w+, wanted\)|decideExistingIndex\(existing, wanted\)/);
+    // The refusal's words come from the library either way: called here, or built inside the
+    // decision this script asks for.
+    expect(body).toMatch(/definitionMismatchMessage\(|decideExistingIndex\(/);
+    expect(body).toMatch(/return 1;/);
+    // The name-only early return is gone: "already present" is now said only after the compare.
+    expect(body).not.toMatch(/if \(\(await indexNames\(\)\)\.includes\(INDEX_NAME\)\)/);
+    expect(body).not.toMatch(/present\.some\(\(index\) => index\.name === INDEX_NAME\)/);
+  });
+
+  it.each([
+    "create-open-case-index.mjs",
+    "create-withdrawal-reference-index.mjs",
+    "create-order-case-help-request-index.mjs",
+  ])("%s sends the same definition it compares against", (name) => {
+    const body = code(read(name));
+    // One object, used for the create and for the comparison: two spellings of one index is how
+    // a check passes over a definition the create never sent.
+    expect(body).toMatch(/indexes: \[\s*wanted,?\s*\]/);
+    expect(body).toMatch(/partialFilterExpression: \{/);
+  });
+
+  it("holds the help-request index to the filter it builds, not to whether a filter exists", () => {
+    // The row's own script: it collapsed the stored filter to a boolean, so an index carrying this
+    // name and a `$exists` predicate from an earlier version read as present. The stored filter now
+    // travels with the listing and is compared, which is the difference between the index and its
+    // label.
+    const body = code(read("create-order-case-help-request-index.mjs"));
+    expect(body).toContain("partialFilterExpression: index?.partialFilterExpression ?? null");
+    expect(body).not.toContain("is already present; nothing to do.");
+  });
 });

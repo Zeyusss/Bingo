@@ -27,6 +27,7 @@
 // Data-touching: it drops the plain unique index Prisma created for `@unique` before it builds the
 // partial one, because the two cannot both exist on the same key. Running it twice is safe.
 import { PrismaClient } from "@prisma/client";
+import { decideExistingIndex } from "./lib/index-definition.js";
 
 const COLLECTION = "order_cases";
 const INDEX_NAME = "order_cases_help_request_only_when_set";
@@ -43,7 +44,10 @@ const indexes = async () => {
       name: String(index?.name ?? ""),
       key: index?.key ?? {},
       unique: Boolean(index?.unique),
+      // Kept for the plain-index check below, which asks only whether a filter is there; the
+      // definition itself is what the comparator reads, so it travels too.
       partial: Boolean(index?.partialFilterExpression),
+      partialFilterExpression: index?.partialFilterExpression ?? null,
     }));
   } catch (error) {
     if (String(error?.message ?? error).includes("ns does not exist")) return [];
@@ -72,10 +76,35 @@ const blockingGroups = async () => {
 };
 
 const main = async () => {
+  // One definition, used for the create and for the comparison. Two spellings of one index is how a
+  // check passes over a shape the create never sent.
+  const wanted = {
+    key: { helpRequestId: 1 },
+    name: INDEX_NAME,
+    unique: true,
+    // Only the rows that carry a real help request id, and `$type: "objectId"` rather than
+    // `$exists: true` because a null value exists: with `$exists` a document written by hand with
+    // `helpRequestId: null` is inside the index and indexed on null, so the second one collides with
+    // E11000 - the exact failure this index is meant to remove. The predicate here and the one in
+    // the scan above are the same expression on purpose; a script that counts one set of rows and
+    // indexes another reports success over a collection it will then refuse.
+    partialFilterExpression: { helpRequestId: { $type: "objectId" } },
+  };
   const present = await indexes();
-  if (present.some((index) => index.name === INDEX_NAME)) {
-    console.log(`${INDEX_NAME} is already present; nothing to do.`);
-    return 0;
+  const existing = present.find((index) => index.name === INDEX_NAME);
+  // The name is not the guard. An index of this name with another predicate - the plain unique
+  // index `@unique` produced, or a `$exists` filter from an earlier version of this script - would
+  // be reported as done while the collection kept the constraint this script exists to remove.
+  // The decision and the exit that goes with it come from the library, so a case can drive all
+  // three outcomes without a database; this function only prints and exits what it is told.
+  const decision = decideExistingIndex(existing, wanted);
+  if (decision.action === "refuse") {
+    console.error(decision.message);
+    return decision.code;
+  }
+  if (decision.action === "done") {
+    console.log(decision.message);
+    return decision.code;
   }
 
   const groups = await blockingGroups();
@@ -116,19 +145,7 @@ const main = async () => {
     await prisma.$runCommandRaw({
       createIndexes: COLLECTION,
       indexes: [
-        {
-          key: { helpRequestId: 1 },
-          name: INDEX_NAME,
-          unique: true,
-          // Only the rows that carry a real help request id, and `$type: "objectId"` rather than
-          // `$exists: true` because a null value exists: with `$exists` a document written by hand
-          // with `helpRequestId: null` is inside the index and indexed on null, so the second one
-          // collides with E11000 - the exact failure this index is meant to remove. The predicate
-          // here and the one in the scan above are the same expression on purpose; a script that
-          // counts one set of rows and indexes another reports success over a collection it will
-          // then refuse.
-          partialFilterExpression: { helpRequestId: { $type: "objectId" } },
-        },
+        wanted,
       ],
     });
   } catch (error) {
