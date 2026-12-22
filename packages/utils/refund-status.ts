@@ -181,6 +181,12 @@ export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
   // A refusal is `manual` plus the stamp, and the two together are a state of their own: the
   // provider was asked and said no. `manual` alone cannot say that - it has three writers and two
   // of them never had a card in play - so the buyer read a sentence that sounded like a choice.
+  //
+  // This arm is not the column arm below with different words: the fold answers FIRST, so a row
+  // that carries a projection folding to `manual` and the refusal column never reaches the column
+  // arm at all. Deleting it leaves every other case green and sends exactly those rows back to the
+  // `manual` sentence this cut exists to replace - `refund-refused-by-provider-says-so.spec.ts`
+  // drives a row with both, so the deletion reds there.
   if (folded === "manual" && providerRefusedRefund(order)) return "manual_refused";
   if (folded) return folded;
   // Trimmed, because this is where the column is read and every guard downstream assumes the
