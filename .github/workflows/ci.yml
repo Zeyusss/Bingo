@@ -214,8 +214,11 @@ jobs:
       # reason as a notice, and sets the output the second step is gated on. The skip shows in the
       # run and in the checks list; a green did not, and a green is what let a spec reading a type
       # the source had erased reach a review. Everything else non-zero fails here: 1 a finding,
-      # 2 a check that could not run - including a changed test file that the changed-specs step
-      # did not compile, and any run where its evidence is missing or left over from another diff.
+      # 2 a check that could not run - a changed test file the changed-specs step did not compile and
+      # this step could not compile either, and any run where its evidence is missing or left over
+      # from another diff. A helper under tests/ that no project owns is no longer that shape: it is
+      # compiled scoped to itself, so a cut that touches one can satisfy this step instead of being
+      # blocked by it.
       # The evidence is the file list that step wrote after its compiler finished, for this base:
       # the skip is only allowed when the spec in question is in it.
       - name: The apps a PR changes type-check - is there anything to check

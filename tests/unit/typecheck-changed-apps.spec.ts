@@ -57,12 +57,25 @@ describe("the absence this step reports", () => {
     expect(nothingToCheck(["tests/unit/a.spec.ts"], new Set(["tests/unit/a.spec.ts"]))).toBe(3);
   });
 
-  it("names the harness trees it does not compile, and claims nothing else under tests/", () => {
-    // The browser and E2E suites run these; tsc never compiles them. A `.mjs` anywhere else under
-    // tests/ is still a file neither instrument measured.
+  it("names the harness trees it does not compile, and compiles the helpers instead of refusing them", () => {
+    // The browser and E2E suites run these; tsc never compiles them.
     expect(nothingToCheck(["tests/ui/click-flows.mjs"], new Set())).toBe(0);
     expect(nothingToCheck(["tests/e2e/seed.mjs"], new Set())).toBe(0);
-    expect(() => nothingToCheck(["tests/helpers/run.mjs"], new Set())).toThrow(CannotRunFromModule);
+    // A helper under tests/ is compiled scoped to itself rather than refused. Refusing it made the
+    // required `typecheck` check unreachable for a cut that touches one - `tests/helpers/` holds
+    // fourteen files and up to 161 specs import one - which is a gate that cannot be satisfied
+    // rather than a gate that refuses to lie. The scope step hands it over and exits 0, because the
+    // workflow reads 3 as "not applicable" and skips the step that would do the compiling.
+    const logs: string[] = [];
+    const write = jest.spyOn(console, "log").mockImplementation((line: unknown) => logs.push(String(line)));
+    try {
+      expect(nothingToCheck(["tests/helpers/money-screen.ts"], new Set(), { scopeOnly: true })).toBe(0);
+    } finally {
+      write.mockRestore();
+    }
+    expect(logs.join("\n")).toContain("will compile 1 changed file(s) under tests/");
+    // And the compile step measures it: a helper that type-checks is a pass, not a refusal.
+    expect(nothingToCheck(["tests/helpers/money-screen.ts"], new Set())).toBe(0);
   });
 
   it("does not claim the browser flows, which no jest project compiles", () => {
