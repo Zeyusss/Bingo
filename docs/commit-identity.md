@@ -255,3 +255,11 @@ Each refusal names the field, the rule and the exact substring, so a landing can
 What it does not refuse, and this is the part that matters to an author: ordinary technical prose. This repository's data layer is MongoDB, so "a cursor the server closed under it" is accurate and passes; so does the class name `cursor-pointer`; so do the words assistant, agent and bot on their own, which are product vocabulary here. That earlier rule lived outside this repository, so the only account of it here is the one the lane that ran it recorded: it matched the bare word case-insensitively and refused all of them, which cost rewordings that made the record less precise than the code it described. Nothing in this repository can show what it matched, and the sentence above is attributed rather than checked.
 
 It reads the record, not the change: code, comments and test names may name a tool.
+
+## The shape half, before the push
+
+`scripts/check-commit-identity.js` compares every subject in a range against the pull the CI event names, so it cannot run before that pull exists. Its shape half can, and it is the arm `scripts/pre-push-spec-check.mjs` runs first:
+
+    node scripts/check-commit-identity-shape.mjs [<range>]
+
+It refuses a subject that does not end in `(#<digits>)`, one that carries two references, and one whose reference is not at the end - exit 1 with the commit and its subject, exit 2 when the range cannot be read. **Shape, not truth:** whether the number names the right pull stays this document's post-push gate, and the script says so in its own output so a green there is not read as the whole rule. The rule itself lives in `scripts/lib/commit-subject-shape.js` so a case can drive it without git.
