@@ -180,6 +180,23 @@ describe("the script register", () => {
     expect(codes(result)).toEqual(["MISSING_REASON"]);
   });
 
+  it("names the kind that fits when a file under scripts/lib is unlisted", () => {
+    // The message is the whole of what a reader gets, and for a lib file two of the kinds it used to
+    // offer do not apply. `manual` is the one that looked like "declare why not", and it is what put a
+    // module with a CLI into the register as a step DEPLOY.md does not have.
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF],
+      lib: ["unlisted-library.js"],
+      manifest: base(),
+      steps: baseSteps,
+    });
+    expect(codes(result)).toEqual(["UNLISTED"]);
+    // The phrase the lib path adds, and the absence of the one it replaces: asserting only "library"
+    // and "smoke" would pass on the generic message too, which is how a case proves nothing.
+    expect(result.findings[0].detail).toContain("a file under scripts/lib is code other scripts use");
+    expect(result.findings[0].detail).not.toContain("wire it into ci.yml as a guard");
+  });
+
   it("fails when the document that says when to run a manual gate never names it", () => {
     const manifest = {
       ...base(),
@@ -229,6 +246,39 @@ describe("the script register", () => {
       docs: { "DEPLOY.md": "node scripts/check-open-cases-per-order.mjs" },
     });
     expect(codes(result)).toEqual(["UNLISTED_RUN"]);
+  });
+
+  it("fails when the document names a manual script but never shows the command", () => {
+    // The name is not the moment. A sentence that mentions the script while describing what it does
+    // satisfied the name check and left a reader with nothing to run, which is what the gate promised
+    // to prevent.
+    const manifest = {
+      ...base(),
+      "check-open-cases-per-order.mjs": { kind: "manual", documented: "DEPLOY.md", why: "A pre-deploy gate that needs a live database, so it cannot run in CI." },
+    };
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF, "check-open-cases-per-order.mjs"],
+      manifest,
+      steps: baseSteps,
+      docs: { "DEPLOY.md": "When it does name rows, `check-open-cases-per-order.mjs` prints them and exits 1." },
+    });
+    expect(codes(result)).toEqual(["UNDOCUMENTED_INVOCATION"]);
+  });
+
+  it("passes when one line carries the name and a runtime before it", () => {
+    const manifest = {
+      ...base(),
+      "check-open-cases-per-order.mjs": { kind: "manual", documented: "DEPLOY.md", why: "A pre-deploy gate that needs a live database, so it cannot run in CI." },
+    };
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF, "check-open-cases-per-order.mjs"],
+      manifest,
+      steps: baseSteps,
+      docs: {
+        "DEPLOY.md": "When it does name rows, `check-open-cases-per-order.mjs` prints them.\n\n   Run `DATABASE_URL=... node scripts/check-open-cases-per-order.mjs` before the build.",
+      },
+    });
+    expect(codes(result)).toEqual([]);
   });
 
   it("fails when a tool is declared with no reason", () => {
