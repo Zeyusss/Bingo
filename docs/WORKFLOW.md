@@ -225,3 +225,9 @@ A branch with no checks has no PR yet: `ci.yml` pushes on `master` and `merge/**
 `e2e.yml` and `ui-e2e.yml` are `pull_request`-triggered, so a push to a lane branch runs nothing
 until a PR exists. When a branch shows no checks, read whether a PR exists before reading the
 checks - "not started" and "still running" are the same empty page.
+
+**The push and the PR are one step.** The paragraph above describes the empty page; this is the
+instruction that keeps it from being empty: open the pull request with the push, or do not push. A
+head with no PR has no runs and never will until one exists, so a review line naming that head names
+a commit nobody is merging, and `scripts/pr-verdict-gate.mjs` - which reads the PR body - has nothing
+to compare it against.
