@@ -176,7 +176,15 @@ const generate = () => {
   }
 };
 
-const compile = () => {
+// What to tell a reader whose compile was killed or came back silent: the flag this step was started
+// with, because that is the flag the process that died was running under. A step started without one
+// says so instead of naming a number it never used.
+const heapNote = (heap) =>
+  heap && heap.length
+    ? `Run it alone, with ${heap.join(" ")}.`
+    : "Run it alone, and set a heap flag: this step was started without one.";
+
+const compile = (spawn = spawnSync) => {
   const tsc = path.join(ROOT, "node_modules/typescript/bin/tsc");
   if (!fs.existsSync(tsc)) throw new CannotRun("node_modules/typescript is not installed");
   // The heap flag is passed down from this process, so the flag on the command line
@@ -186,12 +194,14 @@ const compile = () => {
   // included, rather than the list this script asked for. A spec in the temp config that the
   // program excluded - by an `exclude` in the config, by a `.d.ts` suffix, by anything - does not
   // appear in the listing and so cannot be reported as compiled.
-  const result = spawnSync(process.execPath, [...heap, tsc, "-p", TEMP_CONFIG, "--noEmit", "--listFiles"], {
+  const result = spawn(process.execPath, [...heap, tsc, "-p", TEMP_CONFIG, "--noEmit", "--listFiles"], {
     cwd: ROOT,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
   });
-  return { status: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}` };
+  // The heap travels back with the result so the messages a killed or silent run raises can name the
+  // flag this process was actually started with, rather than a number of the script's own.
+  return { status: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}`, heap };
 };
 
 /**
@@ -301,6 +311,14 @@ const listedFiles = (output) =>
     .filter((line) => line.startsWith(ROOT))
     .map((line) => path.relative(ROOT, line).split(path.sep).join("/"));
 
+// The two sentences a reader gets when the compiler did not finish or came back silent. Both name the
+// heap this step was started with, so the flag a re-run copies is the flag the dead process had.
+const killedRunMessage = (status, heap) =>
+  `the compiler exited ${status ?? "null (killed by a signal)"}, which is not a finished run (0 is clean, 2 is errors reported). A heap abort looks exactly like this. ${heapNote(heap)}`;
+
+const silentRunMessage = (heap) =>
+  `the compiler reported errors (exit 2) and printed no error line, so there is nothing to compare. ${heapNote(heap)}`;
+
 const main = () => {
   const base = argument("base", "origin/master");
   const files = argument("files", null);
@@ -342,12 +360,12 @@ const main = () => {
   const errors = parseErrors(run.output).map((error) => ({ ...error, message: normalise(error.message, ROOT) }));
 
   if (compilerDidNotFinish(run.status)) {
-    throw new CannotRun(`the compiler exited ${run.status ?? "null (killed by a signal)"}, which is not a finished run (0 is clean, 2 is errors reported). A heap abort looks exactly like this. Run it alone, with --max-old-space-size=2048.`);
+    throw new CannotRun(killedRunMessage(run.status, run.heap));
   }
   if (run.status === 2 && errors.length === 0) {
     // A 2 that printed nothing: the abort kept its exit code. Reporting "clean" here
     // is the defect this file exists for.
-    throw new CannotRun("the compiler reported errors (exit 2) and printed no error line, so there is nothing to compare. Run it alone, with --max-old-space-size=2048.");
+    throw new CannotRun(silentRunMessage(run.heap));
   }
 
   const { added, scoped, outside, outsideFiles } = verdict({ changed, errors, baseline: loadBaseline() });
@@ -416,4 +434,8 @@ if (require.main === module) {
   }
 }
 
-module.exports = { changedSpecs, touchedPaths, verdict, verdictLine, IS_SPEC, CannotRun, compilerDidNotFinish };
+module.exports = {
+  compile,
+  heapNote,
+  killedRunMessage,
+  silentRunMessage, changedSpecs, touchedPaths, verdict, verdictLine, IS_SPEC, CannotRun, compilerDidNotFinish };

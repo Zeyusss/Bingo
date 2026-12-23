@@ -483,7 +483,11 @@ const generate = () => {
  * for it is a case a body can defeat while leaving every string in place.
  */
 const compile = (config, spawn = spawnSync) => {
-  const result = spawn(process.execPath, [...childHeapFlags(), tscBin(), "-p", config, "--noEmit", "--listFiles"], {
+  // One read of the step's own heap flag: the argv the child gets and the sentence a killed run
+  // raises are the same value, so the message cannot tell the reader to re-run with a number the
+  // process that just died was not run with.
+  const heap = childHeapFlags();
+  const result = spawn(process.execPath, [...heap, tscBin(), "-p", config, "--noEmit", "--listFiles"], {
     cwd: ROOT,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
@@ -491,7 +495,7 @@ const compile = (config, spawn = spawnSync) => {
   const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
   if (compilerDidNotFinish(result.status)) {
     throw new CannotRun(
-      `${config}: the compiler exited ${result.status ?? "null (killed by a signal)"}, which is not a finished run (0 is clean, 2 is errors reported). A heap abort looks exactly like this. Run it alone, with --max-old-space-size=2048.`,
+      `${config}: the compiler exited ${result.status ?? "null (killed by a signal)"}, which is not a finished run (0 is clean, 2 is errors reported). A heap abort looks exactly like this. Run it alone, with ${heap.join(" ")}.`,
     );
   }
   const errors = parseErrors(output);

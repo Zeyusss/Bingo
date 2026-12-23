@@ -15,7 +15,7 @@ import os from "os";
 import path from "path";
 import { spawnSync } from "child_process";
 
-const { verdict, verdictLine, changedSpecs, IS_SPEC, compilerDidNotFinish } = require("../../scripts/typecheck-changed-specs");
+const { verdict, verdictLine, changedSpecs, IS_SPEC, compilerDidNotFinish, compile, heapNote, killedRunMessage, silentRunMessage } = require("../../scripts/typecheck-changed-specs");
 const { parseErrors } = require("../../scripts/typecheck-specs");
 
 type BaselineEntry = { file: string; code: string; message: string; count: number };
@@ -142,6 +142,50 @@ describe("typecheck-changed-specs", () => {
       expect(run.stdout).not.toContain("NOTHING TO CHECK");
     }
   }, 20000);
+
+  it("names the heap this step was started with when the compile is killed, not a number of its own", () => {
+    // The property is the number a reader is told to re-run with after a compile dies. It has to be
+    // the flag this process was actually started with: the step runs at 6144 in CI, and a message
+    // that says 2048 sends the reader back into the same abort. A step started without a flag says
+    // so instead of naming a number it never used, so neither arm pins a literal as wrong.
+    const execArgv = process.execArgv;
+    try {
+      (process as any).execArgv = ["--max-old-space-size=6144", "--enable-source-maps"];
+      const calls: any[] = [];
+      const run = compile((...args: any[]) => {
+        calls.push(args);
+        return { status: null, stdout: "", stderr: "" };
+      });
+      expect(calls).toHaveLength(1);
+      const [, argv] = calls[0];
+      expect(argv.filter((arg: string) => arg.startsWith("--max-old-space-size="))).toEqual(["--max-old-space-size=6144"]);
+      expect(run.heap).toEqual(["--max-old-space-size=6144"]);
+      expect(heapNote(run.heap)).toContain("Run it alone, with --max-old-space-size=6144.");
+      expect(heapNote(run.heap)).not.toContain("2048");
+
+      (process as any).execArgv = ["--enable-source-maps"];
+      const bare = compile(() => ({ status: null, stdout: "", stderr: "" }));
+      expect(bare.heap).toEqual([]);
+      expect(heapNote(bare.heap)).toContain("started without one");
+      expect(heapNote(bare.heap)).not.toContain("--max-old-space-size=");
+    } finally {
+      (process as any).execArgv = execArgv;
+    }
+  });
+
+  it("tells a killed or silent reader to re-run with the flag this step was started with", () => {
+    // The sentences main() throws, built from the heap compile() reports. The step runs at 6144 in
+    // CI, so a message that names 2048 sends the reader back into the same abort; a step started
+    // with no flag says so rather than naming a number it never used.
+    const heap = ["--max-old-space-size=6144"];
+    expect(killedRunMessage(null, heap)).toContain("Run it alone, with --max-old-space-size=6144.");
+    expect(killedRunMessage(null, heap)).not.toContain("2048");
+    expect(silentRunMessage(heap)).toContain("Run it alone, with --max-old-space-size=6144.");
+    expect(silentRunMessage(heap)).not.toContain("2048");
+    expect(killedRunMessage(1, [])).toContain("started without one");
+    expect(silentRunMessage([])).toContain("started without one");
+    expect(silentRunMessage([])).not.toContain("--max-old-space-size=");
+  });
 
   it("treats only a finished compiler run as a result", () => {
     // Measured with --noEmit on this tree: 0 clean, 2 errors reported, 1 a config it

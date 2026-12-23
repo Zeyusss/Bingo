@@ -487,6 +487,44 @@ describe("a diff that changes the specs config", () => {
     }
   });
 
+  it("names the heap the killed compile was run with, not a number of the script's own", () => {
+    // The property is the sentence a reader gets when a compile is killed: it must name the value
+    // the process was actually run with. Asserting the string "2048" as wrong everywhere would be
+    // wrong itself - a step started with no flag runs at the 2048 floor, and 2048 is then the
+    // truthful thing to say. So each arm asserts equality to the effective value the spawn got.
+    const execArgv = process.execArgv;
+    const killed = () => ({ status: null, stdout: "", stderr: "" });
+    try {
+      (process as any).execArgv = ["--max-old-space-size=6144"];
+      const calls: any[] = [];
+      let thrown = "";
+      try {
+        compile("apps/order-service/tsconfig.app.json", (...args: any[]) => {
+          calls.push(args);
+          return killed();
+        });
+      } catch (error: any) {
+        thrown = String(error?.message ?? error);
+      }
+      const [, argv] = calls[0];
+      const heapArgv = argv.filter((arg: string) => arg.startsWith("--max-old-space-size="));
+      expect(heapArgv).toEqual(["--max-old-space-size=6144"]);
+      expect(thrown).toContain(`Run it alone, with ${heapArgv.join(" ")}`);
+      expect(thrown).not.toContain("--max-old-space-size=2048");
+
+      (process as any).execArgv = ["--enable-source-maps"];
+      let thrownNoFlag = "";
+      try {
+        compile("apps/order-service/tsconfig.app.json", killed);
+      } catch (error: any) {
+        thrownNoFlag = String(error?.message ?? error);
+      }
+      expect(thrownNoFlag).toContain("Run it alone, with --max-old-space-size=2048");
+    } finally {
+      (process as any).execArgv = execArgv;
+    }
+  });
+
   it("carries a killed whole-tree comparison out of the scope run instead of reporting 0", () => {
     // The scope run measured the whole tree and then returned 0, so the one step that had just
     // printed NO RESULT went green over it. A comparison that did not run is still a pass.
