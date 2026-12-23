@@ -38,11 +38,18 @@ export default function FloatingCartButton({ onClick }: FloatingCartButtonProps)
   // crowded by a control that is not part of the bar. `bottom-20` clears the bar's height; from
   // `lg` the bar is hidden (`lg:hidden` on MobileBottomNav), so the button drops back to `bottom-6`
   // and nothing moves on a desktop.
+  //
+  // The margin is the safe-area inset, and it is here rather than folded into a bigger constant on
+  // purpose: the bar grows by that inset on a device that has one (its own padding-bottom does the
+  // same), so a fixed `bottom-20` would clear a 60px bar and graze a 94px one. Both elements move
+  // by the same inset, so the clearance between them stays what it is on a device with no inset -
+  // and no browser frame reproduces a device's inset, which is why this is derived rather than
+  // measured.
   return (
     <button
       onClick={onClick}
       style={{ zIndex: LAYER.popover }}
-      className="fixed bottom-20 right-6 lg:bottom-6 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white rounded-full p-4 shadow-xl transition-all duration-300 hover:scale-110 hover:shadow-2xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 group"
+      className="fixed bottom-20 mb-[env(safe-area-inset-bottom)] right-6 lg:bottom-6 lg:mb-0 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white rounded-full p-4 shadow-xl transition-all duration-300 hover:scale-110 hover:shadow-2xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2 group"
       aria-label="Open shopping cart"
     >
       <div className="relative">
