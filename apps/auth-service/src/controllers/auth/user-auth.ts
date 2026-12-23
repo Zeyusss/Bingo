@@ -20,7 +20,7 @@ import { clearAccountFailures, recordAccountFailure } from "../../middleware/acc
 import { bumpTokenVersionFromCookies } from "../../utils/logout-sessions";
 import { clearRefreshCookie, clearRefreshCookieNamed } from "../../utils/cookies/setCookie";
 import { adminMfaSatisfied } from "@packages/libs/auth/admin-mfa";
-import { carryRecentAdminMfa } from "@packages/libs/auth/recent-reauth";
+import { carrySessionMarkers } from "@packages/libs/auth/recent-reauth";
 import * as jwt from "jsonwebtoken";
 
 // Which role each refresh cookie belongs to. The scan holds a name and a payload
@@ -684,19 +684,26 @@ export const refreshToken = async (
     );
     await retireRefreshToken(decoded);
 
-    // The admin step-up marker is keyed on the session id, so the rotation that just
-    // replaced it would silently end a code entry made a moment ago. It moves with the
-    // session, keeping the time it was written and whatever life is left.
-    if (effectiveRole === "admin" && decoded.role === "admin") {
+    // The step-up markers are keyed on the session id, so the rotation that just replaced it
+    // would silently end a password re-entry or a code entered a moment ago - the seller asked
+    // for the password again seconds after proving it, the operator for a second code in a
+    // minute. They move with the session, keeping the time each was written and whatever life
+    // is left.
+    //
+    // Both markers, for either role: the carry used to run for an admin session only, which is
+    // the half of this that was missing. A refresh that changes the role does not carry them -
+    // the key names the role, and a session's marker belongs to the role it was signed in as,
+    // not to the one it just became.
+    if (effectiveRole === decoded.role) {
       const nextJti = (jwt.decode(newRefreshToken) as { jti?: string } | null)?.jti;
       if (nextJti) {
         try {
-          await carryRecentAdminMfa(
-            { role: "admin", id: decoded.id, jti: decoded.jti },
-            { role: "admin", id: decoded.id, jti: nextJti },
+          await carrySessionMarkers(
+            { role: decoded.role, id: decoded.id, jti: decoded.jti },
+            { role: effectiveRole, id: decoded.id, jti: nextJti },
           );
         } catch {
-          // A marker that could not be carried costs one code entry, not a session.
+          // A marker that could not be carried costs one entry, not a session.
         }
       }
     }
