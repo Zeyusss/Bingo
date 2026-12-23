@@ -23,6 +23,9 @@ import { formatEgp } from "./currency";
 import { noRefundSentence } from "./refund-copy";
 import { CASE_CLOSED_NEXT_MOVE } from "./case-note";
 
+/** The neutral arm: true of every closed row, whatever closed it. */
+const CLOSED_WITHOUT_DECISION = "This case is closed.";
+
 /**
  * A decided case's own sentence, and only a decided case's.
  *
@@ -37,7 +40,11 @@ export const decidedCaseSentence = (
   amountMinor?: number | null,
   reasonCode?: string | null,
 ): string => {
-  if (!outcome) throw new Error("decidedCaseSentence was handed a case with no decision outcome");
+  // The parameter is non-nullable, so a null is a type error at the call site rather than a
+  // sentence about a decision nobody made. If one arrives anyway - a payload cast, a legacy row
+  // read through `any` - it degrades to the sentence that is true of every closed row instead of
+  // throwing: this renders a buyer's money page, and a crash there is worse than a neutral line.
+  if (!outcome) return CLOSED_WITHOUT_DECISION;
   switch (outcome) {
     case "full_refund":
       return "Your case has been decided. The decision is a full refund of this order.";
@@ -74,5 +81,5 @@ export const closedCaseSentence = (input: {
     // Nothing was decided here, and the case it was merged into is on the same order page.
     return `This case was closed as a duplicate of another case on this order. Nothing was decided here. ${tail}`;
   }
-  return `This case is closed. ${tail}`;
+  return `${CLOSED_WITHOUT_DECISION} ${tail}`;
 };

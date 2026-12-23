@@ -35,10 +35,15 @@ describe("a closed case's sentence", () => {
     }
   });
 
-  it("refuses a decided sentence with no outcome rather than falling back", () => {
+  it("never renders a decision when the outcome is missing", () => {
     // The fall-through this replaces said "Your case has been decided." for a row that had no
-    // decision, which is what put a false sentence on a collapsed duplicate.
-    expect(() => decidedCaseSentence("" as unknown as string)).toThrow(/no decision outcome/);
-    expect(() => decidedCaseSentence(null as unknown as string)).toThrow(/no decision outcome/);
+    // decision, which is what put a false sentence on a collapsed duplicate. The type stops a
+    // null at the call site; a null that arrives anyway - a cast, a legacy row read through
+    // `any` - degrades to the neutral sentence rather than throwing on a buyer's money page.
+    expect(decidedCaseSentence("" as unknown as string)).toBe("This case is closed.");
+    expect(decidedCaseSentence(null as unknown as string)).toBe("This case is closed.");
+    // And the whole closed sentence stays neutral for the same input.
+    const sentence = closedCaseSentence({ outcome: null, closeReason: null });
+    expect(sentence).not.toContain("decided. The decision");
   });
 });
