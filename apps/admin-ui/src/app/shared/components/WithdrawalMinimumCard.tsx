@@ -32,6 +32,13 @@ export const WithdrawalMinimumCard: React.FC = () => {
   const stepUp = useAdminStepUp();
   const { data, isLoading, error } = useQuery<MinimumResponse>({
     queryKey: ["withdrawal-minimum"],
+    // No retry, for the reason the commission card states (row 3862): `isLoading` is this card's
+    // first arm and a retry keeps it true, so the console's default budget - until the breaker opens
+    // or the budget runs out, five to eight seconds on the stack - showed "Loading the withdrawal
+    // minimum..." over a read that had already failed, and on one frame that spinner sat beside a
+    // card that had already printed its own failure. Two cards disagreeing about whether anything was
+    // wrong is worse than either answer.
+    retry: 0,
     queryFn: async () => {
       // Quiet: the card prints its own failure in place, for the same reason the commission
       // card does - the toast named no card and this one already says it.
