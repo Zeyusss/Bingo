@@ -3132,6 +3132,11 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
                           // The payment, so a failure can be checked against it either way: with no id
                           // the amount alone cannot separate two refunds of one figure.
                           paymentIntentId: order.paymentIntentId ?? null,
+                          // The episode this money counts, on the entry that counts it, so a release
+                          // of this movement can drop the identity with the figure it named. Without
+                          // it the key outlives the money and every later clear of the same episode
+                          // is refused as already counted, for ever.
+                          driftKey: driftIdentity,
                         }),
                       ],
                     },
