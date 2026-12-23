@@ -768,10 +768,38 @@ describe("refundReason", () => {
       settleThroughCase: true,
     };
     expect(refundReason(row)).toBe(
-      "The payment provider already sent this refund, and a case on this order is still open. Open the case and settle it to close it."
+      "The payment provider already sent this refund, and a case on this order was decided and is waiting for the hand payout to be recorded. Open the case and settle it to close it."
     );
     // Nothing left to send: the provider paid it. What is open is the case.
     expect(refundOutstanding(row)).toBe(0);
+  });
+
+  it("names the case's own state, which on these rows is decided and not open", () => {
+    // Row 3850. The sentence described the case as "still open", and the arm that puts a row on
+    // this queue selects `refundStatus: "manual_pending", status: "decided"` (orders.ts:7408) -
+    // so not one row in the population the sentence prints for has an open case. The word was
+    // doing duty for "there is a case you still have to deal with", which is a fair thing for a
+    // queue note to mean and the wrong thing for it to say: an admin who reads "still open" and
+    // then opens a decided case has been told the wrong state by the only word naming it.
+    //
+    // The assertion is on the words, because the words are the whole of the behaviour here, and
+    // it fails on the old sentence rather than passing on any sentence that mentions the case.
+    const row = {
+      id: "order-1",
+      status: "Paid",
+      total: 500,
+      refundStatus: "refunded",
+      refundedMinor: 500_00,
+      refundOwedMinor: null,
+      settleThroughCase: true,
+    };
+    const sentence = refundReason(row);
+    expect(sentence).toContain("was decided");
+    expect(sentence).toContain("waiting for the hand payout to be recorded");
+    // The status the case does not hold, in the only place the sentence could claim it.
+    expect(sentence).not.toMatch(/case on this order is still open/i);
+    // The instruction survives the rewording: settling it is still what closes it.
+    expect(sentence).toContain("Open the case and settle it to close it.");
   });
 
   it("does not deny a provider check the flag never answered, on the row's own sentence", () => {
