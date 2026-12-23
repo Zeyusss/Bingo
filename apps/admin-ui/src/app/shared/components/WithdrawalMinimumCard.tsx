@@ -33,7 +33,11 @@ export const WithdrawalMinimumCard: React.FC = () => {
   const { data, isLoading, error } = useQuery<MinimumResponse>({
     queryKey: ["withdrawal-minimum"],
     queryFn: async () => {
-      const res = await axiosInstance.get("/admin/api/withdrawal-minimum");
+      // Quiet: the card prints its own failure in place, for the same reason the commission
+      // card does - the toast named no card and this one already says it.
+      const res = await axiosInstance.get("/admin/api/withdrawal-minimum", {
+        requestOptions: { quiet: true },
+      });
       return res.data;
     },
   });

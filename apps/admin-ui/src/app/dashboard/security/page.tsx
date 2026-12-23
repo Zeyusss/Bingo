@@ -47,7 +47,14 @@ export default function SecurityPage() {
   const queryClient = useQueryClient();
   const status = useQuery<Status>({
     queryKey: ["admin-mfa-status"],
-    queryFn: async () => (await axiosInstance.get("/api/admin-mfa/status")).data,
+    // Quiet: the card prints the failure where the admin is looking, and the toast could not
+    // say which of this page's reads had failed.
+    queryFn: async () =>
+      (
+        await axiosInstance.get("/api/admin-mfa/status", {
+          requestOptions: { quiet: true },
+        })
+      ).data,
   });
 
   const [password, setPassword] = useState("");

@@ -21,7 +21,12 @@ const fetchAdmin = async ()=> {
         throw new Error('Logout in progress');
     }
     try {
-        const response = await axiosInstance.get("/api/logged-in-admin");
+        // Quiet: this runs on every screen and its failure is the hook's isError, which the
+        // callers already branch on. A toast per attempt would sit over a page that has not
+        // failed, and a 400/401 here is "nobody is signed in", not a server problem.
+        const response = await axiosInstance.get("/api/logged-in-admin", {
+          requestOptions: { quiet: true },
+        });
         return response.data.user
     } catch (error: any) {
         // A 400/401 here just means nobody is logged in - expected on public
