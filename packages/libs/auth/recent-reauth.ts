@@ -9,8 +9,13 @@
 // The session is the refresh token's id. It is the same id the CSRF token is derived from
 // (packages/libs/auth/csrf.ts): login mints one, every refresh mints a new one, logout and
 // revocation delete it. Reading it from the signed httpOnly refresh cookie means the marker
-// belongs to one browser, so a re-authentication in one tab does not unlock another device,
-// and a new refresh invalidates the marker with the session it belonged to.
+// belongs to one browser, so a re-authentication in one tab does not unlock another device.
+//
+// The id rotates on every refresh, which is why the marker is not simply keyed to it and left
+// there: a refresh landing seconds after the password check would end the window it had just
+// been given, and the seller would be asked for the password again inside the fifteen minutes
+// the screen promises. The refresh route moves the marker to the id it just minted, keeping the
+// time it was written and whatever life is left (carrySessionMarkers).
 //
 // The marker lives in Redis under a key derived from the session, with the window as its TTL.
 // Nothing here stores the password, and nothing returns one: the value is a timestamp.
@@ -83,12 +88,9 @@ export const recentAuthAt = async (session: SessionRef): Promise<Date | null> =>
 // actions that move someone's money, so a session is not enough for them either: the
 // operator re-enters a code from the authenticator, and this records when, per session,
 // for fifteen minutes. The key is the same refresh-session id the seller marker uses, so
-// the marker belongs to one browser and a new session starts without one.
-//
-// The one difference from the seller marker, and it is deliberate: a refresh rotates the
-// session id, so the marker is carried to the new id with its remaining life
-// (carryRecentAdminMfa). Without that a refresh landing seconds after a code entry would
-// silently end the window, and the operator would be asked for a code twice in a minute.
+// the marker belongs to one browser and a new session starts without one - and it is carried
+// across a refresh the same way (carrySessionMarkers), for the same reason: a refresh landing
+// seconds after a code entry would otherwise end the window it had just been given.
 export const ADMIN_MFA_TTL_SECONDS = 15 * 60;
 
 const adminKeyFor = (session: SessionRef) =>
@@ -111,16 +113,30 @@ export const recentAdminMfaAt = async (session: SessionRef): Promise<Date | null
   return Number.isNaN(at.getTime()) ? null : at;
 };
 
-/** Move the marker from the session a refresh is retiring to the one it just minted,
- * keeping the time it was written and whatever life is left. Nothing is written when
- * there is no marker: a refresh is not a re-authentication. */
-export const carryRecentAdminMfa = async (
+/** One marker, moved. The life left is read from the key rather than recomputed from the
+ * timestamp, so a carry never extends a window: a marker with four minutes left arrives with
+ * four minutes left, and one that has already expired is not resurrected. */
+const carryKey = async (fromKey: string, toKey: string): Promise<void> => {
+  const ttl = await redis.ttl(fromKey);
+  if (ttl <= 0) return;
+  const value = await redis.get(fromKey);
+  if (!value) return;
+  await redis.set(toKey, value, "EX", ttl);
+};
+
+/**
+ * Move every marker this session carries from the id a refresh is retiring to the one it just
+ * minted, keeping the time each was written and whatever life is left. Nothing is written when
+ * there is no marker: a refresh is not a re-authentication.
+ *
+ * One helper for both halves, not one per role. The seller's password re-entry and the admin's
+ * code are the same mechanism on the same key shape, and a carry that existed for only one of
+ * them is how the seller came to be asked for a password seconds after proving it.
+ */
+export const carrySessionMarkers = async (
   from: SessionRef,
   to: SessionRef,
 ): Promise<void> => {
-  const ttl = await redis.ttl(adminKeyFor(from));
-  if (ttl <= 0) return;
-  const value = await redis.get(adminKeyFor(from));
-  if (!value) return;
-  await redis.set(adminKeyFor(to), value, "EX", ttl);
+  await carryKey(keyFor(from), keyFor(to));
+  await carryKey(adminKeyFor(from), adminKeyFor(to));
 };

@@ -379,7 +379,11 @@ export const updateSellerPassword = async (
 //
 // The session is the seller refresh token's id, read from the signed httpOnly cookie, so
 // the marker belongs to one browser: a re-authentication in one tab does not unlock another
-// device, and a refresh starts a new session with no marker of its own.
+// device. That id rotates on every refresh, so the refresh route carries the marker to the id
+// it mints, with whatever life is left (carrySessionMarkers in packages/libs/auth/recent-reauth.ts)
+// - without that, a refresh landing seconds after this route wrote the marker ended the window
+// the seller had just proved, and the password was asked for again inside the fifteen minutes
+// this route's own reply promises.
 export const reAuthSeller = async (req: any, res: Response, next: NextFunction) => {
   try {
     const sellerId = req.seller?.id;
