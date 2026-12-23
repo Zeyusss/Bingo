@@ -2421,11 +2421,20 @@ describe("a refund that is committed but has not settled", () => {
     expect(wallet.wallet.refundReservedMinor).toBe(18000);
 
     const methodId = await payoutMethodFor(fresh);
-    // 1.00 EGP is the smallest payout on this channel, so this reaches the balance check
-    // rather than stopping on the minimum.
-    const refused = await askToWithdraw(fresh, 100, methodId);
-    expect(refused.status).toBe(409);
-    expect(refused.body.message).toBe("You can request up to 0.00 EGP right now.");
+    // 1.00 EGP is the smallest payout on this channel, and that stops being the relevant bound the
+    // moment the platform floor is higher: this request now stops at the floor, before the balance
+    // check, and the sentence names the figure and where it came from.
+    const belowFloor = await askToWithdraw(fresh, 100, methodId);
+    expect(belowFloor.status).toBe(400);
+    expect(belowFloor.body.message).toBe(
+      "The smallest withdrawal is 100.00 EGP, the platform's default minimum. You asked for 1.00 EGP.",
+    );
+
+    // The balance path keeps its own case rather than losing it to the floor: above 100 EGP the
+    // request reaches the ceiling, and the 409 and its sentence are what this half is here for.
+    const aboveFloor = await askToWithdraw(fresh, 20000, methodId);
+    expect(aboveFloor.status).toBe(409);
+    expect(aboveFloor.body.message).toBe("You can request up to 0.00 EGP right now.");
   }, 30000);
 
   it("splits a shortfall into what is settled and what is only reserved", async () => {
