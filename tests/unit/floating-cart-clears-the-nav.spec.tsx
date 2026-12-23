@@ -40,5 +40,9 @@ it("floats above the bottom nav on a phone, and back to the corner on a desktop"
   const classes = getByLabelText("Open shopping cart").className.split(/\s+/);
   expect(classes).toContain("bottom-20");
   expect(classes).toContain("lg:bottom-6");
+  // The clearance is derived from the same inset the bar pads itself with, so a device with a home
+  // indicator moves both and the gap between them does not change.
+  expect(classes).toContain("mb-[env(safe-area-inset-bottom)]");
+  expect(classes).toContain("lg:mb-0");
   expect(classes).not.toContain("bottom-6");
 });

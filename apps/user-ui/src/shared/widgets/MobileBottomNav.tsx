@@ -42,7 +42,7 @@ const MobileBottomNav = () => {
       {/* Chrome, the same rung as the header: this bar is on screen with the drawer and must sit under
           its scrim, not tie it and win by document order. */}
       <nav
-        className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 shadow-md flex justify-around py-2 lg:hidden"
+        className="fixed bottom-0 left-0 right-0 bg-white border-t border-gray-200 shadow-md flex justify-around pt-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] lg:hidden"
         style={{ zIndex: LAYER.chrome }}
       >
         {navItems.map(({ href, label, icon: Icon, count }) => {
