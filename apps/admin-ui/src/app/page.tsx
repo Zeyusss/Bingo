@@ -8,7 +8,7 @@ import axios, { AxiosError } from "axios";
 import { Modal } from "packages/ui";
 
 import { setLoggingOut } from "../utils/axiosInstance";
-import useAdmin, { setAdminLoggingOut } from "../hooks/useAdmin";
+import useAdmin, { isAdminAuthFailure, setAdminLoggingOut } from "../hooks/useAdmin";
 
 // Signing in, in the two steps the server now requires (docs/security/admin-2fa.md).
 //
@@ -56,7 +56,19 @@ const Page = () => {
   const [useRecovery, setUseRecovery] = useState(false);
   const [copied, setCopied] = useState<"secret" | "codes" | null>(null);
   const router = useRouter();
-  const { admin, isLoading, refetch } = useAdmin();
+  const { admin, isLoading, isError, error, refetch } = useAdmin();
+
+  // A session read that failed is not the same thing as nobody being signed in, and this page
+  // is where the difference matters: `isAdminAuthFailure` says the server answered that there is
+  // no session (400/401, or a 403 for a demoted admin), and anything else - a 500, a dropped
+  // connection - means the question was never answered. The form below renders either way, so
+  // without this line a failed read was indistinguishable from being signed out, and an admin
+  // who was still signed in typed their password again to find out.
+  //
+  // The sentence says what happened and offers the one control this page has: the same read,
+  // asked again. It does not promise a session exists or that one does not - the read that would
+  // say so is the read that failed.
+  const sessionUnreadable = isError && !isAdminAuthFailure(error);
 
   useEffect(() => {
     if (!isLoading && admin) {
@@ -324,6 +336,19 @@ const Page = () => {
           {step === "enrol" && "Set up your authenticator"}
           {step === "codes" && "Your recovery codes"}
         </p>
+
+        {sessionUnreadable && (
+          <p
+            role="status"
+            className="w-full mb-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+          >
+            We could not check whether you are already signed in, so this form may be asking you
+            for a password you do not need.{" "}
+            <button type="button" onClick={() => refetch()} className="underline">
+              Try again
+            </button>
+          </p>
+        )}
 
         {step === "password" && (
           <form
