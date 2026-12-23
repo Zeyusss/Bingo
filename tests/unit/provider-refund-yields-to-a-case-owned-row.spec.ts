@@ -1,10 +1,14 @@
-// A provider refund on a replaced session records the fact without overwriting a case's figure.
+// A provider refund on a close records the fact without overwriting a case's figure.
 //
-// The two close arms used to write settledRefundRecord/refundRecord under `where: { id, status }`
+// The close arms used to write settledRefundRecord/refundRecord under `where: { id, status }`
 // alone, so an order a case had priced (refundStatus "manual_pending") or a person was settling
 // had its refund fields overwritten by the webhook, and the case's own settle route then matched
 // nothing. The provider has already sent the money back - that is what puts the handler there -
 // so the close cannot refuse the fact. It declines the row and records the fact on the log.
+//
+// Row 3469 is the second half of that: the replaced-session claim and its reclaim were given the
+// refusal in #2313, and the seller-unavailable close and the completion-refused close kept a
+// claim that matched on id and status alone, so the same overwrite was still reachable there.
 import fs from "fs";
 import path from "path";
 
@@ -32,7 +36,7 @@ import {
   providerCloseNeedsNoRefundRecord,
   orderCarriesARefundRecord,
   noteProviderRefundOwnedElsewhere,
-} from "../../apps/order-service/src/controllers/order/orders";
+} from "../../apps/order-service/src/utils/provider-refund-owned-elsewhere";
 
 const db = prisma as any;
 const append = recordOrderEventOnly as unknown as jest.Mock;
@@ -64,6 +68,42 @@ describe("the provider-side close yields a refund a case or a person owns", () =
     expect(claimMatches(row)).toBe(false);
     // And the close knows why it did not claim it, so the fact is recorded on the log instead.
     expect(orderCarriesARefundRecord(row)).toBe(true);
+  });
+
+  // The obligation that runs before the send mints an identity and marks the row pending with it;
+  // the close that runs after the send claims the row by that value. This is the shape that decides
+  // whether the guard refuses its own writer as well as a case's.
+  const claimAccepts = (row: Record<string, any>, writtenBy?: string) => {
+    const clause: any = providerCloseNeedsNoRefundRecord(writtenBy);
+    const arms: any[] = clause.OR ?? [clause];
+    return arms.some((arm) =>
+      Object.entries(arm).every(([field, expected]) => {
+        if (expected && typeof expected === "object" && "isSet" in (expected as any)) return row[field] === undefined;
+        return row[field] === expected;
+      }),
+    );
+  };
+
+  it("closes the row its own obligation marked pending, and refuses the same row marked by another run", () => {
+    const mine = "run-that-is-closing";
+    const earlier = "run-from-an-earlier-attempt";
+    const markedBy = (writer?: string) => ({
+      id: "order-1",
+      status: "abandoned",
+      refundStatus: "pending",
+      ...(writer ? { refundWriterId: writer } : {}),
+    });
+
+    // Its own pending record: claimed. Without this the session refunds and never closes, which is
+    // the defect the four doors were refusing into.
+    expect(claimAccepts(markedBy(mine), mine)).toBe(true);
+    // Another run's pending record: refused. Accepting "pending" on its own would pass the case
+    // above and reopen row 3806 - a previous attempt's record is indistinguishable by status.
+    expect(claimAccepts(markedBy(earlier), mine)).toBe(false);
+    // A pending record written before the obligation recorded an identity: refused the same way.
+    expect(claimAccepts(markedBy(), mine)).toBe(false);
+    // And a close that was given no identity claims no pending record at all.
+    expect(claimAccepts(markedBy(mine))).toBe(false);
   });
 
   it("claims a row that carries no refund record, in both shapes the collection holds", () => {
@@ -115,16 +155,28 @@ describe("the provider-side close yields a refund a case or a person owns", () =
     expect(append.mock.calls[0][1].kind).toBe("refund_committed");
   });
 
-  it("carries the guard on both close arms", () => {
-    const source = fs.readFileSync(
-      path.join(process.cwd(), "apps/order-service/src/controllers/order/orders.ts"),
-      "utf8",
-    );
-    const guarded = source.match(/AND: \[[^\]]*providerCloseNeedsNoRefundRecord\(\)[^\]]*\]/g) ?? [];
-    expect(guarded.length).toBe(2);
-    // Both arms note the refund they declined to write.
-    expect(source.match(/noteProviderRefundOwnedElsewhere\(\{/g)?.length).toBe(2);
+  it("carries the guard on every close arm, in both files that close an order", () => {
+    const read = (relative: string) => fs.readFileSync(path.join(process.cwd(), relative), "utf8");
+    const orders = read("apps/order-service/src/controllers/order/orders.ts");
+    const shared = read("apps/order-service/src/controllers/order/shared.ts");
+    // The claim takes the identity the obligation minted for this run, so every arm has to pass
+    // one: a call with no argument falls back to refusing every record, including its own.
+    const guarded = /AND: \[[^\]]*providerCloseNeedsNoRefundRecord\(\w+\.identity\)[^\]]*\]/g;
+    // The replaced-session claim, its reclaim, and the seller-unavailable close.
+    expect(orders.match(guarded)?.length).toBe(3);
+    // The completion-refused close.
+    expect(shared.match(guarded)?.length).toBe(1);
+    // The two replaced-session arms note the refund they declined to write, and name themselves.
+    expect((orders.match(/noteProviderRefundOwnedElsewhere\(\{/g) ?? []).length).toBe(2);
+    // The two session-ending closes do not, and the absence is pinned rather than assumed: each
+    // refuses the run earlier, before the provider is asked, so a note written from its claim could
+    // never fire. Measured on both specs - the note was called on none of the nine rows that carry
+    // a record. A branch added back here is dead code claiming to be the audible half of a refusal.
+    expect((shared.match(/noteProviderRefundOwnedElsewhere\(\{/g) ?? []).length).toBe(0);
+    expect(orders).not.toContain('arm: "seller-unavailable"');
+    expect(shared).not.toContain('arm: "completion-refused"');
   });
+
 });
 
 // The claim's clause read as a predicate over a row: `unset(field)` is the two-arm OR, and a

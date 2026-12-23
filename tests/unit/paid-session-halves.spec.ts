@@ -386,7 +386,14 @@ describe("a success on a session the buyer already replaced", () => {
         id: "o2",
         status: "abandoned",
         AND: [
-          { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
+          {
+            OR: [
+              { refundStatus: null },
+              { refundStatus: { isSet: false } },
+              // The obligation this same run wrote before the send, by the identity it minted there.
+              { refundStatus: "pending", refundWriterId: expect.any(String) },
+            ],
+          },
           // The settled marker pinned to the figure this request read. This order carries none,
           // which is the absent-column arm - the arm a fresh row takes.
           { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },

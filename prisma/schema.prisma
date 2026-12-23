@@ -680,6 +680,12 @@ model orders {
   // refund: a reader that treats the two alike tells the buyer the opposite of what
   // is happening to their money (row 1104).
   refundStatus            String?
+  // The obligation write that marked this row pending, by the identity it minted for itself.
+  // The close that follows the send claims the row it just marked by this value, so a close
+  // refuses a pending record it did not write - a previous attempt's, or a case's - and still
+  // closes the one it did. Absent on rows written before the obligation recorded one, which
+  // reads as "not this run's" and is refused, the safe direction.
+  refundWriterId          String?
   // Set when a refund at the payment provider could not be attributed to this
   // order: a partial refund on a payment that covers several orders, with no
   // refund naming one. The money moved, so a case must not decide a refund of its

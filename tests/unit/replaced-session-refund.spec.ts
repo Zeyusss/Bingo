@@ -81,6 +81,14 @@ const NOTHING_SETTLED_ELSEWHERE = {
     { refundStatus: { notIn: ["refunded", "disputed", "manual_pending"] } },
   ],
 };
+/** The close's guard: no record at all, or the pending record this run's own obligation wrote. */
+const claimGuard = (writtenBy: string) => ({
+  OR: [
+    { refundStatus: null },
+    { refundStatus: { isSet: false } },
+    { refundStatus: "pending", refundWriterId: writtenBy },
+  ],
+});
 import { releaseReservation } from "../../apps/order-service/src/utils/stock-reservation";
 import redis from "@packages/libs/redis";
 import { RECONCILIATION_QUEUE_KEY } from "../../apps/order-service/src/utils/reconciliation-queue";
@@ -181,6 +189,12 @@ describe("payment succeeded on a replaced session", () => {
       { id: "order-a", status: "abandoned", AND: [NOTHING_SETTLED_ELSEWHERE] },
     ]);
     writes.slice(0, 2).forEach((c: any) => expect(c.data.refundStatus).toBe("pending"));
+    // One identity per obligation call, written with the record and handed to the close that
+    // follows it. That is what lets the claim accept its own writer without accepting anyone
+    // else's pending record, so it is asserted here rather than left implicit.
+    const writer = writes[0].data.refundWriterId;
+    expect(typeof writer).toBe("string");
+    expect(writes[1].data.refundWriterId).toBe(writer);
     // Then the claim that closes each order and records the outcome.
     // The close carries the refund guard now: a row that already holds a refund record is not
     // the row this close pays. The order targeting is still pinned by `id` and `status`, and the
@@ -189,8 +203,8 @@ describe("payment succeeded on a replaced session", () => {
     // that read and this write cannot have moved it. The fixture's orders carry no marker, which
     // is why the pin reads as the absent-column arm - and that is the arm a fresh row takes.
     expect(writes.slice(2, 4).map((c: any) => c.where)).toEqual([
-      { id: "order-p", status: "pending_payment", AND: [unset("refundStatus"), unset("refundSettledMinor")] },
-      { id: "order-a", status: "abandoned", AND: [unset("refundStatus"), unset("refundSettledMinor")] },
+      { id: "order-p", status: "pending_payment", AND: [claimGuard(writer), unset("refundSettledMinor")] },
+      { id: "order-a", status: "abandoned", AND: [claimGuard(writer), unset("refundSettledMinor")] },
     ]);
     // Then a sweep for an order the cron abandoned between the read and the claim.
     // One update per order, because each order records its own refundedMinor and
@@ -202,12 +216,12 @@ describe("payment succeeded on a replaced session", () => {
       {
         id: "order-p",
         status: "abandoned",
-        AND: [unset("needsReconciliationAt"), unset("refundStatus"), unset("refundSettledMinor")],
+        AND: [unset("needsReconciliationAt"), claimGuard(writer), unset("refundSettledMinor")],
       },
       {
         id: "order-a",
         status: "abandoned",
-        AND: [unset("needsReconciliationAt"), unset("refundStatus"), unset("refundSettledMinor")],
+        AND: [unset("needsReconciliationAt"), claimGuard(writer), unset("refundSettledMinor")],
       },
     ]);
     writes.slice(2).forEach((c: any) => expect(c.data.status).toBe("Cancelled"));
@@ -289,12 +303,15 @@ describe("payment succeeded on a replaced session", () => {
       status: "pending_payment",
       AND: [NOTHING_SETTLED_ELSEWHERE],
     });
+    const writer = db.orders.updateMany.mock.calls[0][0].data.refundWriterId;
+    expect(typeof writer).toBe("string");
     expect(db.orders.updateMany.mock.calls[1][0].where).toEqual({
       id: "order-p",
       status: "pending_payment",
-      // The close's own guard: it pays nobody only when the row holds no refund record - and the
+      // The close's own guard: it pays nobody when the row holds a record this run did not write,
+      // and it accepts the pending record the obligation above wrote by that identity - plus the
       // settled marker pinned to the figure this request read, which for this row is absent.
-      AND: [unset("refundStatus"), unset("refundSettledMinor")],
+      AND: [claimGuard(writer), unset("refundSettledMinor")],
     });
   });
 
