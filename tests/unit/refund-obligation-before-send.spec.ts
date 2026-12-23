@@ -53,7 +53,7 @@ describe("the refund obligation written before a send", () => {
   it("records a pending refund and the figure owed, not a refunded one", async () => {
     const double = install([seedRow()]);
 
-    const claimed = await recordRefundObligation(double.client, [
+    const { claimed } = await recordRefundObligation(double.client, [
       { id: "order-1", status: "pending_payment", total: 100 },
     ]);
 
@@ -105,7 +105,7 @@ describe("the refund obligation written before a send", () => {
     // alone, which leaves a pending_payment row carrying manual inside every arm's selection.
     const double = install([seedRow({ refundStatus: "manual", refundOwedMinor: 10_000 })]);
 
-    const claimed = await recordRefundObligation(double.client, [
+    const { claimed } = await recordRefundObligation(double.client, [
       { id: "order-1", status: "pending_payment", total: 100 },
     ]);
 
@@ -122,7 +122,7 @@ describe("the refund obligation written before a send", () => {
     // So the claim turns the row into pending and the next sweep asks the provider.
     const double = install([seedRow({ refundStatus: "unverified" })]);
 
-    const claimed = await recordRefundObligation(double.client, [
+    const { claimed } = await recordRefundObligation(double.client, [
       { id: "order-1", status: "pending_payment", total: 100 },
     ]);
 
@@ -133,7 +133,7 @@ describe("the refund obligation written before a send", () => {
   it("skips exactly the three states the recorder refuses to price again", async () => {
     for (const settled of ["refunded", "disputed", "manual_pending"]) {
       const double = install([seedRow({ refundStatus: settled, refundedMinor: 10_000 })]);
-      const claimed = await recordRefundObligation(double.client, [
+      const { claimed } = await recordRefundObligation(double.client, [
         { id: "order-1", status: "pending_payment", total: 100 },
       ]);
       expect({ settled, claimed }).toEqual({ settled, claimed: [] });
@@ -144,7 +144,7 @@ describe("the refund obligation written before a send", () => {
   it("leaves a row another run already recorded alone", async () => {
     const double = install([seedRow({ refundStatus: "refunded", refundedMinor: 10_000 })]);
 
-    const claimed = await recordRefundObligation(double.client, [
+    const { claimed } = await recordRefundObligation(double.client, [
       { id: "order-1", status: "pending_payment", total: 100 },
     ]);
 

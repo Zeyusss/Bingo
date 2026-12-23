@@ -426,7 +426,7 @@ export const handlePaidOrderCannotComplete = async (details: {
   // The obligation before the send, for the window the claim below cannot cover: with nothing
   // written, a buyer's cancel reads this row as an unpaid order and closes it with no refund
   // recorded. See recordRefundObligation.
-  await recordRefundObligation(prisma, cancelled);
+  const completionObligation = await recordRefundObligation(prisma, cancelled);
   try {
     const result = await processRefund({
       // A real order id, so a refund that reached Stripe before an error is found by the reconcile
@@ -514,7 +514,7 @@ export const handlePaidOrderCannotComplete = async (details: {
         // and this write raises it alone, and an unpinned increment would land on a figure that
         // has already moved and overshoot.
         AND: [
-          providerCloseNeedsNoRefundRecord(),
+          providerCloseNeedsNoRefundRecord(completionObligation.identity),
           sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null),
         ],
       },

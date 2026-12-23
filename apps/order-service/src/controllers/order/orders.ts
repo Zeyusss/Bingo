@@ -1387,7 +1387,7 @@ export const createOrder = async (
           let refundId: string | undefined;
           // The obligation before the send, so the window below is not one a reader of the row
           // can mistake for an unpaid order. See recordRefundObligation.
-          await recordRefundObligation(prisma, orders);
+          const replacedObligation = await recordRefundObligation(prisma, orders);
           try {
             const { processRefund } = require("../../utils/processRefund") as typeof import("../../utils/processRefund");
             const result = await processRefund({
@@ -1496,7 +1496,7 @@ export const createOrder = async (
                   // every other term still matches and the increment lands on a marker that has
                   // already moved. Pinned, that race makes the write match nothing.
                   AND: [
-                    providerCloseNeedsNoRefundRecord(),
+                    providerCloseNeedsNoRefundRecord(replacedObligation.identity),
                     sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null),
                   ],
                 },
@@ -1573,7 +1573,7 @@ export const createOrder = async (
                 // it, so it has to be the marker this request read.
                 AND: [
                   unset("needsReconciliationAt"),
-                  providerCloseNeedsNoRefundRecord(),
+                  providerCloseNeedsNoRefundRecord(replacedObligation.identity),
                   sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null),
                 ],
               },
@@ -1661,7 +1661,7 @@ export const createOrder = async (
         // as the replaced-session arm above.
         let refundId: string | undefined;
         // The same obligation-first write as the replaced-session arm, for the same window.
-        await recordRefundObligation(prisma, orders);
+        const sellerUnavailableObligation = await recordRefundObligation(prisma, orders);
         try {
           const { processRefund } = require("../../utils/processRefund") as typeof import("../../utils/processRefund");
           const result = await processRefund(
@@ -1736,7 +1736,7 @@ export const createOrder = async (
                 // refuses it. The marker is pinned for the reason that claim states - the settled
                 // write below increments it, so it has to be the one this request read.
                 AND: [
-                  providerCloseNeedsNoRefundRecord(),
+                  providerCloseNeedsNoRefundRecord(sellerUnavailableObligation.identity),
                   sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null),
                 ],
               },

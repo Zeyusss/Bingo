@@ -141,7 +141,14 @@ describe("a seller who is blocked or deleted by the time the payment lands", () 
         // The figure this write records is only safe over the one it read: the fixture row has no
         // refund marker, so the pin's absent-column arm is what it matches.
         AND: [
-          { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
+          {
+            OR: [
+              { refundStatus: null },
+              { refundStatus: { isSet: false } },
+              // The obligation this same run wrote before the send, by the identity it minted there.
+              { refundStatus: "pending", refundWriterId: expect.any(String) },
+            ],
+          },
           { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },
         ],
       },

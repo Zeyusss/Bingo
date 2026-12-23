@@ -44,7 +44,21 @@ import { recordOrderEventOnly, type OrderEventInput } from "./order-events";
 //
 // `unset` is the shared filter for an optional column on this collection, because Prisma does
 // not match `{ refundStatus: null }` against a field that was never written.
-export const providerCloseNeedsNoRefundRecord = (): Record<string, any> => unset("refundStatus");
+//
+// The one exception is the record this run wrote itself. `recordRefundObligation` marks every row
+// it claims pending before the send, and the close that follows the send runs in the same handler:
+// a claim that refuses every record refuses its own obligation, and the session then refunds
+// without closing. So the claim takes the identity that obligation minted, and accepts a pending
+// record only when that identity is the one on the row. An earlier attempt's pending record
+// carries an earlier identity and is refused, and a case's record is refused in every shape - the
+// identity is what separates "I wrote this" from "someone wrote this", which `refundStatus` alone
+// cannot do. `writtenBy` is only ever the value `recordRefundObligation` returned to this caller;
+// it is never taken from a request, an event or another function's argument.
+export const providerCloseNeedsNoRefundRecord = (writtenBy?: string | null): Record<string, any> => {
+  const noRecord = unset("refundStatus");
+  if (!writtenBy) return noRecord;
+  return { OR: [...(noRecord as any).OR, { refundStatus: "pending", refundWriterId: writtenBy }] };
+};
 
 /** Does this order carry a refund record this close must not write over? */
 export const orderCarriesARefundRecord = (order: any): boolean => {

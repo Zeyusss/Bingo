@@ -173,7 +173,14 @@ describe("handlePaidOrderCannotComplete", () => {
         id: "o1",
         status: "abandoned",
         AND: [
-          { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
+          {
+            OR: [
+              { refundStatus: null },
+              { refundStatus: { isSet: false } },
+              // The obligation this same run wrote before the send, by the identity it minted there.
+              { refundStatus: "pending", refundWriterId: expect.any(String) },
+            ],
+          },
           { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },
         ],
       },
@@ -199,7 +206,14 @@ describe("handlePaidOrderCannotComplete", () => {
         // The same pin. This row carries no marker either, so it takes the absent-column arm too;
         // the 8,000 is the figure the write records, not the one it read.
         AND: [
-          { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
+          {
+            OR: [
+              { refundStatus: null },
+              { refundStatus: { isSet: false } },
+              // The obligation this same run wrote before the send, by the identity it minted there.
+              { refundStatus: "pending", refundWriterId: expect.any(String) },
+            ],
+          },
           { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },
         ],
       },

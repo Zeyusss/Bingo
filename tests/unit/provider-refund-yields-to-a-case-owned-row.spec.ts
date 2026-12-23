@@ -70,6 +70,42 @@ describe("the provider-side close yields a refund a case or a person owns", () =
     expect(orderCarriesARefundRecord(row)).toBe(true);
   });
 
+  // The obligation that runs before the send mints an identity and marks the row pending with it;
+  // the close that runs after the send claims the row by that value. This is the shape that decides
+  // whether the guard refuses its own writer as well as a case's.
+  const claimAccepts = (row: Record<string, any>, writtenBy?: string) => {
+    const clause: any = providerCloseNeedsNoRefundRecord(writtenBy);
+    const arms: any[] = clause.OR ?? [clause];
+    return arms.some((arm) =>
+      Object.entries(arm).every(([field, expected]) => {
+        if (expected && typeof expected === "object" && "isSet" in (expected as any)) return row[field] === undefined;
+        return row[field] === expected;
+      }),
+    );
+  };
+
+  it("closes the row its own obligation marked pending, and refuses the same row marked by another run", () => {
+    const mine = "run-that-is-closing";
+    const earlier = "run-from-an-earlier-attempt";
+    const markedBy = (writer?: string) => ({
+      id: "order-1",
+      status: "abandoned",
+      refundStatus: "pending",
+      ...(writer ? { refundWriterId: writer } : {}),
+    });
+
+    // Its own pending record: claimed. Without this the session refunds and never closes, which is
+    // the defect the four doors were refusing into.
+    expect(claimAccepts(markedBy(mine), mine)).toBe(true);
+    // Another run's pending record: refused. Accepting "pending" on its own would pass the case
+    // above and reopen row 3806 - a previous attempt's record is indistinguishable by status.
+    expect(claimAccepts(markedBy(earlier), mine)).toBe(false);
+    // A pending record written before the obligation recorded an identity: refused the same way.
+    expect(claimAccepts(markedBy(), mine)).toBe(false);
+    // And a close that was given no identity claims no pending record at all.
+    expect(claimAccepts(markedBy(mine))).toBe(false);
+  });
+
   it("claims a row that carries no refund record, in both shapes the collection holds", () => {
     // Checkout writes the column as null; the rows older than that write carry it absent.
     expect(claimMatches({ id: "order-1", status: "abandoned", refundStatus: null })).toBe(true);
@@ -123,7 +159,9 @@ describe("the provider-side close yields a refund a case or a person owns", () =
     const read = (relative: string) => fs.readFileSync(path.join(process.cwd(), relative), "utf8");
     const orders = read("apps/order-service/src/controllers/order/orders.ts");
     const shared = read("apps/order-service/src/controllers/order/shared.ts");
-    const guarded = /AND: \[[^\]]*providerCloseNeedsNoRefundRecord\(\)[^\]]*\]/g;
+    // The claim takes the identity the obligation minted for this run, so every arm has to pass
+    // one: a call with no argument falls back to refusing every record, including its own.
+    const guarded = /AND: \[[^\]]*providerCloseNeedsNoRefundRecord\(\w+\.identity\)[^\]]*\]/g;
     // The replaced-session claim, its reclaim, and the seller-unavailable close.
     expect(orders.match(guarded)?.length).toBe(3);
     // The completion-refused close.
