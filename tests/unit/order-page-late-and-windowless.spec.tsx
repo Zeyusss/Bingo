@@ -44,6 +44,7 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 import { formatDay } from "@packages/utils/date";
 import { deriveOrderState } from "@packages/utils/order-state";
 import { orderHeadlineForScreen } from "@packages/utils/order-headline";
+import { readHeadlineForOrder } from "@packages/utils/order-headline-for-order";
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -392,6 +393,49 @@ describe("a legacy order the fold cannot answer", () => {
       ...over,
     });
   };
+
+  // The two columns can disagree on a row with no log, and the page has to pick one. ORD-9502579 is
+  // the row where it picked wrong: status Cancelled, delivery column still Shipped, so the box
+  // printed "Shipped" directly above "This order was cancelled". These two cases serve the headline
+  // the service now sends for each shape - built through the reader, so the render case covers the
+  // wiring rather than a hand-typed payload - and ORD-1048 is the control that must not move.
+  const recordHeadline = (row: Record<string, any>) =>
+    readHeadlineForOrder(row as never, null, null, false, undefined, "buyer");
+
+  it("prints the status column's ending on a cancelled row whose delivery column still says Shipped", async () => {
+    const row = { status: "Cancelled", deliveryStatus: "Shipped", paymentMethod: "Credit Card", total: 200 };
+    answer(order({ ...row, estimatedDeliveryAt: yesterday, state: null, orderHeadline: recordHeadline(row) }));
+    render(<OrderPage />);
+
+    const block = await screen.findByTestId("status-block");
+    expect(block.textContent).toContain("Cancelled");
+    // The sentence under it is the page's limit sentence, not the record sentence: "this is the step
+    // its record shows" would call a cancellation a step, which is the contradiction this cut is
+    // about, one line quieter.
+    expect(block.textContent).toContain("we cannot show its progress on this page");
+    expect(block.textContent).not.toContain("this is the step its record shows");
+    // The contradiction the row shipped with: the step above its own cancellation.
+    expect(block.textContent).not.toContain("Shipped");
+    expect(screen.queryByText(/It has left the shop/)).toBeNull();
+    // And nothing on the row still promises a delivery or calls it late.
+    expect(screen.queryByText(/Estimated delivery/)).toBeNull();
+    expect(screen.queryByTestId("status-late")).toBeNull();
+  });
+
+  it("keeps the step, the missed date and the estimate on the paid control row", async () => {
+    // ORD-1048: same no-log shape, status Paid. Nothing about a paid order's record changed in this
+    // cut, so all three readings stay - the step the record has, the date that has gone by, and the
+    // promise under it.
+    const row = { status: "Paid", deliveryStatus: "Shipped", paymentMethod: "Credit Card", total: 200 };
+    answer(order({ ...row, estimatedDeliveryAt: yesterday, state: null, orderHeadline: recordHeadline(row) }));
+    render(<OrderPage />);
+
+    const block = await screen.findByTestId("status-block");
+    expect(block.textContent).toContain("Shipped");
+    const late = await screen.findByTestId("status-late");
+    expect(late.textContent).toContain("with the carrier");
+    expect(screen.getByText(/Estimated delivery/)).toBeTruthy();
+  });
 
   it("says the step the record has, and says it is the record and not the progress", async () => {
     answer(legacy());
