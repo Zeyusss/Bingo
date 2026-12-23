@@ -78,8 +78,8 @@ describe("the nightly replay's record carries the whole replay", () => {
     // The count reached the sentence through the real summariser, not through a literal this
     // file rebuilt: that is the defect the reconstruction had, and this is the assertion that
     // would have caught it.
-    expect(record.error).toContain("3 order(s) left out because their sessionId is not one this checkout minted");
-    expect(mockLoggerError.mock.calls[0][0]).toContain("3 order(s) left out because their sessionId is not one this checkout minted");
+    expect(record.error).toContain("3 order(s) not compared: their session id is not a bare UUID");
+    expect(mockLoggerError.mock.calls[0][0]).toContain("3 order(s) not compared: their session id is not a bare UUID");
   });
 
   it("still records a quiet night as a success, and says nothing about fixtures", async () => {

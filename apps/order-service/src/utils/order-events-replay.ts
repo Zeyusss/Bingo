@@ -122,13 +122,18 @@ export const summariseReplayFindings = (
   // could believe that was repaired, so the line says how many, and says nothing on the
   // ordinary night when the count is zero.
   const healed = heals > 0 ? `; ${heals} log(s) healed to their version` : "";
-  // Rows left out because their sessionId is not one this checkout minted (see PRODUCT_SESSION_ID).
+  // Rows left out because their sessionId is not a bare UUID - the shape the checkout mints, and
+  // the whole of what this test establishes (see PRODUCT_SESSION_ID). The sentence states the test
+  // and stops there: it cannot say who wrote the row, because a row written by a path that does not
+  // mint a UUID looks exactly like a fixture to it, so a sentence naming the minting would be
+  // deciding between the two on evidence that cannot separate them. The reason the shape is the
+  // rule, and what it cannot tell you, are in that comment rather than in the line a person reads.
   // Said out loud, because a filtered baseline that does not name its filter reads as a clean one.
   // The window is named when the count is the page's, not the table's: "N left out" over a bounded
   // read is a statement about the first N rows, and saying so is what makes it true.
   const excluded =
     excludedFixtures > 0
-      ? `; ${excludedFixtures}${excludedOver === "page" ? ` of the first ${orders + excludedFixtures} read` : ""} order(s) left out because their sessionId is not one this checkout minted`
+      ? `; ${excludedFixtures}${excludedOver === "page" ? ` of the first ${orders + excludedFixtures} read` : ""} order(s) not compared: their session id is not a bare UUID`
       : "";
   const summary =
     `${findings.length} finding(s) across ${ordersWithFindings} order(s): ${contradicting} where the log contradicts the row, ` +
@@ -160,9 +165,10 @@ export type ProjectionDrift = {
 export type ProjectionReplay = {
   orders: number;
   /**
-   * Orders left out of the comparison because they are fixtures rather than the product's rows
-   * (see PRODUCT_SESSION_ID). Reported, never silently dropped: a baseline that excludes rows
-   * has to say how many, or the next reader cannot tell a quiet night from a filtered one.
+   * Orders left out of the comparison because their session id is not a bare UUID - the test is
+   * the shape, not who minted the row (see PRODUCT_SESSION_ID). Reported, never silently dropped: a
+   * baseline that excludes rows has to say how many, or the next reader cannot tell a quiet night
+   * from a filtered one.
    */
   excludedFixtures: number;
   /**
