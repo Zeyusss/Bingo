@@ -364,7 +364,12 @@ it("does not say the amount could not be read while the wallet read is paused", 
 
     await waitFor(() => expect(screen.getByTestId("balance-card")).toBeTruthy());
     expect(screen.queryByText(/could not be read just now/)).toBeNull();
-    expect(screen.getByTestId("balance-card").textContent).toContain("—");
+    // The figure's own node, not the card's whole text. The card has a second dash - the "Waiting
+    // on us" arm prints one while wallet.isPending, which is true for a paused read - so an
+    // assertion over the card's textContent passed on a dash that belongs to a different arm.
+    // Blanking the figure's own dash left this case green, which is the whole defect: the clause
+    // meant to pin the figure could not fail. Pointed at the node, it can.
+    expect(screen.getByTestId("available-balance-figure").textContent).toContain("—");
   } finally {
     onlineManager.setOnline(true);
   }
