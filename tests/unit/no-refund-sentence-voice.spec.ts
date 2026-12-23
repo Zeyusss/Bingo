@@ -42,15 +42,23 @@ describe("the no-refund sentence", () => {
     }
   });
 
-  it("is read from the shared module by the case page, not written again there", () => {
+  it("is read from the shared module by the closed-case copy, not written again there", () => {
+    // The page's sentences moved into packages/utils/case-closed-sentence.ts when a closed row
+    // stopped meaning a decided one; the sentence is still built from the one function rather than
+    // from a string of its own, and the check follows it rather than the file it used to live in.
+    const copy = fs.readFileSync(path.resolve(__dirname, "../../packages/utils/case-closed-sentence.ts"), "utf8");
     const page = fs.readFileSync(
       path.resolve(__dirname, "../../apps/user-ui/src/app/(routes)/order/[orderId]/case/page.tsx"),
       "utf8"
     );
     // The older sentence this page used for the same decision.
     expect(page).not.toContain("The decision is that no refund is owed");
+    expect(copy).not.toContain("The decision is that no refund is owed");
     // And it builds the answer from the one function rather than its own string.
-    expect(page).toContain("noRefundSentence(reasonCode)");
+    expect(copy).toContain("noRefundSentence(reasonCode)");
+    expect(copy).not.toContain(PLAIN);
+    // The page itself no longer carries the sentence at all.
+    expect(page).not.toContain("noRefundSentence");
     expect(page).not.toContain(PLAIN);
   });
 });
