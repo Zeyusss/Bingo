@@ -33,6 +33,13 @@ export const CommissionRateCard: React.FC = () => {
   const stepUp = useAdminStepUp();
   const { data, isLoading, error } = useQuery<RateResponse>({
     queryKey: ["platform-fee-rate"],
+    // No retry on this read (row 3862). The card's first arm is `isLoading`, and a retry keeps
+    // `isLoading` true, so the console's default budget - three attempts, each waiting longer, until
+    // the breaker opens or the budget runs out, five to eight seconds on the stack - held the card on
+    // "Loading the commission rate..." while the read had already failed, and on one frame left it
+    // spinning beside another card that had already printed its own failure. The failure sentence is
+    // the truthful thing to print at once, and a person on a settings page can reload.
+    retry: 0,
     queryFn: async () => {
       // Quiet: the card prints its own failure in place. A toast over a settings page of cards
       // could not say which read had failed, and this card already had.
