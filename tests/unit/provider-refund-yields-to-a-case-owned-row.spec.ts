@@ -1,10 +1,14 @@
-// A provider refund on a replaced session records the fact without overwriting a case's figure.
+// A provider refund on a close records the fact without overwriting a case's figure.
 //
-// The two close arms used to write settledRefundRecord/refundRecord under `where: { id, status }`
+// The close arms used to write settledRefundRecord/refundRecord under `where: { id, status }`
 // alone, so an order a case had priced (refundStatus "manual_pending") or a person was settling
 // had its refund fields overwritten by the webhook, and the case's own settle route then matched
 // nothing. The provider has already sent the money back - that is what puts the handler there -
 // so the close cannot refuse the fact. It declines the row and records the fact on the log.
+//
+// Row 3469 is the second half of that: the replaced-session claim and its reclaim were given the
+// refusal in #2313, and the seller-unavailable close and the completion-refused close kept a
+// claim that matched on id and status alone, so the same overwrite was still reachable there.
 import fs from "fs";
 import path from "path";
 
@@ -32,7 +36,7 @@ import {
   providerCloseNeedsNoRefundRecord,
   orderCarriesARefundRecord,
   noteProviderRefundOwnedElsewhere,
-} from "../../apps/order-service/src/controllers/order/orders";
+} from "../../apps/order-service/src/utils/provider-refund-owned-elsewhere";
 
 const db = prisma as any;
 const append = recordOrderEventOnly as unknown as jest.Mock;
@@ -115,16 +119,26 @@ describe("the provider-side close yields a refund a case or a person owns", () =
     expect(append.mock.calls[0][1].kind).toBe("refund_committed");
   });
 
-  it("carries the guard on both close arms", () => {
-    const source = fs.readFileSync(
-      path.join(process.cwd(), "apps/order-service/src/controllers/order/orders.ts"),
-      "utf8",
-    );
-    const guarded = source.match(/AND: \[[^\]]*providerCloseNeedsNoRefundRecord\(\)[^\]]*\]/g) ?? [];
-    expect(guarded.length).toBe(2);
-    // Both arms note the refund they declined to write.
-    expect(source.match(/noteProviderRefundOwnedElsewhere\(\{/g)?.length).toBe(2);
+  it("carries the guard on every close arm, in both files that close an order", () => {
+    const read = (relative: string) => fs.readFileSync(path.join(process.cwd(), relative), "utf8");
+    const orders = read("apps/order-service/src/controllers/order/orders.ts");
+    const shared = read("apps/order-service/src/controllers/order/shared.ts");
+    const guarded = /AND: \[[^\]]*providerCloseNeedsNoRefundRecord\(\)[^\]]*\]/g;
+    // The replaced-session claim, its reclaim, and the seller-unavailable close.
+    expect(orders.match(guarded)?.length).toBe(3);
+    // The completion-refused close.
+    expect(shared.match(guarded)?.length).toBe(1);
+    // The two replaced-session arms note the refund they declined to write, and name themselves.
+    expect((orders.match(/noteProviderRefundOwnedElsewhere\(\{/g) ?? []).length).toBe(2);
+    // The two session-ending closes do not, and the absence is pinned rather than assumed: each
+    // refuses the run earlier, before the provider is asked, so a note written from its claim could
+    // never fire. Measured on both specs - the note was called on none of the nine rows that carry
+    // a record. A branch added back here is dead code claiming to be the audible half of a refusal.
+    expect((shared.match(/noteProviderRefundOwnedElsewhere\(\{/g) ?? []).length).toBe(0);
+    expect(orders).not.toContain('arm: "seller-unavailable"');
+    expect(shared).not.toContain('arm: "completion-refused"');
   });
+
 });
 
 // The claim's clause read as a predicate over a row: `unset(field)` is the two-arm OR, and a

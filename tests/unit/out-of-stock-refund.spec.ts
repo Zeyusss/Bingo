@@ -172,7 +172,10 @@ describe("handlePaidOrderCannotComplete", () => {
       where: {
         id: "o1",
         status: "abandoned",
-        AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }],
+        AND: [
+          { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
+          { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },
+        ],
       },
       data: {
         status: "Cancelled",
@@ -195,7 +198,10 @@ describe("handlePaidOrderCannotComplete", () => {
         status: "abandoned",
         // The same pin. This row carries no marker either, so it takes the absent-column arm too;
         // the 8,000 is the figure the write records, not the one it read.
-        AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }],
+        AND: [
+          { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
+          { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },
+        ],
       },
       data: {
         status: "Cancelled",

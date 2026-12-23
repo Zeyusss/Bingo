@@ -17,6 +17,7 @@ import { redemptionAlreadyRecorded, redemptionDedupeKey } from "../../utils/coup
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { drainRefundObligationBySession } from "../../utils/refund-obligations";
 import { recordRefundObligation, refundRecord, sameNumberAsRead, settledRefundRecord } from "../../utils/order-refund-record";
+import { providerCloseNeedsNoRefundRecord } from "../../utils/provider-refund-owned-elsewhere";
 import { syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
 import { claimableOrderWhere } from "../../utils/order-claim-filters";
 import { mergeUserAnalyticsAction } from "@packages/utils/user-analytics-actions";
@@ -507,10 +508,15 @@ export const handlePaidOrderCannotComplete = async (details: {
       where: {
         id: order.id,
         status: order.status,
-        // The settled write below increments the marker from the value this read took, so the
-        // marker is pinned: a refund landing between the read and this write raises it alone, and
-        // an unpinned increment would land on a figure that has already moved and overshoot.
-        AND: [sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null)],
+        // The record this close would write is not its to write over a case's figure, so a row
+        // that already carries one is refused. The settled write below increments the marker from
+        // the value this read took, so the marker is pinned too: a refund landing between the read
+        // and this write raises it alone, and an unpinned increment would land on a figure that
+        // has already moved and overshoot.
+        AND: [
+          providerCloseNeedsNoRefundRecord(),
+          sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null),
+        ],
       },
       data: {
         status: "Cancelled",
@@ -524,7 +530,15 @@ export const handlePaidOrderCannotComplete = async (details: {
         paymentIntentId: details.paymentReference,
       },
     });
-    if (closed.count !== 1) continue;
+    if (closed.count !== 1) {
+      // The order moved, or its refund belongs to a case or a person and the claim above refused
+      // it. Nothing is written over that figure, and this arm does not record the provider's refund
+      // either: the refusal for that shape is made above, before the provider is asked, where the
+      // session's orders are read - an order carrying a record returns "held" with its ids logged
+      // and an admin notified. A note from this branch could not fire anyway: this loop holds the
+      // rows that read let through, so they carry no refund record by construction.
+      continue;
+    }
     closedCount += closed.count;
     closedIds.push(order.id);
     // The stock was reserved when the session was created and the commit is
