@@ -55,6 +55,12 @@ assertTestDatabase(process.env.DATABASE_URL, "tests/ui/orders-actions-column.mjs
 
 const run = Date.now().toString(36);
 const PASSWORD = "Passw0rdTest1";
+// The fixture's strings are fixed, not suffixed with the run id. The row's width is driven by its
+// longest cell, so a name that changes every run makes the measured overflow depend on which machine
+// seeded it - two runs of this file measured 993 and 934 for the same 886px card. Only the columns
+// that must be unique per run (email, phone, slug) carry the run id.
+const SHOP_NAME = "Actions Column Shop";
+const BUYER_NAME = "Sami Buyer";
 let phoneSeq = 0;
 const freshPhone = () => String(2010000000000 + (Date.now() % 10000000) * 10 + phoneSeq++);
 let ipCounter = 700;
@@ -64,11 +70,19 @@ const freshIp = () => `10.34.${(ipCounter >> 8) & 255}.${ipCounter++ & 255}`;
 // 1024 is a second width where the table overflows, kept because reachability has to hold at more
 // than one width - a rule that holds at one width is not a rule.
 const WIDTHS = [1440, 1280, 1024];
-const SHOP_NAME = `Actions Column Shop ${run}`;
 
 const seeded = { users: [], sellers: [], shops: [], orders: [] };
 
 async function seed() {
+  // The shop name is fixed, so a run that died before its cleanup would leave a row with the same
+  // name and the next run would find the older one first. Clear it before seeding rather than
+  // accumulating rows this check then measures at random.
+  const stale = await prisma.shops.findMany({ where: { name: SHOP_NAME }, select: { id: true } });
+  if (stale.length) {
+    const ids = stale.map((shop) => shop.id);
+    await prisma.orders.deleteMany({ where: { shopId: { in: ids } } });
+    await prisma.shops.deleteMany({ where: { id: { in: ids } } });
+  }
   const adminEmail = `orders-actions-${run}@bingo.test`;
   const admin = await prisma.users.create({
     data: {
@@ -82,7 +96,7 @@ async function seed() {
   seeded.users.push(admin.id);
   const buyer = await prisma.users.create({
     data: {
-      name: "Sami Buyer",
+      name: BUYER_NAME,
       email: `orders-actions-buyer-${run}@bingo.test`,
       phone: freshPhone(),
       password: await bcrypt.hash(PASSWORD, 10),
@@ -194,6 +208,53 @@ const measure = (shopName) =>
     return { row: true, container: true, before, after, hit, cells: cells.length };
   })();
 
+/**
+ * Narrow the list to this script's own rows before measuring.
+ *
+ * The table's width is driven by its widest row, and the page a stack carries may hold orders left by
+ * earlier scripts in the same job - which is why two runs measured 993 and 934 for the same 886px
+ * card with identical seeded strings. The page's search is a server-side filter, so typing the shop
+ * name leaves only rows that match it, and the width measured is the width of this fixture.
+ */
+async function pinToSeededRows(page, width) {
+  const search = page.getByPlaceholder("Search by full order ID, shop, or buyer...");
+  await search.fill(SHOP_NAME);
+  // The page debounces the term by 300ms and the answer is a fresh read, so wait for the list to
+  // come back carrying only this script's rows rather than for a fixed delay.
+  const deadline = Date.now() + 45000;
+  for (;;) {
+    const rows = await page
+      .evaluate(() => Array.from(document.querySelectorAll("tbody tr")).map((tr) => tr.innerText || ""))
+      .catch(() => []);
+    if (rows.length > 0 && rows.every((text) => text.includes(SHOP_NAME))) return rows.length;
+    if (Date.now() > deadline) {
+      throw new Error(
+        `at ${width}px the list never narrowed to the seeded rows after 45s: ${rows.length} row(s) drawn, ${rows.filter((t) => t.includes(SHOP_NAME)).length} of them this script's. That is the page's own state, not a measurement.`,
+      );
+    }
+    await new Promise((done) => setTimeout(done, 500));
+  }
+}
+
+/**
+ * Write one of the two frames, and fail if it does not write.
+ *
+ * These pictures are this case's evidence: the at-rest frame is the one that did not exist before,
+ * and every earlier image was post-scroll and read as the opposite of the defect. A run that cannot
+ * produce them must fail and say which frame it was - a green with no picture is compatible with the
+ * absence of the evidence, which is the failure mode this cut exists to remove.
+ */
+async function writeFrame(page, path) {
+  try {
+    await page.screenshot({ path, fullPage: true });
+  } catch (error) {
+    throw new Error(
+      `the frame ${path} did not write: ${error.message}. The frames are the evidence this case produces, so a run without them fails rather than passing.`,
+      { cause: error },
+    );
+  }
+}
+
 async function waitForSeededRow(page, width) {
   const deadline = Date.now() + 45000;
   for (;;) {
@@ -229,13 +290,21 @@ async function main() {
       await page.setViewportSize({ width, height: 1000 });
       await page.goto(`${ADMIN_UI}/dashboard/orders`, { waitUntil: "domcontentloaded", timeout: 60000 });
       await waitForSeededRow(page, width);
+      // Pinned to this fixture's rows before anything is measured: see pinToSeededRows for why the
+      // widest row on the page decides the number this case reports.
+      const pinnedRows = await pinToSeededRows(page, width);
       // A webfont that settles after the measure moves a boundary by a pixel, which reads as a
       // layout regression that is not there. Fonts, then two frames, then measure.
       await page.evaluate(() => document.fonts.ready);
       await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 
+      // Two frames, labelled, because one frame of the scrolled state reads as the opposite of the
+      // defect: after a scroll to the end the LEFT is clipped and the Actions column is fully
+      // visible, which is normal for a scrolled table and is not what an admin arrives at. The
+      // resting frame is the one the row is about.
+      await writeFrame(page, `${OUT}/orders-actions-${width}-at-rest.png`);
       const measured = await page.evaluate(measure, SHOP_NAME);
-      await page.screenshot({ path: `${OUT}/orders-actions-${width}.png`, fullPage: true }).catch(() => {});
+      await writeFrame(page, `${OUT}/orders-actions-${width}-scrolled.png`);
 
       const label = `at ${width}px`;
       if (!measured.row) {
@@ -250,7 +319,7 @@ async function main() {
       }
       const { before, after, hit } = measured;
       const overflows = before.scrollWidth > before.clientWidth + 1;
-      report.push({ width, overflows, ...measured });
+      report.push({ width, pinnedRows, overflows, ...measured });
 
       if (!before.button) {
         failures.push(`${label}: the Actions cell carries no button, so the control the row is about is missing`);
