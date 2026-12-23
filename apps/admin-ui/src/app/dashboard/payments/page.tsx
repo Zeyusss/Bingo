@@ -1,6 +1,6 @@
 "use client";
-import React, { useEffect, useState } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { readStateIsStale, readStateOf } from "@packages/utils/query-read-state";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { orderReferenceOf } from "@packages/utils/order-number";
@@ -12,6 +12,7 @@ import { CommissionRateCard } from "../../shared/components/CommissionRateCard";
 import { WithdrawalMinimumCard } from "../../shared/components/WithdrawalMinimumCard";
 import HelpButton from "../../shared/components/HelpButton";
 import { formatEgp, orderStatusClass } from "@/utils/format-currency";
+import { RefreshCw } from "lucide-react";
 import { ORDER_STATUSES } from "@packages/utils/order-status";
 import { clampPage } from "@packages/utils/list-page";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
@@ -27,6 +28,18 @@ type OrdersApiResponse = {
 
 const PaymentsPage = () => {
   const [showHelpModal, setShowHelpModal] = useState(false);
+  const queryClient = useQueryClient();
+
+  // Row 3879. #2673's message promises an admin "the Refresh control on the page, in their hands,
+  // at the moment they choose it" as the reason its failed read is survivable, and this page had
+  // no such control: the only path back was the console's ten-minute refetch. This is that
+  // control, and it invalidates this page's own read rather than reloading the page - the point
+  // is to retry the read that failed, not to lose the filter, the page and the scroll position.
+  //
+  // The key is written out rather than the `["admin-orders"]` root, because the Orders page reads
+  // the same root with a different key: a refresh here must not throw away that page's cache.
+  const refreshPayments = () =>
+    queryClient.invalidateQueries({ queryKey: ["admin-orders", page, limit, statusFilter, searchTerm] });
 
 
   const helpSections: HelpSection[] = [
@@ -224,6 +237,13 @@ const PaymentsPage = () => {
                   (safeData.total ?? orders.length) === 1 ? "payment" : "payments"
                 }${readIsStale ? " as of the last read" : ""}`}
           </div>
+          <button
+            type="button"
+            onClick={() => void refreshPayments()}
+            className="inline-flex items-center gap-2 rounded-lg border border-gray-200 px-3 py-2 text-sm text-gray-700 hover:bg-gray-50"
+          >
+            <RefreshCw size={16} /> Refresh
+          </button>
           <HelpButton
             onClick={() => setShowHelpModal(true)}
             text="Payments Help"
