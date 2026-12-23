@@ -1,5 +1,13 @@
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
 
+// The event this writer appends is asserted in refund-unsettled-reaches-the-log.spec.ts, which is
+// the case that owns it. Here it is a stub, so the columns these cases are about stay the subject.
+jest.mock("../../apps/order-service/src/utils/order-events", () => ({
+  __esModule: true,
+  recordOrderEventOnly: jest.fn(async () => ({ count: 1, seq: 1 })),
+  recordOrderEventIn: jest.fn(async () => ({ count: 1, seq: 1 })),
+  orderEventKey: jest.fn((event: any) => `${event.kind}:${event.orderId}:${event.discriminator ?? ""}`),
+}));
 import { lowerSettledMarkerForFailedRefund } from "../../apps/order-service/src/utils/order-refund-record";
 
 const DRIFT_KEY = "drift:pi_rowprobe:10000";

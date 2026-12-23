@@ -81,6 +81,7 @@ export const ORDER_EVENT_KINDS = [
   // would be added to the ones before it and state a number nobody wrote.
   "refund_released",
   "refund_settled",
+  "refund_unsettled",
   "refund_failed",
   // The provider could not be read: not the same fact as a failed refund, and the
   // reason it has its own kind rather than a flag on refund_failed is that a replay
@@ -630,6 +631,7 @@ export const KNOWN_ORDER_EVENT_KINDS = [
   "refund_committed",
   "refund_released",
   "refund_settled",
+  "refund_unsettled",
   "refund_failed",
   "refund_unverified",
   "refund_record_refused",
@@ -851,6 +853,28 @@ export const applyOrderEvent = (
         refundedMinor: state.refundedMinor + Math.max(0, Math.round(Number(data.amountMinor ?? 0))),
         moneyState: data.full === true ? "refunded" : "partly_refunded",
       });
+    case "refund_unsettled": {
+      // The mirror of the arm above, and its own kind rather than a negative `refund_settled` for the
+      // reason the two refusal kinds above give: a replay comparing two values against two facts
+      // cannot have one of them produce the other, and that arm clamps at zero, so a negative there
+      // would add nothing rather than take anything off.
+      //
+      // It carries the movement, never the figure it leaves, because the fold sums movements. This
+      // is money the order stopped counting as settled: a refund the provider failed after it was
+      // counted. Without this arm the column can go down while the log can only go up, and the
+      // nightly replay reports a correctly-behaving order as a contradiction for ever - a check that
+      // teaches people to ignore the check.
+      //
+      // Clamped at zero and `moneyState` left where it stands, for the two reasons `refund_released`
+      // gives above: the clamp states the most the log can support, and the word about the money's
+      // journey belongs to the arm that knows the outcome - not to one that only knows a movement
+      // was undone.
+      const released = data.amountMinor;
+      const priced = typeof released === "number" && Number.isFinite(released);
+      if (!priced) return next({});
+      const movement = Math.max(0, Math.round(released));
+      return next({ refundedMinor: Math.max(0, state.refundedMinor - movement) });
+    }
     case "refund_failed":
       return next({ moneyState: "refund_manual" });
     case "refund_unverified":
