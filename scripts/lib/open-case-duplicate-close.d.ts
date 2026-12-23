@@ -2,6 +2,7 @@
 // that creates the one-open-case index runs it without a TypeScript build, and the order
 // service's decision path imports the same file - one writer, two callers.
 export const OPEN_STATUSES: string[];
+export const OPEN_CASE_SELECT: Record<string, true>;
 export const DUPLICATE_CLOSE_REASON: string;
 
 export type OpenCaseRow = {
