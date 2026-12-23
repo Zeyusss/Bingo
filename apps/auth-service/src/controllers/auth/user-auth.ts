@@ -702,8 +702,15 @@ export const refreshToken = async (
             { role: decoded.role, id: decoded.id, jti: decoded.jti },
             { role: effectiveRole, id: decoded.id, jti: nextJti },
           );
-        } catch {
-          // A marker that could not be carried costs one entry, not a session.
+        } catch (error) {
+          // A marker that could not be carried costs one entry, not a session - but it is also the
+          // reason a seller is asked for the password again inside the fifteen minutes the screen
+          // promises, and a bare catch made that reason invisible: nothing recorded that the carry
+          // had failed, so the row read like a session that never had a marker at all. Recorded and
+          // continued, because a Redis blip is not a reason to sign someone out.
+          await logger.warning(
+            `re-auth marker not carried to the session this refresh minted: ${(error as Error)?.message}`,
+          );
         }
       }
     }

@@ -18,17 +18,19 @@ jest.mock("@packages/libs/redis", () => ({
   default: { get: jest.fn(), set: jest.fn(), ttl: jest.fn(), del: jest.fn() },
 }));
 
+// One logger object for the whole file, so a case can read what the route recorded. `mockLog` is
+// named for the jest hoist rule; the route asks `forRequest` once per call and every call gets this.
+const mockLog = {
+  info: jest.fn(),
+  debug: jest.fn(),
+  error: jest.fn(),
+  warning: jest.fn(),
+  authSuccess: jest.fn(),
+  performanceMetric: jest.fn(),
+};
 jest.mock("../../apps/auth-service/src/controllers/auth/shared", () => ({
   __esModule: true,
-  logger: {
-    forRequest: () => ({
-      info: jest.fn(),
-      debug: jest.fn(),
-      error: jest.fn(),
-      authSuccess: jest.fn(),
-      performanceMetric: jest.fn(),
-    }),
-  },
+  logger: { forRequest: () => mockLog, warning: mockLog.warning },
 }));
 
 jest.mock("@packages/libs/prisma", () => ({
@@ -244,4 +246,35 @@ it("carries nothing into a role the session was not signed in as", async () => {
   // The seller marker written above is untouched by a refresh that was never its session.
   await expect(recentAuthAt({ role: "seller", id: "seller-1", jti: "j1" })).resolves.toEqual(at);
   expect(RECENT_AUTH_TTL_SECONDS).toBe(15 * 60);
+});
+
+// The failure that used to be invisible. The bare catch swallowed a carry that threw, so the one
+// record of why a seller was asked for the password again inside the fifteen minutes the screen
+// promises was the seller's own memory of it. The case reads the log, which is the only place the
+// difference can be seen: the store alone cannot tell a carry that failed from one never asked for.
+it("records a carry that failed instead of swallowing it, and still finishes the refresh", async () => {
+  store.set("recent-auth:seller:seller-1:j1", {
+    value: new Date("2026-12-23T10:00:00Z").toISOString(),
+    ttl: 9 * 60,
+  });
+  // Redis answers the TTL and then drops the connection on the marker's own read, which is the shape
+  // of the failure: the carry throws, and the route has to say so rather than look like a session
+  // that never had a marker. Scoped to the marker's keys so nothing earlier in the route is hit.
+  redisGet.mockImplementation((key: string) =>
+    String(key).startsWith("recent-auth:")
+      ? Promise.reject(new Error("redis is unreachable"))
+      : Promise.resolve(store.get(key)?.value ?? null),
+  );
+
+  const res = await refreshFrom({
+    decoded: { id: "seller-1", role: "seller", jti: "j1" },
+    account: { id: "seller-1", tokenVersion: 0, isBlocked: false, isDeleted: false },
+    to: "j2",
+    cookie: "seller_refresh_token",
+    role: "seller",
+  });
+
+  // The refresh is not refused for it: a Redis blip must not sign a seller out.
+  expect(res.status).toHaveBeenCalledWith(201);
+  expect(mockLog.warning).toHaveBeenCalledWith(expect.stringContaining("re-auth marker not carried"));
 });
