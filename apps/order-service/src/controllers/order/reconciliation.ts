@@ -471,7 +471,10 @@ export const clearReconciliation = async (
         paymentMethod: order.paymentMethod ?? null,
         paymentIntentId: order.paymentIntentId ?? null,
       });
-      if (capture === "not-captured") {
+      // Exhaustive for the same reason as the two decisions above: what follows records a sale,
+      // and a state nobody classified must not reach it by falling off the end of a chain.
+      switch (capture) {
+        case "not-captured": {
         // Speaks first, and speaks for both questions: a payment that was never taken has
         // nothing to return, so this answer settles the refund question as well.
         logger.warning(
@@ -483,7 +486,7 @@ export const clearReconciliation = async (
           "The order's payment was never taken: the provider does not report its intent as succeeded, so there is no sale to stand and nothing was taken that could have been refunded. Nothing was changed and the reconciliation stamp is still on it.",
         );
       }
-      if (capture === "no-intent") {
+        case "no-intent": {
         // The order never carried an intent, so the provider was not asked and nothing was
         // answered. It is not the "not-captured" arm: that sentence reports what the provider
         // said about an intent, and this row has none (row 1301).
@@ -496,7 +499,8 @@ export const clearReconciliation = async (
           "This order carries no payment intent, so no provider was asked whether its money was taken and there is no sale to stand. Nothing was changed and the reconciliation stamp is still on it.",
         );
       }
-      if (capture === "unknown" || capture === "not-supported") {
+        case "unknown":
+        case "not-supported": {
         // The capture question is open. When the refund question is open too, one refusal
         // names both: two refusals in a row show an operator one at a time and let them
         // believe that settling the first would move the row.
@@ -519,9 +523,19 @@ export const clearReconciliation = async (
             : `${captureSentence} A sale is not recorded without an answer. Nothing was changed and the reconciliation stamp is still on it.`,
         );
       }
-      // The capture question was answered: the money was taken, or no provider holds it. The
-      // sale can stand - unless the refund question is still open, which the refusal below
-      // states.
+        // The capture question was answered: the money was taken, or no provider holds it. The
+        // sale can stand - unless the refund question is still open, which the refusal below
+        // states.
+        case "captured":
+        case "not-applicable":
+          break;
+        default: {
+          // A state this file does not know is a decision, not a fall-through: the clear below
+          // records a sale.
+          const unhandled: never = capture;
+          throw new Error(`unhandled capture state in a reconciliation clear: ${String(unhandled)}`);
+        }
+      }
     }
 
     if (refund.kind === "refused") {

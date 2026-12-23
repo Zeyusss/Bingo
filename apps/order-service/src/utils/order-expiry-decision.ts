@@ -1095,17 +1095,25 @@ export const applyExpiryDecision = async (
       paymentMethod: order.paymentMethod ?? null,
       paymentIntentId: order.paymentIntentId ?? null,
     });
-    if (capture === "not-captured") {
-      return refused("payment_not_captured", PAYMENT_NOT_CAPTURED_SENTENCE, input.decision, order);
-    }
-    if (capture === "no-intent") {
-      return refused("payment_no_intent", NO_PAYMENT_INTENT_SENTENCE, input.decision, order);
-    }
-    if (capture === "unknown") {
-      return refused("capture_unknown", CAPTURE_UNKNOWN_SENTENCE, input.decision, order);
-    }
-    if (capture === "not-supported") {
-      return refused("capture_unsupported", CAPTURE_UNSUPPORTED_SENTENCE, input.decision, order);
+    // Exhaustive for the same reason as the case decision's: what follows completes the order,
+    // and a state nobody classified must not reach it by falling off the end of a chain.
+    switch (capture) {
+      case "not-captured":
+        return refused("payment_not_captured", PAYMENT_NOT_CAPTURED_SENTENCE, input.decision, order);
+      case "no-intent":
+        return refused("payment_no_intent", NO_PAYMENT_INTENT_SENTENCE, input.decision, order);
+      case "unknown":
+        return refused("capture_unknown", CAPTURE_UNKNOWN_SENTENCE, input.decision, order);
+      case "not-supported":
+        return refused("capture_unsupported", CAPTURE_UNSUPPORTED_SENTENCE, input.decision, order);
+      // The money is there, or no provider holds it: the completion below is the right answer.
+      case "captured":
+      case "not-applicable":
+        break;
+      default: {
+        const unhandled: never = capture;
+        throw new Error(`unhandled capture state in an expiry decision: ${String(unhandled)}`);
+      }
     }
 
     const completion: ExpiryCompletion = await deps.completeOrder(order, {
