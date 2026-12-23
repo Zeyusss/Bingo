@@ -87,6 +87,10 @@ const closeDuplicatesOnOrder = async (client, orderId, options = {}) => {
       id: true,
       status: true,
       openedAt: true,
+      // Selected for the tie-break in canonicalCaseFor: a row written before `openedAt` existed
+      // falls back to its creation time, and a select that omitted it would leave the fallback
+      // reading `undefined` and the comment promising something the query cannot deliver.
+      createdAt: true,
       fundsFrozenAt: true,
     },
   });
@@ -105,6 +109,23 @@ const closeDuplicatesOnOrder = async (client, orderId, options = {}) => {
   for (const caseId of canonical.removeIds) {
     const result = await closeDuplicateCase(client, { caseId, keptCaseId: canonical.keepId, now });
     closed.push({ caseId, ...result });
+    if (!result.ok) continue;
+    // The pointer is the collapse's own mess, so it is moved here rather than left to the sweep.
+    //
+    // `orders.openCaseId` can name the case that just lost. The sweep follows that pointer
+    // (case-sweep.job.ts:543), sees a case that is not open, calls the release (:548), and the
+    // release clears the order's mark because the pointer still names the closed case
+    // (orderMarkClearWhere, case-order-filters.ts:31-34, matching openCaseId === caseId). Measured
+    // on a replica set: the order ends with fundsFrozenAt null and openCaseId null while the kept
+    // case is still open and still frozen - and every refund, cancel and reconciliation path reads
+    // that field.
+    //
+    // Conditional on the old value on purpose: a concurrent reopen that already moved the pointer
+    // is not overwritten by a collapse that was working from a stale read.
+    await client.orders.updateMany({
+      where: { id: String(orderId), openCaseId: caseId },
+      data: { openCaseId: canonical.keepId },
+    });
   }
   return { ok: true, keptCaseId: canonical.keepId, closed };
 };
@@ -119,6 +140,10 @@ const closeDuplicateCase = async (client, input) => {
   const now = input.now ?? new Date();
   const existing = await client.order_cases.findUnique({ where: { id: String(input.caseId) } });
   if (!existing) return { ok: false, reason: "not_found" };
+  // Reachable only through a direct call: closeDuplicatesOnOrder only ever names cases its own
+  // group query returned, and that query selects the open statuses, so a closed row cannot reach
+  // it from the deploy script. A caller that has an id from somewhere else - a person rerunning a
+  // half-finished collapse by case id - is the arm this is for, and the spec exercises it directly.
   if (String(existing.status) === "closed") return { ok: true, alreadyClosed: true };
   if (!isOpen(existing)) return { ok: false, reason: "not_open", status: String(existing.status) };
 

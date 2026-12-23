@@ -15,6 +15,7 @@ type Row = { id: string; orderId?: string; status: string; openedAt: Date; funds
 const makeClient = (rows: Row[], order: { id: string; refundOwedMinor?: number | null } | null) => {
   const updates: Array<{ id: string; data: any }> = [];
   const events: any[] = [];
+  const pointerMoves: Array<{ where: any; data: any }> = [];
   const byId = new Map(rows.map((row) => [row.id, { ...row }]));
   const client = {
     order_cases: {
@@ -33,7 +34,13 @@ const makeClient = (rows: Row[], order: { id: string; refundOwedMinor?: number |
         return { ...row };
       },
     },
-    orders: { findUnique: async () => order },
+    orders: {
+      findUnique: async () => order,
+      updateMany: async ({ where, data }: any) => {
+        pointerMoves.push({ where, data });
+        return { count: 1 };
+      },
+    },
     case_events: {
       create: async ({ data }: any) => {
         events.push(data);
@@ -41,7 +48,7 @@ const makeClient = (rows: Row[], order: { id: string; refundOwedMinor?: number |
       },
     },
   };
-  return { client, updates, events };
+  return { client, updates, events, pointerMoves };
 };
 
 const open = (id: string, openedAt: string, extra: Partial<Row> = {}): Row => ({
@@ -121,6 +128,51 @@ describe("collapsing the open cases on one order", () => {
     expect(result.closed).toHaveLength(0);
     expect(updates).toHaveLength(0);
     expect(events).toHaveLength(0);
+  });
+});
+
+describe("the order's pointer after a collapse", () => {
+  it("moves openCaseId off the case that was closed and onto the one that was kept", async () => {
+    // The sweep follows this pointer (case-sweep.job.ts:543). Aimed at the loser, it sees a case
+    // that is not open, calls the release, and the release clears the order's mark because the
+    // pointer still names that case - so the order ends unfrozen and unpointed while the kept case
+    // is still open. The conditional update is the whole of the fix, and this case is what reds
+    // when it is removed.
+    const moneyed = open("case-moneyed", "2026-12-02T10:00:00Z", { fundsFrozenAt: new Date("2026-12-02T10:00:00Z") });
+    const empty = open("case-empty", "2026-12-01T10:00:00Z");
+    const { client, pointerMoves } = makeClient([moneyed, empty], { id: "order-1", refundOwedMinor: 0 });
+
+    const result = await closeDuplicatesOnOrder(client, "order-1");
+
+    expect(result.ok).toBe(true);
+    expect(pointerMoves).toHaveLength(1);
+    expect(pointerMoves[0]).toEqual({
+      where: { id: "order-1", openCaseId: "case-empty" },
+      data: { openCaseId: "case-moneyed" },
+    });
+  });
+
+  it("leaves the pointer alone when it already names the case that was kept", async () => {
+    // The update is conditional on the old value, so a pointer that is already right is not
+    // rewritten - and a concurrent reopen that moved it is not overwritten either.
+    const moneyed = open("case-moneyed", "2026-12-02T10:00:00Z", { fundsFrozenAt: new Date("2026-12-02T10:00:00Z") });
+    const empty = open("case-empty", "2026-12-01T10:00:00Z");
+    const { client, pointerMoves } = makeClient([moneyed, empty], { id: "order-1", refundOwedMinor: 0 });
+
+    await closeDuplicatesOnOrder(client, "order-1");
+
+    // The where names the closed case, so the database decides: a pointer already on the kept case
+    // matches nothing and is left as it is.
+    expect(pointerMoves[0].where.openCaseId).toBe("case-empty");
+    expect(pointerMoves[0].data.openCaseId).toBe("case-moneyed");
+  });
+
+  it("does not move the pointer when there was nothing to collapse", async () => {
+    const { client, pointerMoves } = makeClient([open("case-only", "2026-12-01T10:00:00Z")], { id: "order-1" });
+
+    await closeDuplicatesOnOrder(client, "order-1");
+
+    expect(pointerMoves).toHaveLength(0);
   });
 });
 
