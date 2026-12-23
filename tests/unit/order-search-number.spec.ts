@@ -54,3 +54,19 @@ it("gives no order arm for a term that names no order", () => {
   // A 24-character term that is not hex is not an id and cannot be one.
   expect(orderIdSearchClause("zzzzzzzzzzzzzzzzzzzzzzzz")).toEqual([]);
 });
+
+it("finds an order by the reference the seller's table prints, whatever shape it is", () => {
+  // Row 3783. The table prints the row's own label, and a label that is not ORD-<digits>
+  // produced no clause at all - the number arm parses a sequence and rebuilds it, and the hex
+  // arm needs six or more hex characters - so the seller's search answered "no orders found"
+  // for the one identifier on the screen.
+  expect(orderIdSearchClause("ORD-MIZAN-mxzu631a")).toEqual([
+    { orderNumber: { equals: "ORD-MIZAN-mxzu631a", mode: "insensitive" } },
+  ]);
+  expect(orderIdSearchClause("  ord-mizan-mxzu631a ")).toEqual([
+    { orderNumber: { equals: "ord-mizan-mxzu631a", mode: "insensitive" } },
+  ]);
+  // A number still takes the number arm, once, and not the literal arm beside it.
+  expect(orderIdSearchClause("ORD-1042")).toEqual([{ orderNumber: "ORD-1042" }]);
+  expect(orderIdSearchClause("1042")).toEqual([{ orderNumber: "ORD-1042" }]);
+});
