@@ -42,6 +42,7 @@ jest.mock("@packages/libs/prisma", () => ({
 }));
 
 import { caseHandRefundPrice } from "@packages/utils/order-status";
+import { foldLogState } from "@packages/utils/order-state";
 import {
   repriceCaseRefundForReinstatedLoss,
   restoreCaseRefundClosedByChargeback,
@@ -70,6 +71,14 @@ type OrderRow = {
   /** Who the buyer's notice goes to, and the stamp that keeps it to one. */
   userId?: string | null;
   refundNotifiedAt?: Date | null;
+  /**
+   * The three columns the order's own event writer reads and moves. They are on the row rather
+   * than beside it because the append happens in this transaction and folds from this row: a
+   * double that answered the writer from somewhere else would not be modelling the store.
+   */
+  stateVersion?: number | null;
+  stateProjection?: any;
+  lastEventAt?: Date | null;
 };
 
 type CaseRow = {
@@ -119,6 +128,9 @@ const makeDb = (state: State = {}) => {
     refundSettledAt: null,
     chargebackLostAt: null,
     userId: "buyer-1",
+    stateVersion: 0,
+    stateProjection: null,
+    lastEventAt: null,
     ...(state.order ?? {}),
   };
   const reads = { order: 0, case: 0 };
@@ -126,6 +138,8 @@ const makeDb = (state: State = {}) => {
   // of the mock's instructions, so a claim that matched nothing cannot read as a restore.
   const caseAfter: any = { ...(state.caseRow ?? {}) };
   const caseEvents: any[] = [];
+  // The order's log, kept so a case asserts the row the append wrote rather than the call.
+  const orderEvents: any[] = [];
   const db: any = {
     orders: {
       // Answers per call, so a case can move the row between the read that prices it and the
@@ -233,6 +247,45 @@ const makeDb = (state: State = {}) => {
         return { count: matches ? 1 : 0 };
       }),
     },
+    // The order's own log. The append is the fact this suite exists to pin, so the double models
+    // the writer's three calls rather than a create alone: the courtesy read by key (a redelivery
+    // must not append twice), the log read that decides the next seq, and the append itself.
+    order_events: {
+      findUnique: jest.fn(async (args: any) => {
+        const key = args?.where?.idempotencyKey;
+        const found = orderEvents.find((row: any) => row.idempotencyKey === key);
+        return found ? { seq: found.seq } : null;
+      }),
+      // `readOrderLog` reads through the pipeline arm and honours `take` and `direction` itself,
+      // so this answers the rows for the order and lets the module do the ordering - a double
+      // that sorted or sliced here would be a second reading of the query.
+      aggregateRaw: jest.fn(async (args: any) => {
+        const match = args?.pipeline?.[0]?.$match ?? {};
+        return orderEvents
+          .filter((row: any) => (match.kind === undefined ? true : row.kind === match.kind))
+          .map((row: any) => ({
+            ...row,
+            _id: { $oid: row.id },
+            orderId: { $oid: row.orderId },
+            at: { $date: new Date(row.at).toISOString() },
+            data: row.data === undefined ? null : row.data,
+          }));
+      }),
+      create: jest.fn(async (args: any) => {
+        const data = args?.data ?? {};
+        orderEvents.push({ id: `ev-${orderEvents.length + 1}`, ...data });
+        return data;
+      }),
+    },
+    // The version move. `advanceVersion` asks findAndModify for the post-image and refuses a reply
+    // that is not the number the caller computed, so the double answers the row it actually moved.
+    $runCommandRaw: jest.fn(async (command: any) => {
+      if (command?.findAndModify !== "orders") {
+        throw new Error(`the double answers findAndModify on orders only, not ${command?.findAndModify}`);
+      }
+      order.stateVersion = Number(order.stateVersion ?? 0) + 1;
+      return { value: { stateVersion: order.stateVersion } };
+    }),
     // The restore writes the transition on the case log, so the double has to have somewhere
     // for it to land: a missing model would fail the transaction and read as a refusal.
     case_events: {
@@ -244,7 +297,12 @@ const makeDb = (state: State = {}) => {
   };
   // What a rolled-back transaction undoes. Only the rows this double keeps are restored; the
   // call counts on the mocks are left alone, so a case can still assert what was attempted.
-  db.__snapshot = () => ({ order: { ...order }, caseAfter: { ...caseAfter }, events: caseEvents.slice() });
+  db.__snapshot = () => ({
+    order: { ...order },
+    caseAfter: { ...caseAfter },
+    events: caseEvents.slice(),
+    orderEvents: orderEvents.slice(),
+  });
   db.__restore = (snap: any) => {
     for (const key of Object.keys(order)) delete (order as any)[key];
     Object.assign(order, snap.order);
@@ -252,8 +310,10 @@ const makeDb = (state: State = {}) => {
     Object.assign(caseAfter, snap.caseAfter);
     caseEvents.length = 0;
     caseEvents.push(...snap.events);
+    orderEvents.length = 0;
+    orderEvents.push(...snap.orderEvents);
   };
-  return { db, order, caseAfter, caseEvents };
+  return { db, order, caseAfter, caseEvents, orderEvents };
 };
 
 // What the settle route pays on the row an arm leaves, priced with the same function it prices
@@ -1012,6 +1072,94 @@ describe("re-pricing a case's hand refund a reinstated loss released", () => {
 // and the row goes to manual_settled with the structured close reason. The buyer never receives
 // the refund, so a win that returns the money to the shop leaves the refund owed again - and
 // before this the case stayed settled and no route in the tree could pay it.
+describe("the order's own log says the money went back on", () => {
+  // The reservation coming back is a movement on the order, and the order's log is where a person
+  // reading the order looks for it. `refund_committed` is the fold's existing word for it, so the
+  // case asserts the row the append wrote rather than a new vocabulary: the figure it moved to, the
+  // figure it replaced, the case it belongs to, and the window it is in.
+  it("appends the commitment in the transaction that writes the reservation", async () => {
+    const { db, orderEvents } = makeDb({
+      order: { stateVersion: 3, refundOwedMinor: 0 },
+      caseRow: decidedCase({
+        refundStatus: "manual_settled",
+        refundCloseReason: "chargeback_closed_without_payout",
+      }),
+    });
+    mockPrisma.db = db;
+
+    await restoreCaseRefundClosedByChargeback(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(orderEvents).toHaveLength(1);
+    const [event] = orderEvents;
+    expect(event.kind).toBe("refund_committed");
+    expect(event.actorType).toBe("system");
+    // The version the row moved to, which is the number the append takes.
+    expect(event.seq).toBe(4);
+    expect(event.data).toMatchObject({
+      amountMinor: 10000,
+      caseId: "case-1",
+      window: "manual_pending",
+      previousOwedMinor: 0,
+      shape: "closed-by-chargeback",
+      clearedBy: "chargeback_closed_without_payout",
+    });
+    // Keyed on the case and positioned at the row's version, so a second loss-and-win on the same
+    // case is a second movement rather than a key that finds the first one and appends nothing.
+    expect(String(event.idempotencyKey)).toContain("reprice-for-cleared-loss:case-1");
+    expect(String(event.idempotencyKey)).toContain(":v3");
+  });
+
+  it("says a refund is owed, on a log the win's own event has not reached", async () => {
+    // The state is right because this append is the LAST fact on the log, and nothing asserts the
+    // handler keeps the reinstatement after the closed arm's `chargeback_won`. So the case drives
+    // the re-price with the win event absent - the window the two blocks sit in - and reads the
+    // fold: the order has to say a refund is owed, and it says so because of this row.
+    const { db, orderEvents } = makeDb({
+      order: { stateVersion: 2, refundOwedMinor: 0 },
+      caseRow: decidedCase({
+        refundStatus: "manual_settled",
+        refundCloseReason: "chargeback_closed_without_payout",
+      }),
+    });
+    mockPrisma.db = db;
+    // The loss, and the close's own release of the reservation: the log a won dispute arrives on.
+    orderEvents.push(
+      { id: "ev-loss", orderId: "o1", seq: 1, at: new Date("2026-12-01T09:00:00Z"), kind: "chargeback_lost", actorType: "provider", idempotencyKey: "dispute:dp_1", data: { disputeId: "dp_1" } },
+      { id: "ev-release", orderId: "o1", seq: 2, at: new Date("2026-12-01T09:05:00Z"), kind: "refund_released", actorType: "system", idempotencyKey: "close:case-1", data: { amountMinor: 10000 } },
+    );
+
+    await restoreCaseRefundClosedByChargeback(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    const folded = foldLogState(orderEvents as any[]);
+    expect(folded).not.toBeNull();
+    expect(folded!.fields.moneyState).toBe("refund_pending");
+    expect(folded!.fields.committedMinor).toBe(10000);
+
+    // And the same log without the append is the state this cut exists to stop: the money is in
+    // dispute on the page while the shop holds it and a person owes the buyer the refund.
+    const withoutTheCommit = foldLogState(orderEvents.filter((row: any) => row.kind !== "refund_committed") as any[]);
+    expect(withoutTheCommit!.fields.moneyState).toBe("disputed");
+    expect(withoutTheCommit!.fields.committedMinor ?? 0).toBe(0);
+  });
+
+  it("appends nothing when the reservation is refused", async () => {
+    // A refusal is the row staying exactly as it was, and the log with it: an event on a write that
+    // did not land would say the money moved when the transaction rolled it back.
+    const { db, orderEvents } = makeDb({
+      caseRow: decidedCase({
+        refundStatus: "manual_settled",
+        refundCloseReason: "chargeback_closed_without_payout",
+      }),
+      thenCase: { refundStatus: "manual_settled", refundCloseReason: null },
+    });
+    mockPrisma.db = db;
+
+    await restoreCaseRefundClosedByChargeback(db, { orderIds: ["o1"], disputeId: "dp_1" });
+
+    expect(orderEvents).toHaveLength(0);
+  });
+});
+
 describe("handing back a refund a chargeback closed", () => {
   const closedByChargeback = (over: Partial<CaseRow> = {}): CaseRow =>
     decidedCase({
