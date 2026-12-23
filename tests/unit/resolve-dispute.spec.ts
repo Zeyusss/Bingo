@@ -638,8 +638,8 @@ describe("a card order cancelled for the buyer", () => {
       // The marker this cap is measured from, from the row the cap came from: this
       // order has nothing back, so the whole cap is owed (row 1300).
       refundSettledBaseMinor: 0,
-      // The refusal stamp is written with the status and cleared on every arm that is not a
-      // refusal. `no-provider` asked nothing, so nothing was refused.
+      // The refusal stamp records the attempt this door made: a stamp means it was refused, a null
+      // means it was not. `no-provider` asked nothing, so nothing was refused.
       refundProviderRefusedAt: null,
     });
     expect(messageOf()).not.toContain("was refunded");

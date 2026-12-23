@@ -6530,8 +6530,10 @@ export const resolveDeliveryDispute = async (
                   : null,
               // The same fact as the note above, in the form a reader can act on: the note
               // is prose, and the buyer's failure sentence could only be chosen from a
-              // case's refundStatus, so this door's refusal reached nobody. Cleared on every
-              // arm that is not a refusal, so a row that later refunds stops claiming one.
+              // case's refundStatus, so this door's refusal reached nobody. The write records
+              // the attempt this door is making: a stamp means it was refused, a null means it
+              // was not, and nothing here says the field is cleared elsewhere (see the column's
+              // comment in prisma/schema.prisma).
               refundProviderRefusedAt: refundRefusedByProvider ? new Date() : null,
               // Priced by this route from the row, not chosen by a person - and absent wherever the
               // figure is absent, so a row with no cap never claims a source for one. A spread rather
@@ -10267,9 +10269,12 @@ export const cancelOrder = async (
     // `refundedMinor` is left alone rather than written null: a row can already carry money that
     // really went back, and that column is the cap the next decision reads.
     const refundRecord = ({ refundedMinor, refundSettledMinor }: { refundedMinor: number; refundSettledMinor: number }) => {
-      // Written with the status and cleared on every arm that is not a refusal, so a row that later
-      // refunds stops claiming an attempt failed. A refusal is only ever the `manual` status: a
-      // `refunded` or `pending` answer is the provider agreeing to send it.
+      // The status and this door's own attempt, in one write: a stamp means the attempt this door
+      // just made was refused, and a null means it was not. Nothing here says the field is cleared
+      // elsewhere - the settles leave it alone on purpose, so a row paid back afterwards still
+      // carries the stamp, and the column is history rather than a claim about the refund now
+      // (prisma/schema.prisma, read through `providerRefusedRefund`). A refusal is only ever the
+      // `manual` status: a `refunded` or `pending` answer is the provider agreeing to send it.
       const refusedAt = refundStatus === "manual" && refundRefusedByProvider ? new Date() : null;
       if (!refundStatus) return { refundStatus, refundProviderRefusedAt: refusedAt };
       if (!totalReadsAsMoney) {
