@@ -158,18 +158,20 @@ The specs a change can reach, which is a selection rather than a gate and is run
 
     node scripts/select-affected-specs.js [--base origin/master] [--files a.ts,b.tsx]
 
-It walks importers from each changed non-spec file through `apps/` and `packages/` to a fixed point,
-selects every spec that imports anything in that closure, unions that with a filename-area filter, and
-prints the selector that chose each file - `closure(2)`, `filename(refund)`, `changed`. It is not a
+It walks importers from each changed non-spec file through `apps/`, `packages/` and `tests/helpers/`
+to a fixed point, selects every spec that imports anything in that closure, adds every spec whose own
+source names a changed path under `scripts/` - a spec that spawns a script imports nothing from it, so
+no importer edge can ever exist - unions that with a filename-area filter, and prints the selector that
+chose each file - `closure(2)`, `text(scripts/x.js)`, `filename(refund)`, `changed`. It is not a
 ci.yml step: it produces a list no automated consumer reads, and a reviewer who wants a closure builds
 one. The counts it prints are not coverage, and the output is shaped so they cannot be read that way:
 the headline is the unique selected set, and under it the run separates the part that responded to the
-diff - the specs the change itself touched, and the specs that reach it through the closure - from the
-by-name baseline, which matches each spec's own filename and therefore selects the same set whatever
-the diff contains. A one-file YAML change reports the same by-name count as a change to the refund
-module. The reason counts overlap, because one spec can be selected by more than one arm, so they do
-not add up to the total. The register entry in `scripts/guard-manifest.json` records that decision rather than leaving it
-as an omission.
+diff - the specs the change itself touched, the specs that reach it through the closure, and the specs
+that name a changed script - from the by-name baseline, which matches each spec's own filename and
+therefore selects the same set whatever the diff contains. A one-file YAML change reports the same
+by-name count as a change to the refund module. The reason counts overlap, because one spec can be
+selected by more than one arm, so they do not add up to the total. The register entry in
+`scripts/guard-manifest.json` records that decision rather than leaving it as an omission.
 
 The apps and packages this branch changed, which is the other command to run before a push:
 

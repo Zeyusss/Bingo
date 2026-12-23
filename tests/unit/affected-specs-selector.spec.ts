@@ -180,3 +180,46 @@ describe("the affected-spec selector", () => {
     expect(result.stderr).toContain("not on disk");
   });
 });
+
+// The two edges that are not the import graph, on the real tree rather than the fixture: the
+// property is about the tree a lane runs the selector on, so a fixture that models it would be a
+// second thing to keep true. Both cases were red before the edges existed - #2601 broke five
+// pr-verdict specs and #2607 broke two typecheck-gate specs, and a helpers change left 73
+// importing specs to a hand-grep, each found by CI's full run after a lane had gone green.
+describe("the edges the import graph cannot carry", () => {
+  it("selects the spec that names a changed script", () => {
+    const selection = selectAffectedSpecs({ changed: ["scripts/typecheck-changed-apps.js"] });
+    const named = selection.specs.find((spec) => spec.file === "tests/unit/typecheck-gate.spec.ts");
+    // A spec that spawns a script imports nothing from it, so there is no importer edge to have:
+    // the text edge is the only rule that can select this file, and it says so.
+    expect(named?.reasons).toEqual(["text(scripts/typecheck-changed-apps.js)"]);
+
+    // A second script, one another spec describes, so the case cannot be proving its own fixture:
+    // the same edge selects that spec, and only that rule can.
+    const identity = selectAffectedSpecs({ changed: ["scripts/check-commit-identity.js"] });
+    const gate = identity.specs.find((spec) => spec.file === "tests/unit/commit-identity-gate.spec.ts");
+    expect(gate?.reasons).toEqual(["text(scripts/check-commit-identity.js)"]);
+
+    // The printed count a lane quotes has to include the arm that selected the file, or a run
+    // prints a responsive spec under a headline that says none responded. The number is read as
+    // a pattern rather than pinned: this spec names the first script itself, so it is one of the
+    // specs the edge selects.
+    const lines: string[] = [];
+    const write = console.log;
+    console.log = (line: string) => lines.push(String(line));
+    try {
+      report(selection, { filesOnly: false, json: false });
+    } finally {
+      console.log = write;
+    }
+    expect(lines.join("\n")).toMatch(/responds to this diff: [1-9]\d* \(changed \d+, dependency \d+, text [1-9]\d*;/);
+  });
+
+  it("selects the specs that import a changed helper", () => {
+    const selection = selectAffectedSpecs({ changed: ["tests/helpers/raw-command.ts"] });
+    const importing = selection.specs.find((spec) => spec.file === "tests/unit/order-event-key-position.spec.ts");
+    // `tests/helpers` is a source root, so this is the ordinary dependency edge at one hop - not
+    // a text match, and not a filename guess.
+    expect(importing?.reasons).toEqual(["closure(1)"]);
+  });
+});

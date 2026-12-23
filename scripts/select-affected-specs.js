@@ -27,9 +27,25 @@
 // specs and dependency matches), and the by-name part as a fixed baseline of the tree, with the
 // reason counts marked as overlapping rather than additive.
 //
-// Every selected file says which selector chose it - `closure(2)`, `filename(refund)`,
-// `changed` - because the failure on #1754 was not that the set was wrong, it was that
-// nobody could see which set a spec was in.
+// Every selected file says which selector chose it - `closure(2)`, `text(scripts/x.js)`,
+// `filename(refund)`, `changed` - because the failure on #1754 was not that the set was wrong,
+// it was that nobody could see which set a spec was in.
+//
+// Two edges were added on 23 December for changes this closure could not see at all. A change
+// under `tests/helpers/` had no edge to the specs that import it, because the walk only indexed
+// `apps/` and `packages/`; the helpers are a source root now, so a spec that imports one is a
+// dependent the ordinary way. And a spec that spawns a script under `scripts/` imports nothing
+// from it, so no import graph can ever carry that edge: a spec whose own source names
+// `scripts/<name>` depends on that file. That scan rides on the read the closure already does
+// for each spec, so it adds no measurable time - measured on 23 December, five runs each:
+// 0.258s with the edge against 0.254s without.
+//
+// The three changes that cost windows before this - #2601 broke five pr-verdict specs, #2607
+// broke two typecheck-gate specs, and a helpers change left 73 importing specs to a hand-grep -
+// were all found by CI's full run after a lane had gone green locally. The set was not empty in
+// any of them: a `scripts/` change selected 317 specs and a `tests/helpers/` change selected 317,
+// and none of the 317 responded to the diff. Noise that reads as coverage is the failure this
+// closes, not an empty set.
 //
 // The closure has no hop limit by default, and the fan-in is reported instead: a change
 // to a hub (packages/libs/prisma, packages/libs/redis) reaches most of the tree, and the
@@ -46,7 +62,10 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 const ROOT = path.join(__dirname, "..");
-const SOURCE_DIRS = ["apps", "packages"];
+// `tests/helpers` is here for the same reason `apps/` and `packages/` are: a changed file the walk
+// does not index has no importers, so every spec that imports it is invisible. A helper is
+// imported by specs, never the other way round, so the closure it produces is one hop wide.
+const SOURCE_DIRS = ["apps", "packages", "tests/helpers"];
 const SPEC_ROOTS = ["tests/unit", "tests/integration"];
 const IS_SPEC = (file) => /^tests\/(?:unit|integration)\/.+\.spec\.tsx?$/.test(file);
 // The filename-area selector, unchanged from the one the lanes ran by hand. It is a
@@ -173,6 +192,12 @@ const selectAffectedSpecs = ({ root = ROOT, changed, maxHops = Infinity }) => {
   // not a single loop.
   const specFiles = SPEC_ROOTS.flatMap((dir) => walk(root, dir)).filter(IS_SPEC);
   const specTargets = new Map();
+  // The text edge for `scripts/`. A spec that spawns a script imports nothing from it, so the
+  // graph can never carry this edge and the spec that describes a script is invisible to a change
+  // in it. Read from the same text the closure reads below rather than in a second pass: the tree
+  // is 1441 spec files and 13.7 MB, and re-reading it costs 42ms on every push of every lane.
+  const scriptPaths = changed.filter((file) => file.startsWith("scripts/"));
+  const textHits = new Map();
   for (const file of specFiles) {
     const text = fs.readFileSync(path.join(root, file), "utf8");
     specTargets.set(
@@ -181,6 +206,10 @@ const selectAffectedSpecs = ({ root = ROOT, changed, maxHops = Infinity }) => {
         .map((spec) => resolveSpecifier(spec, file, exists))
         .filter(Boolean),
     );
+    if (scriptPaths.length > 0) {
+      const named = scriptPaths.filter((script) => text.includes(script));
+      if (named.length > 0) textHits.set(file, named);
+    }
   }
 
   const specs = [];
@@ -195,6 +224,7 @@ const selectAffectedSpecs = ({ root = ROOT, changed, maxHops = Infinity }) => {
       if (closure.has(target)) hops = Math.min(hops, closure.get(target) + 1);
     }
     if (hops > 0 && hops !== Infinity) reasons.push(`closure(${hops})`);
+    for (const named of textHits.get(file) ?? []) reasons.push(`text(${named})`);
     const area = FILENAME_AREA.exec(path.posix.basename(file));
     if (area) reasons.push(`filename(${area[0].toLowerCase()})`);
     if (reasons.length > 0) specs.push({ file, reasons, hops: hops === Infinity ? null : hops });
@@ -263,6 +293,7 @@ const report = ({ specs, closure, fanIn, truncated, specCount, sources }, { file
     return;
   }
   const byClosure = specs.filter((spec) => spec.reasons.some((r) => r.startsWith("closure("))).length;
+  const byText = specs.filter((spec) => spec.reasons.some((r) => r.startsWith("text("))).length;
   const byFilename = specs.filter((spec) => spec.reasons.some((r) => r.startsWith("filename("))).length;
   const byChanged = specs.filter((spec) => spec.reasons.includes("changed")).length;
   // The by-name arm matches each spec's own filename, so it selects the same set whatever
@@ -271,9 +302,11 @@ const report = ({ specs, closure, fanIn, truncated, specCount, sources }, { file
   // as coverage of a diff it never looked at, so the total is printed as the unique set and the
   // two populations are named apart. A spec can carry more than one reason, which is why the
   // reason counts are labelled as overlapping rather than summed.
-  const responsive = specs.filter((spec) => spec.reasons.some((r) => r.startsWith("closure(") || r === "changed")).length;
+  const responsive = specs.filter((spec) =>
+    spec.reasons.some((r) => r.startsWith("closure(") || r.startsWith("text(") || r === "changed"),
+  ).length;
   console.log(`selected ${specs.length} of ${specCount} specs (unique set; a spec can carry more than one reason, so the counts below do not add up to it)`);
-  console.log(`  responds to this diff: ${responsive} (changed ${byChanged}, dependency ${byClosure}; a spec with both is counted once above)`);
+  console.log(`  responds to this diff: ${responsive} (changed ${byChanged}, dependency ${byClosure}, text ${byText}; a spec with more than one is counted once above)`);
   console.log(`  fixed baseline by name: ${byFilename} - the filename area matches each spec's own name, so this count is the same for any change to this tree, including a diff with no source in it`);
   console.log(`  closure walked ${closure.size} of ${sources.length} sources`);
   for (const spec of specs) console.log(`  ${spec.file}  ${spec.reasons.join(" ")}`);
