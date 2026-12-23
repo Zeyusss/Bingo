@@ -12,13 +12,18 @@
 // strips `requestOptions` off the config and hands it to `requestManager.enqueue`, and the queue
 // puts `quiet: true` on the request it makes (`requestManager.ts`, "The response interceptor reads
 // this off the request config, so it has to travel with the request and not only in the queue's
-// options"). The interceptor then reads it off `error.config` and stays silent. The assertions
-// below read the second argument of `get`, the config slot: a flag written into the URL, or left
-// at the top level of the config where this console's `get` cannot see it, fails them.
+// options"). The interceptor then reads it off `error.config` and stays silent.
 //
-// The comparison is whole on purpose, and a later option added to this config is meant to red it.
-// This is the config that decides whether a person is told the server is down, so an addition to
-// it is a deliberate edit to that decision rather than a merge conflict to resolve quietly.
+// The assertions below read the second argument of `get`, the config slot. A bare top-level `quiet`
+// is not the spelling this console's `get` accepts, and what rules that out is the type rather than
+// the plumbing: the config type carries the flag only under `requestOptions`, so a top-level one is
+// a type error even though the request manager would still put it on the request the interceptor
+// reads. The negative assertion holds that property; it is not catching a flag that would vanish.
+//
+// The pin is `toMatchObject` plus that negative assertion, which is the shape #2668 established.
+// The config is deliberately not compared whole: an option added here later is its own decision,
+// and a whole-object compare would red on it and teach the next person that this spec is noise.
+// What this spec holds is that the quiet flag is present and sits in the slot that carries it.
 import { render, waitFor, cleanup, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -74,16 +79,18 @@ afterEach(() => {
   getMock.mockReset();
 });
 
-it("marks the unread poll quiet, in the slot this console's get reads it from", async () => {
+it("marks the unread poll quiet, in the slot this console's get accepts", async () => {
   getMock.mockResolvedValue({ data: { meta: { unreadCount: 4 }, data: [] } });
   mount();
   await waitFor(() => expect(getMock).toHaveBeenCalled());
 
   const [url, config] = getMock.mock.calls[0];
   expect(url).toBe(UNREAD_URL);
-  // Deep equality, not a property check: the flag has to be the whole config, so a version that
-  // spells it into the query string or passes it beside the config cannot pass this line.
-  expect(config).toEqual({ requestOptions: { quiet: true } });
+  expect(config).toMatchObject({ requestOptions: { quiet: true } });
+  // The flag has to be in the slot the type carries, and a bare top-level one must not appear:
+  // that spelling is a type error, so a spec that let it through would be pinning something the
+  // compiler refuses.
+  expect(config.quiet).toBeUndefined();
 });
 
 it("marks every attempt quiet, not only the first one", async () => {
@@ -96,7 +103,8 @@ it("marks every attempt quiet, not only the first one", async () => {
   await waitFor(() => expect(getMock.mock.calls.length).toBeGreaterThanOrEqual(3));
 
   for (const call of getMock.mock.calls) {
-    expect(call[1]).toEqual({ requestOptions: { quiet: true } });
+    expect(call[1]).toMatchObject({ requestOptions: { quiet: true } });
+    expect(call[1].quiet).toBeUndefined();
   }
 });
 
@@ -105,5 +113,6 @@ it("still prints the count a quiet read answered, and announces it", async () =>
   mount();
   await waitFor(() => expect(badge()).toBe("3"));
   expect(screen.getByRole("link", { name: "Notifications, 3 unread" })).toBeTruthy();
-  expect(getMock.mock.calls[0][1]).toEqual({ requestOptions: { quiet: true } });
+  expect(getMock.mock.calls[0][1]).toMatchObject({ requestOptions: { quiet: true } });
+  expect(getMock.mock.calls[0][1].quiet).toBeUndefined();
 });
