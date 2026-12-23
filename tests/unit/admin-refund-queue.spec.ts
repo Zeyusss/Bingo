@@ -1751,7 +1751,29 @@ describe("settleManualOrderRefund", () => {
     // refundedMinor already holds the committed amount; adding it again would
     // record one payout twice, so this row takes no amount write at all.
     expect(write.data).not.toHaveProperty("refundedMinor");
-    expect(db.orders.updateMany).toHaveBeenCalledTimes(1);
+    // Two writes on the order, and the second is the log's (row 3839). The arm wrote the columns and
+    // the ledger row and appended nothing, so the money was recorded twice and neither record was the
+    // order's history. The append's own claim carries the state this write left - the status and the
+    // marker - and writes the fold's projection, so an event cannot describe a movement some other
+    // writer made.
+    expect(db.orders.updateMany).toHaveBeenCalledTimes(2);
+    // The count is not redundant beside the two named assertions below it: they say what the second
+    // write is, and this says how many writes there are. A third appearing that changed neither the
+    // claim nor the event - a second projection write, a stray status write - would pass both of them,
+    // and it is the shape a cut like this one grows.
+    const appendClaim = db.orders.updateMany.mock.calls[1][0];
+    expect(appendClaim.where).toEqual({ id: "o1", refundStatus: "refunded", refundSettledMinor: 40000 });
+    expect(appendClaim.data.stateProjection).toBeDefined();
+    expect(db.order_events.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        orderId: "o1",
+        kind: "refund_settled",
+        actorType: "admin",
+        actorId: "admin-1",
+        idempotencyKey: "refund_settled:o1:order-hand-refund-o1-settled",
+        data: { amountMinor: 40000, full: true, caseId: null, refundKey: null },
+      }),
+    });
 
     // The payout is traceable: the same ledger row the case route writes, under
     // this order's own key, in the same transaction.

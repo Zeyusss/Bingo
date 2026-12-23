@@ -357,6 +357,104 @@ describe("the movement the queue's hand settle records", () => {
 
 });
 
+describe("what the queue's hand settle puts on the order's own log (row 3839)", () => {
+  // The arm wrote the columns and the ledger row and appended nothing, so the money was recorded
+  // twice and neither record was the order's history - the one place a buyer reads it. The case
+  // door appends both facts for the same movement (the commitment through `recordRefundMovementIn`,
+  // the settlement through `recordOrderEventIn`), and these cases hold this arm to the same shape.
+  const appended = () => db.order_events.create.mock.calls.map((call: any) => call[0].data);
+
+  const driveRow = (row: Record<string, any>) => {
+    const { state, apply } = rowStore(row);
+    db.orders.findUnique.mockResolvedValue({ ...state.row });
+    db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
+      if (!matches(where, state.row)) return { count: 0 };
+      apply(data);
+      state.writes.push({ where, data });
+      return { count: 1 };
+    });
+    return state;
+  };
+
+  it("appends the settlement with the figure the marker moved, and claims it on what this write left", async () => {
+    const state = driveRow(queuedRow());
+
+    const res = await settle();
+
+    expect(res.json.mock.calls[0][0]).toEqual({ settled: true, amountMinor: 30000 });
+    const events = appended();
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      orderId: ORDER_ID,
+      kind: "refund_settled",
+      actorType: "admin",
+      actorId: "admin-1",
+      // The movement, the two facts a reader needs to price it, and nothing about a case or a
+      // provider refund: neither carried this money.
+      data: { amountMinor: 30000, full: true, caseId: null, refundKey: null },
+    });
+    // One hand payout, one identity: the ledger row's own key, so a retry finds this event rather
+    // than appending a second one.
+    expect(events[0].idempotencyKey).toContain(`order-hand-refund-${ORDER_ID}-settled`);
+    // The append's claim is the state the write above left, and the row store above is what
+    // evaluates it: a claim naming the status or the marker this write did not set matches nothing
+    // here, the append answers 0, and the route refuses instead of answering 200.
+    const claim = state.writes[state.writes.length - 1];
+    expect(claim.where).toMatchObject({ id: ORDER_ID, refundStatus: "refunded", refundSettledMinor: 30000 });
+    expect(claim.data.stateProjection).toBeDefined();
+  });
+
+  it("records the movement, not the money the row has already had back", async () => {
+    // 200 came back at the provider and 100 is still owed: the payout is 100 and the marker ends at
+    // the 300 that has moved in total. The event's figure is the movement, because the fold sums
+    // movements - a second copy of the total would double the money on the log.
+    const state = driveRow(queuedRow({ refundOwedMinor: 10000, refundedMinor: 30000, refundSettledMinor: 20000 }));
+
+    await settle();
+
+    expect(appended()).toHaveLength(1);
+    expect(appended()[0].data).toMatchObject({ amountMinor: 10000, full: true });
+    expect(state.row.refundSettledMinor).toBe(30000);
+  });
+
+  it("does not fold a part payout as a refunded order", async () => {
+    // A 100 payout on a 300 order: the money moved, and the order is not refunded. The flag is read
+    // off the marker this write leaves against the total, which is what the fold turns into the
+    // buyer's "partly refunded" sentence.
+    driveRow(queuedRow({ refundOwedMinor: 10000, refundedMinor: 10000, total: 300 }));
+
+    await settle();
+
+    expect(appended()).toHaveLength(1);
+    expect(appended()[0].data).toMatchObject({ amountMinor: 10000, full: false });
+  });
+
+  it("appends the commitment only where this write is what records the amount", async () => {
+    // A cancellation-sourced row is queued with a cap and no committed figure, so the fill above is
+    // a rise in the order's committed money and the log has to hear about it as well as the
+    // settlement. On a row that already carries the figure the writer that put it there owns that
+    // event, and a second one here would count the same money twice in the fold.
+    const filled = driveRow(queuedRow({ refundedMinor: undefined }));
+
+    await settle();
+
+    expect(appended().map((event: any) => [event.kind, event.data?.amountMinor])).toEqual([
+      ["refund_committed", 30000],
+      ["refund_settled", 30000],
+    ]);
+    expect(filled.row.refundedMinor).toBe(30000);
+  });
+
+  it("appends nothing when nothing was owed, because no money moved", async () => {
+    driveRow(queuedRow({ refundOwedMinor: null, refundSettledMinor: 30000 }));
+
+    const res = await settle();
+
+    expect(res.json.mock.calls[0][0]).toEqual({ settled: true, amountMinor: 0 });
+    expect(appended()).toEqual([]);
+  });
+});
+
 describe("the price the queue's hand settle pays (row 1444)", () => {
   it("refuses the payout when a settlement moved the row after it was read", async () => {
     // The row as this request read it: a 300 cap with 100 already back, so 200 is owed.
