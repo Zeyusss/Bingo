@@ -13,6 +13,7 @@ import { buyerRefundCopy, refundMethodFor, type BuyerRefundState, type SettleSta
 import { notifyAdminRefundNeedsManual as notifyAdminRefundNeedsManualNotification } from './refund-notifications';
 import type { AmountRefusal, RefundIssuedAnswer, RefundManualReason, RefundProviderState } from './processRefund';
 import { refundPromiseKey } from '@packages/utils/refund-promise-key';
+import { refusalStampOf } from '@packages/utils/refund-refusal';
 import { readOrderLog } from "./order-log-rows";
 import { isSendableRefundMinor } from "@packages/utils/cancel-refusal";
 import { stateOf } from "@packages/utils/refund-in-flight";
@@ -445,6 +446,15 @@ export const refundVerifyPatienceMs = (amountMinor: number): number => {
 export const UNVERIFIED_REFUND_ESCALATED_NOTE =
   'The provider could not be read, so we do not know whether this refund went through. A person has been told and the sweep keeps asking the provider. Do not settle this by hand until the provider answers.';
 
+/**
+ * What the row says when the provider answered that it will not send this refund.
+ *
+ * The sentence names the fact and the route: asking again cannot change a permanent refusal, so the
+ * refund is a person's job from the first look rather than after a day of retries.
+ */
+export const PROVIDER_REFUSED_REFUND_NOTE =
+  'The payment provider refused the refund request permanently, so asking again cannot change the answer: this refund has to be sent another way, by a person.';
+
 export const UNVERIFIED_REFUND_NOTE =
   'The provider could not be read, so we do not know whether this refund went through. Ask the provider again before settling anything by hand.';
 
@@ -464,6 +474,10 @@ export const PENDING_REFUND_SELECT = {
   refundStatus: true,
   updatedAt: true,
   refundAttempts: true,
+  // The refusal stamp, so the day-long hand-over can tell a row that arrived with one from a row it
+  // is writing the first one on. Without it in the projection that arm cannot see the difference and
+  // clears a stamp it did not write.
+  refundProviderRefusedAt: true,
   refundLastAttemptAt: true,
   // Read for one thing: naming the unverified transition's event so a second one
   // cannot collide with the first.
@@ -502,6 +516,10 @@ export type PendingRefundOrder = {
   updatedAt: Date;
   refundAttempts?: number | null;
   refundLastAttemptAt?: Date | null;
+  // The refusal stamp: written by a pass the provider refused, and carried - never cleared - by the
+  // day-long hand-over, which has to tell a row that arrived stamped from one it is writing the first
+  // stamp on. Read through `refusalStampOf`, which is the only place that names the column.
+  refundProviderRefusedAt?: Date | string | null;
   // What is already recorded against the order, and the last thing the provider
   // said. Both are read by the sweep and written back into the queue row.
   refundedMinor?: number | null;
@@ -621,6 +639,9 @@ export const settlePendingRefund = async (
   const cash = refundMethodFor(order) === "cash";
   const price = refundPayoutPrice(order);
   const owedMinor = price.owedMinor;
+  // The refusal stamp the row arrived with, read through the module that owns the column. Used by the
+  // day-long hand-over below, which must carry it rather than clear it.
+  const refusalStamp = refusalStampOf(order);
 
   // The buyer is told about a refund state, never about finished strings: a
   // branch cannot reach them with wording of its own, so a third copy cannot
@@ -906,9 +927,12 @@ export const settlePendingRefund = async (
         // case must not decide the same total again on top of it.
         data: {
           refundStatus: 'manual',
-          // The hand-off writes a manual obligation of its own, and no provider refused it, so the
-          // refusal stamp goes with the state it described rather than pairing with this one.
-          refundProviderRefusedAt: null,
+          // The hand-off writes a manual obligation of its own, and no provider refused it, so a stamp it
+          // is not writing goes with the state it described rather than pairing with this one. What it
+          // must not do is clear a stamp the row arrived with: that stamp is a provider's refusal, and
+          // deleting it leaves the row reading as a plain hand-over whose reason was never recorded - the
+          // defect this row is about, one door over.
+          refundProviderRefusedAt: refusalStamp,
           // Only when the total prices a refund, which is not the same question as whether it is a
           // finite number: a stored negative is finite, so this arm wrote it into refundedMinor as a
           // negative reservation - money that went back, recorded as minus 250.00 - and a stored zero
@@ -931,9 +955,14 @@ export const settlePendingRefund = async (
             ? 'The refund could not be confirmed for more than a day, and this order has no figure that can be priced from its total, so the amount has to be priced from the payment record before it is settled.'
             : cash
               ? 'The cash refund was not handed over within a day, so a person has to hand it back and record it.'
-              : order.refundNote
-                ? `The refund could not be confirmed for more than a day. ${order.refundNote}`
-                : 'The refund could not be confirmed with the payment provider for more than a day, so a person has to settle it.',
+              : refusalStamp
+                ? // The row arrived carrying a refusal, so the sentence that says why it is here is that
+                  // refusal's own note. "Nobody could confirm it for more than a day" is false here: the
+                  // provider answered, plainly, and nothing was going to ask again.
+                  (order.refundNote ?? PROVIDER_REFUSED_REFUND_NOTE)
+                : order.refundNote
+                  ? `The refund could not be confirmed for more than a day. ${order.refundNote}`
+                  : 'The refund could not be confirmed with the payment provider for more than a day, so a person has to settle it.',
         },
       });
       if (written.count !== 1) return written;
@@ -1101,12 +1130,40 @@ export const settlePendingRefund = async (
   // an outage, and said as a person's job on the first look instead of after a
   // day of retries that cannot work.
   if (answer === 'provider-refused') {
-    if (attempts > 0 || !(await claimAttempt())) return { state: 'pending' };
+    // The same answer the cancel door gives, in the pass it gets it (orders.ts:9540-9595, whose own
+    // comment names the pending treatment as the defect): the refusal IS the fact, so the status, the
+    // stamp and the note are written where the queue reads them rather than left as a status no listed
+    // route shows. The cap is not written here and that is deliberate: the door prices one from the
+    // cancel's own arithmetic, and this pass has no new figure to add, so the row keeps whatever cap it
+    // carried. This branch
+    // used to claim an attempt, log, tell the buyer the refund was still being confirmed, and write
+    // nothing - so the row stayed `pending`, which `REFUND_QUEUE_LISTED_STATUSES` does not carry, and
+    // the `attempts > 0` return made every later pass silent before the provider was even asked. Its own
+    // comment promised a person "on the first look instead of after a day of retries"; the write below is
+    // that promise, and the attempt claim it replaces was why the promise was false.
+    //
+    // No attempt is counted, because nothing is being retried: the conditional write is the claim, so
+    // two runners cannot both act on the row, and a row whose write loses the race stays `pending` and is
+    // picked up by the next pass rather than being spent.
+    const marked = await db.orders.updateMany({
+      where: { id: order.id, AND: [refundableFrom('pending', 'unverified')] },
+      data: {
+        refundStatus: 'manual',
+        // The stamp this row earns, written with the state it explains: every reader pairs the two
+        // (`providerRefusedRefund`), so the buyer's sentence and the operator's line can name the refusal
+        // instead of the generic hand-over words.
+        refundProviderRefusedAt: new Date(now),
+        refundNote: PROVIDER_REFUSED_REFUND_NOTE,
+      },
+    });
+    if (marked.count !== 1) return { state: 'skipped' };
     deps.logger.error(
       `[order-lifecycle] Order ${order.id} is Cancelled with a pending refund the provider refused the request for (a permanent failure, not an outage); nothing is retried, a person has to send it.`,
     );
-    await notifyBuyer('pending');
-    return { state: 'pending' };
+    // The refusal sentence, not the "still confirming" one: the provider answered and no sweep will ask
+    // again, so a buyer told the refund is being watched is being told something untrue.
+    await notifyBuyer('manual_refused');
+    return { state: 'manual' };
   }
 
   // 4. The provider answered, and the answer is not this order's to act on: a
@@ -1153,15 +1210,22 @@ export const settlePendingRefund = async (
 
   // The queue keeps the order until someone records a price. The order total is not that price.
   if (owedMinor === null) {
+    // Why this row is in the queue, in this arm's own words. It is kept when the row arrived with a
+    // refusal, because both facts are true and the refusal is the one that says asking again cannot
+    // help; the queue shows one line, so the refusal goes first.
+    const unpricedNote =
+      'This order is owed a refund but no amount was ever recorded on it, so nothing was sent: the order total is not the figure owed. Leave it in the refund queue until an amount is recorded.';
     const markedUnpriced = await db.orders.updateMany({
       where: { id: order.id, AND: [refundableFrom('pending', 'unverified')] },
       data: {
         refundStatus: 'manual',
-        // Nothing was sent, so nothing was refused: the stamp describes an earlier attempt and is
-        // cleared with the state it described.
-        refundProviderRefusedAt: null,
-        refundNote:
-          'This order is owed a refund but no amount was ever recorded on it, so nothing was sent: the order total is not the figure owed. Leave it in the refund queue until an amount is recorded.',
+        // The stamp this row arrived with, carried rather than cleared. This arm refused nothing, and
+        // writing null here was a claim about the row's history the pass never read; with `manual`
+        // beside it, the stamp is what the buyer's refusal sentence is derived from.
+        refundProviderRefusedAt: refusalStamp,
+        refundNote: refusalStamp
+          ? 'The payment provider refused this refund permanently, and the order records no figure a refund can be priced from, so nothing was sent: record the amount before it is settled.'
+          : unpricedNote,
       },
     });
     // A row another writer moved off "pending" between the read and this write is theirs now; this
@@ -1393,6 +1457,14 @@ export const settlePendingRefund = async (
     const manualBeforeMinor = Math.max(0, Math.round(Number(order.refundedMinor ?? 0)));
     const manualMovementMinor =
       manualFigureMinor === null ? 0 : Math.max(0, manualFigureMinor - manualBeforeMinor);
+    // Why this row is in the queue, in this arm's own words - substituted rather than prepended when
+    // the row arrived with a refusal, because this arm's own sentence is false on a row the provider
+    // refused: it says the provider had nothing to refund, where the refusal is that it would not
+    // send one. The unpriced arm prepends, and can, because "no amount was ever recorded" is true
+    // beside a refusal.
+    const manualNothingToRefundNote = cash
+      ? 'The money for this order was collected in cash, so no payment provider will refund it; a person has to hand it back and record it.'
+      : `The payment provider has nothing to refund for this order (${result.message}). That answer does not establish that the buyer was ever charged, so nothing is recorded as refunded or owed until a person checks.`;
     // The write and the log entry that says what the write says, in one commit. The claim is
     // written as a literal at the call: the refund-status census reads the data object it is
     // handed, and a claim built in a const and passed by name is a write that census cannot see.
@@ -1406,9 +1478,11 @@ export const settlePendingRefund = async (
         },
         data: {
           refundStatus: 'manual',
-          // A cash hand-back or a settle hand-off, neither of which a provider refused: the stamp
-          // goes with the state it described.
-          refundProviderRefusedAt: null,
+          // The stamp the row arrived with, carried rather than cleared: a cash hand-back or a
+          // nothing-to-refund answer is not a refusal this arm made, and nulling the column was a
+          // claim about the row's history the pass never read. With `manual` beside it, the stamp is
+          // what the buyer's refusal sentence is derived from.
+          refundProviderRefusedAt: refusalStamp,
           // The figure, when the total prices one. A commitment already on the row is NOT preserved
           // here, and that is the code's intent rather than an oversight: a cash order with nothing
           // to refund at the provider owes the whole total at the door, so a smaller commitment is
@@ -1425,9 +1499,7 @@ export const settlePendingRefund = async (
                 refundSettledBaseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))),
               }
             : {}),
-          refundNote: cash
-            ? 'The money for this order was collected in cash, so no payment provider will refund it; a person has to hand it back and record it.'
-            : `The payment provider has nothing to refund for this order (${result.message}). That answer does not establish that the buyer was ever charged, so nothing is recorded as refunded or owed until a person checks.`,
+          refundNote: refusalStamp ? PROVIDER_REFUSED_REFUND_NOTE : manualNothingToRefundNote,
         },
       });
       if (written.count !== 1) return written;

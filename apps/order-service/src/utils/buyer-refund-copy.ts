@@ -1,5 +1,6 @@
 import {
   caseCashRefundLine,
+  HAND_REFUND_OWED_AFTER_PROVIDER_REFUSAL_SENTENCE,
   REFUND_PENDING_SENTENCE,
   REFUND_UNREADABLE_HAND_REFUND_SENTENCE,
   REFUND_WAITING_TIME,
@@ -47,7 +48,14 @@ export { REFUND_WAITING_TIME };
 // The states a refund can be in. "skipped" is the job's own outcome for a row
 // another runner already took, so it is not a state a buyer is ever told about.
 export type SettleState = "refunded" | "pending" | "manual" | "skipped";
-export type BuyerRefundState = Exclude<SettleState, "skipped"> | "none" | "unverified";
+export type BuyerRefundState =
+  | Exclude<SettleState, "skipped">
+  | "none"
+  | "unverified"
+  // A row the provider refused outright. Not a stored status - `manual_refused` is derived from the
+  // status plus the stamp - but a buyer has to hear it as its own fact, because the generic hand-over
+  // words read as a choice rather than as the fallback it is.
+  | "manual_refused";
 
 // The promise a manual refund makes, in each voice, in one place: the buyer's
 // notification, the seller's line and the dispute notice, which goes to both,
@@ -337,6 +345,16 @@ export const buyerRefundCopy: Record<
           // The record cannot name the rail either - see cashRefundSentence above - so the sentence
           // says who pays and what will not appear on the card.
           `${openingClause(options)}. ${MANUAL_REFUND_PROMISE_BUYER} Our team pays these back by hand rather than through your payment method.`,
+  }),
+
+  manual_refused: (options) => ({
+    // The sentence the product already has for this state, from the module that owns the words - the
+    // same one the buyer's screens show when they derive `manual_refused` from the stamp and the status.
+    // A hand-over notification using the manual arm's promise would tell a buyer we will arrange the
+    // refund with them, when the provider has already said it will not send it. The money is still owed
+    // either way, so the title is the manual one.
+    title: "We still owe you this refund",
+    message: `${openingClause(options)}. ${HAND_REFUND_OWED_AFTER_PROVIDER_REFUSAL_SENTENCE}`,
   }),
 
   none: (options) => ({

@@ -86,7 +86,18 @@ it("is the only way the tree asks the question, and the one exception says why",
     // the arm where the provider refused this refund - and `check-refund-status-one-writer.js`'s
     // RS3 holds that. Naming the column here to write it is not the raw read this pin forbids.
     [/refundProviderRefusedAt:\s*null,/, "a writer clearing the stamp with the state it wrote (RS3)"],
-    [/refundProviderRefusedAt:\s*new Date\(\),/, "the refusal arm writing the stamp for the refund it refused (RS3)"],
+    [
+      /refundProviderRefusedAt:\s*new Date\(\),/,
+      "the writer: the cancel door's own refusal arm, stamping at the clock of the request it answered (orders.ts:9570)",
+    ],
+    [
+      /refundProviderRefusedAt:\s*new Date\(now\),/,
+      "the refusal arm writing the stamp for the refund it refused (RS3), at the clock this pass was given - the argument is named rather than the pattern left open, so an arbitrary date cannot pass here",
+    ],
+    [
+      /refundProviderRefusedAt:\s*refusalStamp,/,
+      "the day-long hand-over carrying a stamp the row arrived with, rather than clearing it (RS3)",
+    ],
     [
       /Boolean\(\s*$/,
       "the admin queue's send-money warning (orders.ts:7694): kept on the raw stamp on purpose",

@@ -279,7 +279,9 @@ describe("on the tree it runs against", () => {
     // only visible in this count. A cut that moved two refundStatus writes into a const took the
     // census from 29 to 27 with every entry still consistent and every case still green; this is
     // the assertion that would have said so.
-    expect(rs1.findings.length).toBe(29);
+    // 30 on 2026-12-23, when the sweep's refusal arm began writing `manual` with the refusal stamp:
+    // one more writer of the column in the tree, and one entry added beside it.
+    expect(rs1.findings.length).toBe(30);
   });
 
   it("would catch the word if a writer put it there", () => {
