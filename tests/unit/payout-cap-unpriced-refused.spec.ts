@@ -104,6 +104,10 @@ it("sends nothing for a row with no recorded amount, and leaves it queued with a
           { AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }] },
         ],
       },
+      // The figure this pass priced from, pinned: on a row that records none it resolves to
+      // `unset('refundedMinor')`, so an unpriced row still matches - which is why the pin is not a
+      // bare `{ refundedMinor: null }` and why this arm is not refused by its own guard.
+      { OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
     ],
   });
   expect(write.data.refundStatus).toBe("manual");

@@ -132,6 +132,44 @@ describe("the reconciliation queue and the owed-and-unread row", () => {
     expect(second.selected).toEqual([]);
   });
 
+  it("pins the figure it read when the provider refuses the request, and lands on a row that still holds it", async () => {
+    // The provider-refused arm moves the row to `manual` on the first look. Its status list says
+    // which states may move; the figure it priced from is a second fact, and the row store here is
+    // what makes the pin a fact rather than a sentence: the write's where is evaluated against the
+    // row, so a pin that is missing would land on a row whose figure moved and this case would see
+    // it happen.
+    const world = makeWorld(owedAndUnreadRow(), {
+      refundAlreadyIssued: jest.fn().mockResolvedValue("provider-refused"),
+    });
+
+    const first = await runSweep(world, new Date(Date.now() - 5 * MINUTE));
+
+    expect(first.states).toEqual(["manual"]);
+    expect(theRow(world.db).refundStatus).toBe("manual");
+  });
+
+  it("refuses the same write when the figure moves between the read and the write", async () => {
+    // The row the pass read carries `refundedMinor: 0`; by the time the write runs, another writer
+    // has put a figure on it. Without the pin the write matches, and the row is marked `manual`
+    // from a figure this pass never priced - a hand payout recorded against money whose recorded
+    // state moved underneath it. With the pin it matches nothing, the row keeps the state it has,
+    // and the next pass reads it again.
+    const world = makeWorld(owedAndUnreadRow(), {
+      refundAlreadyIssued: jest.fn(async () => {
+        // The concurrent writer, inside the window the pin exists for.
+        world.db.setRows("orders", [{ ...theRow(world.db), refundedMinor: 15_000 }]);
+        return "provider-refused";
+      }),
+    });
+
+    const first = await runSweep(world, new Date(Date.now() - 5 * MINUTE));
+
+    expect(first.states).toEqual(["skipped"]);
+    expect(theRow(world.db).refundStatus).not.toBe("manual");
+    // And the figure the other writer wrote is still the row's: this pass wrote nothing over it.
+    expect(theRow(world.db).refundedMinor).toBe(15_000);
+  });
+
   it("asks the provider about a day-old row with no status instead of handing it to a person", async () => {
     // The reviewer's drive, as a case: the same row this file builds, three days old, and the
     // provider answering "nothing issued". The hand-over's clock is `updatedAt`, which on an
