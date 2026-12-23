@@ -343,16 +343,36 @@ export const REFUND_SETTLED_ELSEWHERE = ["refunded", "disputed", "manual_pending
  * `manual_settled` is deliberately absent, not forgotten: it is a case-row state and never an
  * orders.refundStatus, so it falls through harmlessly.
  */
+/**
+ * The identity of one obligation write, and the only value a provider-side close may claim its own
+ * record by.
+ *
+ * A plain string was the shape until row 3813. Nothing stopped a caller passing an id it had read
+ * from a row, an event or another function's argument, and the rule that it must be this run's own
+ * mint lived in a comment - which is the same defect as a test that cannot fail, one layer out. The
+ * brand is a type: it is minted in one place, returned by the function that writes the record, and
+ * required by the claim, so pairing a close with somebody else's identity is a compile error rather
+ * than a review note.
+ *
+ * `unique symbol` rather than a string literal type, because the symbol is not exported: a caller
+ * cannot write the brand by hand, and a value from anywhere else has to be cast to become one.
+ */
+declare const refundWriterBrand: unique symbol;
+export type RefundWriterIdentity = string & {
+  readonly [refundWriterBrand]: "minted by recordRefundObligation";
+};
+
 export const recordRefundObligation = async (
   db: any,
   orders: { id?: string | null; status?: string | null; total?: number | null }[],
-): Promise<{ claimed: string[]; identity: string }> => {
+): Promise<{ claimed: string[]; identity: RefundWriterIdentity }> => {
   // The identity of this write, minted here and handed back to the caller. The close that follows
   // the send claims the row it just marked pending by this value, so the claim can tell its own
   // writer from a case - and from an earlier attempt, because a later run's obligation takes the
-  // row over with an identity of its own. Nothing outside this call can assert it: it is not a
-  // parameter, and no caller can pass one in.
-  const identity = randomUUID();
+  // row over with an identity of its own. Nothing outside this call can assert one: the brand on
+  // `RefundWriterIdentity` has no exported symbol, so a string read from a row, an event or another
+  // function's argument is a compile error at the claim rather than a convention in this comment.
+  const identity = randomUUID() as RefundWriterIdentity;
   const claimed: string[] = [];
   for (const order of orders ?? []) {
     if (!order?.id || !order.status) continue;

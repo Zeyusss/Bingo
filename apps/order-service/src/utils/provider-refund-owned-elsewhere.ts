@@ -35,7 +35,7 @@
 import type { Prisma } from "@prisma/client";
 import prisma from "@packages/libs/prisma";
 import { unset } from "@packages/libs/mongo/unset";
-import { orderTotalMinor } from "./order-refund-record";
+import { orderTotalMinor, type RefundWriterIdentity } from "./order-refund-record";
 import { recordOrderEventOnly, type OrderEventInput } from "./order-events";
 
 // The provider-side close claims a row that carries no refund record at all.
@@ -59,9 +59,12 @@ import { recordOrderEventOnly, type OrderEventInput } from "./order-events";
 // record only when that identity is the one on the row. An earlier attempt's pending record
 // carries an earlier identity and is refused, and a case's record is refused in every shape - the
 // identity is what separates "I wrote this" from "someone wrote this", which `refundStatus` alone
-// cannot do. `writtenBy` is only ever the value `recordRefundObligation` returned to this caller;
-// it is never taken from a request, an event or another function's argument.
-export const providerCloseNeedsNoRefundRecord = (writtenBy?: string | null): Record<string, any> => {
+// cannot do. `writtenBy` is a `RefundWriterIdentity`, which only `recordRefundObligation` can mint:
+// the brand has no exported symbol, so a string read from a row, an event or another function's
+// argument does not compile here. Until row 3813 that rule was this paragraph and nothing else.
+export const providerCloseNeedsNoRefundRecord = (
+  writtenBy?: RefundWriterIdentity | null,
+): Record<string, any> => {
   const noRecord = unset("refundStatus");
   if (!writtenBy) return noRecord;
   return { OR: [...(noRecord as any).OR, { refundStatus: "pending", refundWriterId: writtenBy }] };

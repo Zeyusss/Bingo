@@ -42,6 +42,9 @@ const userId = id();
 
 let prisma: any;
 let providerCloseNeedsNoRefundRecord: any;
+// The real brand, not a lookalike: a structural copy here would cast cleanly to nothing and the
+// fixture would stop standing in for the thing production passes.
+import type { RefundWriterIdentity } from "../../apps/order-service/src/utils/order-refund-record";
 let sameNumberAsRead: any;
 let settledRefundRecord: any;
 
@@ -82,7 +85,10 @@ const row = (rowId: string, fields: Record<string, any> = {}) => ({
 // order row as the handler read it. Copied from the two sites rather than imported, because
 // both are inline documents inside a webhook and there is nothing to import; the unit spec
 // is what keeps the source and this in step.
-const claimNow = (order: any, writtenBy?: string) => ({
+// The identity is a branded type now (row 3813): a fixture cannot call `recordRefundObligation`, so
+// the cast below is the one place a string becomes one. The unit spec's @ts-expect-error is the case
+// that the brand cannot be bypassed anywhere else.
+const claimNow = (order: any, writtenBy?: RefundWriterIdentity) => ({
   id: order.id,
   status: order.status,
   AND: [providerCloseNeedsNoRefundRecord(writtenBy), sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null)],
@@ -161,7 +167,7 @@ describe("the provider-close claim, against a real server", () => {
   // close. Without a case here the one term that separates this fix from a relaxation would never
   // reach a database.
   it("claims the pending record its own obligation wrote, and refuses the same record written by another run", async () => {
-    const mine = "run-that-is-closing";
+    const mine = "run-that-is-closing" as RefundWriterIdentity;
     const theirs = "run-from-an-earlier-attempt";
     const ownPending = id();
     const otherPending = id();

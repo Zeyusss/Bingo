@@ -37,6 +37,13 @@ import {
   orderCarriesARefundRecord,
   noteProviderRefundOwnedElsewhere,
 } from "../../apps/order-service/src/utils/provider-refund-owned-elsewhere";
+import type { RefundWriterIdentity } from "../../apps/order-service/src/utils/order-refund-record";
+
+// A fixture cannot call the mint - `recordRefundObligation` writes rows - so this stands in for it.
+// It is the only cast in the file, and the case below it is what keeps the brand from being a
+// convention: with the brand dropped from the claim's parameter, that case's directive is unused and
+// `typecheck-changed-specs` reds.
+const identityOf = (value: string) => value as RefundWriterIdentity;
 
 const db = prisma as any;
 const append = recordOrderEventOnly as unknown as jest.Mock;
@@ -73,7 +80,7 @@ describe("the provider-side close yields a refund a case or a person owns", () =
   // The obligation that runs before the send mints an identity and marks the row pending with it;
   // the close that runs after the send claims the row by that value. This is the shape that decides
   // whether the guard refuses its own writer as well as a case's.
-  const claimAccepts = (row: Record<string, any>, writtenBy?: string) => {
+  const claimAccepts = (row: Record<string, any>, writtenBy?: RefundWriterIdentity) => {
     const clause: any = providerCloseNeedsNoRefundRecord(writtenBy);
     const arms: any[] = clause.OR ?? [clause];
     return arms.some((arm) =>
@@ -96,14 +103,26 @@ describe("the provider-side close yields a refund a case or a person owns", () =
 
     // Its own pending record: claimed. Without this the session refunds and never closes, which is
     // the defect the four doors were refusing into.
-    expect(claimAccepts(markedBy(mine), mine)).toBe(true);
+    expect(claimAccepts(markedBy(mine), identityOf(mine))).toBe(true);
     // Another run's pending record: refused. Accepting "pending" on its own would pass the case
     // above and reopen row 3806 - a previous attempt's record is indistinguishable by status.
-    expect(claimAccepts(markedBy(earlier), mine)).toBe(false);
+    expect(claimAccepts(markedBy(earlier), identityOf(mine))).toBe(false);
     // A pending record written before the obligation recorded an identity: refused the same way.
-    expect(claimAccepts(markedBy(), mine)).toBe(false);
+    expect(claimAccepts(markedBy(), identityOf(mine))).toBe(false);
     // And a close that was given no identity claims no pending record at all.
     expect(claimAccepts(markedBy(mine))).toBe(false);
+  });
+
+  // The brand, held by the type checker rather than by this file's reading of the signature. If the
+  // claim's parameter goes back to `string`, the directive below becomes unused and
+  // `typecheck-changed-specs` reds - which is the difference between a rule and a comment, and the
+  // whole point of row 3813.
+  it("refuses a plain string where an identity is required", () => {
+    // @ts-expect-error a string read from a row, an event or another argument is not an identity
+    const clause = providerCloseNeedsNoRefundRecord("refundWriterId-read-from-a-row");
+    // At runtime the string still builds a clause: the type is what refuses it, so the case is the
+    // directive above and this line only shows what the value would have done.
+    expect((clause.OR as any[]).length).toBe(3);
   });
 
   it("claims a row that carries no refund record, in both shapes the collection holds", () => {
