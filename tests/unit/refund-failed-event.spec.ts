@@ -12,6 +12,17 @@
 // about whether the arm reaches it with the right refund, the right order and the right
 // amount - and whether it stays quiet when it should.
 
+// The event the release appends is asserted in refund-unsettled-reaches-the-log.spec.ts, which owns
+// it. Here it is a stub, so this file keeps its subject: whether the webhook arm reaches the lowering
+// with the right refund, the right order and the right amount, and whether it stays quiet when it
+// should. The append needs an interactive transaction with a version row behind it, and this client
+// is a call recorder rather than a row store.
+jest.mock("../../apps/order-service/src/utils/order-events", () => ({
+  __esModule: true,
+  recordOrderEventOnly: jest.fn(async () => ({ count: 1, seq: 1 })),
+  recordOrderEventIn: jest.fn(async () => ({ count: 1, seq: 1 })),
+  orderEventKey: jest.fn((event: any) => `${event.kind}:${event.orderId}:${event.discriminator ?? ""}`),
+}));
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,

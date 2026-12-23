@@ -784,6 +784,30 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
     },
   });
   if ((written?.count ?? 0) === 0) return { ok: false, reason: "conflict" };
+  // The movement this write took back off the settled marker, appended here rather than by the
+  // webhook that calls it. This function is the recorder: it is what moved the column, so it is what
+  // must say so, in the same transaction and only after the write landed - a caller that appended it
+  // would leave the next caller free to lower the column and say nothing, which is the defect this
+  // arm removes. Two facts go in one event and neither is derivable from the other: the movement,
+  // which the fold subtracts, and the id of the refund that failed, which is the only thing that
+  // names why.
+  //
+  // Without it the column goes down while the log can only go up, and `order-events-replay.ts`
+  // compares exactly those two - so a release that behaved correctly was reported as a contradiction
+  // on every nightly run, for ever.
+  await recordOrderEventOnly(input.tx, {
+    orderId: input.orderId,
+    kind: "refund_unsettled",
+    actorType: "system",
+    actorId: null,
+    // One release per failed refund: a redelivered failure finds this event and appends nothing.
+    discriminator: `provider-refund:released:${input.refundId}`,
+    at: input.now ?? new Date(),
+    data: {
+      amountMinor: Math.max(0, Math.round(releaseAmountMinor)),
+      refundId: input.refundId,
+    },
+  });
   return { ok: true, settledMinor: lowered };
 };
 
