@@ -28,6 +28,15 @@ Measured on 2026-12-12 in a scratch repository whose `user.name` is `Instinct Ag
 variables the commit ends correct in both fields; with `--reset-author` alone it ends `Instinct Agent`
 in both. `scripts/check-commit-identity.js` refuses the machine committer, and on 2026-12-12 it did.
 
+The patch-id is a fact for people, not a mechanism for the workflow: a verdict line has to name the
+head being merged, or its tree; the cut's patch-id may be named beside either, and on its own it is
+not enough - the gate stops rather than compare it, because the id drops where in a file the change
+landed. A replay changes that head even when the patch-id survives: #2635 was replayed from
+5051f2b9 onto ea4c3f3f on 2026-12-23 with patch-id 7c1ce51c unchanged, both lines carried it, and
+`pr-verdict` failed because the lines named the head that was no longer being merged. So a replay is
+a new landing in every way that costs time - new head, new tree, new verdict - and the patch-id buys
+only the re-review of the content.
+
 A replay preserves the patch-id - the number a reviewer's verdict names - only while nothing else has
 touched the same file. The replayed commit gets a new sha and a new tree, and the patch-id is hashed
 over the diff including each hunk's context lines, so if a landing since your cut edited a file your
