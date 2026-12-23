@@ -42,8 +42,11 @@ export const WithdrawalMinimumCard: React.FC = () => {
     queryFn: async () => {
       // Quiet: the card prints its own failure in place, for the same reason the commission
       // card does - the toast named no card and this one already says it.
+      // Quiet, and no repeats from the request manager either, for the reason the commission card
+      // states (row 3878): `retry: 0` removes the query layer's attempts and the manager keeps its
+      // own count in this bag, so without the second zero the card still spun for five seconds.
       const res = await axiosInstance.get("/admin/api/withdrawal-minimum", {
-        requestOptions: { quiet: true },
+        requestOptions: { quiet: true, retries: 0 },
       });
       return res.data;
     },
