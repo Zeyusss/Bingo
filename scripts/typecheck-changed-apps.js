@@ -54,7 +54,6 @@ const { parseErrors } = require("./typecheck-specs.js");
 const { planFor } = require("./typecheck-lib.js");
 
 const ROOT = path.join(__dirname, "..");
-const HEAP = ["--max-old-space-size=2048"];
 const COVERED_DIRS = ["apps/", "packages/"];
 // The generated client every project compiles against.
 const PRISMA_DIR = "prisma/";
@@ -478,8 +477,13 @@ const generate = () => {
   }
 };
 
-const compile = (config) => {
-  const result = spawnSync(process.execPath, [...HEAP, tscBin(), "-p", config, "--noEmit", "--listFiles"], {
+/**
+ * One project's compile, with the spawn injectable for the same reason `fullSpecsComparison` takes
+ * one: the argv this builds is the property a case has to assert, and a case that reads the source
+ * for it is a case a body can defeat while leaving every string in place.
+ */
+const compile = (config, spawn = spawnSync) => {
+  const result = spawn(process.execPath, [...childHeapFlags(), tscBin(), "-p", config, "--noEmit", "--listFiles"], {
     cwd: ROOT,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
@@ -919,6 +923,7 @@ if (require.main === module) {
 
 module.exports = {
   absence,
+  compile,
   writeEvidence,
   nothingToCheck,
   needsFullComparison,

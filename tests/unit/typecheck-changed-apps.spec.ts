@@ -23,6 +23,7 @@ const {
   needsFullComparison,
   fullSpecsComparison,
   childHeapFlags,
+  compile,
   scopeExit,
   nothingToCheck,
   SPECS_CONFIG,
@@ -456,6 +457,34 @@ describe("a diff that changes the specs config", () => {
     // Behaviour alone cannot separate inheritance from a second hardcoded 2048, because on a runner
     // with no heap flag the two arrays are equal. So the wiring is pinned as text as well.
     expect(scriptSource).toContain('[...childHeapFlags(), "scripts/typecheck-specs.js"]');
+  });
+
+  it("gives each project's compiler the argv the wrapper was started with, not a cap of its own", () => {
+    // The property is the argv `compile` hands the spawn. Asserting the source instead would be a
+    // case a body defeats by keeping the text and hardcoding the number one line later - which is
+    // the defect this replaced. The wrapper's own heap flag is stood in for, because the point is
+    // that the child inherits it: on a worker started without one, inheritance and a hardcoded
+    // 2048 are the same array and the case could not tell them apart.
+    const execArgv = process.execArgv;
+    (process as any).execArgv = ["--max-old-space-size=6144", "--enable-source-maps"];
+    try {
+      const calls: any[] = [];
+      const out = compile("apps/order-service/tsconfig.app.json", (...args: any[]) => {
+        calls.push(args);
+        return { status: 0, stdout: "", stderr: "" };
+      });
+
+      expect(out).toEqual({ errors: [], listed: "" });
+      expect(calls).toHaveLength(1);
+      const [command, argv] = calls[0];
+      expect(command).toBe(process.execPath);
+      // The step's flag, not a number of the script's own.
+      expect(argv.filter((arg: string) => arg.startsWith("--max-old-space-size="))).toEqual(["--max-old-space-size=6144"]);
+      expect(argv).toContain("--noEmit");
+      expect(argv).toContain("--listFiles");
+    } finally {
+      (process as any).execArgv = execArgv;
+    }
   });
 
   it("carries a killed whole-tree comparison out of the scope run instead of reporting 0", () => {
