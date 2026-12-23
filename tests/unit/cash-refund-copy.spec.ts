@@ -103,6 +103,8 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 }));
 
 import { settlePendingRefund } from "../../apps/order-service/src/utils/settle-pending-refund";
+import { sameNumberAsRead } from "../../apps/order-service/src/utils/order-refund-record";
+import { refundableFrom } from "../../apps/order-service/src/utils/settle-pending-refund";
 import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
 
 // The sweep's refund writes now append their order event in the same transaction as the column
@@ -201,6 +203,23 @@ describe("a cash order is told about cash", () => {
     const row = deps.prisma.orders.updateMany.mock.calls
       .map((call: any[]) => call[0])
       .find((args: any) => args?.data?.refundStatus === "manual");
+    // The guard, not only the outcome. This write refuses when the marker moved between the read
+    // and the write, and the double answers `{ count: 1 }` whatever the where says - so a case that
+    // asserts only the note passes with the guard deleted. Asserted through the call itself, so the
+    // guard is named where the write is made rather than only where its result is read back.
+    // Both clauses of this where: the status the row was read in, and the marker it was priced from.
+    // Asserted by calling the two helpers, not by naming them - a name in a string would satisfy a
+    // mention and prove nothing about what the write asks for.
+    expect(deps.prisma.orders.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          AND: expect.arrayContaining([
+            refundableFrom("pending", "unverified"),
+            sameNumberAsRead("refundedMinor", 0),
+          ]),
+        }),
+      }),
+    );
     expect(row.data.refundNote).toContain("collected in cash");
     expect(row.data.refundNote).not.toContain("payment provider has nothing to refund");
   });
