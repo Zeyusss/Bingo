@@ -1,0 +1,89 @@
+{
+  "pinnedNeedsCase": 8,
+  "entries": {
+    "apps/order-service/src/controllers/order/cases.ts": {
+      "specs": [],
+      "needsCase": true,
+      "reason": "The clear's own writes pin the figures they were priced from, so two clears of one refund cannot both land.",
+      "helpers": [
+        "sameNumberAsRead"
+      ]
+    },
+    "apps/order-service/src/controllers/order/orders.ts": {
+      "specs": [],
+      "needsCase": true,
+      "reason": "The cancel and manual-settle routes pin the status and the figure they read, so a row that moved is refused rather than written twice.",
+      "helpers": [
+        "sameNumberAsRead"
+      ]
+    },
+    "apps/order-service/src/controllers/order/reconciliation.ts": {
+      "specs": [],
+      "needsCase": true,
+      "reason": "The reconciliation writes pin the marker they were priced from, so a second pass cannot replace a figure that moved.",
+      "helpers": [
+        "sameNumberAsRead"
+      ]
+    },
+    "apps/order-service/src/controllers/order/shared.ts": {
+      "specs": [],
+      "needsCase": true,
+      "reason": "The shared refund record's where pins the status and the figures the route read, so a stale read cannot write a wrong cap.",
+      "helpers": [
+        "sameNumberAsRead"
+      ]
+    },
+    "apps/order-service/src/utils/case-decision.ts": {
+      "specs": [],
+      "needsCase": true,
+      "reason": "A decision pins the refund figures it was priced from, so a decision computed from an old read cannot pay the same money again.",
+      "helpers": [
+        "sameNumberAsRead"
+      ]
+    },
+    "apps/order-service/src/utils/order-cancel.ts": {
+      "specs": [],
+      "needsCase": true,
+      "reason": "The cancel door pins the refund figures it read, so a cancel that raced another writer is refused instead of overwriting its figure.",
+      "helpers": [
+        "sameNumberAsRead"
+      ]
+    },
+    "apps/order-service/src/utils/order-expiry-decision.ts": {
+      "specs": [],
+      "needsCase": true,
+      "reason": "The expiry decision pins the figures its decision was priced from, so an expired row that moved under it is not decided twice.",
+      "lead": "tests/unit/order-expiry-decision.spec.ts asserts the marker shape the guard produces (its markerPin helper); that proves the figure, not that the guard is in the where, so it is a lead and not coverage.",
+      "helpers": [
+        "sameNumberAsRead"
+      ]
+    },
+    "apps/order-service/src/utils/order-refund-record.ts": {
+      "specs": [],
+      "needsCase": true,
+      "reason": "Every refund record this module writes is pinned to the figures the caller read, so money counted once is not counted again.",
+      "helpers": [
+        "sameNumberAsRead"
+      ]
+    },
+    "apps/order-service/src/utils/settle-pending-refund.ts": {
+      "specs": [
+        "tests/unit/cash-refund-copy.spec.ts"
+      ],
+      "needsCase": false,
+      "reason": "The sweep's writes pin the status and the marker they read, so a pass that raced another writer is refused rather than overwriting its figure.",
+      "helpers": [
+        "sameNumberAsRead",
+        "refundableFrom"
+      ]
+    },
+    "apps/order-service/src/jobs/settle-pending-refund.cli.ts": {
+      "kind": "cli",
+      "site": "apps/order-service/src/jobs/settle-pending-refund.cli.ts:1",
+      "coveredBy": "apps/order-service/src/utils/settle-pending-refund.ts",
+      "reason": "A CLI entry point: it parses arguments and calls the sweep, and its guard calls are the sweep's, driven by that module's cases. Nothing here decides a write.",
+      "specs": [],
+      "needsCase": false
+    }
+  }
+}

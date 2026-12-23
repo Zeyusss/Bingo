@@ -660,6 +660,16 @@ jobs:
       # write in another, a helper that builds the data object itself, and computed keys.
       - name: The settled refund marker is written in one place
         run: node scripts/check-settled-marker-one-way.js --strict
+      # Every money write that guards itself with a compare-and-set has a case that names the
+      # guard. The double in a spec answers `{ count: 1 }` whatever the where says, so a case that
+      # asserts only the outcome passes with the guard deleted - which is how a release that pinned
+      # the wrong list shipped green and could not write at all. What it does not read is in the
+      # script's header and in the manifest's doesNotCover: a spec asserting the wrong values still
+      # satisfies it, the population is apps/ and packages/ only, and a guard built into a variable
+      # outside the assertion reds conservatively.
+      - name: Every guarded money write has a case that names its guard
+        run: node scripts/check-case-coverage.js --strict
+
 
       # The other money column that had no single writer, and the one that grew: two paths
       # wrote `orders.refundStatus` when the row was filed on 2026-12-10, and twenty write it
