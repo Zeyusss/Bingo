@@ -27,6 +27,7 @@ import { createRequire } from "module";
 
 const require = createRequire(import.meta.url);
 const { parseBodyFileList, parseNameStatus, compareFileLists, rowLineProblem } = require("./lib/body-file-list.js");
+const { subjectNamesPull } = require("./lib/commit-subject-shape.js");
 
 const args = process.argv.slice(2);
 const value = (name) => {
@@ -104,6 +105,20 @@ for (const commit of commits) {
   }
 }
 
+// The pull number in every subject, checked here because this is the first place it exists.
+//
+// A lane cannot put the number in a commit before the pull that owns it exists, so the pre-push hook
+// cannot demand it - it used to, and a hook that refuses every first push is a hook people learn to
+// bypass. This is the other end of the same rule: the number is refused where it is knowable, on the
+// pull it names, and the `identity` job refuses it on the range after the push. The subject's number
+// is how a landed commit maps to its pull, so it is checked one step later rather than dropped.
+const subjectProblems = [];
+for (const commit of commits) {
+  const subject = git(["log", "-1", "--format=%s", commit]).trim();
+  const problem = subjectNamesPull(subject, pull);
+  if (problem) subjectProblems.push(`${commit.slice(0, 8)} ${problem}`);
+}
+
 const named = parsed.paths;
 const result = compareFileLists(actual, named);
 say(`check-body-file-list: pull #${pull}, merge base ${mergeBase.slice(0, 8)}, head ${head.slice(0, 8)} - ${commits.length} commit(s), ${actual.size} file(s) touched across them, ${named.size} named in the body${parsed.blocks > 1 ? ` (${parsed.blocks} listings, the one naming this head was read)` : ""}.`);
@@ -115,8 +130,15 @@ if (result.notInHead.length > 0) {
   say("  IN_THE_BODY_NOT_IN_THE_COMMIT - the body claims files this head does not change:");
   for (const path of result.notInHead) say(`    ${path}`);
 }
-if (!result.agrees) {
+if (subjectProblems.length > 0) {
+  say("  SUBJECT_NAMES_NO_PULL - each of these commits would land without a reader being able to trace it to this pull:");
+  for (const problem of subjectProblems) say(`    ${problem}`);
+}
+if (!result.agrees || subjectProblems.length > 0) {
   say("check-body-file-list: the body and the head disagree. A commit that carries a file the body does not name is how a landed fix gets reverted - look at each one before pushing.");
+  if (subjectProblems.length > 0) {
+    say(`check-body-file-list: and ${subjectProblems.length} commit(s) do not end in (#${pull}). Amend each subject to name this pull - the number is the only thing that maps a landed commit back to it.`);
+  }
   process.exit(1);
 }
-say("check-body-file-list: the body names exactly the files this head changes.");
+say("check-body-file-list: the body names exactly the files this head changes, and every commit names this pull.");

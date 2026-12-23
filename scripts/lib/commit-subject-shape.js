@@ -19,7 +19,7 @@ const ANY_REFERENCE = /\(#\d+\)/g;
  *
  * `subject` is the commit's first line, not its whole message: a `(#n)` anywhere else is prose.
  */
-function subjectShapeProblems(subject) {
+function subjectShapeProblems(subject, { requirePullReference = true } = {}) {
   // The first line is taken here rather than trusted from the caller. `%s` gives the subject and
   // `%B` gives the whole message, and the two are one character apart in a format string: a hook
   // that changed one for the other would move every reference in a body into this comparison. A
@@ -30,7 +30,10 @@ function subjectShapeProblems(subject) {
   const references = line.match(ANY_REFERENCE) ?? [];
 
   if (references.length === 0) {
-    problems.push(`subject does not end in (#<pr number>): "${line}"`);
+    // A push happens before the pull exists, so a caller at pre-push time asks for the shape
+    // without the number and this is not a problem there. Everything else about the shape is
+    // knowable at commit time, and stays checked.
+    if (requirePullReference) problems.push(`subject does not end in (#<pr number>): "${line}"`);
     return problems;
   }
 
@@ -50,4 +53,30 @@ function subjectShapeProblems(subject) {
   return problems;
 }
 
-module.exports = { subjectShapeProblems, REFERENCE_AT_END };
+/**
+ * Does this subject name this pull, and nothing else?
+ *
+ * The half of the rule a push cannot check and a pull can: the number exists once the pull does.
+ * `check-body-file-list.mjs` runs it against the pull it is reading, which is the first place both
+ * the number and the commits are in hand at once.
+ */
+function subjectNamesPull(subject, pull) {
+  const line = String(subject ?? "").split("\n")[0];
+  // A second reference anywhere is refused here as well as at pre-push, so this half holds the rule
+  // on its own rather than relying on the other arm to catch it: "(#2641) (#2642)" ends in the right
+  // number and names two pulls, and whichever a reader takes is a guess. The two halves are each
+  // sufficient rather than jointly sufficient - the day the pre-push arm is dropped for being
+  // annoying, this one does not open a hole.
+  const references = line.match(ANY_REFERENCE) ?? [];
+  if (references.length > 1) {
+    return `subject carries ${references.length} pull references (${references.join(", ")}): "${line}"`;
+  }
+  const match = REFERENCE_AT_END.exec(line);
+  if (!match) return `subject does not end in (#<pr number>): "${line}"`;
+  if (String(match[1]) !== String(pull)) {
+    return `subject names (#${match[1]}) and this is pull #${pull}: "${line}"`;
+  }
+  return null;
+}
+
+module.exports = { subjectShapeProblems, subjectNamesPull, REFERENCE_AT_END };

@@ -26,7 +26,12 @@ const { subjectShapeProblems } = require("./lib/commit-subject-shape.js");
 
 const say = (line, stream = process.stderr) => stream.write(`check-commit-identity-shape: ${line}\n`);
 
-const range = process.argv[2] || "origin/master..HEAD";
+const argv = process.argv.slice(2);
+// Pre-push cannot know the pull number - the pull does not exist yet - so the hook asks for the shape
+// without it. Everything else the rule checks stays checked, and the number is refused by
+// check-body-file-list.mjs against the pull, and by the `identity` job on the range after the push.
+const allowMissingPull = argv.includes("--allow-missing-pull");
+const range = argv.find((arg) => !arg.startsWith("--")) || "origin/master..HEAD";
 const git = (...args) => spawnSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 
 const log = git("log", "--no-merges", "--format=%H%x1f%s", range);
@@ -50,15 +55,22 @@ if (commits.length === 0) {
   process.exit(2);
 }
 
-const findings = commits.flatMap((commit) => subjectShapeProblems(commit.subject).map((problem) => ({ commit, problem })));
+const findings = commits.flatMap((commit) =>
+  subjectShapeProblems(commit.subject, { requirePullReference: !allowMissingPull }).map((problem) => ({ commit, problem })),
+);
 if (findings.length > 0) {
   for (const { commit, problem } of findings) {
     say(`${commit.sha.slice(0, 8)} ${problem}`);
   }
-  say(`refused: ${findings.length} subject(s) in ${range} do not name their pull in the shape (#<digits>) at the end.`);
+  say(`refused: ${findings.length} subject(s) in ${range} do not have the shape a landed commit needs.`);
   say("this is the shape, not the truth: the number is checked against the pull by check-commit-identity.js after the push.");
   process.exit(1);
 }
 
-say(`${commits.length} subject(s) in ${range} end in (#<digits>). Shape only - the number itself is the post-push gate's.`, process.stdout);
+say(
+  allowMissingPull
+    ? `${commits.length} subject(s) in ${range} have the shape a landed commit needs; the (#<pr number>) is added at the pull and checked there by check-body-file-list.mjs --pull, and on the range by the identity job after the push.`
+    : `${commits.length} subject(s) in ${range} end in (#<digits>). Shape only - the number itself is the post-push gate's.`,
+  process.stdout,
+);
 process.exit(0);

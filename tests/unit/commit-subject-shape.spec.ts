@@ -6,7 +6,7 @@
 // The rule stops short of the truth on purpose: a subject that names the wrong pull has the shape
 // and passes here. That is the post-push gate's job, and the case below pins the boundary so a later
 // reader cannot take this gate for the one that verifies numbers.
-const { subjectShapeProblems } = require("../../scripts/lib/commit-subject-shape.js");
+const { subjectShapeProblems, subjectNamesPull } = require("../../scripts/lib/commit-subject-shape.js");
 
 describe("a commit subject's pull reference", () => {
   it("accepts one reference at the end", () => {
@@ -53,5 +53,27 @@ describe("a commit subject's pull reference", () => {
     expect(subjectShapeProblems(message)).toEqual([]);
     // And the same message with the reference missing from its first line still refuses.
     expect(subjectShapeProblems("session: a repair\n\nFollows (#2571)")).toHaveLength(1);
+  });
+});
+
+describe("the half of the rule a push cannot check", () => {
+  // A push happens before the pull exists, so the hook asks for the shape without the number
+  // (`--allow-missing-pull`) and the number is refused where it first exists: by
+  // check-body-file-list.mjs --pull, against the pull it is reading.
+  it("does not refuse a subject with no number when the caller has not got one yet", () => {
+    expect(subjectShapeProblems("replay: the summary states the test", { requirePullReference: false })).toEqual([]);
+    // Everything else about the shape stays checked: two references are still two pulls claimed.
+    expect(subjectShapeProblems("a (#1) b (#2)", { requirePullReference: false })).toHaveLength(1);
+    expect(subjectShapeProblems("a (#1) b", { requirePullReference: false })).toHaveLength(1);
+  });
+
+  it("names the pull, and only the pull, when both are in hand", () => {
+    expect(subjectNamesPull("replay: the summary states the test (#2642)", 2642)).toBe(null);
+    expect(subjectNamesPull("replay: the summary states the test (#2641)", 2642)).toContain("names (#2641) and this is pull #2642");
+    expect(subjectNamesPull("replay: the summary states the test", 2642)).toContain("does not end in (#<pr number>)");
+    // Two references, the right one last: it ends in the number this pull is, and it still names
+    // another pull before it. Refused here rather than left to the pre-push arm, so this half holds
+    // the rule alone.
+    expect(subjectNamesPull("replay: a thing (#2641) (#2642)", 2642)).toContain("carries 2 pull references");
   });
 });

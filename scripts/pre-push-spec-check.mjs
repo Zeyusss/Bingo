@@ -26,9 +26,13 @@
 // finish - prints what happened and lets the push through. A hook that blocks on an environment
 // is a hook people learn to bypass, and a bypassed hook catches nothing.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { createRequire } from "node:module";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
+const require = createRequire(import.meta.url);
+const { filesAddingARoute } = require("./lib/route-registration-diff.js");
 
 const say = (line) => process.stderr.write(`pre-push: ${line}\n`);
 
@@ -36,11 +40,19 @@ const git = (...args) =>
   spawnSync("git", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
 
 // The commit-subject shape, first because it is the cheapest and the only arm a lane can still fix
-// without a new push: a subject that names no pull is refused before it lands anywhere.
-const shape = spawnSync(process.execPath, ["scripts/check-commit-identity-shape.mjs"], { encoding: "utf8" });
+// without a new push.
+//
+// `--allow-missing-pull` is the point: a push happens before the pull exists, so the number cannot be
+// in the subject yet, and a hook that demands it refuses every first push - which is how a hook
+// becomes `--no-verify`. What is knowable at commit time stays checked here (one reference at most,
+// at the end, and no second number); the number itself is refused where it first exists, by
+// `check-body-file-list.mjs --pull` against the pull, and by the `identity` job on the range after
+// the push. The number in the subject is still the mapping from a landed commit to its pull; it is
+// checked one step later, not dropped.
+const shape = spawnSync(process.execPath, ["scripts/check-commit-identity-shape.mjs", "--allow-missing-pull"], { encoding: "utf8" });
 process.stdout.write(`${shape.stdout ?? ""}${shape.stderr ?? ""}`);
 if (shape.status === 1) {
-  say("a commit subject in this push does not end in (#<pr number>), and a push is the wrong place to find that out.");
+  say("a commit subject in this push is not the shape a landed commit needs, and a push is the wrong place to find that out.");
   process.exit(1);
 }
 if (shape.status !== 0) {
@@ -55,6 +67,42 @@ if (mergeBase.status !== 0 || !mergeBase.stdout.trim()) {
   process.exit(0);
 }
 const base = mergeBase.stdout.trim();
+
+// The admin write canary, met before the push.
+//
+// `tests/unit/admin-write-limiter.spec.ts` pins the number of real admin writes, so a cut that adds
+// an admin route reds it without touching the spec - and nothing in a type-check, a lint or a run of
+// the files the branch touched can see that. Its own comment calls the count a canary, so the red is
+// a reminder to look rather than a defect, which is exactly the red a lane should meet locally.
+//
+// Asked of the diff rather than run on every push: the spec scans every route file, and a push that
+// adds no route cannot change its answer.
+const routeDiff = git("diff", "-U0", `${base}..HEAD`);
+if (routeDiff.status === 0) {
+  const routeFiles = filesAddingARoute(routeDiff.stdout);
+  if (routeFiles.length > 0) {
+    say(`this push adds a route registration in ${routeFiles.join(", ")}, so the admin write canary runs before it goes anywhere.`);
+    // The repo's own binary rather than a resolved package path: jest's exports map refuses
+    // `require.resolve("jest/bin/jest.js")`, and a hook that throws on its own lookup blocks every
+    // push for a reason that is not the diff's. A missing binary is "did not run", not a refusal.
+    const jestBin = join(process.cwd(), "node_modules", ".bin", "jest");
+    const canary = existsSync(jestBin)
+      ? spawnSync(jestBin, ["--config", "jest.unit.config.js", "--runInBand", "tests/unit/admin-write-limiter.spec.ts"], { encoding: "utf8" })
+      : { status: null, stdout: "", stderr: "" };
+    const canaryOut = `${canary.stdout ?? ""}${canary.stderr ?? ""}`;
+    process.stdout.write(canaryOut);
+    if (canary.status === 1) {
+      say("the admin write canary is red: the number of real admin writes moved with this diff. It is a canary rather than a defect - read what it counts, then move the number in the spec with the route you added.");
+      say("Nothing was pushed. `git push --no-verify` skips this once, and the unit job will refuse it there instead.");
+      process.exit(1);
+    }
+    if (canary.status !== 0) {
+      say(`the admin write canary did not run (exit ${canary.status ?? "none"}), so this push is going out unchecked by it`);
+    }
+  }
+} else {
+  say(`the diff against ${base.slice(0, 8)} could not be read (exit ${routeDiff.status ?? "none"}), so the admin write canary did not run`);
+}
 
 // The apps arm below asks the changed-specs step what it actually compiled, and refuses when
 // nothing says. That contract has a second consumer now, and it is this hook: without the file the
