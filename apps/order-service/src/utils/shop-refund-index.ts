@@ -13,6 +13,8 @@
 // withdrawal-index.ts refuse to start for the same class of gap; this is the first of them
 // that guards a read rather than a write, and it is here for the same reason - nobody finds
 // out from the outside until a shop is large.
+import { IndexPrerequisiteError } from "./boot-index-report";
+
 type RawClient = { $runCommandRaw: (command: any) => PromiseLike<any> };
 
 // Matched by shape, not by name, so a pushed database and a hand-written createIndex both
@@ -45,7 +47,7 @@ export const assertShopRefundIndex = async (prisma: RawClient): Promise<string> 
   const found = indexes.find(isKeyedOn(["shopId", "refundStatus"]));
   if (!found) {
     const names = indexes.map((index: any) => index?.name).filter(Boolean).join(", ");
-    throw new Error(
+    throw new IndexPrerequisiteError(
       `orders has no index on (shopId, refundStatus) - found ${names || "none"}. The wallet's reserved-refund read then walks the shop's orders through the (shopId, createdAt) index and filters the status row by row, and a database carrying neither walks the collection: the figure a seller sees before asking for money gets slower with every month the shop sells. Run \`npx prisma db push\` before starting the service.`,
     );
   }

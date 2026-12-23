@@ -22,6 +22,8 @@
 // The matcher is its own rather than the shared one in withdrawal-index.ts: that one refuses a
 // partial or sparse shape on purpose, because the keys it asserts cover every document, and
 // this key covers only the documents that carry a reference.
+import { IndexPrerequisiteError } from "./boot-index-report";
+
 type RawClient = { $runCommandRaw: (command: any) => PromiseLike<any> };
 
 export const WITHDRAWAL_REFERENCE_INDEX = "withdrawal_requests_one_reference_per_shop";
@@ -85,7 +87,7 @@ export const assertWithdrawalReferenceIndex = async (prisma: RawClient): Promise
   const found = indexes.find(isOneReferencePerShop);
   if (!found) {
     const names = indexes.map((index: any) => index?.name).filter(Boolean).join(", ");
-    throw new Error(
+    throw new IndexPrerequisiteError(
       `withdrawal_requests has no partial unique index on (shopId, payoutReference) over the rows that carry a reference - found ${names || "none"}. Without it one rail transfer can be recorded on two requests of a shop: both rows read paid, the ledger carries two debits, the seller received one payment, and nothing tells the two apart. Run \`node scripts/create-withdrawal-reference-index.mjs\` before starting the service.`,
     );
   }

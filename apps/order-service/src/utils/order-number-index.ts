@@ -24,6 +24,7 @@
 // because that one refuses a partial or sparse index on purpose (the keys it asserts cover
 // every document, and this key covers only the documents that carry a number).
 import { ORDER_NUMBER_COUNTER_ID, ORDER_NUMBER_PREFIX, ORDER_NUMBER_START } from "@packages/utils/order-number";
+import { IndexPrerequisiteError } from "./boot-index-report";
 
 type RawClient = { $runCommandRaw: (command: any) => PromiseLike<any> };
 type CounterClient = RawClient & {
@@ -200,20 +201,13 @@ const seedValue = async (prisma: CounterClient): Promise<number> => {
 };
 
 /**
- * Throw unless `orders` carries the partial unique index on `orderNumber`, and make sure
- * the sequence row exists. Returns the index name it found and whether it seeded the
- * counter.
+ * Read whether `orders` carries the partial unique index on `orderNumber`. Returns the name it
+ * found, and throws `IndexPrerequisiteError` when it is not there.
  *
- * The counter is seeded here rather than left to the first checkout because the allocation
- * is inside the order's transaction: a create-if-missing there would be a create racing
- * another create inside a transaction, which aborts with a duplicate key that is not a
- * write conflict and surfaces as a 500 to a buyer. A row that exists before the first
- * checkout makes that path unreachable. `update: {}` is deliberate - an existing counter is
- * never reset by a boot.
+ * Read-only on purpose: the boot gather checks every index before it writes anything, so the
+ * counter below cannot be seeded by a boot that is going to refuse.
  */
-export const assertOrderNumberIndex = async (
-  prisma: CounterClient,
-): Promise<{ index: string; seededCounter: boolean }> => {
+export const readOrderNumberIndex = async (prisma: CounterClient): Promise<string> => {
   let answer: any;
   try {
     answer = await prisma.$runCommandRaw({ listIndexes: "orders" });
@@ -227,7 +221,7 @@ export const assertOrderNumberIndex = async (
   const found = indexes.filter(isOneNumberPerOrder);
   if (found.length === 0) {
     const names = indexes.map((index: any) => index?.name).filter(Boolean).join(", ");
-    throw new Error(
+    throw new IndexPrerequisiteError(
       `orders has no partial unique index on (orderNumber) over the rows that carry a number - found ${names || "none"}. Without it two orders can carry the same number, and the number is what a buyer and a support agent both use to name one order. Run \`node scripts/create-order-number-index.mjs\` before starting the service.`,
     );
   }
@@ -235,7 +229,23 @@ export const assertOrderNumberIndex = async (
   // Recorded before anything can fail below it: the checkout classifies a duplicate key
   // against this name, and it must be the index that is actually guarding this database.
   discoveredIndexNames = found.map((index: any) => String(index.name ?? "")).filter(Boolean);
+  return orderNumberIndexName();
+};
 
+/**
+ * Make sure the sequence row exists and is not behind the data. Returns whether this call
+ * seeded it.
+ *
+ * Seeded here rather than left to the first checkout because the allocation is inside the
+ * order's transaction: a create-if-missing there would be a create racing another create
+ * inside a transaction, which aborts with a duplicate key that is not a write conflict and
+ * surfaces as a 500 to a buyer. A row that exists before the first checkout makes that path
+ * unreachable. `update: {}` is deliberate - an existing counter is never reset by a boot.
+ *
+ * It writes, so the boot gather calls it only after every index check has passed: a boot that
+ * is going to refuse must not have seeded anything.
+ */
+export const seedOrderNumberCounter = async (prisma: CounterClient): Promise<boolean> => {
   const existing = await prisma.order_number_counter.findUnique({
     where: { id: ORDER_NUMBER_COUNTER_ID },
   });
@@ -296,5 +306,20 @@ export const assertOrderNumberIndex = async (
     }
   }
 
-  return { index: orderNumberIndexName(), seededCounter };
+  return seededCounter;
+};
+
+/**
+ * Throw unless `orders` carries the partial unique index on `orderNumber`, and make sure the
+ * sequence row exists. Returns the index name it found and whether it seeded the counter.
+ *
+ * The two halves are separate exports because the boot gather needs them apart: the read has to
+ * happen with every other index check, and the write only once none of them failed.
+ */
+export const assertOrderNumberIndex = async (
+  prisma: CounterClient,
+): Promise<{ index: string; seededCounter: boolean }> => {
+  const index = await readOrderNumberIndex(prisma);
+  const seededCounter = await seedOrderNumberCounter(prisma);
+  return { index, seededCounter };
 };

@@ -12,6 +12,8 @@
 // pushed since the model existed boots healthy and serves with the guard absent. The order
 // service already refuses to start without the indexes its money paths depend on, and this
 // is the same kind of index and the same kind of gap.
+import { IndexPrerequisiteError } from "./boot-index-report";
+
 type RawClient = { $runCommandRaw: (command: any) => PromiseLike<any> };
 
 const listIndexes = async (prisma: RawClient, collection: string): Promise<any[]> => {
@@ -42,7 +44,7 @@ export const assertChargebackDisputeIndex = async (prisma: RawClient): Promise<s
   const unique = indexes.find(isUniqueOn(["orderId", "disputeId"]));
   if (!unique) {
     const names = indexes.map((index: any) => index?.name).filter(Boolean).join(", ");
-    throw new Error(
+    throw new IndexPrerequisiteError(
       `chargeback_disputes has no unique index on (orderId, disputeId) - found ${names || "none"}. Without it the dispute handler's upsert is a read and then a create, so a redelivered dispute event inserts a second row for one dispute and the ledger's two chargeback arms are planned from an ambiguous record. Run \`npx prisma db push\` before starting the service.`,
     );
   }
