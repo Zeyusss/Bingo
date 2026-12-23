@@ -10,7 +10,6 @@
 // accepts a note in, so its label is true wherever it renders rather than explaining itself
 // where it is not.
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
-import { formatEgp } from "@packages/utils/currency";
 import {
   caseHandPayoutAnswer,
   refundLine,
@@ -28,11 +27,11 @@ import {
   REFUSAL_FOLLOW_UP_LINK,
   caseCashRefundLineFor,
   noRefundOrderLine,
-  noRefundSentence,
 } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 // The same minimum the route refuses under, so the counter here and the refusal there are one rule.
-import { CASE_CLOSED_NEXT_MOVE, CASE_NOTE_MIN_CHARS } from "@packages/utils/case-note";
+import { CASE_NOTE_MIN_CHARS } from "@packages/utils/case-note";
+import { closedCaseSentence, decidedCaseSentence } from "@packages/utils/case-closed-sentence";
 import { CASE_NOTE_ACCEPTING_STATUSES } from "@packages/utils/case-status";
 // The zone the buyer lives in, named once for the whole app rather than here.
 import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
@@ -82,40 +81,13 @@ const dateWords = (iso: string) =>
 // The decision names its outcome, because "decided" alone tells the buyer
 // nothing about what was decided. No amount and no timing: the money's own state
 // is read from the refund rows, not from this screen.
-const decidedSentence = (
-  outcome?: string | null,
-  amountMinor?: number | null,
-  reasonCode?: string | null
-): string => {
-  switch (outcome) {
-    case "full_refund":
-      return "Your case has been decided. The decision is a full refund of this order.";
-    case "partial_refund":
-      // The amount is part of the decision, not of the refund: naming it claims
-      // only what was awarded, and the refund line underneath says whether it has
-      // gone, is going, or needs the team.
-      return typeof amountMinor === "number"
-        ? `Your case has been decided. The decision is a partial refund of ${formatEgp(amountMinor / 100)}.`
-        : "Your case has been decided. The decision is a partial refund of this order.";
-    case "no_refund":
-      // The order page shows this same decision, so it reads the same sentence -
-      // and the same reason clause - from the shared copy module. Two screens
-      // describing one decision in two voices is how a buyer learns to distrust
-      // both.
-      return noRefundSentence(reasonCode);
-    case "replacement":
-      return "Your case has been decided. The decision is a replacement for this order.";
-    default:
-      return "Your case has been decided.";
-  }
-};
-
 const caseSentence = (
   status: string,
   outcome?: string | null,
   amountMinor?: number | null,
   reasonCode?: string | null,
-  sellerMessagedAt?: string | null
+  sellerMessagedAt?: string | null,
+  closeReason?: string | null
 ): string => {
   switch (status) {
     case "open":
@@ -135,14 +107,12 @@ const caseSentence = (
         ? "We have asked the seller for an answer. The seller has written to you in the conversation, and that is a question, not their answer. They have 48 hours to decide."
         : "We have asked the seller for an answer. They have 48 hours to decide, and anything they say in the conversation is a question, not their answer.";
     case "decided":
-      return decidedSentence(outcome, amountMinor, reasonCode);
+      // A decided row with no outcome is still decided - the sentence below is true of it - but
+      // the decision's own sentence would be a claim about an outcome the row does not carry, so
+      // the copy module refuses it rather than guessing.
+      return outcome ? decidedCaseSentence(outcome, amountMinor, reasonCode) : "Your case has been decided.";
     case "closed":
-      // A decided case ends closed, so the state it rests in has to carry the
-      // outcome as well as the fact that it is closed.
-      // The rule and the next move in one breath. "Only an admin can reopen it" is true and useless
-      // on its own: it names the person who can act and not the way to reach them. The sentence is
-      // the copy module's, beside the note route's own version of the same move.
-      return `${decidedSentence(outcome, amountMinor, reasonCode)} This case is closed. Only an admin can reopen it. ${CASE_CLOSED_NEXT_MOVE}`;
+      return closedCaseSentence({ outcome, amountMinor, reasonCode, closeReason });
     default:
       return "This case is with our team.";
   }
@@ -541,7 +511,7 @@ const page = () => {
       ) : orderCase ? (
         <div className="rounded-lg border border-gray-200 bg-white p-4">
           <p className="text-sm text-gray-800">
-            {caseSentence(String(orderCase.status), orderCase.decisionOutcome, orderCase.decisionAmountMinor, orderCase.reasonCode, orderCase.sellerMessagedAt)}
+            {caseSentence(String(orderCase.status), orderCase.decisionOutcome, orderCase.decisionAmountMinor, orderCase.reasonCode, orderCase.sellerMessagedAt, orderCase.closeReason)}
             {orderCase.decisionOutcome === "no_refund" ? (
               // A refusal is the one decision that leaves the buyer with nothing to do
               // about it, so it carries the same offer, in the same words and to the

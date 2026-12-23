@@ -1986,6 +1986,23 @@ const claimDecisionRound = async (caseId: string, round: number): Promise<Lease 
   return claimLease(key, CLAIM_TTL_SECONDS * 1000);
 };
 
+/**
+ * Close a duplicate open case, beside the decision path because that is the only other way a case
+ * ends.
+ *
+ * A decision is not what happened here: nothing was reviewed, no outcome was written, the buyer is
+ * not told their case was decided, and the order is not completed - the case that is kept still
+ * holds it. So this is its own writer, and it writes the status, `closeReason: "duplicate"`, and
+ * one `case_events` row naming the kept case. The implementation lives in
+ * `scripts/lib/open-case-duplicate-close.js` because the deploy script that creates the
+ * one-open-case index has to call the same writer without a TypeScript build, the same shape as
+ * `scripts/lib/index-definition.js` being read by both a script and the boot check.
+ *
+ * Its exit is the buyer's case page: a closed row with no outcome and the duplicate reason says so
+ * and points at the contact page an admin reads to reopen it. Any other closed row with no
+ * outcome says only that it is closed.
+ */
+export { closeDuplicateCase, closeDuplicatesOnOrder } from "../../../../scripts/lib/open-case-duplicate-close.js";
 export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   const now = input.now ?? new Date();
   const actorType = input.actorType ?? "admin";

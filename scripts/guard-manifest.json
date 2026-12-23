@@ -611,6 +611,16 @@
       "covers": "Every commit subject in the range it is given (origin/master..HEAD by default): the first line must end in one (#<digits>), must not carry two references, and must not carry one anywhere but the end. Exit 1 names the commit and the subject; exit 2 means the range could not be read, and the pre-push arm treats 2 as 'could not check' rather than clean. With --allow-missing-pull it checks every other part of the shape and not the number, which is what the pre-push hook asks for: a push happens before the pull exists, so the number cannot be there yet.",
       "doesNotCover": "The number itself. A subject naming the wrong pull has the shape and passes here, and only check-commit-identity.js has the event to compare it against. It does not check author or committer identity, it does not look at trailers, and it is not a hook: it runs because scripts/pre-push-spec-check.mjs calls it, so a lane that pushes with --no-verify skips it. With --allow-missing-pull it also does not check the number at all - that arm refuses a second reference or one not at the end, and leaves the number to check-body-file-list.mjs --pull and to the identity job."
     },
+    "lib/open-case-duplicate-close.js": {
+      "kind": "library",
+      "why": "The one writer that closes a duplicate open case, and the canonical rule that chooses which case on an order is kept. Imported by scripts/create-open-case-index.mjs, which must collapse duplicates before the one-open-case index can build, and re-exported by apps/order-service/src/utils/case-decision.ts so the order service's own surface carries it beside decideCase. A second copy of the rule would let the deploy script and the service disagree about which case a store keeps.",
+      "covers": "The three arms of the canonical rule (one moneyed case wins whatever its age; none moneyed takes the earliest openedAt, ObjectId as tie-break; more than one moneyed refuses and lists), the money test that reads orders.refundOwedMinor and each case's fundsFrozenAt, and the close itself: status closed, closeReason duplicate, one case_events row naming the kept case. Idempotent per case, and it refuses a case that is not open rather than hiding a decision."
+    },
+    "lib/open-case-duplicate-close.d.ts": {
+      "kind": "library",
+      "why": "The types for lib/open-case-duplicate-close.js, which is plain JS because the deploy script runs it without a TypeScript build while apps/order-service imports the same file. The same shape as lib/index-definition.d.ts beside lib/index-definition.js.",
+      "covers": "The signatures only. The behaviour is the module's, declared beside it."
+    },
     "lib/commit-subject-shape.js": {
       "kind": "library",
       "why": "The shape rule the pre-push gate and its case both drive: one (#<digits>) at the end, no second reference, nothing after it. It lives here rather than inside the CLI so a case can call it without git, a clone or a pull number, and the two callers cannot drift from each other."
