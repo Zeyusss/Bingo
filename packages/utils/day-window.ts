@@ -13,6 +13,15 @@
 // hour wrong for half the year - which is exactly the kind of "right today"
 // arithmetic this batch exists to remove. So the offset is read from the
 // timezone database through Intl, at the moment that matters.
+//
+// This is the one place `packages/utils` spells the zone, and the one the formatters read.
+// `date.ts` binds it as MARKETPLACE_TIME_ZONE, the name its formatters and their callers already
+// import, so inside this package a zone change is one edit and the screens cannot split: a day
+// formatter reading Cairo and a business-day window reading Cairo are the same string or they are
+// two answers to one question. Two production places outside this package still spell the zone
+// themselves - `apps/auth-service/src/utils/auth.helper.ts` in the password-changed email, and
+// `apps/order-service/src/jobs/case-photo-sweep.schedule.ts` in the sweep's schedule - so a zone
+// change is not yet one edit across the whole tree.
 export const BUSINESS_TIME_ZONE = "Africa/Cairo";
 
 type Parts = { year: number; month: number; day: number; hour: number; minute: number; second: number };

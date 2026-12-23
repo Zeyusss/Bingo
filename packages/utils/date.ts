@@ -24,7 +24,13 @@
 // clock have to agree for every reader, and "when did this happen" has to have one answer. The
 // first cut of this module kept the reader's zone for moments, which made the day and the moment
 // agree only for a reader in Cairo - the same defect, moved to a smaller set of readers.
-export const MARKETPLACE_TIME_ZONE = "Africa/Cairo";
+// The zone itself is spelled once inside `packages/utils`, in `day-window.ts`, beside the
+// reasoning about its DST; this is the name the formatters below and their callers import. A
+// second literal here is how a zone change reaches the day formatter and misses the business-day
+// window. Bound rather than re-exported with `export ... from`, because the formatters below read
+// the name in this module's own scope.
+import { BUSINESS_TIME_ZONE } from "./day-window";
+export const MARKETPLACE_TIME_ZONE = BUSINESS_TIME_ZONE;
 const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})/;
 
 // The day, in the marketplace's zone. One formatter for the module: a formatter is not cheap
