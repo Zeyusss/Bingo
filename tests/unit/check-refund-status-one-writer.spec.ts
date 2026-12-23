@@ -176,7 +176,14 @@ describe("the refund-status check", () => {
     // declared second writer rather than a re-key, and the entry in the script carries why the
     // existing writer cannot be called there. The number moves because the tree genuinely writes
     // one more `refundStatus`, not because the rule was widened.
-    expect(declared).toBe(29);
+    // The thirtieth is the sweep's refusal arm: a row the provider refused is written `manual` with
+    // the stamp and a note naming the refusal, in the same compare-and-set shape the cancel door uses
+    // for the same answer. It is a declared writer rather than a re-key, because the arm used to
+    // leave the row at `pending` with the generic hand-over words - a refusal the queue could not
+    // tell from a row nobody had managed to ask about. The day-long hand-over beside it was re-keyed,
+    // not counted twice: its statement changed and its entry was rewritten to match, which is why the
+    // number moves by one.
+    expect(declared).toBe(30);
     const doubled = ALLOW.filter((entry: any) => entry.count);
     expect(doubled).toHaveLength(1);
     expect(doubled[0].fn).toBe("closeLostChargeback");
