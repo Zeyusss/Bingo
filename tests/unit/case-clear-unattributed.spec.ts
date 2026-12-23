@@ -894,7 +894,13 @@ describe("clearing an unattributed refund", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     // the amount is added by the one writer, guarded on what it read
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
+      where: {
+        id: "order-1",
+        OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }],
+        // The census write pins the settled marker to the figure its own read took; this fixture's
+        // row carries none, so the pin is the unset pair.
+        AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }],
+      },
       data: { refundedMinor: 30_00, updatedAt: expect.any(Date)      },
     });
     // and the mark is cleared in the same transaction, never without the amount
@@ -923,7 +929,7 @@ describe("clearing an unattributed refund", () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", refundedMinor: 20_00 },
+      where: { id: "order-1", refundedMinor: 20_00, AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }] },
       data: { refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date)      },
     });
     expect(tx.case_events.create).toHaveBeenCalledWith({
@@ -957,10 +963,10 @@ describe("clearing an unattributed refund", () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     // the first attempt was guarded on the stale 20.00 and wrote nothing
-    expect(tx.orders.updateMany.mock.calls[0][0].where).toEqual({ id: "order-1", refundedMinor: 20_00 });
+    expect(tx.orders.updateMany.mock.calls[0][0].where).toEqual({ id: "order-1", refundedMinor: 20_00, AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }] });
     expect(tx.orders.updateMany.mock.calls[0][0].data.refundedMinor).toEqual({ increment: 10_00 });
     // the second is guarded on the fresh 30.00, and the total it reports is the sum
-    expect(tx.orders.updateMany.mock.calls[1][0].where).toEqual({ id: "order-1", refundedMinor: 30_00 });
+    expect(tx.orders.updateMany.mock.calls[1][0].where).toEqual({ id: "order-1", refundedMinor: 30_00, AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }] });
     expect(res.json).toHaveBeenCalledWith({ cleared: true, amountMinor: 10_00, refundedMinor: 40_00 });
     expect(tx.case_events.create).toHaveBeenCalledTimes(1);
     expect(tx.case_events.create).toHaveBeenCalledWith({
@@ -1067,7 +1073,7 @@ describe("clearing an unattributed refund", () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", refundedMinor: 30_00 },
+      where: { id: "order-1", refundedMinor: 30_00, AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }] },
       data: { refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date)      },
     });
     expect(res.json).toHaveBeenCalledWith({ cleared: true, amountMinor: 10_00, refundedMinor: 40_00 });
@@ -1079,7 +1085,7 @@ describe("clearing an unattributed refund", () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: "order-1", refundedMinor: 70_00 },
+      where: { id: "order-1", refundedMinor: 70_00, AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }] },
       data: { refundedMinor: { increment: 10_00 }, updatedAt: expect.any(Date)      },
     });
   });

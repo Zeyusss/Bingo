@@ -1255,7 +1255,13 @@ describe("a cash refund holds its amount from the decision", () => {
     // an order with no amount on record takes the value outright; the write is
     // still one write, and the second one below is what must not happen
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: ORDER_ID, OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
+      where: {
+        id: ORDER_ID,
+        OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }],
+        // The pin is unconditional: this pass writes no marker, and it still prices its committed
+        // figure from the marker it read, so a marker that moved in the window makes it stale.
+        AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }],
+      },
       data: expect.objectContaining({ refundedMinor: 80_00 }),
     });
 
@@ -2132,7 +2138,17 @@ describe("a decision that refunds writes one ledger row and unfreezes the order"
     });
     // the amount is added by the one writer, never assigned here
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: ORDER_ID, OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] },
+      // This pass writes the marker - the data below sets `refundSettledMinor` - and carries the
+      // pin, for the reason the production comment gives: the figure it commits is priced from the
+      // marker its own read took, so a marker that moved in the window makes that figure stale
+      // whether or not the marker itself is written.
+      where: {
+        id: ORDER_ID,
+        OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }],
+        // The census write pins the settled marker to the figure its own read took; this fixture's
+        // row carries none, so the pin is the unset pair.
+        AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }],
+      },
       data: { refundedMinor: 80_00, refundSettledMinor: 80_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date)      },
     });
     // The marker is written under the decision's own claim, in one step, and the TTL arrives in
@@ -2480,7 +2496,13 @@ describe("a refunding decision refuses money that already moved outside the case
 
     expect(result).toMatchObject({ ok: true, amountMinor: 300_00 });
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: ORDER_ID, refundedMinor: 300_00 },
+      where: {
+        id: ORDER_ID,
+        refundedMinor: 300_00,
+        // The census write also pins the settled marker to the figure its own read took; this
+        // fixture's row carries none, so the pin is the unset pair.
+        AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }],
+      },
       data: { refundedMinor: { increment: 300_00 }, refundSettledMinor: 300_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date)      },
     });
     // and the number it computed before the provider call was never assigned
@@ -2518,7 +2540,13 @@ describe("a refunding decision refuses money that already moved outside the case
       .filter(([arg]: any) => "refundedMinor" in (arg?.data ?? {}))
       .pop();
     expect(lastReservation?.[0]).toEqual({
-      where: { id: ORDER_ID, refundedMinor: 300_00 },
+      where: {
+        id: ORDER_ID,
+        refundedMinor: 300_00,
+        // The census write also pins the settled marker to the figure its own read took; this
+        // fixture's row carries none, so the pin is the unset pair.
+        AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }],
+      },
       data: { refundedMinor: { increment: 300_00 }, refundSettledMinor: 300_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) },
     });
   });
@@ -2542,7 +2570,13 @@ describe("a refunding decision refuses money that already moved outside the case
 
     expect(result).toMatchObject({ ok: true, amountMinor: 300_00 });
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: ORDER_ID, refundedMinor: 600_00 },
+      where: {
+        id: ORDER_ID,
+        refundedMinor: 600_00,
+        // The census write also pins the settled marker to the figure its own read took; this
+        // fixture's row carries none, so the pin is the unset pair.
+        AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }],
+      },
       data: { refundedMinor: { increment: 300_00 }, refundSettledMinor: 300_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date)      },
     });
   });
@@ -2557,7 +2591,13 @@ describe("a refunding decision refuses money that already moved outside the case
     expect(result).toMatchObject({ ok: true, amountMinor: 50_00, refundStatus: "refunded" });
     // the amount is an increment guarded on what the transaction read
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      where: { id: ORDER_ID, refundedMinor: 30_00 },
+      where: {
+        id: ORDER_ID,
+        refundedMinor: 30_00,
+        // The census write also pins the settled marker to the figure its own read took; this
+        // fixture's row carries none, so the pin is the unset pair.
+        AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }],
+      },
       data: { refundedMinor: { increment: 50_00 }, refundSettledMinor: 50_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date)      },
     });
     expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({

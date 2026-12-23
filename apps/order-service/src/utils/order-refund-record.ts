@@ -471,6 +471,15 @@ export type SettledMarkerWrite = {
  * so the marker stands and chargebackLostMinor is the loss record. And a refund status of
  * "unverified" is a question about the money rather than an answer about it: it may not lower
  * the marker, and neither may the decision or the hand payout that supersedes such a row.
+ *
+ * A caller must pin `refundSettledMinor` in its own where to the same read it hands here as
+ * `currentMarker`. The figure this answers is priced from that read, and on a row that carries
+ * no marker the answer is an absolute SET: a marker that rose between the read and the write
+ * would be replaced by a figure computed against the value it has already left, and the money
+ * in between is un-counted on the column a hand payout is priced from. Pinned to that read, the
+ * write matches nothing and the caller's own conflict arm runs instead of overwriting. The
+ * increment arm is safe without the pin, because an increment composes with a raise; the
+ * markerless arm is not, and the pin is the only thing that separates them.
  */
 export const settledMarkerFor = (input: {
   currentMarker: number | null | undefined;
@@ -1049,6 +1058,22 @@ export const recordRefundedMinor = async (input: {
       ...(unset
         ? { OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] }
         : { refundedMinor: alreadyRefunded }),
+      // The marker, pinned to the figure this transaction read, on EVERY path that reaches this
+      // write. It is not conditional on this write carrying the marker, and an earlier version of
+      // this comment said it was: every path here prices its committed figure from
+      // `fresh?.refundSettledMinor` - `committedRefundDelta`'s `settledBeforeMinor` on the
+      // moneyMoved arm, `reservationDelta`'s `movedMinor` on the other - so a marker that rose in
+      // the window makes both figures stale, whether or not the marker itself is written. Measured
+      // on the pending-decision shape (`moneyMoved: true, moneySettled: false`) with the marker
+      // raised 0 to 20000 inside the window: unpinned, the call answers ok and 5000 of committed
+      // money is never counted.
+      //
+      // A top-level AND beside the OR above, not inside it: `sameNumberAsRead` answers an absent
+      // marker with its own `{ OR: [...] }`, and a second top-level OR key would replace the first
+      // rather than merge with it - the committed-figure arm would disappear on exactly the rows
+      // whose marker is null, which are the ones this pin exists for. That composition is carried
+      // by the "keeps the committed-figure arm" case, not by this paragraph.
+      AND: [sameNumberAsRead("refundSettledMinor", fresh?.refundSettledMinor)],
       // No id clause: the claim is decided above, from the row this transaction read.
     },
     data: {
