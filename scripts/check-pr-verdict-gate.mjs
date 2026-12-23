@@ -382,6 +382,61 @@ try {
     `exit ${pairElsewhere.status}: ${pairElsewhere.output.trim().slice(0, 400)}`
   );
 
+  // A landing that carries a file the signed diff did not. The file-set arm is the only one that can
+  // catch it: the run comparison walks the files the signed diff names, so a file the landing added
+  // is invisible to every arm below it. The branch is built here because no other commit in this
+  // fixture adds one, which is exactly why the arm had no case.
+  //
+  // What this arm still cannot separate, said here because a fixture whose arms all look driven is a
+  // reason not to go back to the header where these limits live:
+  //   - two runs with identical lines and identical neighbours in one file: a change that moves
+  //     between them passes, because every part the comparison reads is equal;
+  //   - blank lines are not anchors (diffParts records only non-blank context), so two runs whose
+  //     only neighbour is a blank line read alike.
+  git(["checkout", "-q", "-B", "adds-a-file", MOVED_BASE]);
+  git(["checkout", CUT_HEAD, "--", "f.txt"]);
+  writeFileSync(join(repo, "sneaky.txt"), "nobody signed this\n");
+  const ADDED_FILE_HEAD = commitAll("the cut, replayed, with a file the cut never carried");
+  const addedFile = run({
+    body: `Reviewed-by: reviewer-a, head ${CUT_HEAD}, base ${CUT_BASE}\n`,
+    head: ADDED_FILE_HEAD,
+    commits: [MOVED_BASE, ADDED_FILE_HEAD],
+    headTree: git(["rev-parse", `${ADDED_FILE_HEAD}^{tree}`]),
+    base: MOVED_BASE,
+    cwd: repo,
+  });
+  check(
+    "a landing that carries a file the signed diff did not is refused, naming both file sets",
+    addedFile.status === 1 &&
+      /the file sets differ/.test(addedFile.output) &&
+      /signed f\.txt against landing f\.txt, sneaky\.txt/.test(addedFile.output),
+    `exit ${addedFile.status}: ${addedFile.output.trim().slice(0, 400)}`
+  );
+
+  // The same set difference in the other direction: a cut that touches two files, and a landing that
+  // carries one of them. Written as its own case because "the set comparison covers both directions"
+  // is a claim about the code, and this is the only thing that can settle it.
+  git(["checkout", "-q", "-B", "two-files", MOVED_BASE]);
+  writeFileSync(join(repo, "f.txt"), "one\nTWO\nthree\n");
+  writeFileSync(join(repo, "g.txt"), "alpha\nBETA\n");
+  const TWO_FILE_HEAD = commitAll("the cut, touching two files");
+  git(["checkout", "-q", "-B", "one-file", MOVED_BASE]);
+  writeFileSync(join(repo, "f.txt"), "one\nTWO\nthree\n");
+  const ONE_FILE_HEAD = commitAll("the same cut with one of the two files missing");
+  const droppedFile = run({
+    body: `Reviewed-by: reviewer-a, head ${TWO_FILE_HEAD}, base ${MOVED_BASE}\n`,
+    head: ONE_FILE_HEAD,
+    commits: [MOVED_BASE, ONE_FILE_HEAD],
+    headTree: git(["rev-parse", `${ONE_FILE_HEAD}^{tree}`]),
+    base: MOVED_BASE,
+    cwd: repo,
+  });
+  check(
+    "a landing that drops a file the signed diff carried is refused, naming both file sets",
+    droppedFile.status === 1 && /signed f\.txt, g\.txt against landing f\.txt/.test(droppedFile.output),
+    `exit ${droppedFile.status}: ${droppedFile.output.trim().slice(0, 400)}`
+  );
+
   const byPatchId = run({
     body: `Reviewed-by: reviewer-a, patch-id ${CUT_PATCH_ID}\n`,
     head: CUT_HEAD,
