@@ -405,7 +405,14 @@ export function refundReason(order: RefundQueueRow): string {
     // that is not there.
     return order.refundNote
       ? "The payment provider has already sent the refund on this order, and the rest it still owes was decided by hand and has not been finished. Open the case to settle it."
-      : "The payment provider already sent this refund, and a case on this order is still open. Open the case and settle it to close it.";
+      // Not "still open": the arm that puts a row here selects `status: "decided"` with the refund
+      // at `manual_pending` (orders.ts:7408), so the case this sentence describes is decided and
+      // waiting for a person to record the payout - none of that population is open. The sentence
+      // is telling a reader why the row is on their queue, and "open" was doing duty for "there is
+      // a case you still have to deal with"; what it says now is the work, not a status the case
+      // does not hold. The instruction after it is unchanged: opening the case and settling it is
+      // still the one control these rows have.
+      : "The payment provider already sent this refund, and a case on this order was decided and is waiting for the hand payout to be recorded. Open the case and settle it to close it.";
   }
   // The field first, because it says which job this is without reading a note. The
   // status switch below stays for a row that arrives without it.

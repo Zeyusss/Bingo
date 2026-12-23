@@ -117,7 +117,7 @@ describe("a row the provider really did pay", () => {
 
   it("answers the reason with the provider sentence", () => {
     expect(refundReason(providerPaid)).toBe(
-      "The payment provider already sent this refund, and a case on this order is still open. Open the case and settle it to close it.",
+      "The payment provider already sent this refund, and a case on this order was decided and is waiting for the hand payout to be recorded. Open the case and settle it to close it.",
     );
   });
 });
@@ -174,7 +174,7 @@ describe("a row whose money moved, on the settled figure alone", () => {
     expect(row).toContain("Paid by the provider");
     expect(row).not.toContain("No amount recorded");
     expect(refundReason(settledOnTheRecord)).toBe(
-      "The payment provider already sent this refund, and a case on this order is still open. Open the case and settle it to close it.",
+      "The payment provider already sent this refund, and a case on this order was decided and is waiting for the hand payout to be recorded. Open the case and settle it to close it.",
     );
   });
 });
