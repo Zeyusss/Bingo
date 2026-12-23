@@ -143,6 +143,32 @@ const pinnedFiles = (() => {
   return (parsed.files || []).map((file) => path.relative(path.dirname(path.join(ROOT, TEMP_CONFIG)), path.resolve(path.dirname(path.join(ROOT, CONFIG)), file)).split(path.sep).join("/"));
 })();
 
+/**
+ * The resolution the narrowed program compiles under, which is the apps' own.
+ *
+ * The pinned config extends `tsconfig.base.json`, whose `module`/`moduleResolution` are
+ * `nodenext` for the services. Every UI app overrides both - `esnext` and `bundler` - because
+ * that is how Next builds them, so a spec that imports an app module is compiled here under a
+ * resolution the app is never built with. The one place it showed was a relative dynamic import
+ * with no extension (`await import('./axiosInstance')` in the two request managers): correct for
+ * webpack and for the app's own `tsc -p`, and a TS2835 under `nodenext`. The check then reported
+ * an error in a file the branch had only touched, and its own message says "touched is not
+ * caused" - the instrument disagreeing with the build, read as a defect in the change.
+ *
+ * Only the narrowed program is given these. The pinned config stays the measurement of the whole
+ * spec tree and is not touched: it compiles the same tree with zero errors under either
+ * resolution, so nothing about the ratchet moves.
+ *
+ * This does not make the program blind: the narrowed compile still resolves the specs, the app
+ * modules they import and every type in them. `tests/unit/typecheck-narrowed-resolution.spec.ts`
+ * pins both halves - a real type error in a changed spec reds the run, and this resolution is the
+ * one the compile uses.
+ */
+const NARROWED_COMPILER_OPTIONS = {
+  module: "esnext",
+  moduleResolution: "bundler",
+};
+
 const writeTempConfig = (files) => {
   const target = path.join(ROOT, TEMP_CONFIG);
   const relative = files.map((file) => path.relative(path.dirname(target), path.join(ROOT, file)).split(path.sep).join("/"));
@@ -150,6 +176,7 @@ const writeTempConfig = (files) => {
     extends: "./tsconfig.specs.json",
     include: [],
     files: [...relative, ...pinnedFiles],
+    compilerOptions: NARROWED_COMPILER_OPTIONS,
   };
   try {
     fs.writeFileSync(target, `${JSON.stringify(body, null, 2)}\n`, "utf8");
