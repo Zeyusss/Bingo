@@ -13,6 +13,22 @@ export interface RequestOptions {
   quiet?: boolean;
 }
 
+/**
+ * How many times this request may be repeated after the first send.
+ *
+ * An explicit number is the caller's answer, and zero is an answer: a read whose page prints its
+ * own failure needs no repeats behind it, because the repeats are what keep the query pending and
+ * the page's spinner up (row 3878). An absent option is the default, which is what `enqueue`
+ * writes into the bag for every request that does not ask. The seller console's manager resolves
+ * the same question the same way, including the zero.
+ */
+export const resolveRetries = (options: RequestOptions = {}, defaultRetries = 3): number => {
+  if (typeof options.retries === "number" && Number.isFinite(options.retries)) {
+    return Math.max(0, Math.floor(options.retries));
+  }
+  return defaultRetries;
+};
+
 export interface QueuedRequest {
   id: string;
   url: string;
@@ -290,7 +306,11 @@ class RequestManager {
         this.handleRateLimit(error.response);
       }
       
-      if (this.isRetryableError(error, config) && request.retryCount < (options.retries || this.MAX_RETRIES)) {
+      // The caller's own count, resolved rather than tested for truthiness (row 3878). This read
+      // `options.retries || this.MAX_RETRIES`, and zero is falsy, so a read that asked for no
+      // repeats was granted three - four sends, and a card whose first arm is `isLoading` stayed on
+      // its spinner for five seconds after the read had already failed.
+      if (this.isRetryableError(error, config) && request.retryCount < resolveRetries(options, this.MAX_RETRIES)) {
         request.retryCount++;
         const delay = this.calculateBackoffDelay(request.retryCount);
         setTimeout(() => {

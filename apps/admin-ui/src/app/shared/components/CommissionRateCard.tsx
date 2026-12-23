@@ -43,8 +43,12 @@ export const CommissionRateCard: React.FC = () => {
     queryFn: async () => {
       // Quiet: the card prints its own failure in place. A toast over a settings page of cards
       // could not say which read had failed, and this card already had.
+      // Quiet, and no repeats from the request manager either: `retry: 0` above removes the query
+      // layer's attempts, and the manager keeps its own count in this same bag. Row 3878 measured
+      // what one zero alone buys - the card still spun for five seconds while the manager repeated
+      // the read underneath it.
       const res = await axiosInstance.get("/admin/api/platform-fee-rate", {
-        requestOptions: { quiet: true },
+        requestOptions: { quiet: true, retries: 0 },
       });
       return res.data;
     },
