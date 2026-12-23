@@ -5,6 +5,7 @@
 // route does.
 
 import { isRefundState, stateOf } from "@packages/utils/refund-in-flight";
+import { orderTotalMinorOf } from "@packages/utils/order-total-minor";
 
 import { unset } from "@packages/libs/mongo/unset";
 // Imported as well as re-exported: the case window counts the delivered clock from the
@@ -223,6 +224,10 @@ export type EligibilityReason =
   | "past_refund_limit"
   | "order_cancelled"
   | "order_refunded"
+  // A refund came back for part of the order. It carries the same status column as a
+  // whole-order refund and the same refusal, but the words cannot be the same: "already
+  // refunded" over a part refund tells the buyer the whole order's money came back.
+  | "order_partially_refunded"
   | "order_refund_owed"
   | "order_refund_in_flight"
   | "order_disputed"
@@ -264,6 +269,12 @@ export const BUYER_REASON_SENTENCES: Record<EligibilityReason, string> = {
   order_cancelled_money_held:
     "Your payment for this cancelled order is with us and has not been refunded. A person is reviewing it, so a case cannot be opened for it.",
   order_refunded: "This order was already refunded.",
+  // The part refund: the money that came back is less than the order cost, so the
+  // whole-order sentence above is false on this row. It names the contact page because
+  // that is the one route every screen reaches, and it promises no control the buyer's
+  // app does not have (the doctrine in case-open-refusals.ts).
+  order_partially_refunded:
+    "Part of this order was already refunded, so a case cannot be opened for the rest of it. Use the contact page if something is still wrong with it.",
   // A hand payout that is owed is not a refund that happened. The gate refuses the
   // second case either way - one refund decision per order is the rule - but a cash
   // buyer waiting on a transfer that has not been sent was told "already refunded",
@@ -424,6 +435,31 @@ export const caseWindowClosesAtForOrder = (
   });
 
 /**
+ * Whether the money that came back on this order is less than the order cost.
+ *
+ * A refund that came back for part of the order leaves the same `refundStatus` on the column as
+ * a whole-order refund - the money moved, so the column is set - and the refusal below was
+ * therefore printing "already refunded" over a row where part of the money never came back. The
+ * two figures that tell them apart are already on the row: `refundedMinor` is what was refunded,
+ * `total` is what the order cost. The total is priced by `orderTotalMinorOf`
+ * (`@packages/utils/order-total-minor`), which answers NaN for a read that carries no figure
+ * rather than zero: a row with no total keeps the whole-order sentence, because NaN fails both
+ * comparisons below and this predicate never claims a partial it cannot measure.
+ *
+ * Shared rather than written twice: `helpRequestRefusal` asks the same question on the message
+ * door, and two predicates for one sentence is how the two surfaces came to disagree before.
+ */
+export const isPartiallyRefunded = (
+  order?: { refundedMinor?: number | null; total?: number | null } | null,
+): boolean => {
+  const refundedMinor = Number(order?.refundedMinor ?? 0);
+  const totalMinor = orderTotalMinorOf(order?.total);
+  // `totalMinor > 0` is false for NaN, which is what the module answers for a total it cannot
+  // price, so an unmeasurable row falls through to the whole-order sentence.
+  return refundedMinor > 0 && totalMinor > 0 && refundedMinor < totalMinor;
+};
+
+/**
  * Whether a case may open now. Every refusal names its reason, because the buyer
  * is shown why: a dead button with no sentence is the thing this replaces.
  */
@@ -442,6 +478,14 @@ export const caseEligibility = (input: {
     reconciliationKind?: string | null;
     /** Read by refundRecordedOnOrder: an amount is a refund on the record even with no status. */
     refundedMinor?: number | null;
+    /**
+     * What the order cost, in the currency's units. The column is a Float, and it is priced by
+     * `orderTotalMinorOf` (`@packages/utils/order-total-minor`) rather than by an inline
+     * conversion: that module exists because three copies of `Math.round(Number(total ?? 0) * 100)`
+     * each read an absent total as zero, since `Number(null)` is 0. Read beside `refundedMinor`
+     * so a part refund can be told from a whole-order one.
+     */
+    total?: number | null;
     fundsFrozenAt?: Date | null;
     estimatedDeliveryAt?: Date | null;
     deliveryStatus?: string | null;
@@ -535,7 +579,13 @@ export const caseEligibility = (input: {
   }
   // A refund the job is retrying: the provider has the money and has not paid it out.
   if (stateOf(order?.refundStatus) === "pending") return { allowed: false, reason: "order_refund_in_flight" };
-  if (order?.refundStatus) return { allowed: false, reason: "order_refunded" };
+  if (order?.refundStatus) {
+    // The same refusal either way - one refund decision per order is the rule - but not the
+    // same sentence. A part refund reaches here with a status set and money still the buyer's,
+    // and "already refunded" over it is a claim about the whole order that this row cannot make.
+    if (isPartiallyRefunded(order)) return { allowed: false, reason: "order_partially_refunded" };
+    return { allowed: false, reason: "order_refunded" };
+  }
   // A running case speaks first: it is the state a buyer can still act on today.
   if (input.openCase) return { allowed: false, reason: "case_already_open" };
   // Then the decided case, before the request's own flag and before the freeze. The flag
