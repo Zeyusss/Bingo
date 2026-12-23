@@ -217,3 +217,17 @@ it("prints a hold of 14 days, which no hardcoded default would", async () => {
     expect(text).not.toContain("Money is released 7 days after delivery.");
   });
 });
+
+it("asks for the unread count as a background read, so a failed poll says nothing", async () => {
+  // The same poll on the seller side, and the same rule. This one toasted the gateway's sentence
+  // over every page under the dashboard - the withdrawals page among them, where a balance card
+  // had already printed the figure the toast said could not be loaded.
+  serveWallet({});
+  renderDashboard();
+  await waitFor(() =>
+    expect(http.get).toHaveBeenCalledWith(
+      expect.stringContaining("get-seller-notifications"),
+      expect.objectContaining({ requestOptions: expect.objectContaining({ quiet: true }) }),
+    ),
+  );
+});

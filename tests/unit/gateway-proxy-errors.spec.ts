@@ -77,7 +77,7 @@ describe("gateway proxy error handler", () => {
 
   });
 
-  it("tells an unreachable write that the outcome is unknown, and a read that nothing loaded", () => {
+  it("tells an unreachable write that the outcome is unknown, and a read that it could not reach the server", () => {
     // The arm that used to print "This request changed nothing" for both methods. A gateway that
     // never reached the upstream cannot know a write changed nothing, which is what the timeout arm
     // above already refuses to claim.
@@ -90,8 +90,26 @@ describe("gateway proxy error handler", () => {
     const read = fakeRes("GET");
     makeProxyErrorHandler("read", 30_000)(resetError(), read);
     expect(read.body.message).toBe(
-      "The server could not be reached, so this page could not be loaded. Try again in a moment.",
+      "The server could not be reached. Try again in a moment.",
     );
+  });
+
+  it("does not tell a read that a page failed, because the gateway cannot see the page", () => {
+    // The sentence used to end "so this page could not be loaded", and the gateway sees one
+    // request fail, not the page that made it. A buyer's search page with nine products on
+    // screen lost a background notifications poll and was told the page could not be loaded,
+    // once per retry; a seller's dashboard lost the same poll over a balance card that had
+    // already printed the figure. Whether a page loaded is a fact the surface has and this
+    // handler does not, so the sentence names the read and the surface says the rest.
+    const read = fakeRes("GET");
+    makeProxyErrorHandler("read", 30_000)(resetError(), read);
+    const sentence = String(read.body.message);
+    expect(sentence).toBe("The server could not be reached. Try again in a moment.");
+    expect(sentence).not.toMatch(/page|document|screen|could not be loaded/i);
+    // The write arm is untouched: the uncertainty it names is still the point of it.
+    const write = fakeRes("POST");
+    makeProxyErrorHandler("write", 30_000)(resetError(), write);
+    expect(String(write.body.message)).toMatch(/cannot tell whether this request went through/);
   });
 
   it("answers an unanswered request only with one of the sentences it is allowed to say", () => {
@@ -109,7 +127,7 @@ describe("gateway proxy error handler", () => {
       // timed out - a write may have been carried out before the answer was lost
       "The server took too long to answer. This request may still be completing, so check before trying again.",
       // unreachable - a read loaded nothing, and says so without claiming anything changed
-      "The server could not be reached, so this page could not be loaded. Try again in a moment.",
+      "The server could not be reached. Try again in a moment.",
       // unreachable - a write may have arrived, which the gateway cannot know
       "The server could not be reached. We cannot tell whether this request went through, so check before trying again.",
     ]);

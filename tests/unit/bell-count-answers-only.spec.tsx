@@ -194,3 +194,16 @@ it("prints no badge before any read has answered", async () => {
   await new Promise((r) => setTimeout(r, 50));
   expect(badge()).toBeNull();
 });
+
+it("asks for the unread count as a background read, so a failed poll says nothing", async () => {
+  // The poll is not the buyer's action: it runs every thirty seconds, on a page they may be
+  // reading for something else entirely. Without the flag the interceptor printed the gateway's
+  // sentence as a toast, once per retry, over a search page that had rendered every product it
+  // was asked for. The recent list is deliberately not quiet - the buyer opened the bell.
+  getMock.mockResolvedValueOnce({ data: { meta: { unreadCount: 0 }, data: [] } });
+  mount();
+  await waitFor(() => expect(getMock).toHaveBeenCalled());
+  const [url, config] = getMock.mock.calls[0];
+  expect(String(url)).toContain("get-user-notifications");
+  expect(config).toEqual(expect.objectContaining({ quiet: true }));
+});

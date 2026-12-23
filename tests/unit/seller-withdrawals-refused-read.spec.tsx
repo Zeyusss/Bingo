@@ -394,7 +394,7 @@ it("prints the gateway's own 502 refusal, not an empty state, when order-service
             status: "error",
             code: UPSTREAM_UNREACHABLE_CODE,
             message:
-              "The server could not be reached, so this page could not be loaded. Try again in a moment.",
+              "The server could not be reached. Try again in a moment.",
           },
           headers: {},
         },
@@ -406,7 +406,7 @@ it("prints the gateway's own 502 refusal, not an empty state, when order-service
   await waitFor(() => expect(screen.getByText(/Your withdrawals could not be loaded/)).toBeTruthy());
   // The gateway's sentence, not one of this file's own: it is the only account of what happened.
   expect(
-    screen.getByText(/The server could not be reached, so this page could not be loaded/),
+    screen.getByText(/The server could not be reached\. Try again in a moment\./),
   ).toBeTruthy();
   // And none of the three statements about the seller's account that a failed read cannot support.
   expect(screen.queryByText(/Nothing has moved yet/)).toBeNull();

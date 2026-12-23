@@ -65,7 +65,15 @@ export const makeProxyErrorHandler =
           // gateway cannot support on a write: an upstream that never answered may have received
           // the request and carried it out, which is exactly what the timeout arm above refuses to
           // claim. The same uncertainty gets the same treatment here.
-          "The server could not be reached, so this page could not be loaded. Try again in a moment."
+          //
+          // It names the request and stops there. This sentence used to add "so this page could not
+          // be loaded", and the gateway cannot know that: it sees one request fail, not the page
+          // that made it. A buyer's search page with nine products on screen lost a background
+          // notifications poll and was told the page could not be loaded, three times over three
+          // retries; a seller's dashboard lost the same poll above a balance card that had already
+          // printed the figure. Whether a page loaded is a fact the surface has and the gateway
+          // does not, so the surface says it in its own words and this line stays about the read.
+          "The server could not be reached. Try again in a moment."
         : "The server could not be reached. We cannot tell whether this request went through, so check before trying again.";
     console.error(
       `[api-gateway] ${timedOut ? "timeout" : "upstream unreachable"} on ${mount} (request ${requestId}, ${method || "unknown"}): ${err?.code || err?.message || err} after ${elapsed}ms of a ${timeoutMs}ms leash${startedAt ? "" : " (no start stamp on this mount)"}`,

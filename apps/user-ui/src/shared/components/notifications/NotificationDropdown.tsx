@@ -33,10 +33,18 @@ const NotificationDropdown = () => {
   const router = useRouter();
 
 
+  // A background read, and it says so. The buyer did not ask for this poll - it runs every thirty
+  // seconds whether or not anything is open - so a failed one is not a failure of anything the
+  // buyer did, and the badge already holds the last count that answered. Without the flag the
+  // interceptor printed the gateway's sentence as a toast, once per retry, over a page that had
+  // rendered every product it was asked for. The recent list below is deliberately not quiet: the
+  // buyer opened the bell, so a read that fails while they are looking at it is theirs to hear.
   const { data: unreadData } = useQuery({
     queryKey: ["unread-notifications"],
     queryFn: async () => {
-      const res = await axiosInstance.get("/admin/api/get-user-notifications?status=Unread&limit=1");
+      const res = await axiosInstance.get("/admin/api/get-user-notifications?status=Unread&limit=1", {
+        quiet: true,
+      });
       return res.data;
     },
     refetchInterval: 30000, 

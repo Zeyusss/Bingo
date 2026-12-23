@@ -232,10 +232,19 @@ function DashboardContent() {
         : { state: "unreadable" };
 
   // Fetch unread notifications count for badge
+  // The same background poll the buyer's bell makes, and the same rule: the seller did not ask for
+  // it, so a failed one is not theirs to hear. This one toasted the gateway's sentence over the
+  // dashboard and over every page under it - including the withdrawals page, where a balance card
+  // had already printed the figure the toast said could not be loaded. The count below already
+  // holds the last number that answered, so a failed poll changes nothing on screen.
   const { data: notificationsData } = useQuery({
     queryKey: ["unread-notifications-count"],
     queryFn: async () => {
-      const res = await enhancedAxiosInstance.get("/seller/api/get-seller-notifications?limit=1&status=Unread");
+      const res = await enhancedAxiosInstance.get("/seller/api/get-seller-notifications?limit=1&status=Unread", {
+        // The seller instance's own way of asking: the request manager carries `quiet` onto the
+        // config the interceptor reads, and it is the shape every other quiet read in this app uses.
+        requestOptions: { quiet: true },
+      });
       return res.data;
     },
     refetchInterval: 30000, // Check for new notifications every 30 seconds
