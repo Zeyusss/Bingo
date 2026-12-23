@@ -40,7 +40,8 @@ import { assertLedgerEntryIndex, assertLedgerRefusalIndex, assertWithdrawalIndex
 import { assertChargebackDisputeIndex } from "./utils/chargeback-dispute-index";
 import { assertShopRefundIndex } from "./utils/shop-refund-index";
 import { assertWithdrawalReferenceIndex } from "./utils/withdrawal-reference-index";
-import { assertOrderNumberIndex } from "./utils/order-number-index";
+import { readOrderNumberIndex, seedOrderNumberCounter } from "./utils/order-number-index";
+import { requireIndexesAtBoot } from "./utils/boot-index-report";
 import { createOrderLimiter } from './utils/create-order-limiter';
 import { parseTrustProxy } from '@packages/utils/trust-proxy';
 
@@ -135,58 +136,96 @@ const start = async () => {
       ? `coupon_redemptions unique key in place: ${redemptionKey.name}`
       : `coupon_redemptions unique key built at boot: ${redemptionKey.name} (${redemptionKey.groups} duplicate key(s) collapsed, ${redemptionKey.removed} row(s) archived and removed)`,
   );
-  const indexName = await assertCouponUsageIndex(prisma);
-  console.log(`coupon_user_usage unique index in place: ${indexName}`);
-  // The withdrawal cap rests on two unique indexes the deploy creates, not the
-  // image. A database without them serves withdrawals that can be requested twice
-  // and never committed, or answered with another shop's row, so the service
-  // refuses to start rather than open the flag over them.
-  const withdrawalIndexes = await assertWithdrawalIndexes(prisma);
-  console.log(
-    `withdrawal indexes in place: ${withdrawalIndexes.holds}, ${withdrawalIndexes.requests}`,
-  );
-  // The ledger's idempotency guard is the same kind of index and the same kind of gap: a
-  // database that was never pushed since `idempotencyKey` became unique serves healthy, and
-  // the retry that follows a lost status update inserts a second debit instead of being
-  // refused. Narrow, invisible, and a shop paid twice.
-  const ledgerIndex = await assertLedgerEntryIndex(prisma);
-  console.log(`ledger_entries unique index in place: ${ledgerIndex}`);
-  // The refusal record is the third guard of the same kind. A movement the ledger owes and
-  // cannot write is recorded once per movement and reason, and that unique index is what makes
-  // it once: without it every sync pass appends the same refusal again, so the collection stops
-  // answering "what is stuck" and starts answering "how often it was noticed".
-  const refusalIndex = await assertLedgerRefusalIndex(prisma);
-  console.log(`ledger_refusals unique index in place: ${refusalIndex}`);
-  // The dispute record is the fourth index of this kind: one row per order and dispute,
-  // and the upsert that writes it is a read and a create without the unique key. A
-  // redelivered dispute event then inserts a second row for one dispute, and both of the
-  // ledger's chargeback arms are planned from a record that names the same dispute twice.
-  const disputeIndex = await assertChargebackDisputeIndex(prisma);
-  console.log(`chargeback_disputes unique index in place: ${disputeIndex}`);
-  // The one index here that guards a read rather than a write: the wallet's reserved-refund
-  // figure asks orders for one shop in a refund state, and without this pair it walks the
-  // shop's orders and filters each row. The number stays right and the page gets slower every
-  // month the shop sells, which is the kind of gap a deploy never hears about.
-  const shopRefundIndex = await assertShopRefundIndex(prisma);
-  console.log(`orders (shopId, refundStatus) index in place: ${shopRefundIndex}`);
-  // The rail's reference is a key, and it is the one index here that `prisma db push` cannot
-  // create: Prisma cannot declare a partial index, so a script creates it (DEPLOY.md). A
-  // database that never ran that script serves with the guard absent, and the guard is what
-  // stops one transfer being recorded on two requests of a shop - both rows paid, two debits,
-  // one payment, and nothing that tells them apart.
-  const referenceIndex = await assertWithdrawalReferenceIndex(prisma);
-  console.log(`withdrawal_requests (shopId, payoutReference) partial unique index in place: ${referenceIndex}`);
-  // The order number is the label a buyer reads out and a support agent searches by, so
-  // two orders carrying one number is two people naming different orders with one word.
-  // The allocator cannot produce a duplicate by construction; the partial unique index is
-  // what makes that a property of the database, and Prisma cannot declare it, so a deploy
-  // that never ran the script serves without the guard. Same refusal as the two above:
-  // the service does not start over a database that can mint a duplicate. The check also
-  // seeds the sequence row, because the allocation runs inside the checkout transaction
-  // and a create racing a create there is not a retryable conflict.
-  const orderNumber = await assertOrderNumberIndex(prisma);
-  console.log(
-    `orders (orderNumber) partial unique index in place: ${orderNumber.index}${orderNumber.seededCounter ? "; order_number_counter seeded" : ""}`,
+  // Everything below is a database prerequisite this service refuses to serve without, checked as
+  // one set rather than one after another with the first failure thrown. They are independent -
+  // each reads one collection's indexes and answers about its own key - so collecting them costs
+  // nothing but the list. A fresh database then costs one refusal that names every missing index
+  // instead of one failed boot per index, and no boot can succeed before a later check runs and
+  // leave the service serving without that guard. utils/boot-index-report.ts carries the argument.
+  await requireIndexesAtBoot(
+    [
+      {
+        what: "coupon_user_usage unique index",
+        check: async () =>
+          `coupon_user_usage unique index in place: ${await assertCouponUsageIndex(prisma)}`,
+      },
+      // The withdrawal cap rests on two unique indexes the deploy creates, not the
+      // image. A database without them serves withdrawals that can be requested twice
+      // and never committed, or answered with another shop's row, so the service
+      // refuses to start rather than open the flag over them.
+      {
+        what: "withdrawal_requests unique indexes",
+        check: async () => {
+          const withdrawalIndexes = await assertWithdrawalIndexes(prisma);
+          return `withdrawal indexes in place: ${withdrawalIndexes.holds}, ${withdrawalIndexes.requests}`;
+        },
+      },
+      // The ledger's idempotency guard is the same kind of index and the same kind of gap: a
+      // database that was never pushed since `idempotencyKey` became unique serves healthy, and
+      // the retry that follows a lost status update inserts a second debit instead of being
+      // refused. Narrow, invisible, and a shop paid twice.
+      {
+        what: "ledger_entries unique index",
+        check: async () =>
+          `ledger_entries unique index in place: ${await assertLedgerEntryIndex(prisma)}`,
+      },
+      // The refusal record is the third guard of the same kind. A movement the ledger owes and
+      // cannot write is recorded once per movement and reason, and that unique index is what makes
+      // it once: without it every sync pass appends the same refusal again, so the collection stops
+      // answering "what is stuck" and starts answering "how often it was noticed".
+      {
+        what: "ledger_refusals unique index",
+        check: async () =>
+          `ledger_refusals unique index in place: ${await assertLedgerRefusalIndex(prisma)}`,
+      },
+      // The dispute record is the fourth index of this kind: one row per order and dispute,
+      // and the upsert that writes it is a read and a create without the unique key. A
+      // redelivered dispute event then inserts a second row for one dispute, and both of the
+      // ledger's chargeback arms are planned from a record that names the same dispute twice.
+      {
+        what: "chargeback_disputes unique index",
+        check: async () =>
+          `chargeback_disputes unique index in place: ${await assertChargebackDisputeIndex(prisma)}`,
+      },
+      // The one index here that guards a read rather than a write: the wallet's reserved-refund
+      // figure asks orders for one shop in a refund state, and without this pair it walks the
+      // shop's orders and filters each row. The number stays right and the page gets slower every
+      // month the shop sells, which is the kind of gap a deploy never hears about.
+      {
+        what: "orders (shopId, refundStatus) index",
+        check: async () =>
+          `orders (shopId, refundStatus) index in place: ${await assertShopRefundIndex(prisma)}`,
+      },
+      // The rail's reference is a key, and it is the one index here that `prisma db push` cannot
+      // create: Prisma cannot declare a partial index, so a script creates it (DEPLOY.md). A
+      // database that never ran that script serves with the guard absent, and the guard is what
+      // stops one transfer being recorded on two requests of a shop - both rows paid, two debits,
+      // one payment, and nothing that tells them apart.
+      {
+        what: "withdrawal_requests (shopId, payoutReference) partial unique index",
+        check: async () =>
+          `withdrawal_requests (shopId, payoutReference) partial unique index in place: ${await assertWithdrawalReferenceIndex(prisma)}`,
+      },
+      // The order number is the label a buyer reads out and a support agent searches by, so
+      // two orders carrying one number is two people naming different orders with one word.
+      // The allocator cannot produce a duplicate by construction; the partial unique index is
+      // what makes that a property of the database, and Prisma cannot declare it, so a deploy
+      // that never ran the script serves without the guard. Same refusal as the two above:
+      // the service does not start over a database that can mint a duplicate.
+      //
+      // This is the one probe that also writes: the counter has to exist before the first
+      // checkout, because the allocation runs inside the checkout transaction. So its read is
+      // the check and its seed is the `apply`, which the gather runs only once every index is in
+      // place - a boot that is going to refuse must not have seeded anything.
+      {
+        what: "orders (orderNumber) partial unique index",
+        check: async () =>
+          `orders (orderNumber) partial unique index in place: ${await readOrderNumberIndex(prisma)}`,
+        apply: async () =>
+          (await seedOrderNumberCounter(prisma)) ? "order_number_counter seeded" : "",
+      },
+    ],
+    (line) => console.log(line),
   );
   const server = app.listen(port, () => {
     console.log(`Order ServiceListening at http://localhost:${port}/api`);

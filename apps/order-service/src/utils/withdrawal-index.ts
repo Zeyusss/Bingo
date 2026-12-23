@@ -16,6 +16,8 @@
 // before the new image serves (DEPLOY.md), and that is a step a person performs.
 // A service that boots without them looks healthy and pays the wrong seller, so
 // both are checked as the service starts and a missing one stops it.
+import { IndexPrerequisiteError } from "./boot-index-report";
+
 type RawClient = { $runCommandRaw: (command: any) => PromiseLike<any> };
 
 const listIndexes = async (
@@ -64,7 +66,7 @@ export const assertWithdrawalIndexes = async (
   const hold = holdsIndexes.find(isUniqueOn(["shopId"]));
   if (!hold) {
     const names = holdsIndexes.map((index) => index?.name).filter(Boolean).join(", ");
-    throw new Error(
+    throw new IndexPrerequisiteError(
       `withdrawal_holds has no unique index on (shopId) - found ${names || "none"}. Without it a shop can hold more than one hold row, the cap's serialization point matches more than one document, and every withdrawal request for that shop is refused busy for good. Run \`npx prisma db push\` before starting the service.`,
     );
   }
@@ -73,7 +75,7 @@ export const assertWithdrawalIndexes = async (
   const requests = requestIndexes.find(isUniqueOn(["shopId", "idempotencyKey"]));
   if (!requests) {
     const names = requestIndexes.map((index) => index?.name).filter(Boolean).join(", ");
-    throw new Error(
+    throw new IndexPrerequisiteError(
       `withdrawal_requests has no unique index on (shopId, idempotencyKey) - found ${names || "none"}. Without it a key the client chose is unique across every shop: two shops that pick the same key collide, and the row a collision returns belongs to the other shop. Run \`npx prisma db push\` before starting the service.`,
     );
   }
@@ -86,7 +88,7 @@ export const assertWithdrawalIndexes = async (
     (index: any) => index !== requests && isUniqueOn(["idempotencyKey"])(index),
   );
   if (legacy) {
-    throw new Error(
+    throw new IndexPrerequisiteError(
       `withdrawal_requests still carries a unique index on (idempotencyKey) alone (${String(legacy.name ?? "unnamed")}). With it in place the key a client chooses is unique across every shop, so a second shop picking the same key is refused although its request is legitimate. Run \`npx prisma db push\` so the schema drops it before starting the service.`,
     );
   }
@@ -120,7 +122,7 @@ export const assertLedgerEntryIndex = async (prisma: RawClient): Promise<string>
   const unique = indexes.find(isUniqueOn(["idempotencyKey"]));
   if (!unique) {
     const names = indexes.map((index: any) => index?.name).filter(Boolean).join(", ");
-    throw new Error(
+    throw new IndexPrerequisiteError(
       `ledger_entries has no unique index on (idempotencyKey) - found ${names || "none"}. Without it the second write of the same movement is inserted instead of refused, so the retry that follows a lost status update pays the shop a second time. Run \`npx prisma db push\` before starting the service.`,
     );
   }
@@ -156,7 +158,7 @@ export const assertLedgerRefusalIndex = async (prisma: RawClient): Promise<strin
   const unique = indexes.find(isUniqueOn(["orderId", "movementKey", "reason"]));
   if (!unique) {
     const names = indexes.map((index: any) => index?.name).filter(Boolean).join(", ");
-    throw new Error(
+    throw new IndexPrerequisiteError(
       `ledger_refusals has no unique index on (orderId, movementKey, reason) - found ${names || "none"}. Without it one refused movement is recorded on every sync pass instead of once, so the collection stops being a list of what is stuck and becomes a log of how often it was noticed. Run \`npx prisma db push\` before starting the service.`,
     );
   }

@@ -2,7 +2,7 @@
 // where they are wired.
 //
 // Four shapes, each one a line that makes a guard or a job exist in production:
-// the five boot index assertions, the boot env list, the job module imports and the
+// the eight boot index assertions, the boot env list, the job module imports and the
 // cron locks. Every one of them has a spec for the function it calls and none for
 // the call, so deleting a single line leaves the suite green. Measured, not assumed:
 // with the case-sweep lock at case-sweep.job.ts:337 deleted, the four specs covering
@@ -35,7 +35,10 @@ describe("the boot index assertions", () => {
     "await assertWithdrawalIndexes(prisma)",
     "await assertLedgerEntryIndex(prisma)",
     "await assertLedgerRefusalIndex(prisma)",
+    "await assertChargebackDisputeIndex(prisma)",
     "await assertShopRefundIndex(prisma)",
+    "await assertWithdrawalReferenceIndex(prisma)",
+    "await readOrderNumberIndex(prisma)",
   ];
 
   for (const call of calls) {
@@ -46,12 +49,32 @@ describe("the boot index assertions", () => {
     });
   }
 
-  it("runs all five inside start(), where the listen is", () => {
+  it("runs all eight inside start(), where the listen is", () => {
     const startAt = mainSource.indexOf("const start = async () => {");
     expect(startAt).toBeGreaterThan(-1);
     for (const call of calls) {
       expect(mainSource.indexOf(call)).toBeGreaterThan(startAt);
     }
+  });
+
+  // The counter seed is the one probe that writes, and it moved out of the index read when the
+  // gather started deferring writes: a boot that is going to refuse must not have seeded
+  // anything. Pinned where it is called, because a seed put back inside the read would run on a
+  // failing boot again.
+  it("keeps the counter seed in the half that runs only when nothing is missing", () => {
+    expect(beforeListen).toContain("await seedOrderNumberCounter(prisma)");
+    expect(beforeListen).toContain("apply: async () =>");
+    // And the index read is the check, not the write.
+    expect(mainSource).toContain("check: async () =>\n          `orders (orderNumber) partial unique index in place: ${await readOrderNumberIndex(prisma)}`");
+  });
+
+  // And they run as a set rather than one after another with the first failure thrown: the line
+  // that makes that true is this one, and without it a fresh database is back to one refusal per
+  // boot. Deleting it leaves every case above green, which is why it is pinned here.
+  it("hands all of them to one gather that refuses once", () => {
+    const startAt = mainSource.indexOf("const start = async () => {");
+    expect(beforeListen).toContain("await requireIndexesAtBoot(");
+    expect(mainSource.indexOf("await requireIndexesAtBoot(")).toBeGreaterThan(startAt);
   });
 });
 

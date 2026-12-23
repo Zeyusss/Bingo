@@ -9,6 +9,8 @@
 // worlds, so the index is checked as the service starts and a missing one stops
 // it.
 
+import { IndexPrerequisiteError } from "./boot-index-report";
+
 type RawClient = { $runCommandRaw: (command: any) => PromiseLike<any> };
 
 // Matched by shape, not by name: what the limit needs is a unique key on these
@@ -40,7 +42,7 @@ export const assertCouponUsageIndex = async (
   const found = batch.find(isUniqueOnCouponAndBuyer);
   if (!found) {
     const names = batch.map((index) => index?.name).filter(Boolean).join(", ");
-    throw new Error(
+    throw new IndexPrerequisiteError(
       `coupon_user_usage has no unique index on (couponId, userId) - found ${names || "none"}. The per-user coupon limit fails open without it: two checkouts of one buyer each insert their own document and both keep the discount. Run \`npx prisma db push\` before starting the service.`,
     );
   }
