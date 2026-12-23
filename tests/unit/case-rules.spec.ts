@@ -559,6 +559,7 @@ it("gives every eligibility reason a buyer sentence, and points at no support ro
     "past_refund_limit",
     "order_cancelled",
     "order_refunded",
+    "order_partially_refunded",
     "order_refund_owed",
     "order_refund_in_flight",
     "order_disputed",

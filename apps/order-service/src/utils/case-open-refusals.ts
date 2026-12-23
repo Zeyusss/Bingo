@@ -12,8 +12,11 @@
  * same defect in this route's note refusal, and its sentences were recut to the contact page; this
  * is the rest of the file catching up.
  *
- * Three reasons are deliberately absent - `no_help_request`, `no_estimate` and `in_transit` - and each
- * is answered from `BUYER_REASON_SENTENCES` instead. Two copies of one buyer-facing sentence is how
+ * Four reasons are deliberately absent - `no_help_request`, `no_estimate`, `in_transit` and
+ * `order_partially_refunded` - and each is answered from `BUYER_REASON_SENTENCES` instead. The
+ * partial-refund one is here for the same reason as the other three: it prints on the order page
+ * beside the button that performs the message and on the case page's waiting panel, so it has one
+ * copy and that copy states the rule and names the contact page. Two copies of one buyer-facing sentence is how
  * the two drift apart (row 834), and these three print on both surfaces: the order page beside the
  * button that performs the message, and the case page's waiting panel, where there is no message
  * control at all. The shared copy is the one that has to be true on both, so it states the rule and

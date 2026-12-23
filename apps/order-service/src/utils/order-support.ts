@@ -9,7 +9,7 @@ import {
 import { EMPTY_BUYER_SUPPORT, type BuyerCaseState, type BuyerOrderSupport } from "@packages/utils/order-support";
 import type { DerivedOrderState } from "@packages/utils/order-state";
 import { refundStatusOf } from "@packages/utils/refund-status";
-import { BUYER_REASON_SENTENCES, CASE_STATUSES, caseEligibility, caseWindowClosesAtForOrder, refundLimitAtForOrder, type CaseStatus } from "./case-rules";
+import { isPartiallyRefunded, BUYER_REASON_SENTENCES, CASE_STATUSES, caseEligibility, caseWindowClosesAtForOrder, refundLimitAtForOrder, type CaseStatus } from "./case-rules";
 import { orderIdEitherType, readOrderCases } from "./order-case-rows";
 // Row 221. The delivered clock counts from the product's own return window, and the order
 // does not carry it: it lives on the products the order's items point at, so the caller
@@ -64,6 +64,10 @@ export const helpRequestRefusal = (order: ReconciliationStamp & {
   status?: string | null;
   refundStatus?: string | null;
   needsReconciliationAt?: Date | null;
+  /** Read with `refundStatus` by the shared partial predicate, so a part refund is not told
+   * "already refunded" on this door either. */
+  refundedMinor?: number | null;
+  total?: number | null;
 }): string | null => {
   if (order?.status === "Cancelled") {
     // A cancellation that took the buyer's money and has not given it back is the one cancelled
@@ -100,7 +104,12 @@ export const helpRequestRefusal = (order: ReconciliationStamp & {
     return BUYER_REASON_SENTENCES.order_refund_owed;
   }
   if (order?.refundStatus === "pending") return BUYER_REASON_SENTENCES.order_refund_in_flight;
-  if (order?.refundStatus) return BUYER_REASON_SENTENCES.order_refunded;
+  // The same question the case-open gate asks, from the same predicate: a part refund gets the
+  // sentence that says part, not the whole-order one.
+  if (order?.refundStatus) {
+    if (isPartiallyRefunded(order)) return BUYER_REASON_SENTENCES.order_partially_refunded;
+    return BUYER_REASON_SENTENCES.order_refunded;
+  }
   return null;
 };
 
