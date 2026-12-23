@@ -324,3 +324,78 @@ describe("the gap a schedule declares", () => {
     expect(calls.every((call: { declared: number | null }) => call.declared !== null)).toBe(true);
   });
 });
+
+// The zone name is written twice - the schedule option and the audit line - and until this case
+// existed nothing compared them. A change to either one alone left the record disagreeing with the
+// clock, and both directions were measured on the real tree at 9608948c: the old guard exited 0 with
+// either literal changed, because it only ever read the schedule option and only for validity.
+describe("the two literals that name one clock", () => {
+  const write = (root: string, relative: string, body: string) => {
+    const file = path.join(root, relative);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, body);
+  };
+  const tree = (jobZone: string, auditZone: string) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "job-timezones-pair-"));
+    write(
+      root,
+      "apps/order-service/src/jobs/case-photo-sweep.schedule.ts",
+      `// max-gap: 1d\nscheduleJob("photo-sweep", "0 3 * * *", handler, { timezone: "${jobZone}" });\n`
+    );
+    write(
+      root,
+      "apps/auth-service/src/utils/auth.helper.ts",
+      `const line = new Date().toLocaleString("en-GB", { timeZone: "${auditZone}" });\n`
+    );
+    return root;
+  };
+
+  it("says nothing when the schedule and the audit line name the same zone", () => {
+    const root = tree("Africa/Cairo", "Africa/Cairo");
+    expect(scanJobTimezones(root).zoneDisagreements).toEqual([]);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("names both literals when the audit line's zone changes", () => {
+    const root = tree("Africa/Cairo", "Africa/Nairobi");
+
+    const { zoneDisagreements, displayZone } = scanJobTimezones(root);
+
+    expect(displayZone).toEqual({ state: "read", zone: "Africa/Nairobi", line: 1 });
+    expect(zoneDisagreements).toHaveLength(1);
+    expect(zoneDisagreements[0]).toContain("case-photo-sweep.schedule.ts:2 names Africa/Cairo");
+    expect(zoneDisagreements[0]).toContain("auth.helper.ts:1 names Africa/Nairobi");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("names both literals when the schedule's zone changes", () => {
+    const root = tree("Africa/Nairobi", "Africa/Cairo");
+
+    const { zoneDisagreements } = scanJobTimezones(root);
+
+    expect(zoneDisagreements).toHaveLength(1);
+    expect(zoneDisagreements[0]).toContain("case-photo-sweep.schedule.ts:2 names Africa/Nairobi");
+    expect(zoneDisagreements[0]).toContain("auth.helper.ts:1 names Africa/Cairo");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("fails a run that should have compared them and could not", () => {
+    // A tree with jobs and no audit line is a scan that could not make the comparison, which is not
+    // the same fact as two literals that agree.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "job-timezones-pair-absent-"));
+    write(
+      root,
+      "apps/order-service/src/jobs/case-photo-sweep.schedule.ts",
+      `// max-gap: 1d\nscheduleJob("photo-sweep", "0 3 * * *", handler, { timezone: "Africa/Cairo" });\n`
+    );
+
+    const lines: string[] = [];
+    const code = report(root, (line: string) => lines.push(line), (line: string) => lines.push(line), {
+      requireDisplaySite: true,
+    });
+
+    expect(code).toBe(1);
+    expect(lines.join("\n")).toContain("is not on this tree");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+});

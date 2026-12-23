@@ -148,6 +148,43 @@ const codeOnly = (text) =>
     .replace(/'(?:\\.|[^'\\])*'/g, '""')
     .replace(/"(?:\\.|[^"\\])*"/g, '""');
 
+// The zone name is written twice in this tree, and the two literals are one fact: the schedule
+// option says which clock a job fires on, and the audit line in auth.helper.ts says which clock a
+// person is reading a timestamp in. A change to one alone leaves the record disagreeing with the
+// clock, and nothing else in the tree compares them - so this scan does.
+//
+// It is a literal in a display call, not a schedule option, which is why the scan below could not
+// see it: every arm of this file was about `scheduleJob` calls. Reading it here is the widening.
+const DISPLAY_ZONE_SITE = path.join("apps", "auth-service", "src", "utils", "auth.helper.ts");
+// The other half of the pair: the one schedule that means the local clock rather than UTC. The cart
+// jobs name UTC on purpose and are not part of this comparison - a scan that held every zone to the
+// audit line's would red the tree it was written on.
+const LOCAL_CLOCK_JOB = path.join("apps", "order-service", "src", "jobs", "case-photo-sweep.schedule.ts");
+const DISPLAY_ZONE_LITERAL = /timeZone\s*:\s*(['"`])([^'"`]*)\1/;
+
+const lineOfIndex = (text, index) => text.slice(0, index).split("\n").length;
+
+// The line the zone literal sits on, not the line the call starts on: this scan reports the call's
+// line everywhere else, and here the fact being compared is the literal - a reader sent to the call
+// would find the zone forty lines below it.
+const zoneLiteralLine = (root, relative, zone) => {
+  const file = path.join(root, relative);
+  if (!fs.existsSync(file)) return null;
+  const text = fs.readFileSync(file, "utf8");
+  const escaped = zone.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const at = text.search(new RegExp("timezone\\s*:\\s*[\"'`]" + escaped + "[\"'`]", "i"));
+  return at === -1 ? null : lineOfIndex(text, at);
+};
+
+const displayZoneOf = (root) => {
+  const file = path.join(root, DISPLAY_ZONE_SITE);
+  if (!fs.existsSync(file)) return { state: "absent" };
+  const text = fs.readFileSync(file, "utf8");
+  const literal = DISPLAY_ZONE_LITERAL.exec(text);
+  if (!literal) return { state: "unreadable" };
+  return { state: "read", zone: literal[2].trim(), line: lineOfIndex(text, literal.index) };
+};
+
 // Naming a clock is a value, not the presence of a key. "local" is a string the
 // presence test accepted and Intl rejects, so at base nothing registered at all:
 // node-cron builds its TimeMatcher inside start(), which constructs
@@ -403,7 +440,28 @@ const scanJobTimezones = (root) => {
       );
     }
   }
-  return { files: files.map((f) => path.relative(root, f)), calls, offenders, unresolved, undeclared, overruns, neverFires };
+  // The second literal, and only its partner. The audit line prints the local clock; the photo
+  // sweep fires on it; every other job that names a zone names UTC on purpose. So the comparison is
+  // between these two sites, and a change to either one alone is a finding rather than a silent
+  // disagreement between the clock a job fires on and the clock a record says it fired on.
+  const displayZone = displayZoneOf(root);
+  const zoneDisagreements = [];
+  const localClockCalls = calls.filter((call) => call.file === LOCAL_CLOCK_JOB);
+  const localClockZone = localClockCalls.map(zoneOf).find((zone) => typeof zone === "string") ?? null;
+  if (displayZone.state === "read") {
+    if (localClockZone === null) {
+      zoneDisagreements.push(
+        `${LOCAL_CLOCK_JOB} names no readable zone, so it was not compared to ${DISPLAY_ZONE_SITE}:${displayZone.line} (${displayZone.zone})`
+      );
+    } else if (localClockZone !== displayZone.zone) {
+      const zoneLine = zoneLiteralLine(root, LOCAL_CLOCK_JOB, localClockZone);
+      const where = zoneLine === null ? LOCAL_CLOCK_JOB : `${LOCAL_CLOCK_JOB}:${zoneLine}`;
+      zoneDisagreements.push(
+        `${where} names ${localClockZone} while ${DISPLAY_ZONE_SITE}:${displayZone.line} names ${displayZone.zone}`
+      );
+    }
+  }
+  return { files: files.map((f) => path.relative(root, f)), calls, offenders, unresolved, undeclared, overruns, neverFires, displayZone, zoneDisagreements };
 };
 
 // The exit code, so the spec can assert that an unreadable cron fails the run
@@ -418,8 +476,9 @@ const scanJobTimezones = (root) => {
 // subtree smaller than that distance: on 58f93505 a walk that skipped
 // product-service's two job files still reported 9 files and 14 calls, above the
 // 8 and 12 such a floor would ask for.
-const report = (root, out = console.log, err = console.error) => {
-  const { files, calls, offenders, unresolved, undeclared, overruns, neverFires } = scanJobTimezones(root);
+const report = (root, out = console.log, err = console.error, { requireDisplaySite = false } = {}) => {
+  const { files, calls, offenders, unresolved, undeclared, overruns, neverFires, displayZone, zoneDisagreements } =
+    scanJobTimezones(root);
   const unread = unreadJobFiles(root, files);
   out(
     `job timezones: ${files.length} job files, ${calls.length} scheduled calls, ${files.length} of ${files.length + unread.length} job files on disk read`
@@ -461,27 +520,50 @@ const report = (root, out = console.log, err = console.error) => {
     err(`${neverFires.length} scheduled job(s) fire fewer than twice inside the window, so nothing holds them to what they declare:`);
     for (const n of neverFires) err(`  ${n}`);
   }
+  // A tree that should carry the audit line and does not is a scan that could not compare the two
+  // literals, which is not the same as two literals that agree.
+  const displayUnread = requireDisplaySite && displayZone.state !== "read";
+  if (displayUnread) {
+    err(
+      displayZone.state === "absent"
+        ? `job timezones: ${DISPLAY_ZONE_SITE} is not on this tree, so the zone the audit line prints was not compared to the zone the jobs fire on.`
+        : `job timezones: ${DISPLAY_ZONE_SITE} carries no readable timeZone literal, so the zone the audit line prints was not compared to the zone the jobs fire on.`
+    );
+  }
+  if (zoneDisagreements.length) {
+    err(`${zoneDisagreements.length} scheduled call(s) name a different zone from the audit line:`);
+    for (const disagreement of zoneDisagreements) err(`  ${disagreement}`);
+  }
   if (
     offenders.length ||
     unresolved.length ||
     undeclared.length ||
     overruns.length ||
     neverFires.length ||
+    zoneDisagreements.length ||
+    displayUnread ||
     readNothing ||
     unread.length
   )
     return 1;
-  out("every fixed-hour job names its clock, and every schedule fires inside the gap it declares");
+  out(
+    displayZone.state === "read"
+      ? `every fixed-hour job names its clock, every schedule fires inside the gap it declares, and every zone matches ${DISPLAY_ZONE_SITE} (${displayZone.zone})`
+      : "every fixed-hour job names its clock, and every schedule fires inside the gap it declares"
+  );
   return 0;
 };
 
 module.exports = {
   scanJobTimezones, report, splitArgs, fixedHour, namesAClock, zoneOf, isValidZone, expression, codeOnly, UNRESOLVED,
+  displayZoneOf, DISPLAY_ZONE_SITE,
   jobFilesOnDisk, unreadJobFiles,
   declaredGap, gapWalk, parseField, humanGap, DECLARATION, UNIT_MINUTES, WALK_FROM, WALK_TO,
 };
 
 if (require.main === module) {
   const root = path.resolve(process.argv[2] || path.join(__dirname, ".."));
-  process.exit(report(root));
+  // The repository root carries the audit line; a fixture tree in the spec does not, and that is
+  // the difference this flag records rather than a second glob.
+  process.exit(report(root, console.log, console.error, { requireDisplaySite: true }));
 }
