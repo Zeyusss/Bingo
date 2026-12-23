@@ -230,3 +230,24 @@ describe("which provider owns an order's money", () => {
     }
   });
 });
+
+// The payable set, both ways. Two reasons are the hand-payout route and four are not, and absence is
+// not a fifth route: the cash provider states `no-provider` now, so a result with no reason at all
+// is a provider that did not say why, and paying it by hand is the double-pay this reader exists to
+// refuse. The set is written out here rather than inferred from the function, so a reason added to
+// the vocabulary has to be placed on one side of the line by a person.
+describe("handPayableWithoutRead", () => {
+  it("pays the two reasons that need no read, and refuses the four that do", () => {
+    expect(handPayableWithoutRead("no-provider")).toBe(true);
+    expect(handPayableWithoutRead("provider-refused-send")).toBe(true);
+    expect(handPayableWithoutRead("provider-unreadable")).toBe(false);
+    expect(handPayableWithoutRead("provider-refused")).toBe(false);
+    expect(handPayableWithoutRead("provider-partial")).toBe(false);
+    expect(handPayableWithoutRead("provider-unattributable")).toBe(false);
+  });
+
+  it("refuses a result that carries no reason, which is what makes an omission fail closed", () => {
+    expect(handPayableWithoutRead(undefined)).toBe(false);
+    expect(handPayableWithoutRead(null)).toBe(false);
+  });
+});
