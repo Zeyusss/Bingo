@@ -2534,6 +2534,12 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               }),
               data: {
                 refundStatus: "manual",
+                // The refusal stamp goes with the state. This write puts the row into a manual
+                // obligation of its own - a case decided the refund has to be paid by hand - and that
+                // obligation is not the one a provider refused: the stamp, if the row still carries
+                // one, records an earlier attempt. Left in place it pairs with this `manual` and the
+                // buyer is told the provider refused the refund the page is describing.
+                refundProviderRefusedAt: null,
                 // The cap and the source beside it, in one spread, with the source spelled as a literal:
                 // a figure written here whose source is a ternary is a finding in
                 // `refund-owed-source-writes.spec.ts`, which is the check that caught the one this

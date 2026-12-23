@@ -1822,6 +1822,10 @@ describe("a provider answer and a provider call that threw are recorded differen
       // than passing on the fields that happen to be present.
       data: {
         refundStatus: "manual",
+        // The manual obligation this write records is the case's own, and no provider refused it:
+        // the stamp goes with the state it described, or it pairs with this one and the buyer is
+        // told the provider refused the refund the page is describing.
+        refundProviderRefusedAt: null,
         // The cap is the door's own function, not a second derivation of the same figure.
         refundOwedMinor: 8000,
         refundOwedSource: "cap",
@@ -1865,6 +1869,7 @@ describe("a provider answer and a provider call that threw are recorded differen
       },
       data: {
         refundStatus: "manual",
+        refundProviderRefusedAt: null,
         refundOwedMinor: null,
         refundOwedSource: null,
         refundSettledBaseMinor: null,

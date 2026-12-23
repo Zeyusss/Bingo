@@ -906,6 +906,9 @@ export const settlePendingRefund = async (
         // case must not decide the same total again on top of it.
         data: {
           refundStatus: 'manual',
+          // The hand-off writes a manual obligation of its own, and no provider refused it, so the
+          // refusal stamp goes with the state it described rather than pairing with this one.
+          refundProviderRefusedAt: null,
           // Only when the total prices a refund, which is not the same question as whether it is a
           // finite number: a stored negative is finite, so this arm wrote it into refundedMinor as a
           // negative reservation - money that went back, recorded as minus 250.00 - and a stored zero
@@ -1154,6 +1157,9 @@ export const settlePendingRefund = async (
       where: { id: order.id, AND: [refundableFrom('pending', 'unverified')] },
       data: {
         refundStatus: 'manual',
+        // Nothing was sent, so nothing was refused: the stamp describes an earlier attempt and is
+        // cleared with the state it described.
+        refundProviderRefusedAt: null,
         refundNote:
           'This order is owed a refund but no amount was ever recorded on it, so nothing was sent: the order total is not the figure owed. Leave it in the refund queue until an amount is recorded.',
       },
@@ -1400,6 +1406,9 @@ export const settlePendingRefund = async (
         },
         data: {
           refundStatus: 'manual',
+          // A cash hand-back or a settle hand-off, neither of which a provider refused: the stamp
+          // goes with the state it described.
+          refundProviderRefusedAt: null,
           // The figure, when the total prices one. A commitment already on the row is NOT preserved
           // here, and that is the code's intent rather than an oversight: a cash order with nothing
           // to refund at the provider owes the whole total at the door, so a smaller commitment is
