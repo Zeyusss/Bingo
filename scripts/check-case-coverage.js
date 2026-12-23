@@ -27,8 +27,11 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
-const ROOT = path.join(__dirname, "..");
-const REGISTER = path.join(__dirname, "case-coverage-register.json");
+// The tree this runs against. It is the repository, except in the case that proves the check's own
+// red: that case builds a small tree, points CASE_COVERAGE_ROOT at it and reads the JSON, so the
+// script's verdict on a tree it did not come with is the thing being asserted.
+const ROOT = process.env.CASE_COVERAGE_ROOT ? path.resolve(process.env.CASE_COVERAGE_ROOT) : path.join(__dirname, "..");
+const REGISTER = path.join(ROOT, "scripts", "case-coverage-register.json");
 const GUARDS = ["sameNumberAsRead", "refundableFrom"];
 const PROD_ROOTS = ["apps", "packages"];
 const SPEC_ROOTS = ["tests"];
@@ -191,6 +194,21 @@ const main = () => {
       }
       continue;
     }
+    // The helpers this entry names against the ones the file actually calls, for every entry - a
+    // `needsCase` row included. It used to sit below the `needsCase` branch's continue, so on the
+    // eight rows that owe a case the list was never read, and an entry naming a helper its file does
+    // not call passed as silence.
+    const called = helpersOf.get(file) ?? [];
+    const required = entry.helpers ?? [];
+    if (required.length === 0) {
+      problems.push(`${file}: entry names no helpers`);
+    }
+    for (const helper of required) {
+      if (!called.includes(helper)) problems.push(`${file}: entry requires ${helper}, which this file does not call`);
+    }
+    for (const helper of called) {
+      if (!required.includes(helper)) problems.push(`${file}: calls ${helper} and the entry does not require it`);
+    }
     if (entry.needsCase) {
       needsCase += 1;
       if ((entry.specs ?? []).length > 0) problems.push(`${file}: needsCase true but names specs`);
@@ -201,21 +219,7 @@ const main = () => {
       problems.push(`${file}: no specs and needsCase is not set`);
       continue;
     }
-    // The helpers this entry has to see asserted, and the check that the register names exactly the
-    // ones the file calls: an entry that names one helper of two reads as covered while the other is
-    // unasserted, which is the state this row exists to expose.
-    const called = helpersOf.get(file) ?? [];
-    const required = entry.helpers ?? [];
-    if (required.length === 0) {
-      problems.push(`${file}: entry names no helpers`);
-      continue;
-    }
-    for (const helper of required) {
-      if (!called.includes(helper)) problems.push(`${file}: entry requires ${helper}, which this file does not call`);
-    }
-    for (const helper of called) {
-      if (!required.includes(helper)) problems.push(`${file}: calls ${helper} and the entry does not require it`);
-    }
+    if (required.length === 0) continue;
     let satisfied = true;
     for (const helper of required) {
       let asserted = false;
