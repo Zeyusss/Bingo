@@ -264,6 +264,11 @@ const BUYER_KEYS = [
   // failed attempt, so both come from this projection.
   "refundFailed",
   "refundMethod",
+  // The refusal stamp. The page cannot tell a refund the provider refused from one a person owes
+  // without it - `refundStatus` reads `manual` for both, and `refundFailed` folds the case's own
+  // failure in with it - so the field travels on the buyer's detail. Read through
+  // `providerRefusedRefund`, which pairs it with the status, and never named directly.
+  "refundProviderRefusedAt",
   "refundStatus",
   // Which refund-sweep guard has stopped this row being asked again. The page needs it to
   // stop printing the retry sentence; the four columns behind it stay on the row.
@@ -307,6 +312,10 @@ const STAFF_KEYS = BUYER_KEYS.filter(
     // read the order's refundStatus and the case, not these two.
     key !== "refundMethod" &&
     key !== "refundFailed" &&
+    // And the refusal stamp, for the same reason: the admin's detail is sent the word the
+    // stamp derives ("manual_refused") and never the raw column, so sending it to staff
+    // would be the second spelling this list exists to prevent.
+    key !== "refundProviderRefusedAt" &&
     // The decision is the buyer's own page too, for the same reason.
     key !== "caseDecision" &&
     // And so is the refund sweep's stop: it decides one sentence on the buyer's page, and
@@ -1177,6 +1186,10 @@ describe("the projection itself", () => {
       // the buyer's response derives `underReview` from it, so the queries differ
       // only where they already did. `deliveryDisputedAt` left this list with the close
       // door: it is read for the staff detail too, because the door's answer depends on it.
+      // The refusal stamp is the buyer's response and not the staff one: the admin's detail is
+      // sent the word it derives ("manual_refused") and never the raw column, which is why this
+      // field is buyer-only by audience rather than shared.
+      "refundProviderRefusedAt",
       "sessionId",
     ]);
     // The admin's detail reads the shop's name as well, which is the admin's own field:

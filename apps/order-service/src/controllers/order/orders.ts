@@ -4850,11 +4850,29 @@ const ORDER_BUYER_REFUND_GUARD_VIEW = {
   openCaseId: true,
   chargebackLostAt: true,
   chargebackLostMinor: true,
-  // Read to choose the failure sentence and never sent: the raw stamp is operator
-  // vocabulary, and the page is told the one fact it needs - that an automatic attempt was
-  // made and did not go through - as `refundFailed` beside the case's own answer.
+  // Read for the buyer's own detail, where it is now sent: see ORDER_BUYER_REFUND_REFUSAL_VIEW
+  // below for why the page has to have it. On the LIST this select reads it to choose the
+  // label, and the label is what travels.
   refundProviderRefusedAt: true,
 } as const;
+
+/**
+ * The refusal stamp, sent to the buyer on their order detail.
+ *
+ * It is here because without it the page cannot say the true sentence, and neither field it
+ * already had can stand in for it. `refundStatus` answers `manual` for a refund the provider
+ * refused - a refusal is written as `manual` plus this stamp - so the page printed the hand
+ * sentence, which reads as a choice the buyer was offered. `refundFailed` cannot choose between
+ * the two failures it folds: it is true for a case's own failed refund as well, so a page reading
+ * it would call a case failure a refusal.
+ *
+ * Sent rather than turned into a second derived boolean, because `providerRefusedRefund` is the
+ * one place that pairs the stamp with the status a refusal leaves behind, and a boolean computed
+ * on the server and paired again on the client would be that rule in two places. The page reads
+ * the field through that reader and never names the column itself - the same rule the operator
+ * copy follows.
+ */
+const ORDER_BUYER_REFUND_REFUSAL_VIEW = { refundProviderRefusedAt: true } as const;
 
 /**
  * The line view the order DETAIL answers with: the audience's own fields, plus
@@ -4864,7 +4882,9 @@ const ORDER_BUYER_REFUND_GUARD_VIEW = {
  */
 export const orderDetailLineView = <A extends OrderAudience>(audience: A): DetailLineFor<A> => ({
   ...orderLineView(audience),
-  ...(audience === "buyer" ? { ...ORDER_BUYER_REFUND_VIEW, ...ORDER_BUYER_REFUND_COMMITMENT_VIEW } : {}),
+  ...(audience === "buyer"
+    ? { ...ORDER_BUYER_REFUND_VIEW, ...ORDER_BUYER_REFUND_COMMITMENT_VIEW, ...ORDER_BUYER_REFUND_REFUSAL_VIEW }
+    : {}),
   // The buyer's own receipt confirmation, and the reason it is sent: their page has to tell a
   // delivered cash order whose cash is still owed from one whose cash is already accounted for,
   // and the only record of that on a row with no log is this column. The two receipt writers
@@ -5023,15 +5043,9 @@ export const getOrderDetails = async (
               isDeleted: true,
               reconciliationKind: true,
               reconciliationReason: true,
-              // Read to choose the buyer's failure sentence and never sent: the stamp is operator
-              // vocabulary, and the page is told the one fact it needs - that an automatic attempt
-              // was made and did not go through - as `refundFailed` beside the case's own answer.
-              //
-              // The seller's own list select carries this column and this one is the buyer's, so the
-              // two views can compute `refundFailed` differently on the same order. Nothing reads it
-              // in seller-ui today; the asymmetry is named here so the next reader does not assume
-              // symmetry and go looking for a bug that is not there.
-              refundProviderRefusedAt: true,
+              // The refusal stamp used to be read here and withheld from the response. It now
+              // travels on the line view (ORDER_BUYER_REFUND_REFUSAL_VIEW), so the select and the
+              // response cannot disagree about whether the buyer's page has it.
             }
           : {}),
         // The admin's own page draws the same second line the admin list does, so the same stamp
