@@ -15,8 +15,25 @@
 //   node scripts/create-open-case-index.mjs
 //
 // Creating it twice is safe: an identical index is reported as existing.
+//
+// A build is refused while an order already holds two open cases, and a refused build leaves the
+// deploy half applied - so this script now collapses the duplicates first rather than telling the
+// operator to run another command. The collapse keeps one case per order and closes the rest
+// through the order service's own writer (scripts/lib/open-case-duplicate-close.js, re-exported
+// beside decideCase): the row stays, it records `closeReason: "duplicate"`, and a case_events row
+// names the case that was kept. Nothing is deleted, so a duplicate the buyer opened themselves
+// keeps its page.
+//
+// The canonical rule, in the script's own words so the next reader does not have to infer it:
+//   - a case that holds money wins whatever its age;
+//   - with none moneyed, the earliest openedAt wins (ObjectId as the last tie-break);
+//   - with more than one moneyed, this script does not choose - it refuses and lists the order
+//     and its cases, because two cases holding money on one order is a person's decision.
+// "Holds money" reads two places on purpose: the ORDER's refundOwedMinor above zero, or any
+// case's fundsFrozenAt set. There is no case-level refundOwedMinor.
 import { PrismaClient } from "@prisma/client";
 import { sameIndex, definitionMismatchMessage, OPEN_CASE_INDEX } from "./lib/index-definition.js";
+import { closeDuplicatesOnOrder, OPEN_STATUSES } from "./lib/open-case-duplicate-close.js";
 
 const INDEX_NAME = OPEN_CASE_INDEX.name;
 const prisma = new PrismaClient();
@@ -35,6 +52,48 @@ const listIndexes = async () => {
   }
 };
 
+// Every order that holds more than one open case, collapsed one order at a time. A group the rule
+// cannot choose refuses the whole run before anything is written: the index would not build over
+// it either, and a half-collapsed store is harder to read than an untouched one.
+const collapseDuplicates = async () => {
+  const rows = await prisma.order_cases.findMany({
+    where: { status: { in: OPEN_STATUSES } },
+    select: { id: true, orderId: true, status: true, openedAt: true, fundsFrozenAt: true },
+    orderBy: { openedAt: "asc" },
+  });
+  const byOrder = new Map();
+  for (const row of rows) {
+    const list = byOrder.get(String(row.orderId)) ?? [];
+    list.push(row);
+    byOrder.set(String(row.orderId), list);
+  }
+  const groups = [...byOrder.entries()].filter(([, list]) => list.length > 1);
+  if (groups.length === 0) return { ok: true, orders: 0, closed: 0 };
+
+  const refused = [];
+  let closed = 0;
+  for (const [orderId] of groups) {
+    const result = await closeDuplicatesOnOrder(prisma, orderId);
+    if (!result.ok) {
+      refused.push({ orderId, moneyed: result.moneyed });
+      continue;
+    }
+    closed += result.closed.filter((one) => one.ok && !one.alreadyClosed).length;
+  }
+
+  if (refused.length > 0) {
+    console.error(
+      `Refused: ${refused.length} order(s) hold more than one open case and more than one of them holds money, so this script will not choose which case carries the question.`,
+    );
+    for (const one of refused) {
+      console.error(`  order ${one.orderId}: moneyed cases ${one.moneyed.join(", ")}`);
+    }
+    console.error("A person decides which case is kept on each of those orders, then this runs again.");
+    return { ok: false, orders: groups.length, closed };
+  }
+  return { ok: true, orders: groups.length, closed };
+};
+
 const main = async () => {
   // The shape is declared once, in scripts/lib/index-definition.js, because the boot check reads
   // the same one: a check comparing against its own copy is how an index of the right name with
@@ -50,6 +109,16 @@ const main = async () => {
     }
     console.log(`${INDEX_NAME} is already present, and it is the index this script builds; nothing to do.`);
     return 0;
+  }
+
+  // Collapse before create: a build refused over duplicates mid-deploy leaves the release half
+  // applied, and the command the boot refusal names has to be the command that works.
+  const collapse = await collapseDuplicates();
+  if (!collapse.ok) return 1;
+  if (collapse.closed > 0) {
+    console.log(
+      `Closed ${collapse.closed} duplicate open case(s) across ${collapse.orders} order(s); the case that was kept on each is named in its case_events row.`,
+    );
   }
 
   try {

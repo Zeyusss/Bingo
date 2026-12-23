@@ -1552,6 +1552,16 @@ model order_cases {
   // closes, and on every row written before the column existed - a row that does not say why is
   // not guessed at.
   refundCloseReason String?
+  // Why this case is closed, when it closed without a decision. `duplicate` is the only value
+  // today, written by scripts/lib/open-case-duplicate-close.js through the order service's
+  // decision path (closeDuplicateCase, beside decideCase) and by the deploy script that creates
+  // the one-open-case index.
+  //
+  // It exists because `status: "closed"` alone cannot say whether a decision happened: a decided
+  // case ends closed too, and the buyer's case page reads the outcome to say what was decided.
+  // A closed row with no outcome and no reason used to render "Your case has been decided." over
+  // a case nobody decided, which is what this column stops.
+  closeReason       String?
   refundError       String?
   reopenedAt        DateTime?
   reopenedBy        String?   @db.ObjectId
@@ -1597,9 +1607,11 @@ model order_cases {
   // (controllers/order/cases.ts), one control away on the same screen.
   //
   // Claimed with the status and the clock it read, so a second run stamps nothing, and
-  // only on `status: "decided"` - no writer of `closed` exists in the order service, so a
-  // mark must never land on a status whose exit does not exist. If a writer of `closed` is
-  // ever added, that writer answers this, not the sweep.
+  // only on `status: "decided"` - no writer of `closed` existed when this mark was added, so a
+  // mark must never land on a status whose exit does not exist. A writer of `closed` exists now,
+  // and it answers this rather than the sweep: `closeDuplicateCase` (case-decision.ts) closes a
+  // duplicate open case, writes `closeReason`, and its exit is the contact page an admin reads to
+  // reopen it.
   handPayoutOverdueAt DateTime?
   // A person looked at an overdue payout and said the money never went out.
   //
