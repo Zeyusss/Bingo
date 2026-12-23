@@ -630,7 +630,18 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
 > => {
   const fresh = await input.tx.orders.findUnique({
     where: { id: input.orderId },
-    select: { refundSettledMinor: true, refundSettledIds: true, refundSettledMovements: true, refundFailedIds: true },
+    select: {
+      refundSettledMinor: true,
+      refundSettledIds: true,
+      refundSettledMovements: true,
+      refundFailedIds: true,
+      // The drift episodes this order's marker has counted. Read here so a release can take the
+      // episode off with the money: the clear's guard refuses an episode it has already counted, so a
+      // key left behind after its movement is released refuses every later clear of that same money
+      // for ever - and a refused clear leaves the payment drifted, which stops every case on it from
+      // deciding.
+      refundAttributedDriftKeys: true,
+    },
   });
   // No row is not a row with no ids: there is nothing to lower and nothing to tombstone, and a
   // refund whose metadata names a session key rather than an order lands here. Said as the same
@@ -715,7 +726,32 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
   // where holds `refundSettledMinor: marker`, so an append landing between this read and this
   // write misses rather than being dropped. The `has` clause pins the same list for the id being
   // released.
-  const remainingIds = settledIds.filter((id) => id !== input.refundId);
+  // The drift episode this movement counted, when it counted one. Read off the entry rather than
+  // recomputed: the clear that recorded the money is the only writer that knows which episode it
+  // was, and the key it wrote is the one the guard will refuse next time.
+  //
+  // A row whose drift key has no movement behind it - written before the movements column, when the
+  // key rode `refundSettledIds` alone - has nothing here to read, so its keys stay exactly where they
+  // are. That is today's behaviour, kept deliberately: this release can only drop an identity it can
+  // prove is the one the released movement carried, and moving those keys is a backfill rather than a
+  // change to this writer.
+  const releasedDriftKey = matched?.entry.driftKey ?? null;
+  const attributedDriftKeys: string[] = Array.isArray((fresh as any).refundAttributedDriftKeys)
+    ? (fresh as any).refundAttributedDriftKeys
+    : [];
+  const remainingDriftKeys = releasedDriftKey
+    ? attributedDriftKeys.filter((key) => key !== releasedDriftKey)
+    : attributedDriftKeys;
+  // Which list the episode is actually on. The clear writes it to `refundAttributedDriftKeys` and
+  // keeps it out of the provider id list on purpose - a drift key is not a refund id, and the failure
+  // arm must never try to match one - so a pin that demanded it on `refundSettledIds` could never
+  // match a row this deploy wrote, and every release of a drift-attributed refund answered
+  // `conflict`. A row written before the list existed keeps its key on `refundSettledIds`, and that
+  // copy comes off there.
+  const keyOnAttributedList = Boolean(releasedDriftKey && attributedDriftKeys.includes(releasedDriftKey));
+  const keyOnLegacyList = Boolean(releasedDriftKey && settledIds.includes(releasedDriftKey));
+  // The provider's id and the legacy copy of the episode both come off the same list.
+  const remainingIds = settledIds.filter((id) => id !== input.refundId && id !== releasedDriftKey);
   const written = await input.tx.orders.updateMany({
     where: {
       id: input.orderId,
@@ -724,6 +760,14 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
       // moves the figure and this write misses rather than dropping the entry it did not see.
       refundSettledMinor: marker,
       ...(namedInIds ? { refundSettledIds: { has: input.refundId } } : {}),
+      // A release that only takes a drift key off the legacy list still sets that list, so the same
+      // pin applies: the key it is about to remove has to still be there.
+      ...(!namedInIds && keyOnLegacyList ? { refundSettledIds: { has: releasedDriftKey } } : {}),
+      // And the list this deploy actually writes the episode to. Pinning the wrong list is not a
+      // weaker guard, it is a write that can never land: the row carries the key, the where asks for
+      // it somewhere it is not, and the release answers `conflict` for ever while the marker stays
+      // where it was.
+      ...(keyOnAttributedList ? { refundAttributedDriftKeys: { has: releasedDriftKey } } : {}),
     },
     data: {
       refundSettledMinor: lowered,
@@ -731,7 +775,10 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
       // The provider's own id comes off its list only when it was on it; a movement counted from a
       // figure never was, and pulling an id that is not there would be a claim about a write that
       // did not happen.
-      ...(namedInIds ? { refundSettledIds: { set: remainingIds } } : {}),
+      // Written whenever the id was on the list, which now includes the case where the only thing
+      // coming off it is a drift key a pre-deploy row kept there.
+      ...(namedInIds || keyOnLegacyList ? { refundSettledIds: { set: remainingIds } } : {}),
+      ...(keyOnAttributedList ? { refundAttributedDriftKeys: { set: remainingDriftKeys } } : {}),
       refundFailedIds: { push: input.refundId },
       updatedAt: input.now ?? new Date(),
     },

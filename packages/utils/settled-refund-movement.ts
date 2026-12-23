@@ -27,6 +27,16 @@ export type SettledRefundMovement = {
    * it belongs to, so the match becomes payment plus amount rather than amount alone.
    */
   paymentIntentId: string | null;
+  /**
+   * The drift episode this movement counted, when the writer that recorded it was the clear that
+   * attributed a drifted payment's refund. It is the identity the clear's guard reads to refuse the
+   * same episode twice, and it has to travel with the movement for the same reason the amount does:
+   * a release that takes the money back off the marker must take this name with it, or the identity
+   * outlives the money it named and the next clear of the same episode is refused for ever.
+   *
+   * Absent on every movement that counted money no drift was involved in, which is most of them.
+   */
+  driftKey?: string | null;
 };
 
 /** The entry a writer records for the money it just moved. */
@@ -35,6 +45,8 @@ export const settledRefundMovement = (input: {
   amountMinor: number;
   landedMinor: number;
   paymentIntentId?: string | null;
+  /** The drift episode this money counted, when the clear that recorded it had one. */
+  driftKey?: string | null;
 }): SettledRefundMovement => ({
   refundId: typeof input.refundId === "string" && input.refundId.length > 0 ? input.refundId : null,
   amountMinor: Math.max(0, Math.round(Number(input.amountMinor))),
@@ -43,6 +55,9 @@ export const settledRefundMovement = (input: {
     typeof input.paymentIntentId === "string" && input.paymentIntentId.length > 0
       ? input.paymentIntentId
       : null,
+  // Carried only when the writer had one, so an entry that never counted a drift cannot be read as
+  // counting an empty one.
+  ...(typeof input.driftKey === "string" && input.driftKey.length > 0 ? { driftKey: input.driftKey } : {}),
 });
 
 /**
@@ -108,6 +123,11 @@ export const movementReleasedByFailure = (input: {
       entry && typeof entry.paymentIntentId === "string" && entry.paymentIntentId.length > 0
         ? entry.paymentIntentId
         : null,
+    // Kept through the normalisation: the release is what has to drop it from the order, and an
+    // entry read here without it would release the money and leave the identity behind.
+    ...(entry && typeof (entry as any).driftKey === "string" && (entry as any).driftKey.length > 0
+      ? { driftKey: (entry as any).driftKey }
+      : {}),
   }));
   const amount = Math.max(0, Math.round(Number(input.amountMinor ?? 0)));
   const payment = typeof input.paymentIntentId === "string" && input.paymentIntentId.length > 0

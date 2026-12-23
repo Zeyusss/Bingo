@@ -570,9 +570,53 @@ describe("clearing an unattributed refund", () => {
 
     expect(res.status).toHaveBeenCalledWith(409);
     expect(JSON.stringify(res.json.mock.calls)).toContain("already counted in this order's settled refunds");
+    // The half that makes a stale key worse than one refusal: the route answers before any write, so
+    // `clearedAt` is never set - the payment stays drifted and every case on it is refused until a
+    // person edits the database. The release is what removes the key; the refusal never does.
+    expect(tx.payment_drifts.updateMany).not.toHaveBeenCalled();
     // Nothing moved: no marker write, no event.
     expect(tx.order_events.create).not.toHaveBeenCalled();
     expect(tx.orders.updateMany.mock.calls.map((c: any[]) => c[0].data?.refundSettledMinor).filter(Boolean)).toHaveLength(0);
+  });
+
+  it("admits the clear once the release has taken the drift key off the order", async () => {
+    // The payoff of the release: the row the lowering writer left carries no episode key, so the
+    // guard has nothing to refuse and the clear that used to answer `already_counted` goes through -
+    // the figure is recorded, the episode is recorded again, and the payment stops being drifted.
+    const row = {
+      id: "order-1",
+      total: 300,
+      refundedMinor: 100_00,
+      refundSettledMinor: 0,
+      refundSettledIds: [],
+      refundStatus: "manual_pending",
+      refundUnattributedAt: new Date("2026-12-10T09:00:00.000Z"),
+      paymentIntentId: "pi_1",
+      refundAttributedDriftKeys: [],
+    };
+    // Set here rather than inherited: this case has to pass on its own, not only after the ones
+    // above it have primed the doubles.
+    db.order_cases.findUnique.mockResolvedValue({ id: "case-1", orderId: "order-1" });
+    db.orders.findUnique.mockResolvedValue({ ...row });
+    tx.orders.findUnique.mockResolvedValue({ ...row });
+    tx.payment_drifts.findUnique.mockResolvedValue({ clearedAt: null, providerMinor: 20000, recordedMinor: 0 });
+    tx.payment_drifts.updateMany.mockResolvedValue({ count: 1 });
+
+    const res = await run({ amountMinor: 100_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const markerWrite = tx.orders.updateMany.mock.calls
+      .map((c: any[]) => c[0])
+      .find((args: any) => args?.data?.refundSettledMinor !== undefined);
+    expect(markerWrite.data.refundSettledMinor).toEqual({ increment: 100_00 });
+    // The episode is recorded on the clear that counted it, so the next restatement of the same
+    // cumulative is still refused - the guard is not weakened by the release, it is emptied.
+    expect(markerWrite.data.refundAttributedDriftKeys).toEqual({ push: ["drift:pi_1:20000"] });
+    // And the payment stops being drifted in the same transaction.
+    expect(tx.payment_drifts.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ paymentIntentId: "pi_1" }),
+      data: expect.objectContaining({ clearedAt: expect.any(Date) }),
+    });
   });
 
   it("records the payment's identity on the marker with the figure it counts", async () => {
@@ -603,7 +647,17 @@ describe("clearing an unattributed refund", () => {
     // releases it by the amount the failure itself carries, which is the fallback the cases below
     // narrow: a row that names one refund gives the movement that name instead.
     expect(markerWrite.data.refundSettledMovements).toEqual({
-      push: [{ refundId: null, amountMinor: 100_00, landedMinor: 100_00, paymentIntentId: "pi_1" }],
+      push: [
+        {
+          refundId: null,
+          amountMinor: 100_00,
+          landedMinor: 100_00,
+          paymentIntentId: "pi_1",
+          // The episode rides the movement that counted it, so the release can drop the identity
+          // with the money instead of leaving it refusing the same episode for ever.
+          driftKey: "drift:pi_1:20000",
+        },
+      ],
     });
     // And the drift key is nowhere among the provider refund ids: a derived string there is a name
     // the failure arm cannot match and a reader would take for a refund this marker counted.
