@@ -32,7 +32,7 @@ import {
 } from "@packages/utils/refund-copy";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 // The same minimum the route refuses under, so the counter here and the refusal there are one rule.
-import { CASE_NOTE_MIN_CHARS } from "@packages/utils/case-note";
+import { CASE_CLOSED_NEXT_MOVE, CASE_NOTE_MIN_CHARS } from "@packages/utils/case-note";
 import { CASE_NOTE_ACCEPTING_STATUSES } from "@packages/utils/case-status";
 // The zone the buyer lives in, named once for the whole app rather than here.
 import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
@@ -139,7 +139,10 @@ const caseSentence = (
     case "closed":
       // A decided case ends closed, so the state it rests in has to carry the
       // outcome as well as the fact that it is closed.
-      return `${decidedSentence(outcome, amountMinor, reasonCode)} This case is closed. Only an admin can reopen it.`;
+      // The rule and the next move in one breath. "Only an admin can reopen it" is true and useless
+      // on its own: it names the person who can act and not the way to reach them. The sentence is
+      // the copy module's, beside the note route's own version of the same move.
+      return `${decidedSentence(outcome, amountMinor, reasonCode)} This case is closed. Only an admin can reopen it. ${CASE_CLOSED_NEXT_MOVE}`;
     default:
       return "This case is with our team.";
   }
