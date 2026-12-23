@@ -25,6 +25,23 @@ export const CASE_NOTE_TOO_SHORT_TO_OPEN =
   `The message on this request is shorter than ${CASE_NOTE_MIN_CHARS} characters, so it does not say what went wrong, and a case cannot open from it. Use the contact page and say what happened.`;
 
 /**
+ * The one thing a buyer can still do once their case is closed.
+ *
+ * The case page says the case is closed and that only an admin can reopen it, and the note route
+ * refuses a closed case with its own sentence naming the same move. Both are true, and neither is a
+ * next step until it says where to go: a buyer reading "only an admin can reopen it" has no route to
+ * an admin, and the note field is deliberately absent on a closed case so the route's refusal is the
+ * sentence they would meet - which they never reach, because the page never offers the field.
+ *
+ * The contact page is the channel that exists at every width, from every state, with no prior
+ * relationship with the shop. The sentence asks for the only thing the buyer can supply - what has
+ * changed - and promises nothing past that: whether to reopen is an admin's decision, and the buyer's
+ * part ends at saying what happened.
+ */
+export const CASE_CLOSED_NEXT_MOVE =
+  "If something has changed, say so on the contact page and an admin will decide whether to reopen it.";
+
+/**
  * How much the "no payout was recorded" declaration has to say.
  *
  * The route's refusal has always asked for "a sentence", and the check behind it asked for three

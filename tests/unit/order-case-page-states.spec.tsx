@@ -37,6 +37,7 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 }));
 
 import CasePage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/case/page";
+import { CASE_CLOSED_NEXT_MOVE } from "../../packages/utils/case-note";
 import { refundLineFor } from "@packages/utils/refund-copy";
 
 const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
@@ -258,10 +259,15 @@ it("says only an admin can reopen a closed case", async () => {
 
   render(<CasePage />);
 
-  // A decided case ends closed, so the closed state carries the outcome too.
+  // A decided case ends closed, so the closed state carries the outcome too - and, since row 3768,
+  // the next move as well: the rule names the admin who can reopen it and the sentence that follows
+  // says where a buyer reaches one. The whole string, so a page that kept the rule and dropped the
+  // move reds here as well as in `closed-case-says-where-to-go.spec.tsx`.
   await waitFor(() =>
     expect(
-      screen.getByText("Your case has been decided. This case is closed. Only an admin can reopen it.")
+      screen.getByText(
+        "Your case has been decided. This case is closed. Only an admin can reopen it. " + CASE_CLOSED_NEXT_MOVE
+      )
     ).toBeTruthy()
   );
   // The note field is absent rather than disabled: the route refuses a note on a closed case,
