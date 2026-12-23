@@ -38,6 +38,26 @@ const REFUND_RETRY_BACKOFF_MS = [0, 30 * 60 * 1000, 2 * 60 * 60 * 1000, 6 * 60 *
  *
  * Inside an AND, because `unset` answers an OR of its own and a second top-level OR key is replaced
  * by the marker pin beside it rather than merged.
+ *
+ * THE ARGUMENT LIST IS LOAD-BEARING FOR MONEY, and it is not a convenience for the callers. It
+ * decides which statuses a settle write may move at all, and the figure pins beside it do not cover
+ * for it: a pin refuses a row whose figure MOVED between the read and the write, so a settled row
+ * whose figure never moved would pass both guards if `refunded` or `disputed` were added to one of
+ * these lists. What it would do then is flip a row the provider already paid to `manual` - a hand
+ * payout recorded as owed on money that has gone back.
+ *
+ * The four writes in this file that move a row to `manual` all pin the figure now: the day-old
+ * hand-over (`:944`), the unread provider's mark (`:1177`), the arm for an order owed a refund it
+ * was never priced for (`:1256`), and the nothing-to-refund arm (`:1515`). The middle two did not
+ * until the pin was added for the reason above - they were the two whose only guard this list was.
+ * The numbers are where the arms sit at this writing; they move when this file moves, and the arms
+ * are named so a reader whose line does not match can still find them.
+ *
+ * What keeps the hazard latent rather than live is the population, not these writes: both feeders
+ * select `pending`, `unverified`, or a cap with no status at all (`pendingRefundSweepWhere` in
+ * order-lifecycle.job.ts, and the same gate in settle-pending-refund.cli.ts), so no settled row
+ * reaches any of the four today. Widening that population is the change that would put this list
+ * back on its own, and it has to be measured before it is made.
  */
 export const refundableFrom = (...statuses: string[]) => ({
   OR: [{ refundStatus: { in: statuses } }, { AND: [unset('refundStatus')] }],
@@ -1146,7 +1166,16 @@ export const settlePendingRefund = async (
     // two runners cannot both act on the row, and a row whose write loses the race stays `pending` and is
     // picked up by the next pass rather than being spent.
     const marked = await db.orders.updateMany({
-      where: { id: order.id, AND: [refundableFrom('pending', 'unverified')] },
+      where: {
+        id: order.id,
+        // The figure is pinned to what this pass read, for the same reason as the day-old
+        // hand-over and the nothing-to-refund arm: the status list beside it says which states
+        // may move, not that the row still holds the figure this pass priced. A row whose
+        // `refundedMinor` moved between the read and this write keeps its status and is looked
+        // at again on the next pass with a fresh read, rather than being marked `manual` from a
+        // stale figure.
+        AND: [refundableFrom('pending', 'unverified'), sameNumberAsRead('refundedMinor', order.refundedMinor)],
+      },
       data: {
         refundStatus: 'manual',
         // The stamp this row earns, written with the state it explains: every reader pairs the two
@@ -1216,7 +1245,16 @@ export const settlePendingRefund = async (
     const unpricedNote =
       'This order is owed a refund but no amount was ever recorded on it, so nothing was sent: the order total is not the figure owed. Leave it in the refund queue until an amount is recorded.';
     const markedUnpriced = await db.orders.updateMany({
-      where: { id: order.id, AND: [refundableFrom('pending', 'unverified')] },
+      where: {
+        id: order.id,
+        // The figure is pinned to what this pass read, for the same reason as the day-old
+        // hand-over and the nothing-to-refund arm: the status list beside it says which states
+        // may move, not that the row still holds the figure this pass priced. A row whose
+        // `refundedMinor` moved between the read and this write keeps its status and is looked
+        // at again on the next pass with a fresh read, rather than being marked `manual` from a
+        // stale figure.
+        AND: [refundableFrom('pending', 'unverified'), sameNumberAsRead('refundedMinor', order.refundedMinor)],
+      },
       data: {
         refundStatus: 'manual',
         // The stamp this row arrived with, carried rather than cleared. This arm refused nothing, and
