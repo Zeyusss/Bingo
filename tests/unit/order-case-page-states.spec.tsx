@@ -255,7 +255,15 @@ it("says a decided case has been decided, and promises nothing about money", asy
 });
 
 it("says only an admin can reopen a closed case", async () => {
-  serve(caseState("closed"), { id: "c1", status: "closed", openedAt: "2026-12-03T10:00:00Z" });
+  // The outcome is part of the fixture rather than absent: a decided case ends closed, and the
+  // closed state carries the outcome with it. A closed row with no outcome is a different row -
+  // a duplicate closed by the collapse - and it is the case below this one.
+  serve(caseState("closed"), {
+    id: "c1",
+    status: "closed",
+    openedAt: "2026-12-03T10:00:00Z",
+    decisionOutcome: "full_refund",
+  });
 
   render(<CasePage />);
 
@@ -266,7 +274,9 @@ it("says only an admin can reopen a closed case", async () => {
   await waitFor(() =>
     expect(
       screen.getByText(
-        "Your case has been decided. This case is closed. Only an admin can reopen it. " + CASE_CLOSED_NEXT_MOVE
+        "Your case has been decided. The decision is a full refund of this order. This case is closed. " +
+          "Only an admin can reopen it. " +
+          CASE_CLOSED_NEXT_MOVE
       )
     ).toBeTruthy()
   );
@@ -274,6 +284,47 @@ it("says only an admin can reopen a closed case", async () => {
   // and a box that accepts words nobody will read is worse than no box.
   expect(screen.queryByRole("button")).toBeNull();
   expect(screen.queryByLabelText("Add something to this case")).toBeNull();
+});
+
+it("says nothing was decided when a closed case carries no outcome", async () => {
+  // The row a duplicate close writes (scripts/lib/open-case-duplicate-close.js): closed, no
+  // decision, and the reason on the row. It used to inherit "Your case has been decided." from the
+  // default arm, which is a sentence about a decision nobody made, on a buyer's money page.
+  serve(caseState("closed"), {
+    id: "c1",
+    status: "closed",
+    openedAt: "2026-12-03T10:00:00Z",
+    closeReason: "duplicate",
+  });
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(
+      screen.getByText(
+        "This case was closed as a duplicate of another case on this order. Nothing was decided here. " +
+          "Only an admin can reopen it. " +
+          CASE_CLOSED_NEXT_MOVE
+      )
+    ).toBeTruthy()
+  );
+  expect(screen.queryByText(/Your case has been decided/)).toBeNull();
+});
+
+it("asserts no decision when a closed case carries no outcome and no reason", async () => {
+  // An older row, or a deployment serving before the column exists: the neutral arm, which is true
+  // of every closed row, rather than the duplicate arm that asserts what the record does not hold.
+  serve(caseState("closed"), { id: "c1", status: "closed", openedAt: "2026-12-03T10:00:00Z" });
+
+  render(<CasePage />);
+
+  await waitFor(() =>
+    expect(
+      screen.getByText("This case is closed. Only an admin can reopen it. " + CASE_CLOSED_NEXT_MOVE)
+    ).toBeTruthy()
+  );
+  expect(screen.queryByText(/Your case has been decided/)).toBeNull();
+  expect(screen.queryByText(/duplicate/)).toBeNull();
 });
 
 it("names the decision, without an amount or a date", async () => {
