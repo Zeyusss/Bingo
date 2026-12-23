@@ -10,13 +10,17 @@
 // property, not an enumeration of the tree's row shapes - a hand list of combinations cannot be
 // that, and an earlier version of this header said it was, which was the refusal on #2578.
 //
-// The evidence behind the property is a sweep, run by hand on 22 Dec at the review of #2578: every
-// kind in `ORDER_EVENT_KINDS` (31 of them) appended to four base logs, each log re-derived, and no
-// shape escaped the class above. Two of those kinds are worth naming because a reader building a
-// list like `ENDINGS` below would miss them: `receipt_confirmed` rewrites the status to Paid, and
-// `dispute_resolved` with `outcome: "cancelled"` writes Cancelled and `wasCancelled` - both write an
-// ending from outside a list of endings, which is why the list is illustrations and the sweep is the
-// claim. The matrix is not generated from the kinds on purpose: 31 kinds at every position is a slow
+// The evidence behind the property is a sweep, re-run on 23 Dec at `48ebb982f`. The earlier account
+// of it was not a measurement - its probe appended bare kind strings instead of events, so the fold
+// read `event.kind` as undefined and compared nothing - and this header carried that account until
+// the re-run replaced it. The re-run appended every kind in `ORDER_EVENT_KINDS` (31) plus
+// `dispute_resolved` in both outcome variants to five base logs, each log re-derived: 7 divergences,
+// every one with axis `cancelled`, and 0 escapes. The 7 are the class named above rather than an
+// exception to it, and saying how many there are is what makes this a measurement rather than a
+// reassurance. Two of the kinds are worth naming because a reader building a list like `ENDINGS`
+// below would miss them: `receipt_confirmed` rewrites the status to Paid, and `dispute_resolved` with
+// `outcome: "cancelled"` writes Cancelled and `wasCancelled` - both write an ending from outside a
+// list of endings, which is why the list is illustrations and the sweep is the claim. The matrix is not generated from the kinds on purpose: 31 kinds at every position is a slow
 // case whose answer is already known, and a case that takes a minute to prove a paragraph is a case
 // that gets skipped.
 //
