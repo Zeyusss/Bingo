@@ -59,7 +59,11 @@ const MobileBottomNav = () => {
                     isActive ? "text-orange-500" : "text-gray-700"
                   }`}
                 />
-                {count && count > 0 && (
+                {/* `count && count > 0` renders the number itself when the count is 0: the left
+                    side of the AND is the value, and React draws a zero. A nav item reading
+                    "Compare 0" advertises that it has nothing to show. The guard has to be a
+                    comparison, not a truthiness test. */}
+                {(count ?? 0) > 0 && (
                   <span className="absolute -top-2 -right-2 bg-orange-500 text-white text-[10px] font-bold w-4 h-4 rounded-full flex items-center justify-center border border-white">
                     {count}
                   </span>
