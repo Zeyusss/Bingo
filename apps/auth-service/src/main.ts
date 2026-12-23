@@ -6,6 +6,7 @@ import { parseCorsOrigins } from "@packages/utils/cors-origins";
 import { cookieSameSiteProblem } from "@packages/libs/auth/cookie-options";
 import { assertAdminTotpKeyUsable } from "@packages/libs/auth/secret-box";
 import { adminMfaKeyRefusal, checkSealingKeyAtBoot } from "./utils/admin-mfa-key";
+import { assertEmailNormalisedIndex } from "./utils/email-normalised-index";
 import { parseTrustProxy } from "@packages/utils/trust-proxy";
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "REFRESH_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN", "STRIPE_SECRET_KEY");
 
@@ -112,16 +113,37 @@ const boot = async () => {
   }
 };
 
-const server = app.listen(port, () => {
-    console.log(`Auth Service is running at http://localhost:${port}/api`);
-    console.log(`Swagger UI is available at http://localhost:${port}/api-docs`);
-    console.log(`Swagger JSON is available at http://localhost:${port}/docs-json`);
-});
-
-server.on('error', (err) => {
-    console.error('Server error:', err);
-});
-
-installGracefulShutdown({ service: "auth-service", server });
-
 void boot();
+
+// One account per address, before the port opens. Registration is a read-then-create in both
+// halves and neither create has a P2002 arm, so the sparse unique index on emailNormalised is the
+// only thing that refuses a second account for one address - and a database holding two answers
+// "many" to every lookup, which locks that person out of both until someone fixes the rows.
+//
+// This is the one boot check in this service that reads the database rather than its own
+// configuration, and it is here rather than in the order service's gather of index prerequisites
+// because `prisma db push` REMOVES this index: a deploy that pushes and restarts only this service
+// would otherwise boot a login service with no uniqueness guard and say nothing. utils/
+// email-normalised-index.ts carries the argument and the message.
+const start = async () => {
+  const emailIndex = await assertEmailNormalisedIndex(prisma);
+  console.log(`[auth-service] one account per address: ${emailIndex.join("; ")}`);
+  const server = app.listen(port, () => {
+      console.log(`Auth Service is running at http://localhost:${port}/api`);
+      console.log(`Swagger UI is available at http://localhost:${port}/api-docs`);
+      console.log(`Swagger JSON is available at http://localhost:${port}/docs-json`);
+  });
+
+  server.on('error', (err) => {
+      console.error('Server error:', err);
+  });
+
+  installGracefulShutdown({ service: "auth-service", server });
+};
+
+start().catch((error) => {
+  // The message names the index, the script and the reason it can be missing; printing it as it
+  // is is the whole point of a refusal that a person meets at 2am.
+  console.error(`[auth-service] ${(error as Error)?.message ?? error}`);
+  process.exit(1);
+});

@@ -32,10 +32,11 @@
 // written. A duplicate already in the data is refused with the ids, because which row keeps an
 // address is a person's decision and deleting a row to make a build pass removes an account.
 import { PrismaClient } from "@prisma/client";
+import { sameIndex, EMAIL_NORMALISED_INDEX } from "./lib/index-definition.js";
 
 const COLLECTIONS = ["users", "sellers"];
 const FIELD = "emailNormalised";
-const INDEX_NAME = `${FIELD}_one_account_per_address`;
+const INDEX_NAME = EMAIL_NORMALISED_INDEX.name;
 
 if (!process.env.DATABASE_URL) {
   console.error(
@@ -58,13 +59,10 @@ const listIndexes = async (collection) => {
   }
 };
 
-// By shape, not by name: a hand-written createIndex with another name is a correct database.
-const isOneAccountPerAddress = (index) => {
-  if (index?.unique !== true || index?.sparse !== true || !index?.key) return false;
-  const keyed = Object.keys(index.key);
-  if (keyed.length !== 1 || keyed[0] !== FIELD) return false;
-  return Math.abs(Number(index.key[FIELD])) === 1;
-};
+// By shape, not by name: a hand-written createIndex with another name is a correct database. The
+// shape is the shared one in scripts/lib/index-definition.js, which the auth-service boot check
+// reads too - so a probe cannot accept an index this script would refuse to call done.
+const isOneAccountPerAddress = (index) => sameIndex(index, EMAIL_NORMALISED_INDEX);
 
 // The rows that would stop the build, named: an address two documents both carry.
 const duplicates = async (collection) => {
@@ -125,9 +123,7 @@ const create = async () => {
     try {
       await prisma.$runCommandRaw({
         createIndexes: collection,
-        indexes: [
-          { key: { [FIELD]: 1 }, name: INDEX_NAME, unique: true, sparse: true },
-        ],
+        indexes: [EMAIL_NORMALISED_INDEX],
       });
       created.push(collection);
       console.log(`${collection}: created ${INDEX_NAME} (unique, sparse) on ${FIELD}.`);

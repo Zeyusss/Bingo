@@ -22,6 +22,7 @@ import {
 import { assertShopRefundIndex } from "../../apps/order-service/src/utils/shop-refund-index";
 import { assertWithdrawalReferenceIndex } from "../../apps/order-service/src/utils/withdrawal-reference-index";
 import { readOrderNumberIndex } from "../../apps/order-service/src/utils/order-number-index";
+import { assertOpenCaseIndex } from "../../apps/order-service/src/utils/open-case-index";
 
 // A collection that exists and carries no index beyond `_id`: what `prisma db push` leaves on a
 // fresh database for every index Prisma cannot declare. The counter stubs are here for the one
@@ -44,6 +45,7 @@ const probes: Array<[string, (client: any) => Promise<unknown>]> = [
   ["orders (shopId, refundStatus)", (client) => assertShopRefundIndex(client)],
   ["withdrawal_requests (shopId, payoutReference)", (client) => assertWithdrawalReferenceIndex(client)],
   ["orders (orderNumber)", (client) => readOrderNumberIndex(client)],
+  ["order_cases (orderId) open statuses", (client) => assertOpenCaseIndex(client)],
 ];
 
 it.each(probes)("%s marks its absent branch, so the gather reports it as missing", async (_what, run) => {

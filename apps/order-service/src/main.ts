@@ -42,6 +42,7 @@ import { assertShopRefundIndex } from "./utils/shop-refund-index";
 import { assertWithdrawalReferenceIndex } from "./utils/withdrawal-reference-index";
 import { readOrderNumberIndex, seedOrderNumberCounter } from "./utils/order-number-index";
 import { requireIndexesAtBoot } from "./utils/boot-index-report";
+import { assertOpenCaseIndex } from "./utils/open-case-index";
 import { createOrderLimiter } from './utils/create-order-limiter';
 import { parseTrustProxy } from '@packages/utils/trust-proxy';
 
@@ -205,6 +206,15 @@ const start = async () => {
         what: "withdrawal_requests (shopId, payoutReference) partial unique index",
         check: async () =>
           `withdrawal_requests (shopId, payoutReference) partial unique index in place: ${await assertWithdrawalReferenceIndex(prisma)}`,
+      },
+      // One order, one open case. The create is a read-then-create and this index is what refuses
+      // the second open; without it five findFirst reads of "this order's open case" can each land
+      // on a different case. The message names both scripts, because the index cannot build over an
+      // order that already holds two and the check is what finds those orders.
+      {
+        what: "order_cases (orderId) partial unique index over the open statuses",
+        check: async () =>
+          `order_cases (orderId) partial unique index in place: ${await assertOpenCaseIndex(prisma)}`,
       },
       // The order number is the label a buyer reads out and a support agent searches by, so
       // two orders carrying one number is two people naming different orders with one word.

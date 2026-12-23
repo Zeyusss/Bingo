@@ -2,7 +2,7 @@
 // where they are wired.
 //
 // Four shapes, each one a line that makes a guard or a job exist in production:
-// the eight boot index assertions, the boot env list, the job module imports and the
+// the nine boot index assertions, the boot env list, the job module imports and the
 // cron locks. Every one of them has a spec for the function it calls and none for
 // the call, so deleting a single line leaves the suite green. Measured, not assumed:
 // with the case-sweep lock at case-sweep.job.ts:337 deleted, the four specs covering
@@ -39,6 +39,7 @@ describe("the boot index assertions", () => {
     "await assertShopRefundIndex(prisma)",
     "await assertWithdrawalReferenceIndex(prisma)",
     "await readOrderNumberIndex(prisma)",
+    "await assertOpenCaseIndex(prisma)",
   ];
 
   for (const call of calls) {
@@ -49,7 +50,7 @@ describe("the boot index assertions", () => {
     });
   }
 
-  it("runs all eight inside start(), where the listen is", () => {
+  it("runs all nine inside start(), where the listen is", () => {
     const startAt = mainSource.indexOf("const start = async () => {");
     expect(startAt).toBeGreaterThan(-1);
     for (const call of calls) {

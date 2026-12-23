@@ -16,9 +16,9 @@
 //
 // Creating it twice is safe: an identical index is reported as existing.
 import { PrismaClient } from "@prisma/client";
-import { sameIndex, definitionMismatchMessage } from "./lib/index-definition.js";
+import { sameIndex, definitionMismatchMessage, OPEN_CASE_INDEX } from "./lib/index-definition.js";
 
-const INDEX_NAME = "order_cases_one_open_per_order";
+const INDEX_NAME = OPEN_CASE_INDEX.name;
 const prisma = new PrismaClient();
 
 // What is actually on the collection, read rather than inferred from a reply.
@@ -36,12 +36,10 @@ const listIndexes = async () => {
 };
 
 const main = async () => {
-  const wanted = {
-    key: { orderId: 1 },
-    name: INDEX_NAME,
-    unique: true,
-    partialFilterExpression: { status: { $in: ["open", "awaiting_seller"] } },
-  };
+  // The shape is declared once, in scripts/lib/index-definition.js, because the boot check reads
+  // the same one: a check comparing against its own copy is how an index of the right name with
+  // the wrong filter passes as the guard.
+  const wanted = OPEN_CASE_INDEX;
   const present = (await listIndexes()).find((index) => String(index?.name ?? "") === INDEX_NAME);
   if (present) {
     // The name is not the guard. An index of this name with another predicate is the case this

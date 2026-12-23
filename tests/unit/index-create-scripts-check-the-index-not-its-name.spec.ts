@@ -152,7 +152,6 @@ describe("the three scripts that checked a name", () => {
   });
 
   it.each([
-    "create-open-case-index.mjs",
     "create-withdrawal-reference-index.mjs",
     "create-order-case-help-request-index.mjs",
   ])("%s sends the same definition it compares against", (name) => {
@@ -161,6 +160,21 @@ describe("the three scripts that checked a name", () => {
     // a check passes over a definition the create never sent.
     expect(body).toMatch(/indexes: \[\s*wanted,?\s*\]/);
     expect(body).toMatch(/partialFilterExpression: \{/);
+  });
+
+  it("create-open-case-index.mjs takes its definition from the one declaration the boot check reads", () => {
+    // The shape moved out of this script and into scripts/lib/index-definition.js when the order
+    // service began refusing to boot without the index: the check and the create now read the same
+    // declaration, so neither can describe the index differently from the other. Pinned as the
+    // import rather than the literal, because the literal living here again is the drift.
+    const body = code(read("create-open-case-index.mjs"));
+    expect(body).toContain("OPEN_CASE_INDEX");
+    expect(body).toMatch(/const wanted = OPEN_CASE_INDEX;/);
+    expect(body).toMatch(/indexes: \[\s*wanted,?\s*\]/);
+    const declared = require("../../scripts/lib/index-definition.js");
+    expect(declared.OPEN_CASE_INDEX.partialFilterExpression).toEqual({
+      status: { $in: ["open", "awaiting_seller"] },
+    });
   });
 
   it("holds the help-request index to the filter it builds, not to whether a filter exists", () => {

@@ -1,7 +1,19 @@
 // The comparator's types, so a spec can import the CommonJS module under the specs' tsconfig.
+export type IndexShape = {
+  name?: string;
+  key?: Record<string, number>;
+  unique?: boolean;
+  sparse?: boolean;
+  partialFilterExpression?: unknown;
+};
+
+/** The open-case guard: one order holds one open case. */
+export declare const OPEN_CASE_INDEX: IndexShape & { name: string; key: Record<string, number> };
+/** One account per address, as the product compares addresses: unique and sparse. */
+export declare const EMAIL_NORMALISED_INDEX: IndexShape & { name: string; key: Record<string, number> };
 export declare const sameIndex: (
-  stored: { name?: string; key?: Record<string, number>; unique?: boolean; partialFilterExpression?: unknown } | null | undefined,
-  expected: { key?: Record<string, number>; unique?: boolean; partialFilterExpression?: unknown } | null | undefined,
+  stored: IndexShape | null | undefined,
+  expected: IndexShape | null | undefined,
 ) => boolean;
 export declare const definitionMismatchMessage: (
   collection: string,

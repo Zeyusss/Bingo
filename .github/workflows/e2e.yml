@@ -169,6 +169,19 @@ jobs:
           node scripts/create-order-number-index.mjs
           node scripts/create-order-number-index.mjs --verify
 
+      # The two indexes a deploy creates with a script and the boot checks now refuse without.
+      # `prisma db push` cannot declare a partial or sparse index, so it neither creates these nor
+      # keeps the email one - DEPLOY.md measures the next push removing it. So the flow runs the
+      # same steps a deploy runs, in the same order, before Start services: the check for the
+      # open-case index (it lists the orders that already hold two, and the create refuses with
+      # E11000 over one), then the create; then the email index's create and its verify.
+      - name: Create the open-case and email indexes (the deploy's steps 5-6 and 11)
+        run: |
+          node scripts/check-open-cases-per-order.mjs
+          node scripts/create-open-case-index.mjs
+          node scripts/create-email-normalised-index.mjs
+          node scripts/create-email-normalised-index.mjs --verify
+
       # The container above is not enough for a spec that starts its own server:
       # it needs a binary on disk. tests/integration/row384-badge-member-lost.spec.ts
       # spawns redis-server under maxmemory 1 / noeviction to show what a send

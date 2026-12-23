@@ -34,6 +34,11 @@ const sameIndex = (stored, expected) => {
   if (!stored || !expected) return false;
   if (JSON.stringify(canonicalKey(stored.key)) !== JSON.stringify(canonicalKey(expected.key))) return false;
   if (Boolean(stored.unique) !== Boolean(expected.unique)) return false;
+  // Sparse is part of the definition, not a detail of it: a unique index on `emailNormalised`
+  // that is not sparse permits exactly one document without the field, which is the shape that
+  // cannot be built over the rows written before the column existed. Left out of this comparison,
+  // a probe would accept that index as the guard.
+  if (Boolean(stored.sparse) !== Boolean(expected.sparse)) return false;
   return (
     JSON.stringify(canonicalValue(stored.partialFilterExpression ?? null)) ===
     JSON.stringify(canonicalValue(expected.partialFilterExpression ?? null))
@@ -72,4 +77,31 @@ const decideExistingIndex = (stored, expected) => {
   return { action: "refuse", code: 1, message: definitionMismatchMessage("order_cases", expected, stored) };
 };
 
-module.exports = { sameIndex, definitionMismatchMessage, decideExistingIndex };
+// The two indexes whose shape more than one reader has to agree on: the script that builds one,
+// and the boot check that refuses to serve without it. Declared here rather than in each, because
+// a check comparing against its own copy of the shape is how an index of the right name with the
+// wrong filter passes - the fault this module exists for.
+//
+// The name is what the create sends; the comparison above deliberately ignores it, so a
+// hand-written createIndex of the right shape is a correct database.
+const OPEN_CASE_INDEX = {
+  key: { orderId: 1 },
+  name: "order_cases_one_open_per_order",
+  unique: true,
+  partialFilterExpression: { status: { $in: ["open", "awaiting_seller"] } },
+};
+
+const EMAIL_NORMALISED_INDEX = {
+  key: { emailNormalised: 1 },
+  name: "emailNormalised_one_account_per_address",
+  unique: true,
+  sparse: true,
+};
+
+module.exports = {
+  sameIndex,
+  definitionMismatchMessage,
+  decideExistingIndex,
+  OPEN_CASE_INDEX,
+  EMAIL_NORMALISED_INDEX,
+};

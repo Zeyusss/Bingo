@@ -424,9 +424,9 @@
       "doesNotCover": "It does not judge whether the mutation is the right one to run, or whether one case per fix is enough: it proves the mutation happened and that the case it names noticed. It does not run the type checker, so a mutation that is also a type error is reported as a caught mutation. It cannot see a file changed by something else while it runs, and it restores by rewriting the original text rather than by any atomic swap - a killed process can leave the mutated file behind, which git status shows. Nothing exercises the real read and write of those three paths end to end; the real-deps path is covered only by a plan that genuinely mutates a file."
     },
     "create-email-normalised-index.mjs": {
-      "kind": "manual",
+      "kind": "tool",
       "documented": "DEPLOY.md",
-      "why": "A deploy step, not a build check: it creates the sparse unique index on users.emailNormalised and sellers.emailNormalised, which is what makes one address one account when two registrations race the existence check. Prisma cannot declare a sparse unique index, so `prisma db push` never creates it and schema.prisma carries only the plain index the lookup uses. It cannot run in CI, where the throwaway database is created by db push and dropped again. It is safe to run twice, it writes no row, it exits 2 when it cannot reach the database, and it refuses with the ids when two rows already share an address rather than deleting one to make the build pass."
+      "why": "It creates the sparse unique index on users.emailNormalised and sellers.emailNormalised, which is what makes one address one account when two registrations race the existence check. Prisma cannot declare a sparse unique index, so `prisma db push` never creates it and schema.prisma carries only the plain index the lookup uses. It runs in the e2e and ui-e2e flows after their `db push` and before Start services, because auth-service now refuses to boot without the index - and because the push REMOVES it, a flow that created it once would not keep it. It is safe to run twice, it writes no row, it exits 2 when it cannot reach the database, and it refuses with the ids when two rows already share an address rather than deleting one to make the build pass."
     },
     "check-email-case-duplicates.mjs": {
       "kind": "manual",
@@ -545,7 +545,7 @@
     },
     "lib/index-definition.js": {
       "kind": "library",
-      "why": "The index two runners create, declared once: the name, the columns, and the partial filter that makes the index apply only to the rows it is about. Imported by scripts/create-open-case-index.mjs and scripts/create-withdrawal-reference-index.mjs, so the two cannot describe the same index differently, and by tests/unit/create-scripts-check-the-index-not-its-name.spec.ts."
+      "why": "The index two runners create, declared once: the name, the columns, the uniqueness, the partial filter that makes the index apply only to the rows it is about, and whether it is sparse. Imported by scripts/create-open-case-index.mjs, scripts/create-withdrawal-reference-index.mjs and scripts/create-email-normalised-index.mjs, so the runners cannot describe the same index differently - and by the two boot checks that refuse to start without those indexes (apps/order-service/src/utils/open-case-index.ts, apps/auth-service/src/utils/email-normalised-index.ts), so a check cannot accept a shape its script would refuse to call done. Also read by tests/unit/create-scripts-check-the-index-not-its-name.spec.ts."
     },
     "lib/index-definition.d.ts": {
       "kind": "library",
