@@ -2,6 +2,7 @@ import { formatEgp, toMinorUnits } from "./currency";
 import { moneyOutcomeOf } from "./money-outcome";
 import { orderStatusView, STATE_MAY_BE_BEHIND_LINE, type DerivedOrderState, type OrderStatusContext } from "./order-state";
 import { deliveryLabelOf, isDeliveryStatus } from "./delivery-status";
+import { orderStatusLabel } from "./order-status";
 import { isCashOnDelivery } from "./payment-method";
 import { BUYER_CHARGEBACK_LOST_LABEL, BUYER_DISPUTED_OPEN_SENTENCE, CHARGEBACK_LOST_LINE, partialRefundSentence, refundLabelFor, refundLineFor, settledReachesTotal } from "./refund-copy";
 import { partialRefundLabel, refundLabel, refundViewOf } from "./refund-status";
@@ -47,9 +48,22 @@ export type OrderHeadlineView = Readonly<{
   key?: string;
 }>;
 
+/**
+ * The limit the page states on a legacy row: no progress, because there is no history to show one
+ * from. It makes one claim and not two - it says what the page cannot show, and nothing about what
+ * the row's columns say - which is why it is the sentence for every legacy arm that already names
+ * the fact in its label.
+ *
+ * The words are the ones ORDER_HEADLINE_UNAVAILABLE already carried, character for character: this
+ * names them, it does not reword them. A row that shows "We cannot show this order's status." is
+ * not this cut's surface, and its sentence is not this cut's copy to move.
+ */
+export const LEGACY_NO_PROGRESS_SENTENCE =
+  "This order was placed before we started keeping its history, so we cannot show its progress on this page.";
+
 export const ORDER_HEADLINE_UNAVAILABLE: OrderHeadlineView = {
   label: "We cannot show this order's status.",
-  sentence: "This order was placed before we started keeping its history, so we cannot show its progress on this page.",
+  sentence: LEGACY_NO_PROGRESS_SENTENCE,
   buyerUpdate: false,
 };
 
@@ -77,10 +91,44 @@ export const LEGACY_RECORD_SENTENCE =
  * column has something. The constant keeps the row whose column is silent too; this is the row
  * where a fact exists and the page refused to say it.
  */
-export const recordStepHeadline = (deliveryStatus?: string | null): OrderHeadlineView | null =>
-  isDeliveryStatus(deliveryStatus)
+export const recordStepHeadline = (
+  deliveryStatus?: string | null,
+  status?: string | null,
+): OrderHeadlineView | null => {
+  // The status column outranks the delivery column, and it is not a preference: it is what the
+  // rest of this screen already does. After #2578 the late line and the estimate are both
+  // answered from the status ahead of the delivery column, so a headline that answered from the
+  // delivery column first would be the one part of the page disagreeing with the others.
+  //
+  // The row this is for: a legacy order with no event log whose delivery column still says
+  // Shipped and whose status column says Cancelled. The fold has nothing, the delivery column has
+  // a step, and the page printed "Shipped" directly above "This order was cancelled, so there is
+  // nothing to claim for." - two lines contradicting each other. The step is what the row's
+  // delivery column last said, not what became of the order; the status column is what became of
+  // it, so on this row the headline is the status.
+  //
+  // The sentence on this arm is the page's own limit sentence and not the record sentence, because
+  // the label above it is no longer a step. The record sentence says "this is the step its record
+  // shows rather than its progress", which was written for the delivery-column arm below - a row
+  // whose column holds a step, where the step is a fact the record states. With "Cancelled" over
+  // it, that sentence would call a cancellation a step: the same contradiction this arm exists to
+  // remove, one line quieter. This sentence claims only what is still true here - the page has no
+  // history to show progress from - so the label states the fact and the sentence states the limit.
+  //
+  // Every row where the status agrees with the delivery column keeps the step's own label and the
+  // record sentence, below.
+  if (status === "Cancelled") {
+    return {
+      label: orderStatusLabel(status),
+      sentence: LEGACY_NO_PROGRESS_SENTENCE,
+      buyerUpdate: false,
+      recordStep: true,
+    };
+  }
+  return isDeliveryStatus(deliveryStatus)
     ? { label: deliveryLabelOf(deliveryStatus), sentence: LEGACY_RECORD_SENTENCE, buyerUpdate: false, recordStep: true }
     : null;
+};
 
 /** Use the existing buyer readings and words. The new precedence table is not applied here. */
 export function orderHeadlineForScreen(
@@ -97,7 +145,7 @@ export function orderHeadlineForScreen(
    * view, which chooses the money line, so the headline and the line under it cannot describe one
    * payout differently.
    */
-  record: { deliveryStatus?: string | null; refundHandPaid?: boolean } = {},
+  record: { deliveryStatus?: string | null; status?: string | null; refundHandPaid?: boolean } = {},
   /**
    * Who is reading. `buyer` opts into the two buyer-only sentences in the disputed arm; everything
    * else - the seller's list, the seller's dashboard badge, the admin's list - keeps the vocabulary
@@ -196,7 +244,7 @@ export function orderHeadlineForScreen(
     // step has to follow whichever one did. Chained as `??` it served the record sentence with no
     // field whenever a disputed row had no log, which is a card that prints nothing (row 2873),
     // so the source is named here rather than chained.
-    const stepView = recordStepHeadline(record.deliveryStatus);
+    const stepView = recordStepHeadline(record.deliveryStatus, record.status);
     const sentenceSource = ordinary ? "state" as const : stepView ? "record" as const : "unavailable" as const;
     return {
       // The buyer's word for a chargeback the bank has already decided, and the open word for
@@ -263,7 +311,7 @@ export function orderHeadlineForScreen(
       };
     }
   }
-  if (!ordinary) return recordStepHeadline(record.deliveryStatus) ?? ORDER_HEADLINE_UNAVAILABLE;
+  if (!ordinary) return recordStepHeadline(record.deliveryStatus, record.status) ?? ORDER_HEADLINE_UNAVAILABLE;
   if (state?.headline === "refunded" && ordinary.sentence) {
     return { label: refundLabel("refunded"), sentence: ordinary.sentence, buyerUpdate: true, key: ordinary.key };
   }

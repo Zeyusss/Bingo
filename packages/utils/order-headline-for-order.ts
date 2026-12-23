@@ -36,6 +36,11 @@ export function cancellationForHeadline(events: StoredOrderEvent[]) {
 
 type HeadlineOrder = RefundSweepGuardRow & {
   deliveryStatus?: string | null;
+  // The lifecycle column, which is a different fact from the delivery column above: on a legacy
+  // row with no log those two are the only facts there are, and they can disagree - a cancelled
+  // order whose delivery column still holds the step the parcel reached. The record step reads
+  // this one first for exactly that reason.
+  status?: string | null;
   stateProjection?: unknown;
   stateVersion?: number | null;
   paymentMethod?: string | null;
@@ -88,6 +93,10 @@ export function readHeadlineForOrder(
   // it speaks - it is the only reading left on a row with no history.
   return orderHeadlineForScreen(state, refundFacts, cancellation, {
     deliveryStatus: order.deliveryStatus ?? null,
+    // The status column, for the same no-log row: a cancelled order whose delivery column still
+    // says Shipped printed "Shipped" above "this order was cancelled". The headline answers from
+    // the status first there, which is what the late line and the estimate already do.
+    status: order.status ?? null,
     // The window the fold cannot carry, and it is NOT the `handPaid` argument above: that one is a
     // `cod_settlement` ledger row, the fact the cash clause names its rail from, and a row can be
     // hand-pending with no ledger row yet because the payout has not been recorded. The fact the
