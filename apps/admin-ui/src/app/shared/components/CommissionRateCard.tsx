@@ -34,7 +34,11 @@ export const CommissionRateCard: React.FC = () => {
   const { data, isLoading, error } = useQuery<RateResponse>({
     queryKey: ["platform-fee-rate"],
     queryFn: async () => {
-      const res = await axiosInstance.get("/admin/api/platform-fee-rate");
+      // Quiet: the card prints its own failure in place. A toast over a settings page of cards
+      // could not say which read had failed, and this card already had.
+      const res = await axiosInstance.get("/admin/api/platform-fee-rate", {
+        requestOptions: { quiet: true },
+      });
       return res.data;
     },
   });
