@@ -87,6 +87,11 @@ export const stampedOrderWhere = (): Record<string, any> => ({
 // number is a label, and the id is what authorises.
 export const ORDER_ID_SEARCH_MIN_PREFIX = 6;
 
+// A term shaped like the label a table prints: the prefix, then either digits (the sequence
+// this tree allocates) or a separator and the rest of the reference. Anything else - a name, an
+// address, a bare hex term - is not a reference and takes no arm of its own.
+const PRINTED_REFERENCE = /^ord(?:[-\s][a-z0-9][a-z0-9._-]*|\d+)$/i;
+
 const bumpHex = (hex: string): string | null => {
   const chars = hex.split("");
   for (let i = chars.length - 1; i >= 0; i--) {
@@ -116,6 +121,19 @@ export const orderIdSearchClause = (term: string): Record<string, any>[] => {
   // person meant. Each arm is narrow, so the union is still small.
   const number = orderNumberFromTerm(term);
   if (number) clauses.push({ orderNumber: number });
+
+  // The reference the seller's table prints, in whatever shape the row carries it (row 3783).
+  //
+  // The number arm above parses a numeric sequence and rebuilds the label, so "ORD-1042" and
+  // "1042" both find their row. A row whose label is another shape - a shop-scoped reference,
+  // or one a backfill wrote - got no clause at all from that arm, and the hex arm below cannot
+  // match it either: the seller's search then had only the buyer-name arm left and answered
+  // "no orders found" for the one identifier the table prints. Matched whole, and
+  // case-insensitively, because it is the same label the number arm matches.
+  const printed = term.trim();
+  if (!number && PRINTED_REFERENCE.test(printed)) {
+    clauses.push({ orderNumber: { equals: printed, mode: "insensitive" } });
+  }
 
   const hex = term.trim();
   if (!/^[0-9a-fA-F]+$/.test(hex)) return clauses;
