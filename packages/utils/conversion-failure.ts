@@ -27,11 +27,10 @@
  *
  * A widening: every error that classified before still classifies, and nothing is tightened.
  */
-export const isConversionFailure = (error: any): boolean =>
-  error?.code === "P2032" ||
-  error?.code === "P2023" ||
-  /Error converting field/i.test(String(error?.message ?? "")) ||
-  /Failed to convert/i.test(String(error?.message ?? ""));
+// The arms live in `error-classification.ts` beside the rest of the family, so that one place
+// orders a code before a message and can say which one answered. Re-exported rather than moved,
+// because readers in more than one app import it from here.
+export { isConversionFailure, conversionFailureArm } from "./error-classification";
 
 /**
  * The value the database held, as Prisma quotes it back.

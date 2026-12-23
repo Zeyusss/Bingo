@@ -394,6 +394,30 @@ describe("the coupon redemption key, built at boot (row 698)", () => {
     expect(rawCommands(prisma).filter((command) => command.createIndexes)).toHaveLength(2);
   });
 
+  it("collapses again when the duplicate arrives as a bare code and no words", async () => {
+    // The driver answering `{ code: 11000 }` and nothing else: no message, so the message arm
+    // has nothing to match. The predicate this module used to carry was a regex over the
+    // message, and this shape threw out of the build on the first attempt, stopping a deploy on
+    // a duplicate it was about to collapse. The code arm is the only thing that tells the two
+    // apart, and this is the case that exercises it through the build rather than at the
+    // predicate.
+    const { prisma } = client({
+      indexes: (call) => (call === 1 ? [] : [builtIndex()]),
+      groups: [duplicateGroup()],
+      rows: [archivedRow(NEWER)],
+      create: (_command, call) => {
+        if (call === 1) throw { code: 11000 };
+        return { ok: 1 };
+      },
+    });
+
+    const result = await ensureCouponRedemptionIndex(prisma);
+
+    expect(result.state).toBe("created");
+    expect(rawCommands(prisma).filter((command) => command.aggregate)).toHaveLength(2);
+    expect(rawCommands(prisma).filter((command) => command.createIndexes)).toHaveLength(2);
+  });
+
   it("refuses after the last attempt when duplicates keep landing", async () => {
     const { prisma } = client({
       indexes: () => [],

@@ -22,6 +22,7 @@ import { claimableOrderWhere } from "../../utils/order-claim-filters";
 import { mergeUserAnalyticsAction } from "@packages/utils/user-analytics-actions";
 import { recordOrderEvent, withOrderEvent } from "../../utils/order-events";
 import { isWriteConflict } from "@packages/utils/write-conflict";
+import { isRedemptionDuplicate } from "@packages/utils/error-classification";
 import { refundPromiseKey } from "@packages/utils/refund-promise-key";
 
 export interface AuthenticatedRequest extends Request {
@@ -893,9 +894,6 @@ export const completeOrders = async (
     // so the retry starts again from the order still waiting for payment. The raw E11000 arm
     // stays for the case Prisma does not model, where a command answers in the server's own
     // words.
-    const isRedemptionDuplicate = (e: any) =>
-      (e?.code === "P2002" && e?.meta?.modelName === "coupon_redemptions") ||
-      (/E11000/.test(String(e?.message ?? "")) && /dedupeKey/.test(String(e?.message ?? "")));
     let orders: Array<any> = [];
     for (let attempt = 0; ; attempt++) {
       try {

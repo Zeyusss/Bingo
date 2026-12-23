@@ -32,28 +32,16 @@
 // A key collision is neither: it has its own names, isDuplicateKey and isRedemptionDuplicate,
 // because "the row is already there" is not "another writer won the race".
 //
-// This module imports nothing, so a file that must not pull in the Prisma client - case-release.ts
-// says so at its own definition - can still take the shared predicate.
+// The module these come from imports nothing either, so a file that must not pull in the Prisma
+// client - case-release.ts says so at its own definition - can still take the shared predicate.
 
-const messageOf = (error: any): string => String(error?.message ?? error ?? "");
-
-const codeOf = (error: any): unknown => error?.code ?? error?.meta?.code;
-
-/**
- * Another writer got there first and this attempt wrote nothing. Safe to retry against a fresh
- * read: the work this attempt was going to do is still to do.
- */
-export const isWriteConflict = (error: any): boolean =>
-  String(codeOf(error)) === "P2034" ||
-  String(codeOf(error)) === "112" ||
-  String(error?.codeName) === "WriteConflict" ||
-  String(error?.name) === "ReservationRaceError" ||
-  (Array.isArray(error?.errorLabels) && error.errorLabels.includes("TransientTransactionError")) ||
-  /writeconflict|write conflict|transienttransactionerror|deadlock/i.test(messageOf(error));
-
-/**
- * The transaction ended and the client cannot say whether it committed. NOT a write conflict:
- * a retry is only safe where the write is keyed and re-reads what it may have written.
- */
-export const isUncommittedAbort = (error: any): boolean =>
-  String(codeOf(error)) === "P2028" || /has been aborted/i.test(messageOf(error));
+// The rules, and the arm that says whether a code or a message answered, live in
+// `error-classification.ts` beside the rest of this family. Re-exported rather than moved outright
+// because fifteen files import them from here, and a move would be a rename in all fifteen for no
+// fact gained.
+export {
+  isWriteConflict,
+  isUncommittedAbort,
+  writeConflictArm,
+  uncommittedAbortArm,
+} from "./error-classification";

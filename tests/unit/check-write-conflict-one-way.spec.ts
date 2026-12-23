@@ -31,8 +31,28 @@ function materialise(name: string): string {
 const run = (name: string) => scan({ rootDir: materialise(name), roots: ["."] });
 
 describe("the write-conflict check", () => {
-  it("is scoped to the shared module it points at", () => {
-    expect(SHARED).toBe("packages/utils/write-conflict.ts");
+  it("is scoped to the module that owns the arms", () => {
+    expect(SHARED).toBe("packages/utils/error-classification.ts");
+  });
+
+  it("reports an arm in the module that only re-exports them", () => {
+    // The old home is not exempt, and not exempted by name either: write-conflict.ts re-exports
+    // the four names and holds no rule of its own, so an arm written there is a second copy and
+    // this guard has to say so. An exemption entry would stay true for exactly as long as
+    // nobody added logic to that file.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "write-conflict-reexport-"));
+    const dir = path.join(root, "packages", "utils");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "write-conflict.ts"),
+      'export const isWriteConflict = (error: any): boolean => error?.code === "P2034";\n',
+    );
+
+    const result = scan({ rootDir: root, roots: ["."] });
+
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0].file).toBe(path.join("packages", "utils", "write-conflict.ts"));
+    expect(result.findings[0].rule).toBe("WC1");
   });
 
   it("reports a comparison against a conflict code", () => {

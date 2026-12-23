@@ -34,6 +34,7 @@ import {
   ORDER_NUMBER_START,
   formatOrderNumber,
 } from "@packages/utils/order-number";
+import { isMissingRow } from "@packages/utils/error-classification";
 
 /** The counter row is missing: the deploy has not seeded it and the boot check did not run. */
 export class OrderNumberCounterMissingError extends Error {
@@ -46,9 +47,6 @@ export class OrderNumberCounterMissingError extends Error {
   }
 }
 
-const isMissingRow = (error: any): boolean =>
-  error?.code === "P2025" ||
-  /no record was found|record to update not found/i.test(String(error?.message ?? ""));
 
 /**
  * Move the sequence by `count` and return the numbers it handed out, in order.

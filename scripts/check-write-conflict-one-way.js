@@ -4,9 +4,11 @@
 // `isWriteConflict` lived in twelve places across two services in seven rule sets, and they
 // disagreed: a driver reporting code 112 or a bare TransientTransactionError label was a
 // conflict to one copy and not to the next, so the same request could retry a conflict and
-// then hand the same shape to code that refused it. packages/utils/write-conflict.ts is the
-// answer now - one definition, fourteen importers, with the arms that were scattered between
-// them - and this check is what keeps a fifteenth copy from appearing.
+// then hand the same shape to code that refused it. The rules live in
+// packages/utils/error-classification.ts, beside the rest of that family, and
+// packages/utils/write-conflict.ts re-exports them for the importers that still ask for them
+// there: one definition, fourteen importers, with the arms that were scattered between them.
+// This check is what keeps a fifteenth copy from appearing.
 //
 // It reads source, not tests, and it looks for the ARMS rather than for a name: a local
 // predicate is free to be called isRetryable, isTransient or nothing at all, and the defect is
@@ -25,14 +27,17 @@
 //    assignment, not in a comparison, and refusing to construct one would make the shared
 //    predicate the only code allowed to say what it tests.
 //  - a comment or a doc string: this parses, so prose cannot trip it.
-//  - the shared module itself, which is where the arms belong, and this check, whose own
-//    arms are the rule rather than a copy of it.
+//  - the module that owns the arms, packages/utils/error-classification.ts, and this check,
+//    whose own arms are the rule rather than a copy of it. The old home, write-conflict.ts, is
+//    NOT exempt: it re-exports and defines nothing, so an arm written there is a second copy
+//    like anywhere else, and the spec holds that.
 //  - a NON-conflict code beside one: `isUncommittedAbort` tests P2028 and "has been aborted",
 //    and a connection predicate tests P1001..P2024. Neither is a conflict, and both live
 //    outside the shared module on purpose - a dead socket says nothing about who won.
 //
 // When this fires: a file is classifying write conflicts on its own. Import isWriteConflict
-// from @packages/utils/write-conflict. If the new arm is genuinely not a conflict, name the
+// from @packages/utils/error-classification, or from @packages/utils/write-conflict, which
+// re-exports it. If the new arm is genuinely not a conflict, name the
 // fact it is (a connection failure, an uncommitted abort) and put it where that fact lives,
 // rather than widening the conflict test.
 //
@@ -46,7 +51,7 @@ const ts = require("typescript");
 const { normalise } = require("./count-guard-check");
 
 const RULE = "WC1";
-const SHARED = "packages/utils/write-conflict.ts";
+const SHARED = "packages/utils/error-classification.ts";
 // The check does not read itself: its own arms ARE the rule, and a scan that flagged its own
 // pattern would need an exemption for the one file that must never have one.
 const SELF = "scripts/check-write-conflict-one-way.js";

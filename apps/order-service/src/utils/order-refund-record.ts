@@ -1663,11 +1663,9 @@ export const raiseRefundedMinorToTotal = async (input: {
  * hits the key. That is not an error to show anyone: the money is already
  * settled, and the driver's own message carries a file path and a code excerpt.
  */
-export const isDuplicateKey = (error: any): boolean => {
-  const code = error?.code ?? error?.meta?.code;
-  const message = String(error?.message ?? "");
-  return code === "P2002" || code === "E11000" || /unique constraint|duplicate key/i.test(message);
-};
+// The rule and its arm live in `error-classification.ts` beside the rest of the family. This name
+// stays because callers here and in the ledger path take it from this module.
+export { isDuplicateKey, duplicateKeyArm } from "@packages/utils/error-classification";
 
 /**
  * The one sentence each refusal says, so a third caller cannot drift back into

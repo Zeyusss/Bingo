@@ -56,6 +56,8 @@
 // is not a row count - the conditional increment at admission caps it - so this pass does not touch
 // it, and a buyer whose allowance was seeded from an inflated count stays refused at admission until
 // a person lowers that row. The pass names every such row in its log.
+import { isDuplicateKey } from "@packages/utils/error-classification";
+
 type IndexClient = {
   $runCommandRaw: (command: any) => PromiseLike<any>;
   coupon_redemptions: {
@@ -388,8 +390,6 @@ const lowerUsedCountToRows = async (
   return "skipped";
 };
 
-const isDuplicateKeyError = (error: unknown): boolean =>
-  /E11000|DuplicateKey/i.test(String((error as Error)?.message ?? error));
 
 /**
  * The server's own words, cut down to the part an operator can use. Prisma wraps a raw command
@@ -462,7 +462,7 @@ export const ensureCouponRedemptionIndex = async (
         ],
       });
     } catch (error) {
-      if (!isDuplicateKeyError(error)) throw error;
+      if (!isDuplicateKey(error)) throw error;
       if (attempt === ATTEMPTS) {
         throw new Error(
           `${COUPON_REDEMPTION_INDEX} could not be built: a key was held by more than one redemption row on every one of ${ATTEMPTS} attempts, so a writer kept landing duplicates while the collection was being cleaned up. ` +

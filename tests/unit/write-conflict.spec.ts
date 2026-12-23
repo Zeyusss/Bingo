@@ -103,6 +103,9 @@ describe("the predicate has one definition", () => {
       .filter(({ text }) => /(const|function)\s+isWriteConflict\s*[(=:]/.test(text))
       .map(({ file }) => file.split("\\").join("/"));
 
-    expect(definitions).toEqual(["packages/utils/write-conflict.ts"]);
+    // The definition moved to the module the whole family shares, so this name now has one
+    // definition there; write-conflict.ts re-exports it, and a re-export is not a definition
+    // (the pattern below only matches const/function declarations).
+    expect(definitions).toEqual(["packages/utils/error-classification.ts"]);
   });
 });
