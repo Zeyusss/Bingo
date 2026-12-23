@@ -1,4 +1,5 @@
 import { caseRowsAggregateRaw } from "./helpers/order-case-rows-double";
+import { foldLogState } from "@packages/utils/order-state";
 // A chargeback used to be acknowledged and forgotten: the shipping guard only
 // looks at refundStatus, so the goods shipped while the money was pulled back.
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
@@ -196,6 +197,14 @@ beforeEach(() => {
   // The obligation claim matches the drained row it names. A case that wants the claim to
   // miss answers zero itself.
   db.refund_obligations.updateMany.mockResolvedValue({ count: 1 });
+  // The two reinstatement arms are doubled for the wiring cases, and one case below puts the REAL
+  // one back so the handler can be driven end to end. `clearAllMocks` drops the calls and keeps the
+  // implementations, so without this the real arm outlives that case and every case after it runs
+  // against the module - green only because none of them calls it. Restored here, beside the event
+  // writer's and the dispute reads' defaults, because that is where this file resets what a case
+  // changed.
+  (repriceCaseRefundForReinstatedLoss as jest.Mock).mockImplementation(async () => ({ repriced: [], skipped: [] }));
+  (restoreCaseRefundClosedByChargeback as jest.Mock).mockImplementation(async () => ({ repriced: [], skipped: [] }));
 });
 
 // An order already refunded on this payment keeps that state, and so does one
@@ -754,6 +763,85 @@ describe("the bank returns the money from a dispute", () => {
       reason: "fraudulent",
       ...over,
     });
+
+  it("leaves the order saying a refund is owed, in the handler's own order", async () => {
+    // Two writes decide what the order says about the money, and this handler makes both: the
+    // closed arm records `chargeback_won`, and the reinstatement below it records the commitment
+    // that puts the reservation back. The fold has no precedence - an arm's fields are spread over
+    // the state - so the state is the LAST fact's word, which makes the order of those two blocks
+    // load-bearing. Nothing else in the tree asserts it, and the wiring cases above cannot: they
+    // double both arms, so no log is written at all.
+    //
+    // So this case runs the real handler with the real arm and folds the log it produced. Move the
+    // reinstatement above the closed arm's write and this reds on `paid`: the win's own word, with
+    // a hand refund reserved and owed underneath it.
+    const actual = jest.requireActual("../../apps/order-service/src/utils/case-refund-reinstated");
+    (restoreCaseRefundClosedByChargeback as jest.Mock).mockImplementation(
+      actual.restoreCaseRefundClosedByChargeback,
+    );
+
+    const closedCase = {
+      id: "case-1",
+      orderId: "o1",
+      status: "closed",
+      decidedAt: "2026-12-01T09:00:00Z",
+      decisionAmountMinor: 10000,
+      refundStatus: "manual_settled",
+      refundCloseReason: "chargeback_closed_without_payout",
+    };
+    db.order_cases.aggregateRaw = caseRowsAggregateRaw([closedCase]);
+    db.order_cases.findUnique = jest.fn(async () => ({ ...closedCase }));
+    db.order_cases.count = jest.fn(async () => 0);
+    db.order_cases.updateMany = jest.fn(async () => ({ count: 1 }));
+    db.case_events = { create: jest.fn(async (args: any) => args?.data ?? {}) };
+
+    const stored: any = {
+      ...order,
+      total: 25000,
+      refundStatus: "disputed",
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+      refundSettledBaseMinor: null,
+      refundSettledAt: null,
+      refundOwedMinor: 0,
+      userId: "buyer-1",
+      chargebackLostAt: new Date("2026-12-04T09:00:00Z"),
+      chargebackLostMinor: 25000,
+      chargebackDisputeId: "dp_1",
+    };
+    db.orders.findMany.mockResolvedValue([stored]);
+    db.orders.findUnique.mockImplementation(async () => ({
+      ...stored,
+      stateVersion: versionsOf().get("o1") ?? 1,
+      stateProjection: null,
+    }));
+    // The arm writes the reservation with `orders.update` inside the transaction, and the module
+    // mock has no such delegate: this is the case that needs it, so it is created here rather
+    // than widened for every case in the file.
+    db.orders.update = jest.fn(async (args: any) => {
+      Object.assign(stored, args?.data ?? {});
+      return { ...stored };
+    });
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      for (const [field, value] of Object.entries(args?.data ?? {})) {
+        if (value === null || typeof value !== "object") stored[field] = value;
+      }
+      return { count: 1 };
+    });
+    db.notifications.create.mockResolvedValue({});
+
+    await reinstated();
+
+    const written = db.order_events.create.mock.calls
+      .map((call: any[]) => call[0]?.data)
+      .filter(Boolean);
+    expect(written.map((row: any) => row.kind)).toEqual(["chargeback_won", "refund_committed"]);
+
+    const folded = foldLogState(written as any[]);
+    expect(folded).not.toBeNull();
+    expect(folded!.fields.moneyState).toBe("refund_pending");
+    expect(folded!.fields.committedMinor).toBe(10000);
+  });
 
   it("re-prices the case's hand refund on the payment's orders, which the cleared list never names", async () => {
     // Two orders on the payment, so the two lists differ rather than both being "whatever the

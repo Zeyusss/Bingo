@@ -36,6 +36,7 @@ import {
   caseRefundCloseReasonOf,
 } from "@packages/utils/case-refund-close-reason";
 import { withRefundedMinor } from "./order-refund-record";
+import { recordOrderEventIn } from "./order-events";
 import {
   HOLDING_CASE_STATUSES,
   RESERVATION_HOLDING_REFUND_STATUSES,
@@ -235,6 +236,9 @@ const repriceForClearedLoss = async (
         refundSettledMinor: true,
         refundSettledBaseMinor: true,
         refundSettledAt: true,
+        // The figure this write replaces, so the event it appends can say what moved rather than
+        // only what it moved to: a reader of the order's log is asking what changed.
+        refundOwedMinor: true,
         chargebackLostAt: true,
         // The buyer this notice goes to, and nobody else: the restore is the one place in this
         // file that writes to a person rather than to a row.
@@ -580,6 +584,48 @@ const repriceForClearedLoss = async (
             refundLastAttemptAt: now,
           },
         });
+        // The order's own log, in this transaction, because the columns above are not the only
+        // place a person reads. The close released the reservation and appended `refund_released`
+        // to the order's log; without this the log says the money came off and never says it went
+        // back on, so an admin looking at the order sees a refund owed again with no fact that put
+        // it there. `refund_committed` is the fold's existing word for exactly this - it adds to
+        // `committedMinor` and answers `moneyState: "refund_pending"` - so this is the same fact
+        // the decision's own reservation records (case-decision.ts:3043), not a second vocabulary.
+        //
+        // Keyed on the case and positioned at the row's version: a second loss-and-win cycle on the
+        // same case re-prices the same figure, and a key built from the figures alone would find the
+        // first event and append nothing while the column moved - the defect this row is about, one
+        // level down. The version is the row's, read inside this transaction by the writer.
+        //
+        // `data: {}` because the columns are already written above; the append owns the log and the
+        // projection, not the reservation.
+        await recordOrderEventIn(
+          tx,
+          {
+            orderId,
+            kind: "refund_committed",
+            actorType: "system",
+            discriminator: `reprice-for-cleared-loss:${orderCase.id}`,
+            position: "rowVersion",
+            at: now,
+            data: {
+              amountMinor: decisionMinor,
+              caseId: orderCase.id,
+              window: "manual_pending",
+              // The figure the row held before this write, so the log carries the movement rather
+              // than a figure on its own: a row that was released to nothing reads as 0 -> the
+              // decision, and a row that carried a stale figure reads as that figure -> this one.
+              previousOwedMinor: Math.max(0, Math.round(Number(order.refundOwedMinor ?? 0))),
+              // Which reinstatement this was, and on the shape a chargeback closed, the case's own
+              // record of the loss the refund was cleared against.
+              shape,
+              ...(shape === "closed-by-chargeback"
+                ? { clearedBy: CASE_REFUND_CLOSE_REASON.chargebackClosedWithoutPayout }
+                : {}),
+            },
+          },
+          { where: { id: orderId }, data: {} },
+        );
         return { caseId: orderCase.id };
       },
       })) as ReservationWrite;
