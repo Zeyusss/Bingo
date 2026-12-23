@@ -38,7 +38,7 @@ import { cancelledInLogRefusesCancel } from "@packages/utils/cancel-refusal";
 import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT } from "@packages/utils/case-note";
 import { ORDER_HEADLINE_UNAVAILABLE, type OrderHeadlineView } from "@packages/utils/order-headline";
 import { moneyStatementForStatus, orderStatusLabel } from "@packages/utils/order-status";
-import { isTerminalHeadline, orderStatusView } from "@packages/utils/order-state";
+import { isTerminalHeadline, orderAxisOf, orderStatusView } from "@packages/utils/order-state";
 import { PAYMENT_LINE, cashOwedLineFor, paymentLineKeyOf, paymentLineOf } from "@packages/utils/payment-copy";
 import { buyerMoneyBlockOf, refundStatusInForce, type BuyerMoneyLine } from "@packages/utils/buyer-money-block";
 import { moneyOutcomeOf } from "@packages/utils/money-outcome";
@@ -910,6 +910,20 @@ const page = () => {
   //
   // Neither #2210 nor #2215 caused this - the line was unreachable before both.
   const terminalState = order?.state ? isTerminalHeadline(order.state.headline) : false;
+  // The page's one lifecycle reading, and the value the two delivery guards below use. The log's
+  // ending comes first because it is the only thing that can say an order was cancelled while its
+  // delivery column still holds the parcel's last step - a provider webhook settling money after a
+  // cancellation writes the status column again and leaves the delivery one where it was. The
+  // columns answer only when the row has no log to fold, which is the legacy population the axis
+  // keeps its status-column arm for.
+  //
+  // What this replaces: both guards below tested `deliveryStatus !== "Cancelled"`, a lifecycle word
+  // compared against a delivery column that no writer ever puts it in, so the guard never fired and
+  // a cancelled order kept "this order is past the date it was promised" under its own cancellation.
+  const orderAxis = order
+    ? order.state?.axis ?? orderAxisOf({ status: order.status, deliveryStatus: order.deliveryStatus })
+    : null;
+  const orderEnded = orderAxis === "cancelled" || orderAxis === "closed_unpaid";
   // Whether the promise this order carries has already run out, with the parcel not here and
   // the order not over. The card used to print "Estimated delivery: 7 Dec" and a present-tense
   // sentence under it with nothing saying the date had gone by: a reassurance the page's own
@@ -937,8 +951,8 @@ const page = () => {
   const lateLine =
     estimatePassed &&
     !terminalState &&
-    order?.deliveryStatus !== "Delivered" &&
-    order?.deliveryStatus !== "Cancelled"
+    !orderEnded &&
+    order?.deliveryStatus !== "Delivered"
       ? parcelMoving
         ? "This order is past the date it was promised. The parcel is with the carrier."
         : unshippedRecorded
@@ -1176,8 +1190,8 @@ const page = () => {
       ) : null}
       {order?.estimatedDeliveryAt &&
       !terminalState &&
-      order?.deliveryStatus !== "Delivered" &&
-      order?.deliveryStatus !== "Cancelled" ? (
+      !orderEnded &&
+      order?.deliveryStatus !== "Delivered" ? (
         // The date the seller promised when they shipped. Written on the order,
         // so the buyer can hold the promise rather than guess at it - but only
         // while the order is on its way (row 520).

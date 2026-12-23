@@ -123,6 +123,26 @@ describe("a cancelled order, once the column stops carrying the ending", () => {
     expect(screen.queryByText(/Packed/)).toBeNull();
   });
 
+  it("prints no promise for a cancelled row that has no log to fold", async () => {
+    // The legacy shape, and the one the old guard could not see: no events, so `order.state` is
+    // null, `terminalState` is false, and the only fact left is the status column. Both delivery
+    // guards asked the DELIVERY column for "Cancelled" - a lifecycle word no delivery writer ever
+    // puts there - so the guard never fired, and this row kept "this order is past the date it was
+    // promised" and its estimate under its own cancellation. It reads the axis now, which takes
+    // the status column for a row with no log to fold.
+    answer(order({
+      status: "Cancelled",
+      deliveryStatus: "Shipped",
+      estimatedDeliveryAt: yesterday,
+      state: null,
+    }));
+    render(<OrderPage />);
+
+    await waitFor(() => expect(screen.getByTestId("status-block")).toBeTruthy());
+    expect(screen.queryByTestId("status-late")).toBeNull();
+    expect(screen.queryByText(/Estimated delivery/)).toBeNull();
+  });
+
   it("still prints the step for the same order while it is moving", async () => {
     const moving = paidParcel("shipped", new Date(Date.now() + 3 * DAY).toISOString());
     answer(moving);
