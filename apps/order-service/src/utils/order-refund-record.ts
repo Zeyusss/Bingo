@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { stateOf } from "@packages/utils/refund-in-flight";
 import type { Prisma } from "@prisma/client";
 // What an order records about a refund, in one place.
@@ -345,7 +346,13 @@ export const REFUND_SETTLED_ELSEWHERE = ["refunded", "disputed", "manual_pending
 export const recordRefundObligation = async (
   db: any,
   orders: { id?: string | null; status?: string | null; total?: number | null }[],
-): Promise<string[]> => {
+): Promise<{ claimed: string[]; identity: string }> => {
+  // The identity of this write, minted here and handed back to the caller. The close that follows
+  // the send claims the row it just marked pending by this value, so the claim can tell its own
+  // writer from a case - and from an earlier attempt, because a later run's obligation takes the
+  // row over with an identity of its own. Nothing outside this call can assert it: it is not a
+  // parameter, and no caller can pass one in.
+  const identity = randomUUID();
   const claimed: string[] = [];
   for (const order of orders ?? []) {
     if (!order?.id || !order.status) continue;
@@ -366,11 +373,11 @@ export const recordRefundObligation = async (
           },
         ],
       },
-      data: { ...refundRecord(false, order.total), updatedAt: new Date() },
+      data: { ...refundRecord(false, order.total), refundWriterId: identity, updatedAt: new Date() },
     });
     if (Number(written?.count ?? 0) > 0) claimed.push(order.id);
   }
-  return claimed;
+  return { claimed, identity };
 };
 
 /**

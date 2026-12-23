@@ -140,7 +140,17 @@ describe("a seller who is blocked or deleted by the time the payment lands", () 
         status: "pending_payment",
         // The figure this write records is only safe over the one it read: the fixture row has no
         // refund marker, so the pin's absent-column arm is what it matches.
-        AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }],
+        AND: [
+          {
+            OR: [
+              { refundStatus: null },
+              { refundStatus: { isSet: false } },
+              // The obligation this same run wrote before the send, by the identity it minted there.
+              { refundStatus: "pending", refundWriterId: expect.any(String) },
+            ],
+          },
+          { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },
+        ],
       },
       data: expect.objectContaining({ status: "Cancelled", refundStatus: "refunded", paymentIntentId: "pi_1" }),
     });
@@ -165,8 +175,15 @@ describe("a seller who is blocked or deleted by the time the payment lands", () 
     expect(db.orders.updateMany).not.toHaveBeenCalled();
     expect(completeOrders).not.toHaveBeenCalled();
     expect(tellBuyerAboutTheRefund).not.toHaveBeenCalled();
-    const titles = db.notifications.create.mock.calls.map((c: any) => c[0].data.title);
-    expect(titles).toContain("A payment would refund money already dealt with");
+    // The refusal is audible HERE, and this is the case that holds it: the gate that returns before
+    // the claim logs the ids and tells an admin, which is what the claim's own branch used to claim
+    // for itself from a place it could never run.
+    expect(db.notifications.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        title: "A payment would refund money already dealt with",
+        message: expect.stringContaining("o1"),
+      }),
+    });
     expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_s1", "needs-reconciliation", "EX", 86400);
     expect(res.status).toHaveBeenCalledWith(200);
   });
