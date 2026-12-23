@@ -81,6 +81,12 @@ it("is the only way the tree asks the question, and the one exception says why",
     [/refundProviderRefusedAt:\s*true/, "a Prisma select: it sends the column to a page, it does not read it"],
     [/refundProviderRefusedAt:\s*refundRefusedByProvider/, "the writer: the cancel door's own refusal arm"],
     [/refundProviderRefusedAt:\s*refusedAt/, "the writer: the cancel door's own refundRecord"],
+    // Writes, not reads. Every write of the refund state now decides the stamp's fate in the same
+    // write - clearing it when the manual obligation is not one a provider refused, setting it on
+    // the arm where the provider refused this refund - and `check-refund-status-one-writer.js`'s
+    // RS3 holds that. Naming the column here to write it is not the raw read this pin forbids.
+    [/refundProviderRefusedAt:\s*null,/, "a writer clearing the stamp with the state it wrote (RS3)"],
+    [/refundProviderRefusedAt:\s*new Date\(\),/, "the refusal arm writing the stamp for the refund it refused (RS3)"],
     [
       /Boolean\(\s*$/,
       "the admin queue's send-money warning (orders.ts:7694): kept on the raw stamp on purpose",

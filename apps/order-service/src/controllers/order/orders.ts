@@ -3033,6 +3033,10 @@ export const createOrder = async (
             },
             data: {
               refundStatus: watchedByTheJob ? "pending" : "manual",
+              // A state is being written, so the refusal stamp it might have carried goes with the
+              // old one: neither arm here is a provider refusing this refund, and a stamp left
+              // behind would pair with the `manual` arm and tell the buyer a refusal nobody made.
+              refundProviderRefusedAt: null,
               // The "confirm it at the provider" tail is for a refund that is still on its
               // way. A refund that did not go through has nothing at the provider to
               // confirm, so it gets the sentence that names what will actually happen to it.
@@ -8857,6 +8861,10 @@ const cancelledMessage = (
 // chargeback arm went out of its way to avoid.
 const nothingOwedRecord = () => ({
   refundStatus: null,
+  // The state goes to null, so the refusal it might have carried goes with it: a stamp left on a
+  // row with no refund state is a fact about an obligation the row no longer has, and the readers
+  // pair it with `manual` only because nothing else clears it.
+  refundProviderRefusedAt: null,
   refundOwedMinor: null,
   refundOwedSource: null,
   refundSettledBaseMinor: null,
@@ -9556,6 +9564,10 @@ export const cancelOrder = async (
             ? nothingOwedRecord()
             : {
                 refundStatus: "manual",
+                // This row keeps its own refusal - the one this arm just recorded - so the stamp is
+                // written rather than cleared: `nothingOwedRecord()` above clears it, and a row that
+                // moves between the two arms must not carry the other one's answer.
+                refundProviderRefusedAt: new Date(),
                 ...(refusedQueued.owedMinor === null || !isSendableRefundMinor(refusedQueued.owedMinor)
                   ? { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null }
                   : {
@@ -9948,6 +9960,11 @@ export const cancelOrder = async (
                   // parked row would be on no clock and in no queue - visible to a reader and
                   // reachable by nobody, which is the defect this write exists to close.
                   refundStatus: "manual",
+                  // The cancellation was undone and this row's refusal went with it: the manual
+                  // obligation written here is the pre-cancel one restored, and no provider refused
+                  // it. The stamp that recorded the refused cancellation attempt is an earlier
+                  // attempt, so it is cleared rather than left to pair with this state.
+                  refundProviderRefusedAt: null,
                   refundOwedMinor: debt.owedMinor,
                   refundOwedSource: "cap",
                   refundSettledBaseMinor: debt.baseMinor,

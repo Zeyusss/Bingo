@@ -278,6 +278,10 @@ it.each([0, -5])("does not mint a cap on day-old hand-off with total %i and an e
   const [write] = db.orders.updateMany.mock.calls.map((c: any[]) => c[0]);
   expect(write.data).toEqual({
     refundStatus: "manual",
+    // The hand-off writes a manual obligation of its own and no provider refused it, so the stamp
+    // is decided here rather than left to pair with this state: see RS3 in
+    // scripts/check-refund-status-one-writer.js.
+    refundProviderRefusedAt: null,
     refundOwedMinor: null,
     refundSettledBaseMinor: null,
     refundNote: expect.stringContaining("priced from the payment record"),
