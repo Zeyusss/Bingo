@@ -38,10 +38,18 @@ const SidebarWrapper = () => {
   const queryClient = useQueryClient();
 
  
+  // A background read, and it says so. Nobody on this screen asked for it - it runs every thirty
+  // seconds whether or not the notifications page is open - and the badge already holds the last
+  // count that answered. Without the flag the interceptor printed the gateway's sentence once per
+  // attempt: a refund queue that had rendered correctly underneath was told four times that the
+  // server could not be reached, on the screen where money decisions are made, and nothing said
+  // which part of the page had failed. The buyer's bell passes this same flag for the same reason.
   const { data: notificationsData } = useQuery({
     queryKey: ["admin-unread-notifications-count"],
     queryFn: async () => {
-      const res = await axiosInstance.get("/admin/api/get-all-notifications?limit=1&status=Unread");
+      const res = await axiosInstance.get("/admin/api/get-all-notifications?limit=1&status=Unread", {
+        requestOptions: { quiet: true },
+      });
       return res.data;
     },
     refetchInterval: 30000, 
