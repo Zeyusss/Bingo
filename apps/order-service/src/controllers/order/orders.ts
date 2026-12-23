@@ -133,6 +133,7 @@ import {
   orderTotalMinor,
   raiseRefundedMinorToTotal,
   refundRecord,
+  recordRefundMovementIn,
   recordRefundObligation,
   settledRefundRecord,
   refundRecordWhere,
@@ -8661,14 +8662,19 @@ export const settleManualOrderRefund = async (
         // the marker without the amount.
         // Not on the close arm: that row is not "refunded", so an amount written here would say
         // zero went back on a row whose money came back from the bank rather than from us.
+        // The count is kept rather than dropped, because the fill is a rise in the order's committed
+        // figure and the log has to be told about it below (row 3839): a miss means another writer
+        // recorded the amount, and then that writer's event is the one that describes it.
+        let filledCommittedMinor = 0;
         if (amountMissing && !closesAsChargebackLoss) {
-          await tx.orders.updateMany({
+          const filled = await tx.orders.updateMany({
             where: {
               id: orderId,
               OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }],
             },
             data: { refundedMinor: goneBackMinor },
           });
+          if (filled.count === 1) filledCommittedMinor = goneBackMinor;
         }
         if (owedMinor > 0) {
           // The same row the case route writes for a hand payout, under this
@@ -8695,6 +8701,80 @@ export const settleManualOrderRefund = async (
               idempotencyKey: `order-hand-refund-${orderId}-settled`,
             },
           });
+        }
+        // Row 3839: the order's own log hears about this money, in the transaction that moved it.
+        //
+        // The ARM, not the function: this is the hand-payout arm - the one the queue's
+        // `pay_by_hand` and `confirm_provider_first` kinds both take - and it wrote the columns and
+        // the ledger row and appended nothing. The sibling branch above, where the provider turns out
+        // to have refunded the order already, does append: it reaches `raiseRefundedMinorToTotal`,
+        // which records the movement it raises. A reader checking `settleManualOrderRefund` for an
+        // appender will find that one and conclude this row is stale, so the two are named here.
+        //
+        // The case door appends both facts for one hand payout - the commitment, through
+        // `recordRefundMovementIn`, and the settlement - and this arm is the same movement through a
+        // different door. Without them the money is recorded twice (columns and ledger) and neither
+        // is the order's history, which is the one place a buyer reads it; and the settlement is the
+        // figure `scripts/order-events-replay.ts` compares against `refundSettledMinor`, so the nightly
+        // run reported a correctly-behaving order as a contradiction every night.
+        if (owedMinor > 0) {
+          // The committed figure rises only where this write filled it. On the ordinary row the
+          // amount was recorded by the writer that queued it, and its own event is the one that says
+          // so - appending a second here would count the same money twice in the fold.
+          await recordRefundMovementIn({
+            tx,
+            orderId,
+            movementMinor: filledCommittedMinor,
+            discriminator: `order-hand-refund-${orderId}-settled:committed`,
+            actorType: "admin",
+            actorId: req.user?.id ?? null,
+          });
+          // The settlement, with the figure that actually moved: the marker's increment, which is the
+          // payout plus whatever a provider had already settled on this row, and not the payout alone.
+          const settledInOrderLog = await recordOrderEventIn(
+            tx,
+            {
+              orderId,
+              kind: "refund_settled",
+              actorType: "admin",
+              actorId: req.user?.id ?? null,
+              // The ledger row's own key, so one hand payout has one identity. A retry does not reach
+              // this append at all: it meets the ledger's own idempotency key
+              // (`order-hand-refund-<orderId>-settled`) first and takes the duplicate-key refusal
+              // above. And if it somehow did, `recordOrderEventIn` answers 0 for a key its log already
+              // holds, which the check below turns into a rollback - so this key is not a benign
+              // no-op here, it is a second refusal.
+              discriminator: `order-hand-refund-${orderId}-settled`,
+              at: new Date(),
+              data: {
+                amountMinor: owedMinor,
+                // Read off the marker this write leaves, against the order's total, rather than
+                // assumed from the payout: a part payment must not fold to `refunded`.
+                full:
+                  orderTotalMinor(order.total) > 0 &&
+                  goneBackMinor >= orderTotalMinor(order.total),
+                // Nothing was agreed on a case here and no provider refund carries this money, so
+                // both are null - the same shape the case door's settle uses for its own payout.
+                caseId: null,
+                refundKey: null,
+              },
+            },
+            {
+              // The claim: the row this event joins must still carry the status and the marker this
+              // write set, so an event cannot describe a movement some other writer made. Inside one
+              // transaction that is the row it just wrote, which is why a miss here means the write
+              // above did not land or this event's key is already on the log - and a payout committed
+              // with no record of it is the defect this append closes, so a miss throws rather than
+              // returning 200.
+              where: { id: orderId, refundStatus: "refunded", refundSettledMinor: goneBackMinor },
+              data: {},
+            },
+          );
+          if (settledInOrderLog.count !== 1) {
+            throw new Error(
+              "the order this hand payout belongs to could not take its refund event, so nothing was settled",
+            );
+          }
         }
         // The seller's reversal, in this commit: the reservation hold stops here and the
         // debit that replaces it is written here, so there is no window where the shop
@@ -8758,7 +8838,7 @@ export const settleManualOrderRefund = async (
     try {
       // Nothing was sent, so there is nothing to tell the buyer: the refunded copy
       // carries the amount, and "Order X was refunded ... 0.00" is a false sentence
-      // about money. The row still closes; the ledger row is the record.
+      // about money. The row still closes, and the ledger row and the order's own log are the record.
       if (order.userId && owedMinor > 0) {
         // moneyBack: a person recorded the handover, so the money is in the buyer's hand
         // rather than in flight.
