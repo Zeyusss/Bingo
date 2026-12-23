@@ -19,6 +19,7 @@ import { ORDER_STATUSES, orderStatusLabel } from "@packages/utils/order-status";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 import { HeadlineSentences } from "apps/seller-ui/src/shared/components/order-headline-sentences";
 import { readStateHasAnswer, readStateOf } from "@packages/utils/query-read-state";
+import { ordersEmptyArmOf } from "apps/seller-ui/src/shared/utils/orders-empty-arm";
 
 // The items on an order that carry personalization, which is what the row's panel prints and what
 // the "View" column used to open a modal for.
@@ -63,6 +64,7 @@ const OrdersTable = () => {
     setSortOrder,
     queryString,
     clearFilters,
+    clearControls,
     setPage,
     setLimit,
     filters,
@@ -230,6 +232,12 @@ const OrdersTable = () => {
   // past a sideways scroll is not on the card.
   const cellClass = (column: any): string => column?.columnDef?.meta?.cellClass ?? "text-center";
 
+  // What the empty arm says, and what its button clears, decided from the controls the seller has
+  // actually set - the same `filters` object FilterControls renders, so a filter added to that set is
+  // counted here without an edit. `orders-empty-arm.ts` owns the sentences and says why the shop
+  // sentence is held to "nothing is active at all".
+  const emptyArm = ordersEmptyArmOf(search, filters)
+
   const table = useReactTable({
     data: orders,
     columns,
@@ -345,10 +353,23 @@ const OrdersTable = () => {
                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v10a2 2 0 002 2h8a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
                       </svg>
                     </div>
-                    <div className="text-center">
-                      <p className="text-gray-600 font-semibold font-[Work Sans]">No orders found</p>
-                      <p className="text-sm text-gray-500 font-[Work Sans]">Orders will appear here when customers place them</p>
-                    </div>
+                    {emptyArm.kind !== "shop" ? (
+                      // An empty list under a control is not an empty shop, and the two sentences
+                      // are not interchangeable: the shop sentence tells a seller whose order is
+                      // one search away that they have no orders. This arm names what emptied the
+                      // list and clears exactly that - never a control the seller did not set.
+                      <div className="text-center">
+                        <p className="text-gray-600 font-semibold font-[Work Sans]">{emptyArm.sentence}</p>
+                        <Button variant="outline" size="sm" onClick={() => clearControls(emptyArm.clears)} className="mt-3">
+                          {emptyArm.action}
+                        </Button>
+                      </div>
+                    ) : (
+                      <div className="text-center">
+                        <p className="text-gray-600 font-semibold font-[Work Sans]">No orders found</p>
+                        <p className="text-sm text-gray-500 font-[Work Sans]">Orders will appear here when customers place them</p>
+                      </div>
+                    )}
                   </div>
                 </TableCell>
               </TableRow>

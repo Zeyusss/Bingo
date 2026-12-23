@@ -99,6 +99,18 @@ export const usePaginationAndFilters = ({
     updateURL(clearedState)
   }, [state.limit, defaultSortBy, defaultSortOrder, additionalFilters, updateURL])
 
+  // Clears exactly the controls it is given, each back to the default it was declared with, in one
+  // update. One call rather than a setSearch plus a setFilter per control: both of those start from
+  // the state of the current render, so the second would drop the first's key and the button would
+  // clear half of what it named.
+  const clearControls = useCallback((keys: string[]) => {
+    const cleared: Partial<PaginationState> = { page: 1 }
+    keys.forEach((key) => {
+      cleared[key] = key === 'search' ? '' : additionalFilters[key] ?? 'all'
+    })
+    updateState(cleared)
+  }, [updateState, additionalFilters])
+
   const queryParams = useMemo(() => {
     const params: Record<string, any> = {
       page: state.page,
@@ -150,6 +162,7 @@ export const usePaginationAndFilters = ({
     setSortOrder,
     setFilter,
     clearFilters,
+    clearControls,
     
     queryParams,
     queryString,
