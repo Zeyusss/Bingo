@@ -17,6 +17,23 @@
 // case on that order has `fundsFrozenAt` set (case-level). There is no case-level
 // `refundOwedMinor` and a reader should not go looking for one.
 
+/**
+ * The fields the collapse reads, named once so a case can hold them against the model.
+ *
+ * It is exported for that reason and not for reuse: the stub client a unit case drives ignores the
+ * select entirely, so a field that does not exist on `order_cases` passes every unit case and every
+ * typecheck (this file is JavaScript) and fails on the first real call with a
+ * `PrismaClientValidationError`. That is exactly what `createdAt` did here - the model has
+ * `openedAt` and no `createdAt` at all - so the keys are checkable against `prisma/schema.prisma`
+ * and a case does check them.
+ */
+const OPEN_CASE_SELECT = {
+  id: true,
+  status: true,
+  openedAt: true,
+  fundsFrozenAt: true,
+};
+
 /** The statuses the one-open-case index covers. A case in either can block the index. */
 const OPEN_STATUSES = ["open", "awaiting_seller"];
 
@@ -46,9 +63,9 @@ const moneyedCaseIds = (group, order) => {
  * Which case in a group is kept, or a refusal when the rule cannot choose.
  *
  * Three arms, exactly: one moneyed case wins whatever its age; with none moneyed the earliest
- * `createdAt` wins (`openedAt` where a row predates it, and the ObjectId as the last tie-break,
- * because two rows can share a millisecond); with more than one moneyed the script does not
- * choose - two cases holding money on one order is a person's decision, not a script's.
+ * `openedAt` wins, with the ObjectId as the tie-break because two rows can share a millisecond and
+ * the ObjectId is write order; with more than one moneyed the script does not choose - two cases
+ * holding money on one order is a person's decision, not a script's.
  */
 const canonicalCaseFor = (group, order) => {
   if (group.length < 2) return { ok: true, keepId: group[0] ? String(group[0].id) : null, removeIds: [] };
@@ -60,9 +77,12 @@ const canonicalCaseFor = (group, order) => {
     moneyed.length === 1
       ? group.find((row) => String(row.id) === moneyed[0])
       : [...group].sort((a, b) => {
-          const at = new Date(a.openedAt ?? a.createdAt ?? 0).getTime();
-          const bt = new Date(b.openedAt ?? b.createdAt ?? 0).getTime();
+          const at = new Date(a.openedAt).getTime();
+          const bt = new Date(b.openedAt).getTime();
           if (at !== bt) return at - bt;
+          // The ObjectId is write order, and it is the only tie-break there is: `openedAt` is
+          // non-null with a default on this model, so there is no row that predates it and no
+          // creation time to fall back to.
           return String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0;
         })[0];
   return {
@@ -83,16 +103,7 @@ const closeDuplicatesOnOrder = async (client, orderId, options = {}) => {
   const now = options.now ?? new Date();
   const group = await client.order_cases.findMany({
     where: { orderId: String(orderId), status: { in: OPEN_STATUSES } },
-    select: {
-      id: true,
-      status: true,
-      openedAt: true,
-      // Selected for the tie-break in canonicalCaseFor: a row written before `openedAt` existed
-      // falls back to its creation time, and a select that omitted it would leave the fallback
-      // reading `undefined` and the comment promising something the query cannot deliver.
-      createdAt: true,
-      fundsFrozenAt: true,
-    },
+    select: OPEN_CASE_SELECT,
   });
   if (group.length < 2) return { ok: true, keptCaseId: group[0] ? String(group[0].id) : null, closed: [] };
 
@@ -174,6 +185,7 @@ const closeDuplicateCase = async (client, input) => {
 
 module.exports = {
   OPEN_STATUSES,
+  OPEN_CASE_SELECT,
   DUPLICATE_CLOSE_REASON,
   isOpen,
   moneyedCaseIds,

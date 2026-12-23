@@ -1,7 +1,10 @@
+import fs from "node:fs";
+import path from "node:path";
 import {
   closeDuplicateCase,
   closeDuplicatesOnOrder,
   DUPLICATE_CLOSE_REASON,
+  OPEN_CASE_SELECT,
 } from "../../scripts/lib/open-case-duplicate-close.js";
 
 // The collapse that lets the one-open-case index build.
@@ -173,6 +176,27 @@ describe("the order's pointer after a collapse", () => {
     await closeDuplicatesOnOrder(client, "order-1");
 
     expect(pointerMoves).toHaveLength(0);
+  });
+});
+
+describe("the fields the collapse selects", () => {
+  it("names only fields the model actually has", () => {
+    // The stub client ignores the select, so a key that does not exist on `order_cases` passes
+    // every case in this file and every typecheck (the module is JavaScript) and fails on the first
+    // real call with a PrismaClientValidationError. `createdAt` did exactly that on master: the
+    // model has `openedAt` and no `createdAt`, so `closeDuplicatesOnOrder` threw before it read
+    // anything, for every order. This is the case that reds when a select names a field the model
+    // does not have.
+    const schema = fs.readFileSync(path.resolve(__dirname, "../../prisma/schema.prisma"), "utf8");
+    const model = schema.slice(schema.indexOf("model order_cases {"));
+    const body = model.slice(0, model.indexOf("\n}"));
+    const declared = new Set(
+      [...body.matchAll(/^\s{2}([A-Za-z_][A-Za-z0-9_]*)\s+/gm)].map((match) => match[1]),
+    );
+    expect(declared.size).toBeGreaterThan(20);
+    for (const field of Object.keys(OPEN_CASE_SELECT)) {
+      expect(declared.has(field)).toBe(true);
+    }
   });
 });
 
