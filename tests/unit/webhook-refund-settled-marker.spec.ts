@@ -407,7 +407,14 @@ describe("a provider refund on an order that already carries the money", () => {
     // What the marker has to say for that answer, and the write that put it there.
     expect(rows.o1.refundSettledMinor).toBe(30000);
     const onO1 = writes.filter((write) => write.where.id === "o1");
-    expect(onO1).toHaveLength(1);
+    // Two writes: the marker's, and the projection row of the fact it records. This allocation
+    // adds no figure, so until row 3876 it appended nothing at all and the marker moved with no
+    // event behind it; it appends `refund_settled` now, and `recordOrderEventOnly` writes the row's
+    // snapshot with every append. The snapshot belongs here for the same reason the event does: it
+    // is what the buyer's headline reads, and the `full: true` this arm records when the marker
+    // reaches the order's total is also what `providerRefundReachedTotalOnTheLog` answers with, so
+    // the case can be closed as covered instead of paid a second time.
+    expect(onO1).toHaveLength(2);
     // The figure is not written again: the row already holds this money as the
     // decision's reservation, so the write is the marker's alone.
     expect(onO1[0].data.refundedMinor).toBeUndefined();
@@ -426,6 +433,14 @@ describe("a provider refund on an order that already carries the money", () => {
     });
     // And the id rides the same write as the marker it explains.
     expect(onO1[0].data.refundSettledIds).toEqual({ push: ["re_1"] });
+    // The append's own projection: the log now says the money moved, and it moved all of it. The
+    // row's snapshot is what the buyer's headline reads, and `full: true` - the marker reaching the
+    // order's total - is also what `providerRefundReachedTotalOnTheLog` answers with, so a person
+    // settling this case is told the provider already paid instead of paying it again.
+    expect(onO1[1].where).toEqual({ id: "o1" });
+    expect(onO1[1].data.stateProjection).toEqual(
+      expect.objectContaining({ moneyState: "refunded", refundedMinor: 30000 }),
+    );
     // The reservation is not added to, and a case owns this row until a person
     // settles it, so its status is not this handler's to move.
     expect(rows.o1.refundedMinor).toBe(30000);
@@ -451,9 +466,21 @@ describe("a provider refund on an order that already carries the money", () => {
     // already held 200.00 and the row claims 500.00 settled for money that moved 300.00.
     expect(rows.o1.refundSettledMinor).toBe(30000);
     const onO1 = writes.filter((write) => write.where.id === "o1");
-    expect(onO1).toHaveLength(1);
+    // The refused attempt wrote nothing - not the marker, and no event: the append sits after the
+    // `throw allocationConflict` that the missed write raises, so the transaction ends before the
+    // log is touched. What the two entries are is the re-plan's marker write and the projection of
+    // the append that ran on it. The refusal still refuses everything it refused before.
+    expect(onO1).toHaveLength(2);
     expect(onO1[0].where.AND).toContainEqual({ refundSettledMinor: 20000 });
     expect(onO1[0].data.refundSettledMinor).toEqual({ increment: 10000 });
+    expect(onO1[1].where).toEqual({ id: "o1" });
+    // The fold carries this append's movement, 10,000: the 20,000 that settled before the plan is on
+    // the row's marker but has no event in this fixture's log, and the fold reads the log. `full` is
+    // the marker's position rather than the movement, so the word is `refunded` - the order's whole
+    // total has come back.
+    expect(onO1[1].data.stateProjection).toEqual(
+      expect.objectContaining({ moneyState: "refunded", refundedMinor: 10000 }),
+    );
   });
 
   it("refuses a plan read taken before a settlement committed, which the transaction cannot close", async () => {
@@ -471,9 +498,20 @@ describe("a provider refund on an order that already carries the money", () => {
     // 20,000 that settled before the plan plus the 10,000 this refund still had to add.
     expect(rows.o1.refundSettledMinor).toBe(30000);
     const onO1 = writes.filter((write) => write.where.id === "o1");
-    expect(onO1).toHaveLength(1);
+    // Same two entries as the case above, for the same reason: the attempt the pin refused wrote
+    // nothing at all, and the marker write that landed on the re-plan is followed by the append's
+    // projection. The window this case is about is closed by the pin, not by the log.
+    expect(onO1).toHaveLength(2);
     expect(onO1[0].where.AND).toContainEqual({ refundSettledMinor: 20000 });
     expect(onO1[0].data.refundSettledMinor).toEqual({ increment: 10000 });
+    expect(onO1[1].where).toEqual({ id: "o1" });
+    // The fold carries this append's movement, 10,000: the 20,000 that settled before the plan is on
+    // the row's marker but has no event in this fixture's log, and the fold reads the log. `full` is
+    // the marker's position rather than the movement, so the word is `refunded` - the order's whole
+    // total has come back.
+    expect(onO1[1].data.stateProjection).toEqual(
+      expect.objectContaining({ moneyState: "refunded", refundedMinor: 10000 }),
+    );
   });
 
   it("records what moved, not the reservation it landed on", async () => {

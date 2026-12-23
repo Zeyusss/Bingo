@@ -149,6 +149,19 @@ const PROMOTION_OWNED = ["refunded", ...FIGURE_OWNED];
 
 const cache = redis as any;
 const webhooks = (stripe as any).webhooks;
+
+// The version each order's appends move, and the read that has to see it.
+//
+// The allocation arm now appends twice in one transaction - `refund_committed` for the figure it
+// raised and `refund_settled` for the money that moved - and `advanceVersion` refuses a reply past
+// the number the caller's own read computed. A row double that answered no version made the second
+// append look like another writer's: the transaction aborted, and the wallet writer and the status
+// promotion after it were never reached. That is a fixture modelling a row that cannot take a
+// second fact, not the arm, so the read below answers the number the appends left.
+const versions = new Map<string, number>();
+// The shared double's own answers, kept so every command that is not the version move (the ledger's
+// insert, the stock release) still gets the answer it had before this file wrapped it.
+const baseRawCommand = db.$runCommandRaw.getMockImplementation();
 const charges = (stripe as any).charges;
 const refundsApi = (stripe as any).refunds;
 
@@ -198,10 +211,25 @@ beforeEach(() => {
   cache.get.mockResolvedValue(null);
   cache.set.mockResolvedValue("OK");
   db.orders.findMany.mockResolvedValue([order]);
+  // The version moves with the appends, and the read answers the number the last one left.
+  versions.clear();
+  db.$runCommandRaw.mockImplementation(async (command: any) => {
+    if (command?.findAndModify === "orders") {
+      const id = String(command?.query?._id?.$oid ?? command?.query?._id ?? "");
+      const next = (versions.get(id) ?? 0) + 1;
+      versions.set(id, next);
+      return { value: { stateVersion: next }, ok: 1 };
+    }
+    return baseRawCommand(command);
+  });
   // The fresh read the settled write does inside its transaction: what the row
   // holds by the time the write runs. No amount recorded and no status, which is
   // the ordinary case for an order that only ever had this refund.
-  db.orders.findUnique.mockResolvedValue({ refundStatus: null, refundedMinor: 0 });
+  db.orders.findUnique.mockImplementation(async (args: any) => ({
+    refundStatus: null,
+    refundedMinor: 0,
+    stateVersion: versions.get(String(args?.where?.id ?? "")) ?? 0,
+  }));
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.users.findFirst.mockResolvedValue({ id: "admin-1" });
   db.notifications.create.mockResolvedValue({});
@@ -955,13 +983,23 @@ describe("charge.refunded", () => {
     const onO1 = db.orders.updateMany.mock.calls
       .map((c: any) => c[0])
       .filter((w: any) => w.where?.id === "o1");
-    // One write, guarded on the figure the plan read, with no ownership clause on it: this
+    // Two writes, and the second is new on this arm: the allocation adds no figure here (the case
+    // already reserved the 200.00), so the only event it wrote used to be nothing at all - the
+    // marker moved and the log did not. It appends `refund_settled` now, and that append's own
+    // projection row is the second write. It belongs on this arm because the snapshot is what the
+    // buyer's headline reads: left where it was, the row says the refund is pending over a marker
+    // that says 200.00 came back.
+    expect(onO1).toHaveLength(2);
+    // The first is guarded on the figure the plan read, with no ownership clause on it: this
     // write is allowed to reach a case's row.
-    expect(onO1).toHaveLength(1);
     expect(onO1[0].where).toEqual({ id: "o1", AND: [{ refundedMinor: 20000 }, markerPin(0)] });
     // It carries the money that moved and not the figure, which is what makes it safe there.
     expect(onO1[0].data.refundedMinor).toBeUndefined();
     expect(onO1[0].data.refundSettledMinor).toEqual({ increment: 20000 });
+    expect(onO1[1].where).toEqual({ id: "o1" });
+    expect(onO1[1].data.stateProjection).toEqual(
+      expect.objectContaining({ moneyState: "partly_refunded", refundedMinor: 20000 }),
+    );
   });
 
   it("records nothing for a refund that is still pending, neither the figure nor a status", async () => {

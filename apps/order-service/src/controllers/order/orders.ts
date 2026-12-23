@@ -3307,6 +3307,21 @@ export const createOrder = async (
                   "refundSettledMinor",
                   markerById.get(allocation.orderId) ?? null,
                 );
+                // The marker this write leaves, kept so the event below states the money that moved
+                // rather than recomputing it: the two figures have to be one number, or the log
+                // disagrees with the column a hand payout is priced from.
+                const markerBeforeMinor = Math.max(
+                  0,
+                  Math.round(Number(markerById.get(allocation.orderId) ?? 0)),
+                );
+                const markerWrite = settledMarkerFor({
+                  currentMarker: markerById.get(allocation.orderId) ?? null,
+                  statusBefore: statusById.get(allocation.orderId) ?? null,
+                  amountMovedMinor: movedMinor,
+                  committedTotalAfterMinor: allocation.targetMinor,
+                  now: new Date(),
+                  refundIds: claimedIds,
+                });
                 const written = await tx.orders.updateMany({
                   where: {
                     id: allocation.orderId,
@@ -3339,14 +3354,7 @@ export const createOrder = async (
                     // guarded write as the figure, from the values the plan was built from: the
                     // money this write moved, never the target, so a partial after a partial adds
                     // rather than replacing.
-                    ...settledMarkerFor({
-                      currentMarker: markerById.get(allocation.orderId) ?? null,
-                      statusBefore: statusById.get(allocation.orderId) ?? null,
-                      amountMovedMinor: movedMinor,
-                      committedTotalAfterMinor: allocation.targetMinor,
-                      now: new Date(),
-                      refundIds: claimedIds,
-                    }).data,
+                    ...markerWrite.data,
                     updatedAt: new Date(),
                   },
                 });
@@ -3366,6 +3374,46 @@ export const createOrder = async (
                     // refunds is the same fact and a second partial is its own.
                     discriminator: `provider-refund-commit:${claimedIds.slice().sort().join("+") || allocation.addedMinor}`,
                     data: { amountMinor: allocation.addedMinor },
+                  });
+                }
+                // The money this write moved, on the order's own log. The marker above is raised
+                // by it and the append above states the raise; until row 3876 nothing stated the
+                // movement, so the fold answered `refundedMinor` 0 and `moneyState: refund_pending`
+                // on a row whose column read 20000 and whose marker read the same. The buyer's
+                // status line folds the log (`refund-status.ts`) while the money line beside it
+                // reads the column (`partAlreadyBack`), so one page said the refund was pending and
+                // that 200.00 EGP of 500.00 EGP had been refunded in the same breath - and the
+                // nightly replay reported the marker as log-silent on every partial provider refund.
+                //
+                // `raiseRefundedMinorToTotal` appends exactly this event on the full-refund path
+                // for the same reason (`order-refund-record.ts`); this arm is the writer it missed.
+                // The amount is what the marker gained, not the plan's target: the target is money
+                // committed, and on a row that already carried part of it the two differ.
+                //
+                // `full` is the marker's position after this write, the expression that writer uses
+                // and the fact `providerRefundReachedTotalOnTheLog` reads (case-decision.ts). A part
+                // refund carries `false` and leaves a case where it is; an order this event took to
+                // its own total carries `true` even when the charge as a whole was not refunded.
+                const settledMovementMinor = Math.max(
+                  0,
+                  markerWrite.settledMinor - markerBeforeMinor,
+                );
+                if (settledMovementMinor > 0) {
+                  const totalAfterThisWriteMinor = totalById.get(allocation.orderId) ?? 0;
+                  await recordOrderEventOnly(tx, {
+                    orderId: allocation.orderId,
+                    kind: "refund_settled",
+                    actorType: "system",
+                    // The ids this allocation placed, so a redelivered event that names the same
+                    // refunds is the same fact - the identity the commitment above carries.
+                    discriminator: `provider-refund-settle:${claimedIds.slice().sort().join("+") || allocation.addedMinor}`,
+                    data: {
+                      amountMinor: settledMovementMinor,
+                      full: totalAfterThisWriteMinor > 0 && markerWrite.settledMinor >= totalAfterThisWriteMinor,
+                      // No case decided this money: a provider refund moved it.
+                      caseId: null,
+                      refundKey: claimedIds.length === 1 ? claimedIds[0] : null,
+                    },
                   });
                 }
                 // Row 1001's blocker. A settled refund can refund one order of the payment
