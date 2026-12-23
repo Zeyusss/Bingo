@@ -788,7 +788,18 @@ it("leaves the seller's ledger alone for a hand refund, which is a reservation",
     ok: true,
     provider: {
       name: "stripe",
-      refund: async () => ({ provider: "stripe", refunded: false, pending: false, manual: true, message: "hand" }),
+      // A hand refund, in the shape the hand-refund provider really answers: cod, with `no-provider`
+      // saying there is nothing to read. Stripe cannot produce this answer on this path - its manual
+      // return is `provider-unreadable` (processRefund.ts:397), which the reader refused before this
+      // cut too - so a stripe stub with no reason was modelling a state the case path cannot reach.
+      refund: async () => ({
+        provider: "cod",
+        refunded: false,
+        pending: false,
+        manual: true,
+        manualReason: "no-provider" as const,
+        message: "hand",
+      }),
     },
   });
   const { syncSellerLedgerQuietly } = require("../../apps/order-service/src/utils/seller-ledger-write");

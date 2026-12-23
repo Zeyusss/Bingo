@@ -309,7 +309,18 @@ beforeEach(() => {
   // the webhook used to write over.
   (resolveProvider as jest.Mock).mockReturnValue({
     ok: true,
-    provider: { name: "cod", refund: async () => ({ provider: "cod", manual: true, message: "by hand" }) },
+    // The real cod provider states `no-provider` (payment-provider.ts:119): the cash fact, in the
+    // vocabulary the hand-payout reader uses. A cod stub without it was an absence, and an absence is
+    // now refused rather than read as cash.
+    provider: {
+      name: "cod",
+      refund: async () => ({
+        provider: "cod",
+        manual: true,
+        manualReason: "no-provider" as const,
+        message: "by hand",
+      }),
+    },
   });
 });
 

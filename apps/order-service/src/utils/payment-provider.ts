@@ -79,10 +79,18 @@ export type RefundResult = {
  * refund may already exist), `provider-partial` and `provider-unattributable` - and paying any of
  * them by hand is how a buyer is paid twice for one order.
  *
- * A result that carries no reason at all is the cash provider, which has no provider to read.
+ * A result that carries no reason at all is refused rather than paid. That is not the cash case any
+ * more: the cash provider states `no-provider` like every other provider states its reason, so an
+ * absence means a provider that did not say why, and paying that by hand is the double-pay this
+ * function exists to refuse. The refusal is fail-closed at the caller, which records `unverified` -
+ * the state whose settle route already says nothing may be paid until the provider has been read.
+ *
+ * `manualReason` on `RefundResult` stays optional, and that is deliberate rather than left over: the
+ * reader refuses absence, so an omission fails closed instead of being read as cash. A later change
+ * that makes the reader depend on the field being present has to delete this paragraph first.
  */
 export const handPayableWithoutRead = (reason: RefundManualReason | null | undefined): boolean =>
-  reason === undefined || reason === null || reason === "no-provider" || reason === "provider-refused-send";
+  reason === "no-provider" || reason === "provider-refused-send";
 
 export interface PaymentProvider {
   readonly name: string;
@@ -104,6 +112,11 @@ export const codProvider: PaymentProvider = {
       refunded: false,
       pending: false,
       manual: true,
+      // The cash fact, in the vocabulary the rest of this file uses: `no-provider` means there is
+      // nothing to read, which is exactly why a cash refund is settled by hand. Stated rather than
+      // left absent, because absence now means a provider that did not say why, and that is not
+      // payable.
+      manualReason: "no-provider",
       message:
         "Cash on delivery: nothing was charged through a provider, so this refund is paid out by hand.",
     };

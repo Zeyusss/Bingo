@@ -675,6 +675,30 @@ describe("a provider that could not be read leaves the decision unpayable by han
     });
   });
 
+  it("records a manual answer with no reason as unverified, not as a hand payout", async () => {
+    // The boundary this cut moved. A `manual` result that says nothing about why used to be read as
+    // the cash case, because the cash provider was the one that carried no reason; a card provider
+    // that forgot one was therefore paid by hand. The absence is now refused, so this lands on
+    // `unverified` - the state whose settle route says nothing may be paid until the provider has
+    // been read - and a provider that forgets fails closed rather than open.
+    provider(async () => ({
+      provider: "stripe",
+      answer: "manual",
+      refunded: false,
+      pending: false,
+      manual: true,
+      message: "The provider asked for this refund to be settled by hand.",
+    }));
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: true, refundStatus: "unverified" });
+    expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: "case-1" }),
+      data: expect.objectContaining({ refundStatus: "unverified" }),
+    });
+  });
+
   it("still offers the hand payout when the provider answered and refused the refund", async () => {
     // The other side of the rule: the provider was asked and said no, so no money moved and the
     // refund has to go another way. Blocking this arm would leave an order nobody can pay.
@@ -746,7 +770,7 @@ describe("the buyer's words for every arm the case door can produce", () => {
 
 describe("cash writes no ledger row until an admin settles it", () => {
   it("decides the case as manual_pending and leaves the ledger alone", async () => {
-    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, manualReason: "no-provider", message: "by hand" }));
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(result).toMatchObject({ ok: true, refundStatus: "manual_pending" });
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
@@ -772,7 +796,7 @@ describe("cash writes no ledger row until an admin settles it", () => {
   // for an order the case is still holding money against. Nothing here is broken
   // today; this is the tripwire for the edit that would be.
   it("leaves a decided order reading pending_payment while it still owes a refund", async () => {
-    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, manualReason: "no-provider", message: "by hand" }));
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
 
     const orderRow: Record<string, any> = { id: ORDER_ID, status: "pending_payment", refundOwedMinor: null, refundSettledBaseMinor: null };
@@ -793,7 +817,7 @@ describe("cash writes no ledger row until an admin settles it", () => {
   });
 
   it("stamps the order when the hand refund starts, so it can age in the queue", async () => {
-    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, manualReason: "no-provider", message: "by hand" }));
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     // The refunds queue orders by refundLastAttemptAt ascending, and a missing
     // field sorts before every date, so a hand refund with no stamp sits on page
@@ -819,7 +843,7 @@ describe("cash writes no ledger row until an admin settles it", () => {
     // has 55.00 of room and asks for 50.00 of it.
     prisma.orders.findUnique.mockResolvedValue({ ...order, refundedMinor: 25_00, refundSettledMinor: 25_00 });
     prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 25_00, refundSettledMinor: 90_00 });
-    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, manualReason: "no-provider", message: "by hand" }));
 
     const result = await decideCase({
       caseId: "case-1",
@@ -854,7 +878,7 @@ describe("cash writes no ledger row until an admin settles it", () => {
   });
 
   it("tells the buyer the refund is still owed and with the team, not that it is done", async () => {
-    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, manualReason: "no-provider", message: "by hand" }));
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     // The full sentence, not a fragment: a composition defect is exactly what a
     // stringContaining here would let through.
@@ -1243,7 +1267,7 @@ describe("the hand settle records the money it moved (row 1287)", () => {
 
 describe("a cash refund holds its amount from the decision", () => {
   const cash = () =>
-    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, manualReason: "no-provider", message: "by hand" }));
 
   it("holds the amount once at the decision and counts it once through the payout", async () => {
     // The whole cash path: the decision reserves, the admin settles, and the order
@@ -1556,7 +1580,7 @@ describe("what a failed transaction tells the admin", () => {
   it("says a cash decision that failed to record paid nothing out", async () => {
     // A cash refund moves when an admin settles it, so there is no provider to
     // check and nothing has left the platform.
-    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, manualReason: "no-provider", message: "by hand" }));
     prisma.$transaction.mockRejectedValueOnce(new Error("connection reset by peer"));
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(result.message).toContain("No money has been paid out");
@@ -4325,7 +4349,7 @@ describe("a hand refund tells both sides at the decision", () => {
   });
 
   it("tells the admin and the buyer after the commit, and leaves the row owing", async () => {
-    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, manualReason: "no-provider", message: "by hand" }));
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(result).toMatchObject({ ok: true, refundStatus: "manual_pending" });
 
@@ -4354,7 +4378,7 @@ describe("a hand refund tells both sides at the decision", () => {
   });
 
   it("cannot notify twice: the claim is one conditional write, and a second run finds it taken", async () => {
-    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, manualReason: "no-provider", message: "by hand" }));
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     const afterFirst = prisma.notifications.create.mock.calls.length;
 
@@ -4392,7 +4416,7 @@ describe("a hand refund tells both sides at the decision", () => {
   });
 
   it("leaves the row for the settle route: the notice does not settle anything", async () => {
-    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, message: "by hand" }));
+    provider(async () => ({ provider: "cod", refunded: false, pending: false, manual: true, manualReason: "no-provider", message: "by hand" }));
     await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     // The settle route finds a hand refund by its status and throws unless exactly one
     // row matches. A stamp that moved the status would make the row unsettleable, and a
