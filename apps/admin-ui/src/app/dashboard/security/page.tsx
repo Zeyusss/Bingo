@@ -47,12 +47,20 @@ export default function SecurityPage() {
   const queryClient = useQueryClient();
   const status = useQuery<Status>({
     queryKey: ["admin-mfa-status"],
+    // No retry on this read (row 3873). The page's first arm is `isLoading`, and the query layer's
+    // retries keep `isLoading` true just as the request manager's do: a second attempt two seconds
+    // out means two seconds of "Reading the account…" after the account has failed to answer. The
+    // failure arm below is the honest report, and it is what the admin acts on.
+    retry: 0,
     // Quiet: the card prints the failure where the admin is looking, and the toast could not
-    // say which of this page's reads had failed.
+    // say which of this page's reads had failed. No repeats, for the same reason the page prints
+    // the failure itself: the request manager's three repeats keep the query pending, and the arm
+    // below keys on `isLoading`, so the reading sentence would outlive the failure it is standing
+    // in for by the whole retry budget. `retries: 0` is a count now, not a falsy value (row 3878).
     queryFn: async () =>
       (
         await axiosInstance.get("/api/admin-mfa/status", {
-          requestOptions: { quiet: true },
+          requestOptions: { quiet: true, retries: 0 },
         })
       ).data,
   });
