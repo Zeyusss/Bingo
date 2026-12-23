@@ -396,6 +396,11 @@ jobs:
         # before the screenshot pass so a clipped cell fails the job, not a review.
         run: node tests/ui/queue-widths.mjs
 
+      # Row 3829: the admin orders table's Actions column at 1280, measured rather than assumed -
+      # the button's rect against the container's, and the scrollbar that makes the overflow visible.
+      - name: Orders actions column fits or scrolls visibly
+        run: node tests/ui/orders-actions-column.mjs
+
       - name: Measure the search toolbar inside a phone viewport
         # The unit spec cannot: jsdom lays nothing out. This reads the rendered page, so a
         # toolbar wider than the viewport fails the job rather than a buyer's phone.
