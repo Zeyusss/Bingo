@@ -25,7 +25,8 @@ interface Brand {
 
 interface Tag {
   name: string;
-  count: number;
+  /** Absent on a tag the shop's facets do not list, which this sheet still has to show as selected. */
+  count?: number;
 }
 
 interface PriceRange {
@@ -68,6 +69,96 @@ interface SearchFiltersModalProps {
   activeCount: number;
 }
 
+/**
+ * The facets a search starts with, and the shape every section keeps when the server's answer is thin.
+ *
+ * One definition, because the same five keys were written twice: here as the initial state and again as
+ * whatever `response.data.filters` happened to be. The second one won, and it is not the same object -
+ * the endpoint returns four of the five sections (`brands` is in the type and is not sent), so the sheet
+ * was rendering a shape nobody had checked.
+ */
+const DEFAULT_FILTER_DATA: FilterData = {
+  categories: [],
+  brands: [],
+  priceRange: { min: 0, max: 1000, average: 50 },
+  tags: [],
+  sortOptions: [],
+};
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+const listOf = <T,>(value: unknown): T[] | null => (Array.isArray(value) ? (value as T[]) : null);
+
+/**
+ * The server's facets, merged over the defaults rather than replacing them.
+ *
+ * `setFilterData(response.data.filters)` replaced the complete set with whatever arrived, and every
+ * section here is read through a method that throws on an absent one: `.map` on `sortOptions` and
+ * `categories`, `.slice` on `tags`, `.max.toString()` on `priceRange`. So a thin answer did not render
+ * fewer controls, it rendered none - the panel came up empty behind its own header, with the buyer's
+ * applied filters still narrowing the catalogue and no control on screen to undo them. That is the
+ * direction of the harm: the page reports a smaller catalogue than the shop has, and the thing that
+ * would have said so is the control that did not render.
+ *
+ * A section that arrives well formed is taken as it is, empty lists included: an empty `tags` list
+ * truthfully means the shop has no tags to filter by, and inventing options for it would be a second
+ * opinion about the shop's catalogue. What is not taken is a section that is absent or is not the shape
+ * this file renders - those fall back to the default, which is a usable control rather than a throw.
+ *
+ * `priceRange` is validated by its numbers and not only by its presence: `{ min: 0 }` is an object, and
+ * it would put `undefined` on the slider's `max` and `NaN` into the buyer's max price. A range whose
+ * `min` is above its `max` is the same defect wearing both numbers, so it is treated the same way.
+ */
+/**
+ * The options a section renders: the shop's, plus any selection the shop's list does not contain.
+ *
+ * This is the other half of the row, and the half that is not about a section going missing. The merge
+ * above keeps the controls on screen; this keeps the buyer's own selection on screen with them. The
+ * sheet is handed the applied filters as a prop and renders each section from the facets the server
+ * sent, so a selection whose entry is not in that list used to render as nothing checked - the value
+ * still narrowed the catalogue and no control on screen showed it, let alone let the buyer undo it.
+ *
+ * The alternative was to drop the selection when its option is missing, and it is the wrong direction:
+ * opening a filter sheet would then change the buyer's search, quietly widening it on the way in, and a
+ * person who opened the sheet to look would lose the search they had. Showing it costs one row and
+ * keeps the rule that a sheet reports the search it is given.
+ *
+ * A synthesised row carries the raw value as its name, because the shop never told us a label for it,
+ * and no count - a count of zero would read as "nothing has this tag", which is a claim we cannot make.
+ */
+const withSelectedOptions = <T,>(
+  options: T[],
+  selected: string[],
+  valueOf: (option: T) => string,
+  build: (value: string) => T,
+): T[] => {
+  const missing = selected.filter(
+    (value) => value !== "" && !options.some((option) => valueOf(option) === value),
+  );
+  return missing.length === 0 ? options : options.concat(missing.map(build));
+};
+
+export const mergeFilterData = (payload: unknown): FilterData => {
+  const incoming = (payload && typeof payload === "object" ? payload : {}) as Partial<FilterData>;
+  const price = incoming.priceRange;
+  const priceRange: PriceRange =
+    price &&
+    isFiniteNumber(price.min) &&
+    isFiniteNumber(price.max) &&
+    isFiniteNumber(price.average) &&
+    price.min <= price.max
+      ? price
+      : DEFAULT_FILTER_DATA.priceRange;
+  return {
+    categories: listOf<FilterOption>(incoming.categories) ?? DEFAULT_FILTER_DATA.categories,
+    brands: listOf<Brand>(incoming.brands) ?? DEFAULT_FILTER_DATA.brands,
+    priceRange,
+    tags: listOf<Tag>(incoming.tags) ?? DEFAULT_FILTER_DATA.tags,
+    sortOptions: listOf<SortOption>(incoming.sortOptions) ?? DEFAULT_FILTER_DATA.sortOptions,
+  };
+};
+
 const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
   isOpen,
   onClose,
@@ -77,13 +168,7 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
   activeCount,
   openerRef
 }) => {
-  const [filterData, setFilterData] = useState<FilterData>({
-    categories: [],
-    brands: [],
-    priceRange: { min: 0, max: 1000, average: 50 },
-    tags: [],
-    sortOptions: []
-  });
+  const [filterData, setFilterData] = useState<FilterData>(DEFAULT_FILTER_DATA);
   const [loading, setLoading] = useState(false);
   const [expandedSections, setExpandedSections] = useState({
     categories: true,
@@ -101,7 +186,8 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
     setLoading(true);
     try {
       const response = await axiosInstance.get('/product/api/search-filters');
-      setFilterData(response.data.filters);
+      // Merged over the defaults, not substituted for them: see mergeFilterData.
+      setFilterData(mergeFilterData(response?.data?.filters));
     } catch (error) {
       console.error('Failed to load filter data:', error);
     } finally {
@@ -269,6 +355,33 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
     onFiltersChange(copyDefaultSearchFilters());
   };
 
+  // What each section renders: the facets, plus anything already selected that the facets do not list.
+  // The tag list is capped at fifteen below, and the selected ones are put in front of the cap so a
+  // selection cannot be pushed out of the list by the shop's busiest tags - the one row that must be on
+  // screen is the one that is applied.
+  const selectedTags = filters.tags || [];
+  const tagOptions = withSelectedOptions<Tag>(
+    filterData.tags,
+    selectedTags,
+    (tag) => tag.name,
+    (name) => ({ name }),
+  ).sort(
+    (a, b) =>
+      Number(selectedTags.includes(b.name)) - Number(selectedTags.includes(a.name)),
+  );
+  const categoryOptions = withSelectedOptions<FilterOption>(
+    filterData.categories,
+    filters.categories && filters.categories !== "All" ? [filters.categories] : [],
+    (category) => category.value,
+    (value) => ({ name: value, value }),
+  );
+  const sortOptions = withSelectedOptions<SortOption>(
+    filterData.sortOptions,
+    filters.sortBy ? [filters.sortBy] : [],
+    (option) => option.value,
+    (value) => ({ value, label: value }),
+  );
+
   if (!isOpen) return null;
 
   return (
@@ -335,7 +448,7 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
                   
                   {expandedSections.sort && (
                     <div className="space-y-2">
-                      {filterData.sortOptions.map((option) => (
+                      {sortOptions.map((option) => (
                         <label key={option.value} className="flex items-center space-x-2">
                           <input
                             type="radio"
@@ -377,7 +490,7 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
                         />
                         <span className="text-sm text-gray-700">All Categories</span>
                       </label>
-                      {filterData.categories.map((category) => (
+                      {categoryOptions.map((category) => (
                         <label key={category.value} className="flex items-center space-x-2">
                           <input
                             type="radio"
@@ -488,7 +601,7 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
                   
                   {expandedSections.tags && (
                     <div className="space-y-2 max-h-40 overflow-y-auto">
-                      {filterData.tags.slice(0, 15).map((tag) => (
+                      {tagOptions.slice(0, 15).map((tag) => (
                         <label key={tag.name} className="flex items-center space-x-2">
                           <input
                             type="checkbox"
@@ -498,7 +611,9 @@ const SearchFiltersModal: React.FC<SearchFiltersModalProps> = ({
                           />
                           <span className="text-sm text-gray-700">
                             {tag.name}
-                            <span className="text-gray-500 ml-1">({tag.count})</span>
+                            {typeof tag.count === "number" && (
+                              <span className="text-gray-500 ml-1">({tag.count})</span>
+                            )}
                           </span>
                         </label>
                       ))}
