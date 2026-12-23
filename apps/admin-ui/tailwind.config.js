@@ -15,6 +15,11 @@ module.exports = {
     './{src,pages,components,app}/**/*.{ts,tsx,js,jsx,html}',
     "../admin-ui/src/**/*.{js,ts,tsx,jsx}",
     "../../packages/ui/components/**/*.{js,ts,tsx,jsx}",
+    // The package's own files, not only its components/ directory: table.tsx, button.tsx and
+    // input.tsx live at the root of packages/ui, and until row 3829 no class written in them was
+    // generated for this app. The scrollbar rules the shared table now carries are the first ones
+    // that had to exist in the CSS rather than only in the markup.
+    "../../packages/ui/**/*.{js,ts,tsx,jsx}",
     '!./{src,pages,components,app}/**/*.{stories,spec}.{ts,tsx,js,jsx,html}',
 //     ...createGlobPatternsForDependencies(__dirname)
   ],
