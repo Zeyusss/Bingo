@@ -1860,35 +1860,50 @@ export const completeTheOrderTheCaseKept = async (input: {
       paymentMethod: fresh.paymentMethod ?? null,
       paymentIntentId: fresh.paymentIntentId ?? null,
     });
-    if (capture === "not-supported") {
-      // A rail this check has no implementation for. Refusing is the conservative direction
-      // and it is deliberate: an admin reads the rail's name here and knows the completion is
-      // blocked on a missing check rather than on anything the provider said.
-      return record(
-        "the capture check is not implemented for this order's payment rail (Paymob), so whether the money was taken cannot be asked, and a sale is not recorded without an answer",
-        fresh.status,
-      );
-    }
-    if (capture === "unknown") {
-      return record(
-        "the provider could not be read, so whether this order's money was taken is unknown, and a sale is not recorded on a guess",
-        fresh.status,
-      );
-    }
-    if (capture === "no-intent") {
-      // Not the sentence below it: that one says the provider did not report its intent as
-      // succeeded, and an order with no intent was never asked (row 1301). A money decision on a
-      // false premise about the read it rests on is the thing this arm exists to stop.
-      return record(
-        "the order carries no payment intent, so no provider was asked whether its money was taken and there is no sale to stand",
-        fresh.status,
-      );
-    }
-    if (capture === "not-captured") {
-      return record(
-        "the order's payment was never taken: the provider does not report its intent as succeeded, so there is no sale to stand",
-        fresh.status,
-      );
+    // A switch rather than a chain of ifs, and exhaustive on purpose. What follows this block
+    // completes the order - writes Paid and pays the seller - so the states that may reach it are
+    // two named ones and nothing else. The chain refused four values and let everything else
+    // through, which is right for exactly one of the five and is the most dangerous direction in
+    // this file: a sixth state would have fallen into a completion nobody decided it could have.
+    switch (capture) {
+      case "not-supported":
+        // A rail this check has no implementation for. Refusing is the conservative direction
+        // and it is deliberate: an admin reads the rail's name here and knows the completion is
+        // blocked on a missing check rather than on anything the provider said.
+        return record(
+          "the capture check is not implemented for this order's payment rail (Paymob), so whether the money was taken cannot be asked, and a sale is not recorded without an answer",
+          fresh.status,
+        );
+      case "unknown":
+        return record(
+          "the provider could not be read, so whether this order's money was taken is unknown, and a sale is not recorded on a guess",
+          fresh.status,
+        );
+      case "no-intent":
+        // Not the sentence below it: that one says the provider did not report its intent as
+        // succeeded, and an order with no intent was never asked (row 1301). A money decision on a
+        // false premise about the read it rests on is the thing this arm exists to stop.
+        return record(
+          "the order carries no payment intent, so no provider was asked whether its money was taken and there is no sale to stand",
+          fresh.status,
+        );
+      case "not-captured":
+        return record(
+          "the order's payment was never taken: the provider does not report its intent as succeeded, so there is no sale to stand",
+          fresh.status,
+        );
+      // The two a completion may act on. `captured` is the money; `not-applicable` is an order no
+      // provider holds, so there is nothing to ask about.
+      case "captured":
+      case "not-applicable":
+        break;
+      default: {
+        // Not a refusal with a sentence: a state this file does not know is a decision somebody
+        // has to make, and the compiler is where it is made. Writing it here is what keeps the
+        // completion below reachable from two states rather than from everything.
+        const unhandled: never = capture;
+        throw new Error(`unhandled capture state in a case decision: ${String(unhandled)}`);
+      }
     }
     if (!fresh.userId) {
       return record(
