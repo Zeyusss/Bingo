@@ -289,6 +289,9 @@ describe("a cancel on an order that has already had money back", () => {
           // forbids. The fixture is a current snapshot, so it carries every required field.
           wasCancelled: false,
           committedMinor: null,
+          // Required for the same reason `wasCancelled` is: a snapshot without it is refused, and
+          // this case needs the snapshot to answer so the log is not folded instead.
+          unattributedAt: null,
           unknownKinds: [],
         },
         events: [],

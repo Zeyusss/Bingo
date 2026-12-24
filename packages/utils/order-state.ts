@@ -87,6 +87,15 @@ export const ORDER_EVENT_KINDS = [
   // reason it has its own kind rather than a flag on refund_failed is that a replay
   // comparing two values against two facts cannot have one produce the other.
   "refund_unverified",
+  // The order carries a refund the platform could not attribute: the payment's refunds do not add
+  // up to what the orders on it were told, and the mark holds the order until a person records the
+  // amount. It had no event until this cut, so the fact lived only on the column and the fold could
+  // not carry it - the shape `refundOwedMinor` still has.
+  "refund_unattributed",
+  // The other half: a person recorded the amount, so the mark comes off. Two kinds rather than one
+  // with a null payload, for the reason the settle pair above gives - a replay comparing two values
+  // against two facts cannot have one produce the other.
+  "refund_attributed",
   // The provider answered and the order refused the answer: the record write was
   // rejected, so the money moved and the columns do not say so. Its own kind because
   // neither of the two above is true - the refund did not fail and the provider was not
@@ -332,6 +341,19 @@ export type StoredOrderEvent = {
  */
 export type FoldableOrderEvent = Omit<StoredOrderEvent, "seq">;
 
+/**
+ * One event's instant as an ISO string, or null when the row carries none it can read.
+ *
+ * The log stores a Date from the writer and a string from a projected replay; both are the same
+ * fact. Null is not "no instant" being invented into one: it is the fold refusing to put a clock
+ * where the row has none.
+ */
+const instantOf = (at: Date | string | null | undefined): string | null => {
+  if (at === null || at === undefined) return null;
+  const instant = at instanceof Date ? at : new Date(at);
+  return Number.isNaN(instant.getTime()) ? null : instant.toISOString();
+};
+
 /** The money question, answered apart from the delivery question. */
 /**
  * The money states that carry a fact about money having moved.
@@ -547,6 +569,52 @@ export type DerivedOrderState = {
    * cleared by the revert, because a revert is the un-ending rather than another ending.
    */
   wasCancelled: boolean;
+  /** When the unattributable-refund mark was set, or null when none stands. See OrderStateFields. */
+  unattributedAt: string | null;
+};
+
+/**
+ * The same snapshot, read for every field it carries except the mark it predates.
+ *
+ * This is the fold's base, not a reader's answer: a row written before the mark had a field is
+ * otherwise perfectly readable, and the writer that folds the log over it must not discard
+ * `problemOpen`, `problemResolved`, `paymentTerms` or a `refundedMinor` the column recorded just
+ * because one field is absent. Answering `null` there would blank every fact the log never named -
+ * the property `order-heal-folds-the-log` exists to hold.
+ *
+ * The mark itself is answered by the log on that path: `logSilentFields` fills the fields the fold
+ * determined, so a stored mark event lands and a row with no such event keeps no mark. A reader
+ * that is deciding whether to hold an order still uses `readOrderStateProjection`, which refuses
+ * this snapshot - and `refundUnattributedOf` holds the order on the column.
+ */
+export const readOrderStateProjectionCarryingNoMark = (value: unknown): OrderStateProjection | null =>
+  readOrderStateProjection(value, { tolerateMissingMark: true });
+
+/**
+ * Whether an order carries the unattributable-refund mark.
+ *
+ * The mark has two homes and the rule between them is one-directional, which is the whole reason
+ * this function exists rather than each reader writing `Boolean(order.refundUnattributedAt)`:
+ *
+ * - The column wins. A mark set on the row is a mark, whatever the fold says, including when the
+ *   fold says nothing. The webhook marks every order on a payment in one write and appends the
+ *   events after it, so a row whose mark committed while its append did not is a real state - and
+ *   on that row the column is the only place the fact lives.
+ * - The fold may add. An event the column has not caught up with still holds the order; the log is
+ *   authoritative for what it can express, and the mark is now something it can express.
+ * - The fold may never take a mark away. A null from the log is not evidence that the column's
+ *   mark was cleared: only a clear writes `refund_attributed`, and only that writes the column
+ *   back to null.
+ *
+ * A reader that inverts either direction holds money on the wrong order, so the two cases are
+ * pinned in `tests/unit/refund-unattributed-mark.spec.ts`.
+ */
+export const refundUnattributedOf = (order: {
+  refundUnattributedAt?: Date | string | null;
+  state?: { unattributedAt?: string | null } | null;
+}): boolean => {
+  if (order.refundUnattributedAt) return true;
+  return Boolean(order.state?.unattributedAt);
 };
 
 const CANCELLED = "Cancelled";
@@ -588,6 +656,15 @@ export type OrderStateFields = {
   wasDelivered: boolean;
   /** Whether the log ended this order. See DerivedOrderState. */
   wasCancelled: boolean;
+  /**
+   * When the order was marked as carrying a refund the platform could not attribute, as the mark
+   * event's own timestamp; null when no mark stands.
+   *
+   * The column `orders.refundUnattributedAt` was the only place this fact lived, and the fold could
+   * not see it, so a projection could not answer what the queue's hold reads. The event carries the
+   * moment rather than a payload: the mark is when the write happened, which is the event's own `at`.
+   */
+  unattributedAt: string | null;
   unknownKinds: string[];
 };
 
@@ -611,6 +688,7 @@ export const EMPTY_ORDER_STATE: OrderStateFields = {
   caseOpen: false,
   wasDelivered: false,
   wasCancelled: false,
+  unattributedAt: null,
   unknownKinds: [],
 };
 
@@ -651,8 +729,10 @@ export const KNOWN_ORDER_EVENT_KINDS = [
   "case_opened",
   "case_closed",
   "case_decided",
+  "refund_attributed",
   "refund_committed",
   "refund_released",
+  "refund_unattributed",
   "refund_settled",
   "refund_unsettled",
   "refund_failed",
@@ -963,6 +1043,16 @@ export const applyOrderEvent = (
       // the arm is for is the log: a person reconciling this order can find the figure that was
       // refused and why, which the columns cannot say.
       return state;
+    case "refund_unattributed":
+      // The mark's own moment, off the event rather than off the clock: the fold is a function of
+      // the log, and a replay of the same log has to answer the same instant. `at` arrives as a Date
+      // from the writer and as a string from a projected replay, so it is normalized here rather
+      // than assumed. A row with no readable instant answers null instead of inventing one - the
+      // writer always stamps `at`, so that is a malformed row, and the merge rule
+      // (`refundUnattributedOf`) still holds the order on the column's mark.
+      return next({ unattributedAt: instantOf(event.at) });
+    case "refund_attributed":
+      return next({ unattributedAt: null });
     case "chargeback_opened":
     case "chargeback_lost":
       return next({ moneyState: "disputed" });
@@ -1016,6 +1106,7 @@ const derivedOf = (fields: OrderStateFields): DerivedOrderState => {
     caseOpen: fields.caseOpen,
     wasDelivered: fields.wasDelivered,
     wasCancelled: fields.wasCancelled,
+    unattributedAt: fields.unattributedAt,
     refundedMinor: fields.refundedMinor,
     committedMinor: fields.committedMinor,
     unknownKinds: fields.unknownKinds,
@@ -1089,7 +1180,10 @@ const MONEY_STATE_VALUES: readonly string[] = [
  * reader fall back to the log instead of printing half a state - the same rule the fold
  * applies to an event kind it does not know.
  */
-export const readOrderStateProjection = (value: unknown): OrderStateProjection | null => {
+export const readOrderStateProjection = (
+  value: unknown,
+  options: { tolerateMissingMark?: boolean } = {},
+): OrderStateProjection | null => {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
   const version = raw.version;
@@ -1127,6 +1221,20 @@ export const readOrderStateProjection = (value: unknown): OrderStateProjection |
   // read and are re-projected on their next write, so nothing needs a backfill.
   const wasCancelled = raw.wasCancelled;
   if (typeof wasCancelled !== "boolean") return null;
+  // Same rule as `wasDelivered`, and the one the row's body has to state: a snapshot written before
+  // this field existed is UNREADABLE rather than read as null. Null is a fact - "no mark stands" -
+  // and a default would print that fact over a row whose column says a mark is there, which is the
+  // defect this cut exists to remove arriving inside its own fix. An unreadable snapshot sends the
+  // reader back to the log, which is the answer.
+  if (!("unattributedAt" in raw)) {
+    // A snapshot written before this field existed is refused by default, because answering null
+    // for it would print "no mark stands" over a row whose column says one does. The one caller
+    // that tolerates it is the fold's base, which is not asking what the snapshot says about the
+    // mark - it is asking for everything else the snapshot carries, so a heal does not blank the
+    // fields the log never named. See `readOrderStateProjectionCarryingNoMark`.
+    if (!options.tolerateMissingMark) return null;
+  } else if (!stringOrNull(raw.unattributedAt)) return null;
+  const unattributedAt = "unattributedAt" in raw ? (raw.unattributedAt as string | null) : null;
   return {
     version,
     status: raw.status,
@@ -1140,6 +1248,7 @@ export const readOrderStateProjection = (value: unknown): OrderStateProjection |
     caseOpen: raw.caseOpen as boolean,
     wasDelivered,
     wasCancelled,
+    unattributedAt,
     unknownKinds: raw.unknownKinds as string[],
   };
 };
@@ -1169,6 +1278,7 @@ export const ORDER_STATE_FIELD_KEYS: readonly (keyof OrderStateFields)[] = [
   "caseOpen",
   "wasDelivered",
   "wasCancelled",
+  "unattributedAt",
   "unknownKinds",
 ];
 

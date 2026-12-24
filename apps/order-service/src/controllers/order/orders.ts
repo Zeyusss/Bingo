@@ -3699,6 +3699,14 @@ export const createOrder = async (
           // previous event recorded with nothing.
           const movedRefundIdsForDrift =
             rawRefundsForPlan === null ? null : [...settledRefundIds];
+          // Filled inside the transaction and read after it commits: the appends below must not be
+          // able to take the mark down with them.
+          let markedOrderIds: string[] = [];
+          // The same for the mark's own instant: it is taken inside the callback beside the column
+          // write so the column and the event keys cannot disagree about when the mark happened, and
+          // it is carried out on this binding because the appends run after the commit, outside the
+          // callback's scope. A `const` inside the callback is invisible to them.
+          let markInstant: Date = new Date();
           await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
           await tx.payment_drifts.upsert({
             where: { paymentIntentId: intentId },
@@ -3730,9 +3738,36 @@ export const createOrder = async (
               clearedBy: null,
             },
           });
+          // The orders this mark lands on, read before the write and with the write's own `where`
+          // left exactly as it was. Reading first is what lets each marked order carry an event of
+          // its own - the log is keyed per order and this write is per payment. Leaving the `where`
+          // alone is deliberate: narrowing the update to these ids would let an order created in the
+          // gap between this read and that write escape the hold, and a missing hold on a refund
+          // nobody can attribute is a payout hole, while a mark with no event is a log that catches
+          // up. The trade is made in that direction on purpose, and `refundUnattributedOf` is where
+          // the reader is told the column wins it.
+          // In its own try/catch: a read that throws would roll this transaction back and the mark
+          // would never land, which is the failure the after-commit append exists to avoid. A read
+          // that fails costs the log, not the hold.
+          try {
+            markedOrderIds = (
+              await tx.orders.findMany({
+                where: { paymentIntentId: intentId, isDeleted: false },
+                select: { id: true },
+              })
+            ).map((row: { id: string }) => row.id);
+          } catch (readError) {
+            markedOrderIds = [];
+            logger.error(
+              `[stripe] Charge ${charge.id} (payment ${intentId}): the orders to be marked unattributed could not be read, so this mark lands with no event of its own. The column still holds them. ${
+                readError instanceof Error ? readError.message : String(readError)
+              }`
+            );
+          }
+          markInstant = new Date();
           const marked = await tx.orders.updateMany({
             where: { paymentIntentId: intentId, isDeleted: false },
-            data: { refundUnattributedAt: new Date(), updatedAt: new Date() },
+            data: { refundUnattributedAt: markInstant, updatedAt: markInstant },
           });
           // The count is the only thing that says the mark exists, and it is what
           // the sentence below claims and what holds a case on these orders, so the
@@ -3748,6 +3783,46 @@ export const createOrder = async (
             logger.error(
               `[stripe] Charge ${charge.id} (payment ${intentId}): the refund money could not be placed on any order and the orders could not be marked unattributed either - no live order matches this payment now. Nothing holds a case on it and ${unplacedMinor} minor units are unaccounted for. Needs reconciliation.`
             );
+          }
+          // The mark's own events, appended after the transaction commits and one order at a time.
+          // Both of those are the point. After the commit, because an append that threw inside the
+          // transaction would roll the mark back with it, and a lost hold on a refund nobody can
+          // attribute is the hole the mark exists to close; one at a time, because one order's
+          // failed append must not keep the others' events out of the log. What is left is the state
+          // this row already lives with - the column set, the log short of it - and the merge rule
+          // answers it for the reader: the column wins, so these rows still hold.
+          for (const markedOrderId of markedOrderIds) {
+            try {
+              await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+                await recordOrderEventOnly(tx, {
+                  orderId: markedOrderId,
+                  kind: "refund_unattributed",
+                  actorType: "system",
+                  // The payment and the order together: a redelivered drift for the same order finds
+                  // its row and appends nothing, and two orders on one payment get one event each.
+                  // The instant is part of the key, not only the payment and the order: a second
+                  // unattributable refund on the same intent after a person cleared the first is a
+                  // second fact, and a key naming only the pair would append nothing - leaving the
+                  // log's newest word `refund_attributed` while the column says marked.
+                  discriminator: `unattributed:${intentId}:${markedOrderId}:${markInstant.toISOString()}`,
+                  // The mark's own instant, not the append clock: without it the stored event
+                  // answers `new Date()` at append time, after the commit, and the fold's field is
+                  // documented as the mark event's own timestamp - so the column and the log would
+                  // disagree about when the mark happened while the key agreed about which mark.
+                  at: markInstant,
+                  data: null,
+                });
+              });
+            } catch (error) {
+              // Recorded rather than swallowed, and not rethrown: the mark is already committed and
+              // holds. Rethrowing would turn a log failure into a lost hold on money, which is the
+              // worse of the two, so the failure goes to the log the operator reads.
+              logger.error(
+                `[stripe] Charge ${charge.id} (payment ${intentId}): order ${markedOrderId} carries the unattributed mark but its refund_unattributed event could not be appended - the column holds and the order log is short of it. ${
+                  error instanceof Error ? error.message : String(error)
+                }`
+              );
+            }
           }
         } else if (!writeConflict && addedNoFigure && plan) {
           // The plan placed the money and every order already records it: a

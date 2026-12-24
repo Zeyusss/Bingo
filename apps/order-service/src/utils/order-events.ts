@@ -39,6 +39,7 @@ import {
   foldLogState,
   logSilentFields,
   readOrderStateProjection,
+  readOrderStateProjectionCarryingNoMark,
 } from "@packages/utils/order-state";
 import type {
   DeterminedOrderStateFields,
@@ -503,7 +504,12 @@ export const recordOrderEvent = async (
   // is the version this write will land on. If a second writer commits between this read
   // and this write, the row ends one version past the stamp and a reader refuses the
   // snapshot - it is never printed as if it had folded the log it sits on.
-  const readable = readOrderStateProjection(before?.stateProjection ?? null);
+  // A snapshot that predates the unattributable-refund mark is refused by the reader and carried
+  // here: the fold's base wants the fields it does carry, and answering null would make the heal
+  // blank every fact the log never named. The mark itself comes from the log on that path.
+  const readable =
+    readOrderStateProjection(before?.stateProjection ?? null) ??
+    readOrderStateProjectionCarryingNoMark(before?.stateProjection ?? null);
   // A row at version 0 has no events behind it, so the identity is its whole log and there
   // is nothing to read. Anything past 0 has a history, and a snapshot this build cannot
   // read must not stand in for it.
@@ -689,7 +695,12 @@ export const recordOrderEventOnly = async (
   // than the snapshot that is behind it. This writer's own rows are born with their first state,
   // so the heal is the only case here where the snapshot is not the identity - which is exactly
   // the case a fix in the other writer would have missed.
-  const readable = readOrderStateProjection(before?.stateProjection ?? null);
+  // A snapshot that predates the unattributable-refund mark is refused by the reader and carried
+  // here: the fold's base wants the fields it does carry, and answering null would make the heal
+  // blank every fact the log never named. The mark itself comes from the log on that path.
+  const readable =
+    readOrderStateProjection(before?.stateProjection ?? null) ??
+    readOrderStateProjectionCarryingNoMark(before?.stateProjection ?? null);
   const previous = await foldBase(db, event.orderId, readable, heals, Number(versionAsRead ?? 0) > 0);
   const stateProjection = { ...applyOrderEvent(previous, event), version: seq };
 

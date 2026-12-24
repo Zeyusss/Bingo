@@ -153,6 +153,7 @@ const PAID: OrderStateFields = {
   wasDelivered: false,
   wasCancelled: false,
   committedMinor: null,
+  unattributedAt: null,
   unknownKinds: [],
 };
 const EMPTY: OrderStateFields = { ...EMPTY_ORDER_STATE };
@@ -234,6 +235,21 @@ const EXPECTED: Record<string, Expectation> = {
   // refused the answer. The columns it would have moved are the ones that did not move, so the
   // arm decides nothing and the row it lands on is the row it leaves.
   refund_record_refused: { from: PAID, to: { ...PAID } },
+  // The mark's own moment, off the event rather than off the clock: the fold has to answer the
+  // instant the writer stamped, because a replay of the same log has to answer the same instant.
+  // The row carries it as an ISO string, which is what the writer's Date normalizes to.
+  // The instant is the event's own `at`, which this file's builder stamps, and the fold normalizes
+  // it rather than passing it through: a Date from the writer and a string from a replay answer the
+  // same string here, which is what makes the replay check able to compare them.
+  refund_unattributed: { from: PAID, to: { ...PAID, unattributedAt: new Date(AT).toISOString() } },
+  // The clear: the mark comes off, and the fold says so rather than keeping the instant it was
+  // handed. Null rather than absent, because the column the reader merges against answers null.
+  // From a marked row, because that is the shape the clear acts on: a row that carries the instant
+  // loses it, and the row it lands on is the row with the mark off.
+  refund_attributed: {
+    from: { ...PAID, unattributedAt: new Date(AT).toISOString() },
+    to: { ...PAID, unattributedAt: null },
+  },
   chargeback_opened: { from: PAID, to: { ...PAID, moneyState: "disputed" } },
   chargeback_lost: { from: PAID, to: { ...PAID, moneyState: "disputed" } },
   chargeback_won: { from: PAID, to: { ...PAID, moneyState: "paid" } },

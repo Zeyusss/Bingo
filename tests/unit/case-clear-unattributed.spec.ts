@@ -894,15 +894,18 @@ describe("clearing an unattributed refund", () => {
       paymentIntentId: "pi_1",
     };
     db.orders.findUnique.mockResolvedValue({ ...row });
-    // The precondition's read and the marker write's own read both see 0.00; the re-read after the
-    // write is the one made to show a different figure.
-    // The precondition, the add's own read and the marker write's read all see 0.00; the re-read
-    // after the write is the one made to show a different figure.
-    tx.orders.findUnique
-      .mockResolvedValueOnce({ ...row })
-      .mockResolvedValueOnce({ ...row })
-      .mockResolvedValueOnce({ ...row })
-      .mockResolvedValue({ ...row, refundSettledMinor: 250_00 });
+    // Driven by the stored marker rather than by a queue of return values: every read before the
+    // write answers 0.00, the marker write itself moves the stored figure to 250.00 - standing in for
+    // another writer landing between the write and the re-read - and the re-read then answers that.
+    // A queue would have had to grow by one when this cut added a read inside the transaction, and
+    // would go on matching only today's read count; this does not care how many reads precede the
+    // write, only what they answer.
+    let storedMarkerMinor = 0;
+    tx.orders.findUnique.mockImplementation(async () => ({ ...row, refundSettledMinor: storedMarkerMinor }));
+    tx.orders.updateMany.mockImplementation(async (args: any) => {
+      if (args?.data?.refundSettledMinor) storedMarkerMinor = 250_00;
+      return { count: 1 };
+    });
     tx.payment_drifts.updateMany.mockResolvedValue({ count: 1 });
 
     await run({ amountMinor: 200_00 });
@@ -1091,9 +1094,11 @@ describe("clearing an unattributed refund", () => {
     let reads = 0;
     tx.orders.findUnique.mockImplementation(async () => {
       reads += 1;
-      // first clear: the mark is there, 20.00 recorded. Three reads belong to it - the route's own,
-      // the precondition inside the transaction, and the marker read the append's `full` needs.
-      if (reads <= 3) return { refundedMinor: 20_00, refundUnattributedAt: new Date() };
+      // first clear: the mark is there, 20.00 recorded. Four reads belong to it - the route's own,
+      // the precondition inside the transaction, the marker read the append's `full` needs, and the
+      // in-transaction mark read this cut adds. The budget is written out rather than derived from
+      // the code, so a fifth read reds here instead of quietly shifting which clear it belongs to.
+      if (reads <= 4) return { refundedMinor: 20_00, refundUnattributedAt: new Date() };
       // second clear: the first one has cleared the mark and recorded 40.00
       return { refundedMinor: 40_00, refundUnattributedAt: null };
     });
@@ -1104,8 +1109,9 @@ describe("clearing an unattributed refund", () => {
     expect(first.status).toHaveBeenCalledWith(200);
     expect(second.status).toHaveBeenCalledWith(409);
     expect(tx.case_events.create).toHaveBeenCalledTimes(1);
-    // the amount add, the mark clear, the settled marker, and the claim the order-event append makes
-    expect(tx.orders.updateMany).toHaveBeenCalledTimes(4);
+    // the amount add, the mark clear, the settled marker, the claim the order-event append makes, and
+    // the row update the refund_attributed append adds in this cut
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(5);
   });
 
   it("gives up rather than writing over a total that keeps moving", async () => {
@@ -1149,8 +1155,9 @@ describe("clearing an unattributed refund", () => {
 
     expect(res.status).toHaveBeenCalledWith(200);
     expect(res.json).toHaveBeenCalledWith({ cleared: true, amountMinor: 0, refundedMinor: 0 });
-    // nothing is added to the order's total: the only write clears the mark
-    expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    // nothing is added to the order's total: the clear of the mark, and the row update the
+    // refund_attributed append makes - no amount write, which is the claim this case is about.
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(2);
     expect(tx.orders.updateMany).toHaveBeenCalledWith({
       where: expect.objectContaining({ id: "order-1" }),
       data: expect.objectContaining({ refundUnattributedAt: null }),
