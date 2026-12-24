@@ -687,45 +687,12 @@ const describePrismaClient = () => {
   );
 };
 
-const TESTS_CONFIG = "tests/tsconfig.specs.json";
-const TESTS_TEMP_CONFIG = "tests/tsconfig.changed-apps-tests.tmp.json";
-
-const compileChangedTests = (files) => {
-  const target = path.join(ROOT, TESTS_TEMP_CONFIG);
-  let pinned = [];
-  try {
-    const raw = fs.readFileSync(path.join(ROOT, TESTS_CONFIG), "utf8").replace(/^\s*\/\/.*$/gm, "");
-    pinned = (JSON.parse(raw).files || []).map((file) =>
-      path
-        .relative(path.dirname(target), path.resolve(path.dirname(path.join(ROOT, TESTS_CONFIG)), file))
-        .split(path.sep)
-        .join("/"),
-    );
-  } catch (error) {
-    throw new CannotRun(`could not read ${TESTS_CONFIG}: ${error.message}`);
-  }
-  const relative = files.map((file) =>
-    path.relative(path.dirname(target), path.join(ROOT, file)).split(path.sep).join("/"),
-  );
-  try {
-    fs.writeFileSync(
-      target,
-      `${JSON.stringify({ extends: "./tsconfig.specs.json", include: [], files: [...relative, ...pinned] }, null, 2)}\n`,
-      "utf8",
-    );
-  } catch (error) {
-    throw new CannotRun(`could not write ${TESTS_TEMP_CONFIG}: ${error.message}`);
-  }
-  try {
-    return compile(TESTS_TEMP_CONFIG);
-  } finally {
-    try {
-      fs.rmSync(target, { force: true });
-    } catch {
-      // Nothing to do: the file is overwritten by the next run and ignored by git.
-    }
-  }
-};
+// The compile of changed files under tests/ that no project owns used to live here, in
+// `compileChangedTests`, and it moved to `scripts/typecheck-changed-tests.js` along with its own CI
+// step. Two instruments compiling one set is how a green gets counted twice, and the double count is
+// invisible in exactly the case that matters - when one of them stops compiling and the other still
+// does. A set with two owners has no owner. The branch below now names the files and hands them over
+// rather than measuring them, and the step that owns them fails on an error in one.
 
 const nothingToCheck = (changed, compiled, { configMeasured = false, scopeOnly = false } = {}) => {
   if (changed.length === 0) return 0;
@@ -781,22 +748,14 @@ const nothingToCheck = (changed, compiled, { configMeasured = false, scopeOnly =
       // Exit 0, not 3: the workflow reads 3 as "not applicable" and skips the step that would do the
       // compiling. The set is named and the compile step below is the one that measures it.
       return 0;
-    } else {
-      const { errors } = compileChangedTests(otherTests);
-      const result = verdict({ changed, errors });
-      if (result.added.length > 0) {
-        for (const entry of result.added) console.error(`  NEW_ERROR  ${entry.file}  ${entry.code} ${entry.message}`);
-        console.error(
-          `${result.added.length} error(s) in ${new Set(result.added.map((entry) => entry.file)).size} changed file(s) under tests/, compiled scoped to those files.`,
-        );
-        return 1;
-      }
-      // Measured rather than refused: the files were compiled and none of them reported an error.
-      console.log(
-        `compiled ${otherTests.length} changed file(s) under tests/ that no project owns, scoped to them: ${otherTests.join(", ")}`,
-      );
-      return 0;
     }
+    // The compile itself is `scripts/typecheck-changed-tests.js`, which owns these files and runs as
+    // its own step in this job. This step names the set and stops: compiling it here as well would
+    // count one green twice, and the second count is the one nobody would notice going quiet.
+    console.log(
+      `${otherTests.length} changed file(s) under tests/ that no project owns are measured by typecheck-changed-tests, not here: ${otherTests.join(", ")}`,
+    );
+    return 0;
   }
   // A diff with no spec in it and nothing under apps/ or packages/ is a diff this step never had a
   // claim over: docs, a workflow, a script. Failing on it would put a red on every documentation

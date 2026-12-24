@@ -65,15 +65,16 @@ describe("the absence this step reports", () => {
     expect(nothingToCheck(["tests/unit/a.spec.ts"], new Set(["tests/unit/a.spec.ts"]))).toBe(3);
   });
 
-  it("names the harness trees it does not compile, and compiles the helpers instead of refusing them", () => {
+  it("names the harness trees it does not compile, and hands the helpers to the step that measures them", () => {
     // The browser and E2E suites run these; tsc never compiles them.
     expect(nothingToCheck(["tests/ui/click-flows.mjs"], new Set())).toBe(0);
     expect(nothingToCheck(["tests/e2e/seed.mjs"], new Set())).toBe(0);
-    // A helper under tests/ is compiled scoped to itself rather than refused. Refusing it made the
-    // required `typecheck` check unreachable for a cut that touches one - `tests/helpers/` holds
-    // fourteen files and up to 161 specs import one - which is a gate that cannot be satisfied
-    // rather than a gate that refuses to lie. The scope step hands it over and exits 0, because the
-    // workflow reads 3 as "not applicable" and skips the step that would do the compiling.
+    // A helper under tests/ is neither refused nor compiled here any more: this step names it and
+    // hands it to `typecheck-changed-tests`, which compiles it and fails on an error in it. Refusing
+    // it made the required `typecheck` check unreachable for a cut that touches one - `tests/helpers/`
+    // holds fourteen files and up to 161 specs import one - which is a gate that cannot be satisfied
+    // rather than a gate that refuses to lie. The scope step names the set and exits 0, because the
+    // workflow reads 3 as "not applicable" and skips the step that would do the work.
     const logs: string[] = [];
     const write = jest.spyOn(console, "log").mockImplementation((line: unknown) => logs.push(String(line)));
     try {
@@ -82,8 +83,17 @@ describe("the absence this step reports", () => {
       write.mockRestore();
     }
     expect(logs.join("\n")).toContain("will compile 1 changed file(s) under tests/");
-    // And the compile step measures it: a helper that type-checks is a pass, not a refusal.
-    expect(nothingToCheck(["tests/helpers/money-screen.ts"], new Set())).toBe(0);
+
+    // And the step that owns it is named in this one's output, so a reader of a lone run knows where
+    // the measurement went rather than reading a pointer as a pass.
+    const handed: string[] = [];
+    const write2 = jest.spyOn(console, "log").mockImplementation((line: unknown) => handed.push(String(line)));
+    try {
+      expect(nothingToCheck(["tests/helpers/money-screen.ts"], new Set())).toBe(0);
+    } finally {
+      write2.mockRestore();
+    }
+    expect(handed.join("\n")).toContain("measured by typecheck-changed-tests, not here");
   });
 
   it("does not claim the browser flows, which no jest project compiles", () => {
@@ -94,8 +104,19 @@ describe("the absence this step reports", () => {
     expect(nothingToCheck(["tests/ui/click-flows.mjs"], new Set())).toBe(0);
   });
 
-  it("still refuses a spec nothing compiled", () => {
-    expect(() => nothingToCheck(["tests/unit/a.spec.ts"], new Set())).toThrow(CannotRunFromModule);
+  it("hands a test file nothing compiled to the step that owns it, instead of refusing", () => {
+    // The refusal used to live here: a changed file under tests/ that nothing compiled threw, because
+    // neither this step nor the changed-specs one had looked at it. That compile is
+    // `scripts/typecheck-changed-tests.js` now, and it is the step that fails when it measures none of
+    // the files it was handed - so this step names the set and returns 0. The guarantee did not go
+    // away, it moved one step over, and `typecheck-changed-tests.spec.ts` pins it there.
+    const log = jest.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      expect(nothingToCheck(["tests/unit/a.spec.ts"], new Set())).toBe(0);
+      expect(log.mock.calls.map((call) => String(call[0])).join("\n")).toContain("typecheck-changed-tests");
+    } finally {
+      log.mockRestore();
+    }
   });
 });
 
