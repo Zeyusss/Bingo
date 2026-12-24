@@ -123,20 +123,6 @@
       "count": 2
     },
     {
-      "file": "tests/unit/csrf-callers.spec.ts",
-      "line": 203,
-      "code": "TS7006",
-      "message": "Parameter 'entry' implicitly has an 'any' type.",
-      "count": 1
-    },
-    {
-      "file": "tests/unit/csrf-callers.spec.ts",
-      "line": 16,
-      "code": "TS7016",
-      "message": "Could not find a declaration file for module '../../scripts/check-csrf-callers'. 'scripts/check-csrf-callers.js' implicitly has an 'any' type.",
-      "count": 1
-    },
-    {
       "file": "tests/unit/csrf-double-submit.spec.ts",
       "line": 45,
       "code": "TS2769",
