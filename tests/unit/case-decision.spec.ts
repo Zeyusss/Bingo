@@ -5036,3 +5036,53 @@ describe("a hand payout that covers part of the decision", () => {
     expect(reversalIds()).toEqual(["case-settled:case-1:0:instapay-2"]);
   });
 });
+
+// The loud end of a refund recorded past the order's total.
+//
+// `case-decision.ts` writes two things when `recordRefundedMinor` answers `overTotal`: a warning for
+// whoever reads logs, and a `refund_over_total` case event for the admin who decided the case.
+// Neither was pinned by anything. `tests/unit/case-event-words-refund-over-total.spec.ts` pins the
+// admin's words for that kind from a hand-built event object and says in its own comment that it
+// does not go through the decision path, and nothing else in the tree names the kind. So the block
+// could be deleted with every suite green, and the one line telling an admin an order went past its
+// total would stop being written.
+//
+// What this case does not cover: the `logger.warning` beside the event. Nothing in this file doubles
+// the structured logger, so deleting that call alone stays green - the event and the warning are one
+// block, and this pins the half a reader sees without opening a log.
+describe("a decision that records a refund past the order's total", () => {
+  it("writes the case event an admin reads, not only the log line", async () => {
+    const { recordRefundedMinor } = require("../../apps/order-service/src/utils/order-refund-record");
+    recordRefundedMinor.mockClear();
+    provider(async () => ({
+      provider: "stripe",
+      refunded: true,
+      pending: false,
+      reference: "re_over_total",
+      message: "refunded",
+    }));
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_over_total",
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: null });
+    // The writer's own answer, and the only way this arm is reachable: an order worth 80.00 whose
+    // recorded total stands at 125.00 once this decision's 80.00 is counted.
+    recordRefundedMinor.mockResolvedValueOnce({ ok: true, refundedTotal: 12_500, overTotal: true });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: true });
+    const events = prisma.__tx.case_events.create.mock.calls.map((call: any[]) => call[0]?.data);
+    const overTotal = events.find((data: any) => data?.kind === "refund_over_total");
+    expect(overTotal).toBeTruthy();
+    expect(overTotal.actorType).toBe("system");
+    expect(overTotal.amountMinor).toBe(80_00);
+    // Both figures, so the note is checkable against the record rather than only readable: what is
+    // now recorded against the order, and what the order is worth.
+    expect(overTotal.note).toContain("12500");
+    expect(overTotal.note).toContain("8000");
+  });
+});
