@@ -19,6 +19,15 @@ export const unset = (field: string) => ({
   OR: [{ [field]: null }, { [field]: { isSet: false } }],
 });
 
+// The same field, held to the value a caller read before it writes.
+//
+// A write whose figure was computed from a read has to refuse a row that moved between the two,
+// and on an optional column that means matching the value the read saw - including the absent
+// shape, which a bare `{ field: null }` does not match. A read that saw nothing therefore matches
+// either absent form and nothing else: the column being written for the first time is not a change.
+export const sameOptionalValueAsRead = (field: string, value: string | null | undefined) =>
+  value === null || value === undefined ? unset(field) : { [field]: value };
+
 // For an optional isDeleted (Boolean?): products.isDeleted and shops.isDeleted
 // are optional, so older rows have it absent. `isDeleted: false`, `{ not: true }`
 // and `NOT: { isDeleted: true }` all skip those rows. Only this two-arm OR keeps

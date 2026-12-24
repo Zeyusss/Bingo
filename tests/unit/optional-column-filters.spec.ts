@@ -32,7 +32,7 @@ import { receiptSweepQuery, receiptSweepWhere } from '../../apps/order-service/s
 // So the wheres are pure exported functions and this file asserts their clause
 // shape without a database. A mocked prisma can never prove what a filter means.
 import { prismaDouble } from "../helpers/prisma-double";
-import { notDeletedOptional, unset } from "../../packages/libs/mongo/unset";
+import { notDeletedOptional, sameOptionalValueAsRead, unset } from "../../packages/libs/mongo/unset";
 import { unclearedDriftWhere } from "../../packages/utils/payment-drift";
 import {
   notReopenedFor,
@@ -1844,5 +1844,20 @@ describe("the relation and count selections, pinned as clauses", () => {
     });
     // And the predicate is doing the work: the same rows with a predicate nothing accepts is zero.
     expect(await countOrderCasesWhere(client as any, "o1", () => false)).toBe(0);
+  });
+});
+
+describe("the clause that holds an optional column to the value a read saw", () => {
+  it("asks for the value when the read saw one, and for either absent shape when it did not", () => {
+    // A write whose figure was computed from a read refuses a row that moved between the two. On an
+    // optional column the "no value" case has two stored forms, and a bare `{ field: null }` matches
+    // only one of them - so a read that saw nothing has to accept both, and nothing else: a column
+    // being written for the first time is not the row moving.
+    expect(sameOptionalValueAsRead("refundStatus", "refunded")).toEqual({ refundStatus: "refunded" });
+    expect(sameOptionalValueAsRead("refundStatus", null)).toEqual(unset("refundStatus"));
+    expect(sameOptionalValueAsRead("refundStatus", undefined)).toEqual(unset("refundStatus"));
+    // The pair a caller must not write: a value pin that also accepts absence would let the column
+    // be cleared under a write that computed a figure from it.
+    expect(sameOptionalValueAsRead("refundStatus", "refunded")).not.toEqual(unset("refundStatus"));
   });
 });

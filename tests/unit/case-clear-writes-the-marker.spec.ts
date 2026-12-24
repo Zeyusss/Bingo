@@ -86,6 +86,16 @@ const readAs = (r: Record<string, any>) => {
   db.orders.findUnique.mockResolvedValue({ ...r });
 };
 
+// Answers the marker write from the row the collection holds, and lets every other write in the
+// transaction land: the mark clear runs before the marker write, so a double that evaluates it too
+// refuses the request one write early and the case then asserts a write that is never attempted.
+const answerMarkerWrites = (current: Record<string, any>) =>
+  tx.orders.updateMany.mockImplementation(async (args: any) => {
+    const data = args?.data ?? {};
+    if (!("refundSettledMinor" in data || "refundSettledAt" in data)) return { count: 1 };
+    return { count: whereMatches(args?.where, current) ? 1 : 0 };
+  });
+
 const markerWrites = () =>
   tx.orders.updateMany.mock.calls
     .map(([args]: any[]) => args)
@@ -106,6 +116,24 @@ const promotionLands = (where: any, status: string | null | undefined) =>
     if (arm?.refundStatus?.isSet === false) return status === null || status === undefined;
     return false;
   });
+
+// The write's where, evaluated against the row the collection holds, because a double that answers a
+// fixed count makes every row look writable - including one that moved between the read and the
+// write, which is the whole question these two cases ask.
+const whereMatches = (where: any, current: Record<string, any>): boolean => {
+  if (!where) return true;
+  if (Array.isArray(where.AND) && !where.AND.every((arm: any) => whereMatches(arm, current))) return false;
+  if (Array.isArray(where.OR) && !where.OR.some((arm: any) => whereMatches(arm, current))) return false;
+  return Object.entries(where).every(([field, want]: [string, any]) => {
+    if (field === "AND" || field === "OR") return true;
+    const have = current[field];
+    if (want && typeof want === "object") {
+      if ("isSet" in want) return want.isSet === false ? have === undefined : have !== undefined;
+      return false;
+    }
+    return have === want;
+  });
+};
 
 beforeEach(() => {
   // The raw command's store lives as long as this file's mocked client, so it starts each case
@@ -130,7 +158,7 @@ describe("a clear raises the settled marker", () => {
     expect(writes[0].where).toEqual({
       id: "order-1",
       refundedMinor: 500_00,
-      AND: [{ refundSettledMinor: 0 }],
+      AND: [{ refundSettledMinor: 0 }, { refundStatus: "manual_pending" }],
     });
     // the marker started at 0, so this write is the increment and never an assignment
     // to the total: a part refund followed by the rest has to add, not overwrite
@@ -152,7 +180,10 @@ describe("a clear raises the settled marker", () => {
 
     await run({ amountMinor: 200_00 });
 
-    expect(markerWrites()[0].where.AND).toEqual([{ refundSettledMinor: 0 }]);
+    expect(markerWrites()[0].where.AND).toEqual([
+      { refundSettledMinor: 0 },
+      { refundStatus: "manual_pending" },
+    ]);
   });
 
   it("reads the marker and the status inside the transaction, not from the route's read", async () => {
@@ -169,6 +200,44 @@ describe("a clear raises the settled marker", () => {
       .filter((select: any) => select && "refundSettledMinor" in select);
     expect(selects.length).toBeGreaterThan(0);
     expect(markerWrites()[0].data.refundSettledMinor).toEqual({ increment: 200_00 });
+  });
+
+  it("refuses the write when the row's status moved to refunded between the read and the write", async () => {
+    // On a row with no marker the builder starts the column at the committed total when the status
+    // says "refunded" and at this write's own amount otherwise - so the status is one of the three
+    // inputs the figure was computed from, and it is read with the marker. A clear that lands in
+    // between changes which of the two the figure should have been, and the undercounted direction
+    // is the one that pays: a marker below what moved reads as "still owed" and a person pays a
+    // decision that already settled. The write is refused instead.
+    readAs(row({ refundSettledMinor: null, refundStatus: "manual_pending" }));
+    // The row as the collection holds it after the add: 300.00 committed plus this 200.00 clear, and
+    // the status moved. Only the marker write is evaluated against it - the mark clear above it is a
+    // different write, and a double that refuses that one never reaches the write under test.
+    const movedRow = row({ refundSettledMinor: null, refundStatus: "refunded", refundedMinor: 500_00 });
+    answerMarkerWrites(movedRow);
+
+    const res = await run({ amountMinor: 200_00 });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    // The pin names the status the transaction read, not the one the row carries now.
+    expect(markerWrites()[0].where.AND).toContainEqual({ refundStatus: "manual_pending" });
+    expect(whereMatches(markerWrites()[0].where, movedRow)).toBe(false);
+  });
+
+  it("still clears a row whose status column was never written", async () => {
+    // The other direction, and the reason the pin is not a bare equality: a row written before the
+    // column existed carries no status at all, and that is exactly the markerless shape the arm
+    // exists for. A `refundStatus: null` filter matches nothing on Mongo for such a row, so the
+    // clear would refuse money it is supposed to record.
+    const absent = row({ refundSettledMinor: null });
+    delete (absent as any).refundStatus;
+    readAs(absent);
+    answerMarkerWrites({ ...absent, refundedMinor: 500_00 });
+
+    const res = await run({ amountMinor: 200_00 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(markerWrites()[0].data.refundSettledMinor).toBe(200_00);
   });
 
   it("starts the marker at the amount moved on a row that has no marker at all", async () => {
