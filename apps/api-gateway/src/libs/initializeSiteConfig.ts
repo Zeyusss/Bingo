@@ -87,7 +87,10 @@ const initializeConfig = async () => {
               "Pet Grooming",
               "Pet Toys",
             ],
-            "Toys Games":[
+            // Keyed by the category's own label. It said "Toys Games" here, without the ampersand, under a
+            // category called "Toys & Games" - so a seller picking that category got an empty
+            // subcategory list under a field the form requires, and could not list a toy at all.
+            "Toys & Games": [
               "Sports & Outdoor Recreation",
               "Games & Puzzles",
               "Toys",
