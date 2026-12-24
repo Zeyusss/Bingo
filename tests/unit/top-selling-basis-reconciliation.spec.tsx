@@ -10,7 +10,6 @@
 //
 // The response carries the gross beside the refunds it subtracted, the same pair the
 // payments summary carries (row 407), and the card names the difference in words.
-import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 jest.mock("@packages/libs/prisma", () => ({

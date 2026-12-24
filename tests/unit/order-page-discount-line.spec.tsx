@@ -7,7 +7,6 @@
 // anyone reading it. Both numbers are true; the page has to say which is which.
 //
 // This renders the real page and reads the discount line.
-import React from "react";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 
 jest.mock("next/navigation", () => ({

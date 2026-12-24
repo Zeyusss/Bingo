@@ -12,7 +12,6 @@
 // This renders the real list with two such rows and looks at the screen. The
 // render is the only coverage the column has: the page-level spec for the detail
 // screen cannot see it, which is why this file exists.
-import React from "react";
 import { render, screen, cleanup, within } from "@testing-library/react";
 
 jest.mock("next/navigation", () => ({

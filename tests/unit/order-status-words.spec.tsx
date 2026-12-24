@@ -13,7 +13,6 @@
 // The buyer's assertions are here on purpose: the move must not reword a screen
 // that was already right, so every word the buyer reads is pinned as it was
 // before the function moved.
-import React from "react";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 
 jest.mock("next/navigation", () => ({

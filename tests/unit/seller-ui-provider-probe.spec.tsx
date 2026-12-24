@@ -38,7 +38,6 @@ jest.mock("../../apps/seller-ui/src/context/web-socket-context", () => ({
   WebSocketProvider: ({ children }: any) => children,
 }));
 
-import React from "react";
 import { render, waitFor, cleanup } from "@testing-library/react";
 import Providers from "../../apps/seller-ui/src/app/provider";
 

@@ -10,7 +10,6 @@
 // the prices use. This renders the real header bar and asserts the first paint:
 // it says EGP, the other two currencies are absent, and nothing in it is a
 // control that could bring the choice back.
-import React from "react";
 import { render, screen, cleanup, fireEvent } from "@testing-library/react";
 
 jest.mock("next/image", () => ({

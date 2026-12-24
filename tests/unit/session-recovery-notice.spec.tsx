@@ -9,7 +9,6 @@
 // until a refresh works or the seller reloads. These cases hold the two things the
 // row is about: it does not expire on its own, and it goes away when the condition
 // does.
-import React from "react";
 import fs from "fs";
 import path from "path";
 import { render, screen, act, cleanup } from "@testing-library/react";

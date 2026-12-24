@@ -10,7 +10,6 @@
 // read as settled to the seller and to support. The buyer page already decided
 // this by what the line holds; these drive the real seller and admin pages the
 // same way and look at the screen.
-import React from "react";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 
 jest.mock("next/navigation", () => ({

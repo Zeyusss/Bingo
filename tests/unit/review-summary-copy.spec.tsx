@@ -11,7 +11,6 @@
 //
 // The fix names both numbers rather than picking one, so these tests read the
 // sentence a buyer reads, and the render test proves the component prints it.
-import React from "react";
 import { render, screen, cleanup } from "@testing-library/react";
 import { reviewSummary } from "../../apps/user-ui/src/shared/utils/review-summary";
 import ReviewSummary from "../../apps/user-ui/src/shared/components/review-summary";

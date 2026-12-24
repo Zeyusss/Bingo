@@ -7,7 +7,6 @@
 //
 // Rendered through react-dom/server rather than a DOM: the assertion is about
 // what the component outputs for a given body, and that needs no document.
-import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 // admin-ui resolves "@/utils/..." through its Next tsconfig, which Jest does not

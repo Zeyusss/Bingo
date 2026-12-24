@@ -12,7 +12,6 @@
 // This renders the shelf with more products than the endpoint can send: eleven.
 // Before the change the button appeared at eleven and never at ten; now it does
 // not appear at all, and the eight cards the section draws are still there.
-import React from "react";
 import { render, cleanup, waitFor } from "@testing-library/react";
 
 const user = { id: "user-1", name: "Buyer" };

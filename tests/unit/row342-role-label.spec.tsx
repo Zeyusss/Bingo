@@ -10,7 +10,6 @@
 // select had no label and no id, so nothing associated it with any text.
 // A source scan would not catch the half that matters here: the label has to be
 // associated, not merely present somewhere above the control.
-import React from "react";
 import { render, screen, within, fireEvent, cleanup } from "@testing-library/react";
 
 jest.mock(

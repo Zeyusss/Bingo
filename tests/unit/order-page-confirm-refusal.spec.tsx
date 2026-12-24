@@ -7,7 +7,6 @@
 // Same rule as the report button: the confirmation used to fail silently on
 // screen, leaving the button live over work that may already have been done, so
 // a second click was invited on the strength of an answer that never arrived.
-import React from "react";
 import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 
 jest.mock("next/navigation", () => ({
