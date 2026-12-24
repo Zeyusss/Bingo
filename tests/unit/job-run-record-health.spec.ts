@@ -53,13 +53,6 @@ const run = {
   error: "boom",
 };
 
-const makeRes = () => {
-  const res: any = {};
-  res.status = jest.fn().mockReturnValue(res);
-  res.json = jest.fn().mockReturnValue(res);
-  return res;
-};
-
 beforeEach(() => {
   jest.clearAllMocks();
   resetJobRunRecordHealth();

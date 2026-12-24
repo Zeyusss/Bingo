@@ -60,13 +60,6 @@
       "count": 1
     },
     {
-      "file": "tests/unit/cart-one-price.spec.ts",
-      "line": 22,
-      "code": "TS6133",
-      "message": "'couponUncheckedMessage' is declared but its value is never read.",
-      "count": 1
-    },
-    {
       "file": "tests/unit/case-escalation-rounds.spec.ts",
       "line": 347,
       "code": "TS2345",
@@ -180,13 +173,6 @@
     },
     {
       "file": "tests/unit/help-request-answer.spec.ts",
-      "line": 425,
-      "code": "TS6133",
-      "message": "'result' is declared but its value is never read.",
-      "count": 1
-    },
-    {
-      "file": "tests/unit/help-request-answer.spec.ts",
       "line": 485,
       "code": "TS7006",
       "message": "Parameter 'body' implicitly has an 'any' type.",
@@ -218,13 +204,6 @@
       "line": 2,
       "code": "TS6133",
       "message": "'React' is declared but its value is never read.",
-      "count": 1
-    },
-    {
-      "file": "tests/unit/job-run-record-health.spec.ts",
-      "line": 56,
-      "code": "TS6133",
-      "message": "'makeRes' is declared but its value is never read.",
       "count": 1
     },
     {
@@ -403,13 +382,6 @@
       "count": 1
     },
     {
-      "file": "tests/unit/product-cleanup-window.spec.ts",
-      "line": 80,
-      "code": "TS6133",
-      "message": "'db' is declared but its value is never read.",
-      "count": 7
-    },
-    {
       "file": "tests/unit/public-shop-preview.spec.ts",
       "line": 59,
       "code": "TS2345",
@@ -477,13 +449,6 @@
       "line": 238,
       "code": "TS2339",
       "message": "Property 'refundStatus' does not exist on type '{ id: string; status: string; paymentIntentId: string; sessionId: string; checkoutExpiresAt: Date; items: never[]; paidIntentSeenAt: Date; }'.",
-      "count": 1
-    },
-    {
-      "file": "tests/unit/refresh-refusal-cookies.spec.ts",
-      "line": 60,
-      "code": "TS6133",
-      "message": "'jwt' is declared but its value is never read.",
       "count": 1
     },
     {
@@ -641,13 +606,6 @@
       "count": 5
     },
     {
-      "file": "tests/unit/stripe-webhook-lost-claim.spec.ts",
-      "line": 101,
-      "code": "TS6133",
-      "message": "'claimValue' is declared but its value is never read.",
-      "count": 1
-    },
-    {
       "file": "tests/unit/top-selling-basis-reconciliation.spec.tsx",
       "line": 13,
       "code": "TS6133",
@@ -687,13 +645,6 @@
       "line": 13,
       "code": "TS6133",
       "message": "'React' is declared but its value is never read.",
-      "count": 1
-    },
-    {
-      "file": "tests/unit/ui-noise-masks.spec.ts",
-      "line": 13,
-      "code": "TS6133",
-      "message": "'NOISE' is declared but its value is never read.",
       "count": 1
     },
     {

@@ -720,7 +720,7 @@ it("a commit the seller never saw cannot be answered a second time", async () =>
   prisma.$transaction.mockImplementationOnce(async (fn: any) => {
     begin();
     try {
-      const result = await fn(asTransactionHandle((globalThis as any).__double.tx));
+      await fn(asTransactionHandle((globalThis as any).__double.tx));
       commit();
       throw new Error("the connection dropped after the commit");
     } finally {

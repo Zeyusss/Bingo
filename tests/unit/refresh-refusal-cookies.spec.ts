@@ -57,7 +57,6 @@ jest.mock("../../apps/auth-service/src/utils/password-hash", () => ({
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 
 import crypto from "crypto";
-import jwt from "jsonwebtoken";
 import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import { REFRESH_COOKIE_BY_ROLE } from "@packages/libs/auth/cookie-options";
