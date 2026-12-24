@@ -43,14 +43,22 @@ describe("typecheck-changed-specs", () => {
   });
 
   it("passes an error the baseline records and fails one it does not, in the same file", () => {
-    const recorded = BASELINE.errors.find((entry: BaselineEntry) => entry.file === CHANGED && entry.code === "TS6133");
-    expect(recorded).toBeTruthy();
+    // The recorded entry is taken from the baseline instead of being named here. Naming one file
+    // and one code made this case depend on that entry surviving, and the sweep that emptied the
+    // baseline removed the last TS6133 in it - which is the outcome the sweep was for - so the
+    // case went red by succeeding. What it tests is the match, not which entry it matched.
+    const recorded = BASELINE.errors.find((entry: BaselineEntry) => entry.file !== UNTOUCHED);
+    if (!recorded) {
+      throw new Error(
+        "the baseline records no error outside " + UNTOUCHED + ", so this case has nothing to match a recorded error against and cannot run",
+      );
+    }
     const sameError = parse(line(recorded.file, recorded.code, recorded.message));
-    expect(verdict({ changed: [CHANGED], errors: sameError, baseline: BASELINE }).added).toEqual([]);
+    expect(verdict({ changed: [recorded.file], errors: sameError, baseline: BASELINE }).added).toEqual([]);
 
-    const alsoRecorded = parse(line(CHANGED, "TS9999", "a message the baseline has never seen"));
-    const mixed = verdict({ changed: [CHANGED], errors: [...sameError, ...alsoRecorded], baseline: BASELINE });
-    expect(mixed.added).toEqual([{ file: CHANGED, code: "TS9999", message: "a message the baseline has never seen" }]);
+    const alsoRecorded = parse(line(recorded.file, "TS9999", "a message the baseline has never seen"));
+    const mixed = verdict({ changed: [recorded.file], errors: [...sameError, ...alsoRecorded], baseline: BASELINE });
+    expect(mixed.added).toEqual([{ file: recorded.file, code: "TS9999", message: "a message the baseline has never seen" }]);
     expect(mixed.scoped).toHaveLength(2);
   });
 
