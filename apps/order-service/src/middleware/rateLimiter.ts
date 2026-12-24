@@ -13,11 +13,26 @@ const logger = createLogger('order-service');
  * - so without this the "shared bucket" is two copies of the same strings, and
  * editing one copy splits the allowance with the suite still green.
  */
+/**
+ * The ceiling both admin case limiters spend, read from the environment like every other limiter
+ * on the platform (`ADMIN_MFA_RATE_LIMIT_MAX`, `RATE_LIMIT_ORDER_PAYMENT_MAX`, the seller read
+ * ceilings): an operator working a backlog needs the headroom without a deploy.
+ *
+ * A value that is not a positive whole number is NOT read as "no limit". A typo or a stray empty
+ * string must not remove the ceiling, so an unusable value keeps the production default rather
+ * than counting nothing - the failure a configurable limit has to be built against.
+ */
+const rawMax = (process.env.RATE_LIMIT_ADMIN_CASE_MAX || '').trim();
+// Digits only, not `parseInt`: parseInt reads "1e3" as 1 and "5.5" as 5, both positive whole
+// numbers, so an operator writing a thousand would get one case action a minute. A value that is
+// not plain digits is not read at all and the default stands.
+const ADMIN_CASE_MAX = /^[1-9][0-9]*$/.test(rawMax) ? Number(rawMax) : 20;
+
 export const ADMIN_CASE_LIMIT = {
   /** The Redis prefix both limiters count under. */
   prefix: 'order-case-admin',
   windowMs: 60 * 1000,
-  max: 20,
+  max: ADMIN_CASE_MAX,
   /**
    * The case routes' words for a refused request. It lives here, not in the
    * routes file, so the two limiters' messages cannot drift into one another:
