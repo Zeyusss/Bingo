@@ -70,11 +70,14 @@ jest.mock("@packages/mail", () => ({
   sendEmail: jest.fn().mockResolvedValue(undefined),
 }));
 
+// The line an operator reads, kept where a case can see it: a failure path that is asserted only by
+// "the request still answered" cannot tell a logged refusal from a swallowed one.
+const mockLogLines: any[] = [];
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({
     info: jest.fn(),
     warning: jest.fn(),
-    error: jest.fn(),
+    error: jest.fn((line: any) => mockLogLines.push(String(line))),
     debug: jest.fn(),
   }),
 }));
@@ -404,8 +407,10 @@ describe("payment succeeded on a replaced session", () => {
 // refuses that shape as unprovable - so a hand payout on one of these orders was
 // refused rather than priced, and the buyer's page had no settled figure to read.
 describe("a refund record that lands between the gate read and the claim", () => {
-  // This describe installs implementations rather than queued values, and the file's shared reset is
-  // `jest.clearAllMocks()` - which clears CALLS and keeps IMPLEMENTATIONS. Without this afterEach the
+  // This describe installs implementations rather than queued values, and the reset this file uses
+  // is `jest.clearAllMocks()` - jest's, which clears CALLS and keeps IMPLEMENTATIONS. The property
+  // belongs to that call, not to this file: change the shared hook to `resetAllMocks` and this trap
+  // goes away, which is why the sentence names the jest behaviour rather than the file. Without this afterEach the
   // doubles leak into every case below and refuse the claims they expect to succeed, which is what
   // made three of them fail while passing alone. `resetAllMocks` on the file's own hook would work
   // too, and it re-opens every case in the file; this scopes the reset to the describe that needs it.
@@ -463,7 +468,50 @@ describe("a refund record that lands between the gate read and the claim", () =>
     // note is `refund_committed` rather than `refund_settled`. The expectation was wrong, not the
     // product.
     expect(noted[0].kind).toBe("refund_committed");
+    // The ARM, named. The note carries no `arm` field - the arm lives in the discriminator - so this
+    // is the assertion that says which of the two sites noted. Without it this case stays green when
+    // EITHER site's guard is reverted alone, because the pair masks each other: the claim notes and
+    // the reclaim's note is skipped, or the claim is silent and the reclaim speaks. A case that stays
+    // green when half of a duplicated pair is broken is aimed one level off the thing it names.
+    expect(noted[0].discriminator).toContain(":replaced-session-owned-elsewhere");
+    expect(noted[0].discriminator).not.toContain("reclaim");
     expect(noted[0].data.note).toContain("manual_pending");
+  });
+
+  it("answers the request and logs when the re-read throws", async () => {
+    // "A failed re-read costs the note, not the request" is a claim about a catch block, and nothing
+    // drove it. This makes the re-read throw and asserts both halves: the handler still answers, and
+    // the line an operator reads is written.
+    db.orders.findMany.mockResolvedValue([pending, abandoned]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    db.orders.updateMany.mockImplementation(async (args: any) =>
+      args?.data?.status === "Cancelled" ? { count: 0 } : { count: 1 },
+    );
+    mockLogLines.length = 0;
+    // Thrown only for the re-read's own select - `{ id, status, total, refundStatus }` - because
+    // `findUnique` is also how the event writer reads the row it is about to append to, and a double
+    // that throws for everything would be testing a broken transaction rather than this catch.
+    db.orders.findUnique.mockImplementation(async (args: any) => {
+      const keys = Object.keys(args?.select ?? {}).sort().join(",");
+      if (keys === "id,refundStatus,status,total") throw new Error("connection reset");
+      return {
+        id: args?.where?.id,
+        status: "pending_payment",
+        total: 200,
+        refundStatus: null,
+        stateVersion: 1,
+        stateProjection: null,
+        lastEventAt: null,
+      };
+    });
+
+    const { res } = await run();
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(notedRows()).toEqual([]);
+    expect(mockLogLines.join(" | ")).toContain("could not be re-read");
   });
 
   it("says nothing when the row the claim met carries no refund record either", async () => {
