@@ -52,6 +52,9 @@ const snapshot = (over: Record<string, unknown> = {}, without?: string) => {
     caseOpen: false,
     wasDelivered: false,
     wasCancelled: false,
+    // Carried for the same reason as the three above: the reader refuses a snapshot that does not
+    // name every field the fold writes, and the mark's instant is one of them.
+    unattributedAt: null,
     unknownKinds: [],
     ...over,
   };

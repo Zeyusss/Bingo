@@ -47,6 +47,9 @@ const staleSnapshot: OrderStateProjection = {
   wasDelivered: false,
   wasCancelled: false,
   committedMinor: null,
+  // The mark's instant is a field the fold writes, so a projection literal has to carry it: the
+  // reader refuses one that does not name every field, and a literal without it does not compile.
+  unattributedAt: null,
   unknownKinds: [],
 };
 

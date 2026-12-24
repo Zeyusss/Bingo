@@ -1099,6 +1099,71 @@ describe("charge.refunded", () => {
     expect(message).toContain("clear the mark from the case");
   });
 
+  it("appends one refund_unattributed event per marked order, carrying the mark's own instant", async () => {
+    // The write this cut exists to add was observed by nothing: removing the whole append loop left
+    // every suite green. This case holds the append's shape - one row per marked order, the system as
+    // the actor, a key naming the payment, the order and the instant - and the instant itself, which
+    // is the field the fold reads and the one the writer would otherwise stamp with its own clock.
+    charges.retrieve.mockRejectedValue(new Error("stripe is down"));
+    db.orders.findMany.mockResolvedValue([
+      { ...order, id: "o1", total: 400 },
+      { ...order, id: "o2", total: 400, shop: { sellerId: "seller-2" } },
+    ]);
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 30000, currency: "egp" });
+
+    const marked = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .find((w: any) => w?.data?.refundUnattributedAt);
+    const instant = marked.data.refundUnattributedAt as Date;
+    const appended = db.order_events.create.mock.calls
+      .map((c: any) => c[0].data)
+      .filter((e: any) => e.kind === "refund_unattributed");
+
+    expect(appended.map((e: any) => e.orderId).sort()).toEqual(["o1", "o2"]);
+    for (const event of appended) {
+      expect(event.actorType).toBe("system");
+      // The writer prefixes the key with the kind and the order, so the whole stored key is asserted
+      // rather than the discriminator alone: a key that lost either half would still match a `toContain`.
+      expect(event.idempotencyKey).toBe(
+        `refund_unattributed:${event.orderId}:unattributed:pi_1:${event.orderId}:${instant.toISOString()}`,
+      );
+      // The stored instant is the mark's, so a replay answers the moment the column records rather
+      // than the moment the append ran after the commit.
+      expect(event.at).toBe(instant);
+    }
+  });
+
+  it("keeps the other orders' events when one append throws, and the mark holds on both", async () => {
+    // The per-order try/catch exists so one order's failed append cannot keep the others out of the
+    // log, and so a throwing append cannot take the mark down with it. Nobody had driven either half.
+    charges.retrieve.mockRejectedValue(new Error("stripe is down"));
+    db.orders.findMany.mockResolvedValue([
+      { ...order, id: "o1", total: 400 },
+      { ...order, id: "o2", total: 400, shop: { sellerId: "seller-2" } },
+    ]);
+    const creating = db.order_events.create.getMockImplementation();
+    // Recorded as they succeed rather than read off `mock.calls`: a call that throws is still a call,
+    // so the calls list cannot tell an appended row from an attempted one.
+    const appendedFor: string[] = [];
+    db.order_events.create.mockImplementation(async (args: any) => {
+      if (args?.data?.orderId === "o1") throw new Error("the log is down for this order");
+      if (args?.data?.kind === "refund_unattributed") appendedFor.push(args.data.orderId);
+      return args?.data ?? {};
+    });
+    try {
+      await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 30000, currency: "egp" });
+    } finally {
+      db.order_events.create.mockImplementation(creating);
+    }
+
+    expect(appendedFor).toEqual(["o2"]);
+    // The mark landed for every order on the payment, including the one whose event did not.
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { paymentIntentId: "pi_1", isDeleted: false },
+      data: { refundUnattributedAt: expect.any(Date), updatedAt: expect.any(Date) },
+    });
+  });
+
   it("does not mark a payment unattributed when its money is already recorded", async () => {
     // A replayed event, or a refund this platform issued and recorded before the
     // webhook arrived. Nothing to write, and no unattributed mark: marking here
@@ -1465,7 +1530,22 @@ describe("charge.refunded", () => {
     expect(store.o1 + store.o2).toBe(5000);
     expect(store.o2).toBeGreaterThanOrEqual(2000);
     // Exactly one rebuild, and every write of the figure is guarded.
-    expect(db.orders.findMany).toHaveBeenCalledTimes(2);
+    //
+    // Counted by what each read ASKS FOR rather than by how many there were: the plan read selects
+    // the whole row and the unattributed mark's read selects `{ id: true }` alone, so a bare count
+    // stops meaning "exactly one rebuild" the moment the branch reads once more. A second
+    // rebuild-shaped read reds this; the mark's read does not.
+    //
+    // The mark's read is named by its select, so if it ever selects more than `id` this assertion
+    // reports three plan reads. That is the assertion working, not a bug: it is saying it can no
+    // longer tell the reads apart.
+    const markReads = db.orders.findMany.mock.calls.filter((c: any) => {
+      const select = c[0]?.select;
+      return !!select && Object.keys(select).length === 1 && select.id === true;
+    });
+    const planReads = db.orders.findMany.mock.calls.filter((c: any) => !markReads.includes(c));
+    expect(markReads).toHaveLength(1);
+    expect(planReads).toHaveLength(2);
     const writes = db.orders.updateMany.mock.calls
       .map((c: any) => c[0])
       .filter((w: any) => typeof w.data?.refundedMinor === "number");

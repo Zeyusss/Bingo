@@ -123,6 +123,10 @@ it("reads the log only for the rows whose snapshot cannot answer", async () => {
     wasDelivered: true,
     wasCancelled: false,
     committedMinor: null,
+    // A readable snapshot carries every required field. This one is a current snapshot written
+    // before the unattributable-refund mark had a field, so the field is present as null rather than
+    // making the row unreadable and sending the case down the log path it is not about.
+    unattributedAt: null,
     unknownKinds: [],
   };
   db.orders.findMany.mockResolvedValue([

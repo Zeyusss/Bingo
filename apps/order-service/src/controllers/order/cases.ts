@@ -81,7 +81,7 @@ import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalatio
 import { pickCaseOwner } from "../../utils/case-owner";
 import { orderTotalMinor, refundRecord, refundStatusPromotion, refundedMinorRefusal, releaseRefundedMinor, sameNumberAsRead, settledMarkerFor, withRefundedMinor } from "../../utils/order-refund-record";
 import { settledRefundMovement } from "@packages/utils/settled-refund-movement";
-import { recordOrderEventIn } from "../../utils/order-events";
+import { recordOrderEventIn, recordOrderEventOnly } from "../../utils/order-events";
 import { SELLER_ENTRY, rowAmountMinor, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import { formatEgp } from "@packages/utils/currency";
@@ -3040,6 +3040,21 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             { code: "CASE_ORDER_GONE" },
           );
         }
+        // The clear carries an event of its own, in the same transaction as the clear: the mark had
+        // two states and neither was in the log, so a projection could say a row was marked and
+        // never that it stopped being marked. The event's instant is the write's own `now`, which is
+        // the moment the mark came off.
+        await recordOrderEventOnly(tx, {
+          orderId: order.id,
+          kind: "refund_attributed",
+          actorType: "admin",
+          actorId: adminId ?? null,
+          // The order, the instant and the person: a mark can be set and cleared more than once, so
+          // the key names this clear rather than the order's single transition.
+          discriminator: `attributed-clear:${order.id}:${now.toISOString()}`,
+          at: now,
+          data: null,
+        });
         // The payment row is cleared in the same transaction as the order's mark and the figure, so
         // the hold and the amount on the books cannot disagree: a committed clear leaves neither
         // the order column nor the payment row holding the case, and a rolled-back one leaves both.

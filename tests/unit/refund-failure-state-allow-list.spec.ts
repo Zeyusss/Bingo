@@ -50,6 +50,9 @@ const stateWith = (moneyState: MoneyFactState): DerivedOrderState => ({
   // literal would typecheck with false and pass at runtime, which is the lie the field
   // exists to prevent.
   wasDelivered: true,
+  // The mark's instant, for the same reason as the fields above it: a projection that does not
+  // name every field the fold writes is refused, and the literal has to compile.
+  unattributedAt: null,
   unknownKinds: [],
 });
 
