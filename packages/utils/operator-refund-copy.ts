@@ -20,13 +20,29 @@
  *
  * Every claim here is checked against the code that writes the refusal: `processRefund` treats a
  * refused refund as a permanent answer rather than an outage, and `refund-notifications` tells the
- * admin "a person has to send it". So the sentence may say the money has not moved and that a
- * person has to pay it back; it may not say the refund will be retried, and it does not.
+ * admin "a person has to send it". So the sentence may say no automatic retry will send it; it may
+ * not say the refund will be retried, and it does not.
+ *
+ * It may NOT say the money has not moved, and the sentence used to. One column carries two facts:
+ * `refundProviderRefusedAt` is written when the provider refuses the refund STATE CHECK
+ * (`refundAlreadyIssued` answering `provider-refused`, in `cancelOrder` and in the settle sweep) and
+ * when it refuses the SEND (`providerRefusal` on the thrown error, in `resolveDeliveryDispute` and
+ * in `cancelOrder`'s send arm). On the send refusal the money has not moved and will not; on the
+ * check refusal nobody knows whether it has, because nothing was asked. A sentence that said "the
+ * money has not moved" over the second one, and then told a person to pay it back by hand, was the
+ * double payment this module exists to prevent - printed on the order page beside the payout
+ * control and on the orders list.
+ *
+ * The column cannot tell the two apart, so the line does the safe thing rather than the precise one:
+ * it names both refusals and sends the person to the provider's dashboard before any money moves.
+ * That costs a look on a row where the money certainly has not moved, and it is the only wording
+ * that is true on both. Splitting the column would let it be precise; that is a schema change and
+ * not this line's job.
  */
 import { providerRefusedRefund } from "./refund-refusal";
 
 export const PROVIDER_REFUSED_REFUND_OPERATOR_LINE =
-  "The provider refused the refund, so the money has not moved. No automatic retry will send it: a person has to pay it back by hand.";
+  "The payment provider refused the refund check or the refund itself, so nothing automatic will send it now. Check the provider's dashboard before paying by hand: if a refund is already there, paying by hand pays the buyer twice.";
 
 /**
  * The second line an operator reads under the payment pill, or null when there is nothing to say.
@@ -36,8 +52,8 @@ export const PROVIDER_REFUSED_REFUND_OPERATOR_LINE =
  * (the provider-confirm settle and the hand settle) write the settled status without touching the
  * stamp - only the cancel writer's own `refundRecord` clears it, and only on its non-refusal arms.
  * So a refused row that was paid afterwards still carries `refundProviderRefusedAt`, and a line
- * chosen from the stamp alone would tell an operator the money has not moved over an order that
- * has been refunded.
+ * chosen from the stamp alone would tell an operator to check the provider over an order that has
+ * already been refunded.
  *
  * The fix is not in the writers: the stamp is the record of something that happened, and a settle
  * that cleared it would destroy the history to correct a sentence. So the question is asked the one
