@@ -1,12 +1,15 @@
-// The e2e stack serves all three UIs with `next dev`, and the query devtools launcher is a fixed
-// button in the bottom-right corner that takes the pointer from whatever is under it. It covered the
-// floating cart button on the user UI: a browser flow's click was intercepted by the launcher's own
-// svg until its 15s timeout, and 41 consecutive master heads were red for an overlay rather than for
-// a missing button. Nothing in that red named the launcher - it was found by ruling the gates out.
+// The e2e stack used to serve all three UIs with `next dev`, and the query devtools launcher is a
+// fixed button in the bottom-right corner that takes the pointer from whatever is under it. It
+// covered the floating cart button on the user UI: a browser flow's click was intercepted by the
+// launcher's own svg until its 15s timeout, and 41 consecutive master heads were red for an overlay
+// rather than for a missing button. Nothing in that red named the launcher - it was found by ruling
+// the gates out.
 //
-// So the launcher mounts only when a build asks for it by name, and this case holds the three places
-// that could put it back: the gate in each app's provider, the e2e workflow's environment, and the
-// flow's own refusal to measure a page it covers.
+// Two things keep it out now. The launcher mounts only when a build asks for it by name, and the
+// stack is served from a production build, where NODE_ENV is "production" - so the branch is false
+// whatever the environment says, and the flag is the belt rather than the brace. This case holds the
+// places that could put it back: the gate in each app's provider, the e2e workflow's environment and
+// the command it serves with, and the flow's own refusal to measure a page it covers.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -25,7 +28,8 @@ describe("the query devtools launcher stays out of the e2e stack", () => {
   it("mounts only behind an explicit flag, in every app that mounts it", () => {
     for (const file of PROVIDERS) {
       const source = read(file);
-      // The flag, not NODE_ENV alone: `next dev` answers "development" for a run nobody is debugging.
+      // The flag, not NODE_ENV alone: a dev server answers "development" for a run nobody is
+      // debugging, and the e2e stack was one until it moved to a production build.
       expect({ file, gate: source.includes("process.env.NEXT_PUBLIC_QUERY_DEVTOOLS === \"1\"") }).toEqual({
         file,
         gate: true,
@@ -46,8 +50,14 @@ describe("the query devtools launcher stays out of the e2e stack", () => {
     // (`NODE_ENV: "development"`), so `NEXT_PUBLIC_QUERY_DEVTOOLS: "1"` would mount the overlay in
     // the one environment these flows measure while an `=1`-only assertion stayed green.
     expect(workflow).not.toContain("NEXT_PUBLIC_QUERY_DEVTOOLS");
-    // And the stack is still served in development mode, which is why the flag is needed at all.
-    expect(workflow).toContain("npx next dev");
+    // And the stack is served from a production build rather than a dev server. That is the second
+    // half of the guard and the half that does not depend on an environment variable being left
+    // unset: `next build` sets NODE_ENV=production, so the launcher's branch is false even if
+    // somebody later sets the flag here by mistake. The assertion is on the command the workflow
+    // runs, so a change back to `next dev` reds this case rather than quietly restoring the overlay.
+    expect(workflow).toContain("npx next build");
+    expect(workflow).toContain("npx next start");
+    expect(workflow).not.toContain("npx next dev");
   });
 
   it("is refused by the flows rather than clicked through", () => {

@@ -307,9 +307,36 @@ jobs:
 
       - name: Start the three UIs
         run: |
+          # A production build, not `next dev`, because the thing under test should be the thing
+          # that ships. It also removes a whole class rather than an instance: `next build` sets
+          # NODE_ENV=production, so every development-only branch is off in the bundle the suite
+          # drives. The one that cost 41 red master heads was the TanStack query devtools
+          # launcher, which sits in the bottom-right corner and took the click meant for the cart
+          # button; the Turbopack production bundle does not contain it at all (grep for
+          # `tsqd-parent-container` under apps/user-ui/.next finds nothing, while the package's
+          # own source carries it), so no environment variable can bring it back. The bundler is
+          # named because the claim is only true of it: a `--webpack` build leaves the string in
+          # `.next/cache/webpack/*.pack`, which nothing serves and this workflow never writes.
+          #
+          # Measured on 24 Dec for user-ui: 31s end to end, 12.6s of it compiling, 35 static
+          # pages. Three apps is therefore about 90s in a step that already waits up to 120s for
+          # ten service ports, and the dev server paid a comparable cost compiling on demand at
+          # the first page load of every run.
+          #
+          # Each app is built with the same environment it is started with: a NEXT_PUBLIC_ value
+          # is inlined at build time, so a build without it ships the literal string "undefined"
+          # in every URL that interpolates it. apps/*/next.config.js refuses a production build
+          # with one missing, which is why user-ui now gets NEXT_PUBLIC_SERVER_URI as well - its
+          # axios base reads NEXT_PUBLIC_SERVER_URL first and that is set here, so the address the
+          # app calls is unchanged.
           start_ui() {
             name=$1; port=$2; shift 2
-            (cd apps/$name && env "$@" PORT=$port nohup npx next dev -p $port > /tmp/e2e/$name.log 2>&1 &)
+            if ! (cd apps/$name && env "$@" npx next build > /tmp/e2e/$name.build.log 2>&1); then
+              echo "::error::$name did not build; refusing to run the suite against a dev server"
+              tail -n 60 /tmp/e2e/$name.build.log
+              exit 1
+            fi
+            (cd apps/$name && env "$@" PORT=$port nohup npx next start -p $port > /tmp/e2e/$name.log 2>&1 &)
           }
           # No publishable key on purpose. With one, the checkout page mounts
           # Stripe Elements and hands a client secret to Stripe.js, which is the
@@ -329,7 +356,7 @@ jobs:
           # that private port said nothing about the shape that ships. The
           # click flow below opens one through the gateway and fails if it does
           # not stay open, so this value is measured rather than assumed.
-          start_ui user-ui 3000 NEXT_PUBLIC_CHATTING_wEBSOCKET_URI=ws://localhost:8080/chatting NEXT_PUBLIC_SERVER_URL=http://localhost:3000 NEXT_PUBLIC_SELLER_SERVER_URI=http://localhost:3000
+          start_ui user-ui 3000 NEXT_PUBLIC_CHATTING_wEBSOCKET_URI=ws://localhost:8080/chatting NEXT_PUBLIC_SERVER_URL=http://localhost:3000 NEXT_PUBLIC_SELLER_SERVER_URI=http://localhost:3000 NEXT_PUBLIC_SERVER_URI=http://localhost:8080
           start_ui seller-ui 3001 NEXT_PUBLIC_CHATTING_wEBSOCKET_URI=ws://localhost:8080/chatting NEXT_PUBLIC_SERVER_URL=http://localhost:3001 NEXT_PUBLIC_SERVER_URI=http://localhost:3001 NEXT_PUBLIC_USER_UI_LINK=http://localhost:3000
           # Same door as the chat socket below: the admin console's log stream goes
           # to the gateway, which upgrades it and tunnels it to logger-service. The
