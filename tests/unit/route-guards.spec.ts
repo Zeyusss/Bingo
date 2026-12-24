@@ -196,7 +196,7 @@ describe("a limiter is a thing, not a name", () => {
     for (const entry of LIMITER_BEFORE_GUARD) {
       expect(typeof entry.reason).toBe("string");
       expect(entry.reason.length).toBeGreaterThan(40);
-      expect(entry.name || (entry.method && entry.path)).toBeTruthy();
+      expect("name" in entry ? entry.name : entry.method && entry.path).toBeTruthy();
     }
   });
 });
