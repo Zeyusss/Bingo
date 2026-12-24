@@ -52,7 +52,7 @@ jest.mock("@packages/libs/kafka", () => ({
 const mockLogger = {
   info: jest.fn(async () => {}),
   warning: jest.fn(async () => {}),
-  error: jest.fn(async () => {}),
+  error: jest.fn(async (_line: string) => {}),
   debug: jest.fn(async () => {}),
 };
 jest.mock("@packages/libs/logs/structured-logger", () => ({

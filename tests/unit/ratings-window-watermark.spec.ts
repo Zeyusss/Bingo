@@ -53,10 +53,10 @@ const makeDb = (opts: {
   const db = {
     job_watermarks: {
       findUnique: jest.fn(async () => (opts.watermark ? { watermark: opts.watermark } : null)),
-      upsert: jest.fn(async () => ({})),
+      upsert: jest.fn(async (_args?: any) => ({})),
     },
     orders: {
-      findMany: jest.fn(async () => (pages.length > 1 ? pages.shift()! : pages[0] ?? [])),
+      findMany: jest.fn(async (_args?: any) => (pages.length > 1 ? pages.shift()! : pages[0] ?? [])),
     },
   };
   return db;

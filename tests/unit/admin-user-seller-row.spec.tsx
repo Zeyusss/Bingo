@@ -86,7 +86,7 @@ it("leaves no second copy of the rule in the page", () => {
 });
 
 describe("the demote prompt", () => {
-  const confirmSpy = jest.fn(() => false);
+  const confirmSpy = jest.fn((_message?: string) => false);
   const sellerRow = { id: "s1", name: "Nile Crafts", email: "s@example.com", isDeleted: false };
   const userRow = { id: "u1", name: "Amina", email: "a@example.com", role: "user", isDeleted: false };
 
