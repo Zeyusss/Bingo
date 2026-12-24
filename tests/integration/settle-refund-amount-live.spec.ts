@@ -387,10 +387,12 @@ describe("a refund-list read that fails", () => {
 // the state worth having: a row already unverified does not repeat the first pass, it tells a person
 // once the row has been unread past the band its amount is worth waiting for.
 //
-// The clock is the transition event's own timestamp, not the row's `updatedAt` - which every write
-// moves, so a clock read off it would never age. The case advances `deps.now` past the band rather
-// than editing the event: the sweep takes `now` as a dependency for exactly this, and a test that
-// rewrites the log would be measuring its own edit.
+// The clock is the log's, not the row's: `escalateUnreadableRefund` dates the wait from the newest
+// `refund_unverified` event, preferring a `refund_committed` event at or before it - and this fixture
+// writes none, so the transition is the clock here. `updatedAt` would not work for it at all, since
+// every write moves that column and a clock read off it never ages. The case advances `deps.now` past
+// the band rather than editing the event: the sweep takes `now` as a dependency for exactly this, and
+// a test that rewrites the log would be measuring its own edit.
 describe("a refund-list read that fails, in the sweep", () => {
   let provider: Awaited<ReturnType<typeof startFailingReadStub>>;
   let settlePendingRefund: any;
@@ -432,9 +434,36 @@ describe("a refund-list read that fails, in the sweep", () => {
   });
 
   const cleanUp = async (orderId: string) => {
+    const notices = await noticesFor(orderId);
+    for (const notice of notices) await (prisma as any).notifications.delete({ where: { id: notice.id } });
     await (prisma as any).order_events.deleteMany({ where: { orderId } });
     await (prisma as any).orders.deleteMany({ where: { id: orderId } });
   };
+
+  // The escalation's only outward act is a notification, and it is written to an admin the
+  // resolver picks (the oldest active one). So the fixture makes sure one exists, and the case
+  // finds the notice by the order id in its own sentence rather than by the recipient: which admin
+  // is chosen is the resolver's rule, not this case's subject.
+  let seededAdminId: string | null = null;
+  const ensureAdmin = async () => {
+    const existing = await (prisma as any).users.findFirst({ where: { role: "admin" } });
+    if (existing) return existing.id as string;
+    const created = await (prisma as any).users.create({
+      data: {
+        name: "Refund escalation fixture",
+        email: `refund-escalation-${Date.now()}@fixture.invalid`,
+        password: "not-a-login",
+        role: "admin",
+      },
+    });
+    seededAdminId = created.id;
+    return created.id as string;
+  };
+
+  const noticesFor = async (orderId: string) =>
+    (await (prisma as any).notifications.findMany({})).filter((n: any) =>
+      String(n?.message ?? "").includes(orderId),
+    );
 
   beforeAll(async () => {
     assertTestDatabase(
@@ -454,6 +483,7 @@ describe("a refund-list read that fails, in the sweep", () => {
   });
 
   afterAll(async () => {
+    if (seededAdminId) await (prisma as any).users.deleteMany({ where: { id: seededAdminId } });
     await provider.close();
     process.env.STRIPE_API_PORT = String(PORT);
     jest.resetModules();
@@ -498,11 +528,60 @@ describe("a refund-list read that fails, in the sweep", () => {
     await cleanUp(order.id);
   });
 
+  it("escalates inside the eight-hour band, and not before it", async () => {
+    // The band most refunds sit in: 501 to 5,000 EGP waits eight hours. The arithmetic at the band
+    // edges is cased in the unit suite (reconcile-refunds.spec.ts, "waits longer for money that is
+    // worth less waiting for"); what no case drove is the escalation arm inside this band - every
+    // other escalation case uses a 20,000 order, whose band is two hours. So both clock points are
+    // driven here: seven hours must leave the row alone, nine must tell a person, and the state the
+    // pass returns says which arm answered.
+    await ensureAdmin();
+    const order = await makeOrder("pi_stub_sweep_midband", 2000);
+    await settlePendingRefund(
+      await (prisma as any).orders.findUnique({ where: { id: order.id } }),
+      deps(),
+    );
+
+    const sevenHours = await settlePendingRefund(
+      await (prisma as any).orders.findUnique({ where: { id: order.id } }),
+      deps(Date.now() + 7 * 60 * 60 * 1000),
+    );
+    const inside = await (prisma as any).orders.findUnique({ where: { id: order.id } });
+    expect(inside.refundStatus).toBe("unverified");
+    expect(inside.refundNote).toBe(UNVERIFIED_REFUND_NOTE);
+    expect(await noticesFor(order.id)).toHaveLength(0);
+    // `pending`, not `skipped`: the pass answered from the unreadable arm, so the day-long
+    // hand-over above it has not taken the row.
+    expect(sevenHours.state).toBe("pending");
+
+    const nineHours = await settlePendingRefund(
+      await (prisma as any).orders.findUnique({ where: { id: order.id } }),
+      deps(Date.now() + 9 * 60 * 60 * 1000),
+    );
+    const after = await (prisma as any).orders.findUnique({ where: { id: order.id } });
+    expect(after.refundStatus).toBe("unverified");
+    expect(after.refundNote).toBe(UNVERIFIED_REFUND_ESCALATED_NOTE);
+    expect(after.refundAttempts ?? 0).toBe(0);
+    expect(nineHours.state).toBe("pending");
+
+    const notices = await noticesFor(order.id);
+    expect(notices).toHaveLength(1);
+    expect(String(notices[0].message)).toContain(order.id);
+
+    const events = await (prisma as any).order_events.findMany({
+      where: { orderId: order.id, kind: "refund_unverified" },
+    });
+    expect(events).toHaveLength(1);
+
+    await cleanUp(order.id);
+  });
+
   it("escalates on a later pass instead of repeating the first", async () => {
     // Six thousand pounds, because the band is what decides when a person is told: at this size the
     // row is worth pulling someone in after two hours, and two hours is inside the day the
     // hand-over above waits, so the escalation arm is reachable on its own terms. At 300 the band
     // is a day - the same day the hand-over waits - and the hand-over would take the row first.
+    await ensureAdmin();
     const order = await makeOrder("pi_stub_sweep_escalates", 6000);
     // The first pass writes the transition the escalation is dated from.
     await settlePendingRefund(
@@ -527,11 +606,22 @@ describe("a refund-list read that fails, in the sweep", () => {
 
     const after = await (prisma as any).orders.findUnique({ where: { id: order.id } });
     expect(after.refundStatus).toBe("unverified");
-    // The escalated note is the marker that a person has been told, and the dedupe that keeps the
-    // next pass from telling them again.
+    // The escalated note is the dedupe that keeps the next pass from telling a person again. That
+    // the person was actually told is a separate fact, asserted below - the note is written whether
+    // or not the notification goes out.
     expect(after.refundNote).toBe(UNVERIFIED_REFUND_ESCALATED_NOTE);
     expect(after.refundAttempts ?? 0).toBe(0);
     expect(result.state).toBe("pending");
+
+    // The telling, not only the marker: a person is the only thing on this path that acts, and the
+    // escalated note is written whether or not the notification goes out.
+    const notices = await noticesFor(order.id);
+    expect(notices).toHaveLength(1);
+    // The title an operator reads in the list, pinned exactly as the unit cases pin it. It is the
+    // sentence that stops a hand settlement on money that may already have gone back, so a change
+    // to it should be a deliberate change in both places rather than something a case tolerates.
+    expect(String(notices[0].title)).toBe("Refund could not be verified - do not settle by hand");
+    expect(String(notices[0].message)).toContain(order.id);
 
     // One transition, not one per pass: the second pass escalates the row it found rather than
     // appending a second transition.
