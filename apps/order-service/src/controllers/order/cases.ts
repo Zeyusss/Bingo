@@ -37,7 +37,7 @@ import { findOrderCaseId, findOrderCasesWithStatus, helpRequestRefusal, orderRet
 import { countOrderCasesWhere, readOrderCases, readWaitingCaseIds } from "../../utils/order-case-rows";
 export { orderReturnWindowDays } from "../../utils/order-support";
 import { createLogger } from "@packages/libs/logs/structured-logger";
-import { unset } from "@packages/libs/mongo/unset";
+import { sameOptionalValueAsRead, unset } from "@packages/libs/mongo/unset";
 import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
 // The day the buyer is told their case was opened is the marketplace's day, not the UTC one: the
 // sentence printed `toISOString().slice(0, 10)`, which names the previous day for a case opened
@@ -3134,7 +3134,18 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
               // one reads as "still owed" and a person pays out money that already settled: the failure
               // direction here is a second payout, not a refusal. Pinned to the figure the transaction
               // read, so the write is refused instead.
-              AND: [sameNumberAsRead("refundSettledMinor", freshRow?.refundSettledMinor ?? null)],
+              AND: [
+                sameNumberAsRead("refundSettledMinor", freshRow?.refundSettledMinor ?? null),
+                // The status is the figure's third input, not a bystander: on a row with no marker
+                // the builder starts the column at the committed total when the status says
+                // "refunded" and at this write's own amount otherwise. The status is read with the
+                // marker, so a write that lands after the row has moved between those two states
+                // would land a figure computed against the state the row has left - and the
+                // undercounted direction is the one that pays, because a marker below what moved
+                // reads as "still owed" and a person pays a decision that already settled. Pinned
+                // to the value this transaction read, so that write is refused instead.
+                sameOptionalValueAsRead("refundStatus", freshRow?.refundStatus ?? null),
+              ],
             },
             data: {
               ...settledMarkerWrite.data,
@@ -3351,6 +3362,19 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
       refundedMinor: outcome.refundedTotal,
     });
   } catch (error: any) {
+    // A compare-and-set miss is a conflict, not a fault. Every throw above is a write whose row
+    // moved between this request's read and its commit - the mark gone, the drift cleared by
+    // another run, the marker or the committed figure raised under it - and the sibling route below
+    // answers the same code the same way. A 500 tells an admin this is a bug and to try again, which
+    // retries the same figure against a row that has moved; a 409 tells them to reload, which is the
+    // only thing that can succeed.
+    if (error?.code === "CASE_ORDER_GONE") {
+      return sendApiError(
+        res,
+        409,
+        "This order changed while the refund was being recorded. Nothing was written; reload and read it again.",
+      );
+    }
     // The message here reaches an admin's screen, and a Prisma error carries a
     // file path and a code excerpt: nothing of it is shown. The transaction did
     // not commit, so nothing was written and saying so is safe.

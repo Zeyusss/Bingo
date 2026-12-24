@@ -1060,7 +1060,7 @@ describe("clearing an unattributed refund", () => {
     });
   });
 
-  it("fails the clear when the order row is gone before the mark can be cleared", async () => {
+  it("answers the clear as a conflict when the order row is gone before the mark can be cleared", async () => {
     // The clear's where is a bare id, so its count is the only thing that says the
     // mark actually came off. Here the amount add matches and the clear does not:
     // committing would put the amount on the books with the mark still on the
@@ -1073,17 +1073,20 @@ describe("clearing an unattributed refund", () => {
 
     const res = await run({ amountMinor: 30_00 });
 
-    // the transaction is rolled back, so nothing is reported as cleared
-    expect(res.status).toHaveBeenCalledWith(500);
+    // the transaction is rolled back, so nothing is reported as cleared - and it is answered as a
+    // conflict rather than a fault, because the row moved rather than the server failing: a 500
+    // tells an admin to try again with the same figure, which cannot succeed
+    expect(res.status).toHaveBeenCalledWith(409);
     expect(res.json).toHaveBeenCalledWith({
       status: "error",
-      message: "Could not clear the refund mark. Nothing was saved, so try again.",
+      message: "This order changed while the refund was being recorded. Nothing was written; reload and read it again.",
     });
     expect(res.json).not.toHaveBeenCalledWith(expect.objectContaining({ cleared: true }));
-    // and it failed for this reason, not some other write in the transaction
-    const [, error] = logged.mock.calls[0] ?? [];
-    expect(error?.code).toBe("CASE_ORDER_GONE");
-    expect(String(error?.message)).toContain("order-1");
+    // And it is not logged as a fault: the conflict arm answers before `console.error`, so a moved
+    // row leaves no error line behind. The response is what carries the reason now, which is why
+    // the old assertion on the logged error's code and message is gone rather than retargeted - a
+    // conflict that wrote a fault log would be the noise this arm exists to stop.
+    expect(logged).not.toHaveBeenCalled();
     logged.mockRestore();
   });
 
