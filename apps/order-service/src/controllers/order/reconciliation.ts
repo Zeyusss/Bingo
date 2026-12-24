@@ -952,6 +952,10 @@ export const closeLostChargeback = async (
     // record is behind the truth, and refusing on the record alone would leave that
     // row closable by nothing.
     const disputeId: string | null = String(order.chargebackDisputeId ?? "").trim() || null;
+    // Whether the record is behind the provider on this close: set below, written inside the
+    // transaction with the loss. A row recorded as lost over an order whose loss was never written
+    // is a record every later read prices, and the person who tried to close it was told it failed.
+    let recordDisputeLoss = false;
     if (disputeId) {
       const recorded = await prisma.chargeback_disputes.findFirst({
         where: { orderId: order.id, disputeId },
@@ -988,17 +992,7 @@ export const closeLostChargeback = async (
         // Also no `chargeback_opened` event: this is a person recording what the bank decided,
         // and the open (if the webhook saw one) is already on the log under the dispute's own
         // key. A second open from here would be the same dispute counted twice.
-        await prisma.chargeback_disputes.upsert({
-          where: { orderId_disputeId: { orderId: order.id, disputeId } },
-          create: {
-            orderId: order.id,
-            disputeId,
-            paymentIntentId: String(order.paymentIntentId ?? ""),
-            state: "lost",
-            decidedAt: new Date(),
-          },
-          update: { state: "lost", decidedAt: new Date() },
-        });
+        recordDisputeLoss = true;
       }
     }
 
@@ -1073,6 +1067,24 @@ export const closeLostChargeback = async (
           reservationNotAttributable = true;
           return;
         }
+      }
+
+      // The dispute row this close decides, in the same commit as the loss it records. Written
+      // here rather than on the module client before the transaction opened, because the two are
+      // one decision: a failed commit used to leave the row saying the bank kept the money while
+      // the order still read as unresolved, and every later read of the dispute record prices it.
+      if (recordDisputeLoss && disputeId) {
+        await tx.chargeback_disputes.upsert({
+          where: { orderId_disputeId: { orderId: order.id, disputeId } },
+          create: {
+            orderId: order.id,
+            disputeId,
+            paymentIntentId: String(order.paymentIntentId ?? ""),
+            state: "lost",
+            decidedAt: new Date(),
+          },
+          update: { state: "lost", decidedAt: new Date() },
+        });
       }
 
       // The hand-refund notice stamp belongs to one entry into manual_pending, and this

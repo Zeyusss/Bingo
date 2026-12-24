@@ -230,10 +230,10 @@ const SITES: Site[] = [
     file: "apps/order-service/src/controllers/order/reconciliation.ts",
     condition: "closed.count !== 1",
     expected: "throws",
-    beforeClaim: ["orders.updateMany#1", "orders.updateMany#2"],
-    throughClaim: ["orders.updateMany#1", "orders.updateMany#2", "orders.updateMany#3"],
+    beforeClaim: ["chargeback_disputes.upsert#1", "orders.updateMany#1", "orders.updateMany#2"],
+    throughClaim: ["chargeback_disputes.upsert#1", "orders.updateMany#1", "orders.updateMany#2", "orders.updateMany#3"],
     reason:
-      "Three orders.updateMany writes run before the miss: the close re-arms the hand-refund notice - conditionally, only while the row still reads manual_pending - releases the reservation through releaseRefundedMinor, and then writes the loss, which is the claim. They share a model and a verb, which is why the set is counted by instance and not by name: a return here would commit the cleared notice and the release on a row that still holds the refund. This is the arm the drive case measures.",
+      "Four writes run before the miss. The dispute record comes first, and it is here because row 2301 moved it: it used to be written on the module client before the transaction opened, so a close that failed after it left a row saying the bank kept the money over an order that still read as unresolved. It is inside this commit now, which makes it one more thing a return from this arm would commit. Then three orders.updateMany writes: the close re-arms the hand-refund notice - conditionally, only while the row still reads manual_pending - releases the reservation through releaseRefundedMinor, and then writes the loss, which is the claim. They share a model and a verb, which is why the set is counted by instance and not by name: a return here would commit the cleared notice and the release on a row that still holds the refund. This is the arm the drive case measures.",
   },
   {
     file: "apps/order-service/src/utils/withdrawal-decide.ts",
