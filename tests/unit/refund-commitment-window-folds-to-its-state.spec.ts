@@ -114,3 +114,73 @@ it("prints the hand sentence under a cancelled order whose log named the hand wi
   expect(view.lines).toContain(HAND_SENTENCE);
   expect(view.lines).not.toContain(PENDING_SENTENCE);
 });
+
+it("clears the hand state when the release takes the last of the commitment off", () => {
+  // The reopen shape: the case's own reservation released in full, the column cleared in the same
+  // transaction. The hand sentence must stop - a person is not paying a payout that was withdrawn -
+  // and the row falls back to `refund_pending`, which is what master answered on this shape before
+  // the hand state existed. That fallback is a STOPGAP, not the honest state: on a reopened row it
+  // still reads "we are still watching it" over money nothing is watching, and the honest answer is
+  // the state the commitment displaced. A release carries an amount and not the commitment it took
+  // back, so recovering that needs the fold to remember the window and what it displaced; that
+  // design has its own row and reds this case when it lands.
+  const state = fold([
+    ...PLACED,
+    ev(3, "case_opened"),
+    ev(4, "refund_committed", { amountMinor: 50000, caseId: "case-1", window: "manual_pending" }),
+    ev(5, "refund_released", { amountMinor: 50000 }),
+  ]);
+  expect(state.moneyState).toBe("refund_pending");
+  expect(state.committedMinor).toBe(0);
+  // The column cannot rescue this row and must not be relied on: the reopen clears it, so every
+  // value it could carry has to answer the same thing, from the fold.
+  for (const column of [null, "pending", "manual", "manual_pending"]) {
+    expect(refundStatusOf(rowOf(state, column))).toBe("pending");
+  }
+});
+
+it("KNOWN WRONG: a partial release leaves the hand state over a commitment a provider owns", () => {
+  // Pinned because it is reachable and this cut does not fix it: a provider partial lands as a bare
+  // commitment of 20000, a case decides 50000 by hand (70000 committed in all), and the reopen
+  // releases the case's 50000. Committed falls to 20000, the zero test does not fire, and the row
+  // keeps `manual_pending` although the only commitment left is the provider's. Master reads
+  // `refund_pending` here, which is also wrong but does not claim a hand payout nobody is making.
+  // The fold cannot do better while a release names an amount and not the commitment it released;
+  // the remembered-window design replaces this case rather than adding to it.
+  const state = fold([
+    ...PLACED,
+    ev(3, "refund_committed", { amountMinor: 20000 }),
+    ev(4, "case_opened"),
+    ev(5, "refund_committed", { amountMinor: 50000, caseId: "case-1", window: "manual_pending" }),
+    ev(6, "refund_released", { amountMinor: 50000 }),
+  ]);
+  expect(state.committedMinor).toBe(20000);
+  expect(state.moneyState).toBe("manual_pending");
+});
+
+it("leaves a bare commitment after a settlement reading pending, as it did before this cut", () => {
+  // The reviewer's fourth case, measured rather than assumed: a bare commitment sets the provider
+  // window whether or not money had already moved, so a settled row that gains one folds to
+  // `refund_pending`. That is what master answers and this cut does not change it - the arm's
+  // default is the same value it always wrote.
+  //
+  // The settled fact is not lost when the word moves, which is why this is right and not merely
+  // unchanged: `refund_committed` adds to `committedMinor` and never to `refundedMinor`, and
+  // `refund_settled` is the only arm that moves the figure, so the money that came back is still in
+  // it, and the sentence about how much was refunded reads that figure rather than the state word.
+  // What `refunded` asserts is that the journey is over; a commitment arriving after a settlement is
+  // a new expectation, so that assertion is no longer true. Making the settled state stand would
+  // mean the fold ignoring a kind because of the state before it - folding away a fact the log
+  // carries, which is the failure this whole row exists to remove.
+  //
+  // Two things would overturn it, and either is a case with its own reason rather than a quiet
+  // change here: a real path where a second refund is committed after a full settlement, not a
+  // duplicate or a stale replay; or a surface that shows the state word to the buyer as "not
+  // refunded" while `refundedMinor` says fully refunded.
+  const state = fold([
+    ...PLACED,
+    ev(3, "refund_settled", { amountMinor: 50000, full: true }),
+    ev(4, "refund_committed", { amountMinor: 1000 }),
+  ]);
+  expect(state.moneyState).toBe("refund_pending");
+});
