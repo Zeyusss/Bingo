@@ -19,36 +19,50 @@
 // code does. A verdict naming the head's tree matches too: `git rev-parse <head>^{tree}`
 // is the tree, and a reviewer who quotes it is naming the same thing.
 //
-// A third field, `patch-id`, is for the replay:
+// A third field, `patch-id`, is on the line and is not an identity a verdict can be admitted on:
 //
 //   Reviewed-by: <agent or name>, patch-id <40 hex>
 //
 // On 2026-12-12 twenty-two pull requests landed here, every landing moved master, every moved
 // master replayed the queued cuts, and every replay forced both reviewing lanes to re-record a
-// line naming a tree whose content neither of them had changed its mind about. A replay that
-// changes only the base and the tree leaves the diff alone, so the patch-id is the thing that
-// says "this is the content that was read".
+// line naming a tree whose content neither of them had changed its mind about. The field that
+// answers that is not this one - it is the RANGE. A line naming `range <base>..<head>` has its diff
+// compared to the diff being merged: same file set, then the changed lines of each file in order
+// with the code they sit beside, then the blobs when both sides were cut from the same base. A
+// replay that moves the base and leaves the content alone still matches, which is what "this is the
+// content that was read" has to mean. That comparison is `sameChange`, and it is the only identity
+// here that survives a context move. The head and the tree are not legacy fields and they are not
+// wrong: they are what the gate can check with no git arithmetic at all, and what a reader wants
+// to see. They are simply not what survives a replay, so a verdict written to outlive one names a
+// range - `head <sha>, tree <sha>, patch-id <id>, range <base>..<head>` is the whole line, and
+// the first three are for the reader while the range is what the gate compares.
 //
-// The patch-id is the gate's own arithmetic and never a number the body supplies. The gate
-// resolves the merge base of --base and --head itself, takes `git diff <merge-base> <head>`, and
-// reads the id out of `git patch-id --stable`. Two ways that could have weakened the gate, both of
-// which have fooled us once already:
+// The patch-id is the gate's own arithmetic and never a number the body supplies. The gate resolves
+// the merge base of --base and --head itself, takes `git diff <merge-base> <head>`, and reads the id
+// out of `git patch-id --stable`, whole and never by prefix. Two ways that could have weakened it:
 //   - a patch-id computed over a base the branch does not contain. `git diff <master> <head>`
 //     two-dot shows master's own newer commits as reversions and reads exactly like a clean diff.
 //     So the gate never diffs base..head: it diffs the merge base it resolved to the head, which is
 //     the branch's own change and nothing else.
 //   - a patch-id it cannot recompute. No base, commits not in this checkout, no merge base, an
-//     empty diff, a git that prints nothing readable: a patch-id verdict is refused, and the
-//     message says which of those it hit. It is never waved through.
-// A patch-id is compared whole. No prefixes, because a shortened patch-id is a number nobody can
-// recompute from the line.
+//     empty diff, a git that prints nothing readable: the id is empty and the message says which of
+//     those it hit.
+//
+// Where it is used, stated exactly, because the asymmetry cost four reissues on 2026-12-24: the
+// patch-id is COMPARED on the refusal side - `Refused-by: ..., patch-id <id>` blocks the cut when
+// the id is the one the gate computed (`namesPatchId`) - and RECORDED but never compared on the
+// verdict side. A `Reviewed-by:` line carrying only a patch-id is read, counted as a line, and then
+// refused, because the fields that admit a verdict are `head`, `tree`, and a `range` whose content
+// matches. A lane read an earlier version of this header, wrote tree+patch-id lines, and the gate
+// computed that exact patch-id and refused anyway; the header says what the code does now.
 //
 // A refusal is the other half of a review:
 //
 //   Refused-by: <agent or name>, patch-id <40 hex>
 //
 // It names what it refuses with the same three fields a verdict uses - head, tree or patch-id - and
-// it blocks that thing however many signatures sit beside it. One signature and one refusal on the
+// it blocks that thing however many signatures sit beside it. On this side the patch-id is
+// compared, which is the one place it is. One signature and one refusal on the
 // same patch-id does not land. On 2026-12-17 four refusals reached the merge lane as messages and
 // none reached a pull request body, so the gate never saw an objection and nothing but a person
 // holding each cut kept them out; that is the shape the first case in
@@ -672,8 +686,6 @@ if (matching.length >= requiredSignatures) {
         ? ` (patch-id ${first.recordedPatchId} recorded, not compared; the diff's own patch-id is ${cutPatchId()})`
         : "") +
       `, which the gate compared to the diff being merged: same files, same changed lines in order`
-    : first.field === "patch-id"
-    ? `patch-id ${first.sha}, which is the patch-id this gate computes for the diff ${patchIdRange}`
     : first.field === "tree"
       ? `tree ${first.sha}, which is the tree of the head being merged`
       : `head commit ${first.sha}, which is the head being merged`;
@@ -790,9 +802,10 @@ if (compared.length > 0) {
 }
 
 fail(
-  "the verdict names neither the head, its tree, nor the cut's patch-id",
+  "the verdict names neither the head nor its tree, and no range whose content matches",
   verdicts.map((v) => `Verdict: ${v.reviewer}: ${v.fields.map((f) => `${f.field} ${f.sha}`).join(", ")}`).join("\n") +
     `\nHead: ${head}${headTree ? ` (tree ${headTree})` : " (its tree was not given, so a verdict naming a tree could not match)"}` +
     `\nNone of those shas is the head, the head's tree, or one of the ${commits.length} commit(s) this pull request would merge.` +
-    (base ? "" : "\nNo --base was given, so a verdict naming the cut's patch-id could not be checked either.")
+    "\nA patch-id on the line is recorded and not compared, so it cannot admit a verdict. The form that survives a replay is a range: `range <base>..<head>` is accepted when its diff matches the diff being merged - same files, then the changed lines of each file in order - so it stays valid when master moves under it." +
+    (base ? "" : " Pass --base so a range can be compared.")
 );

@@ -117,7 +117,10 @@ describe("the verdict gate", () => {
     const result = runGate(dir, bodyFile, empty, base, commitsFile);
 
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("neither the head, its tree, nor the cut's patch-id");
+    // The message no longer offers a patch-id as an identity, because the gate never compared one
+    // on the verdict side: it says which fields would have admitted the line instead.
+    expect(result.stderr).toContain("neither the head nor its tree");
+    expect(result.stderr).not.toContain("nor the cut's patch-id");
     // An empty commit has no diff, so no line about it can name the cut it lands.
     expect(result.stderr).not.toContain("pr verdict: OK");
   });

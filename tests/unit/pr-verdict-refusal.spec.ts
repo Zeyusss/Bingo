@@ -146,6 +146,29 @@ describe("the verdict gate and a refusal", () => {
     expect(result.stdout).toContain("money and security reviewer 2");
   });
 
+  it("refuses a verdict that names only a patch-id, and does not offer one as an identity", () => {
+    // The patch-id is compared on the refusal side and recorded on the verdict side, and an earlier
+    // header said the opposite - so a lane wrote `tree ..., patch-id ...` lines, the gate computed
+    // that exact id, printed it, and refused anyway. Four reissues on 2026-12-24 came from the
+    // sentence rather than from the code.
+    //
+    // The case pins the property rather than the wording: a patch-id-only line is refused, and the
+    // refusal does not claim a patch-id would have been accepted. A future tidy-up may reword the
+    // message freely; it cannot re-add the false claim without reding here.
+    const { dir, patchId } = repo();
+    const result = runGate(dir, `Reviewed-by: independent-reviewer, patch-id ${patchId}\n`);
+
+    // Stopped rather than signed: the gate refuses a patch-id-only line before it reaches the
+    // identity check, and says the id cannot be compared. That is the true statement, and the case
+    // holds the gate to it - a message that offers a patch-id as something a verdict may name is
+    // what sent four reissues after a lane that believed it.
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("cannot compare it");
+    expect(result.stderr).toContain("range <base>..<head>");
+    expect(result.stderr).not.toContain("nor the cut's patch-id");
+    expect(result.stderr).not.toMatch(/patch-id could not be checked either/);
+  });
+
   it("still refuses that same two-signature body when it carries a refusal", () => {
     // The refusal outranks the signatures however many there are, which is the dangerous case from
     // tonight: a cut that is refused and signed is refused.
