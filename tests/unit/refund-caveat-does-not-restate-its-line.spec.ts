@@ -5,8 +5,9 @@
 // it was refused, so our team will pay the money back to you by hand instead. It is still owed to
 // you." The view also carried a caveat, because `failureCaveat` attaches one whenever
 // `order.refundFailed` is true and the status is neither `failed` nor `disputed` - and the caveat
-// it attaches is the `failed` arm's sentence: "The automatic refund did not go through. Our team
-// has it and will settle it with you directly; nothing has come back on your payment method yet."
+// it attaches is the `failed` arm's sentence, which now ends by naming the contact page rather than
+// promising that the team will settle it with the buyer directly (that promise is the other row,
+// todo-01MAJZT8NF3C34SKGTZ0WK5Y9Y).
 //
 // So one fact arrived in two voices, the second one adding a promise of contact the product does
 // not keep. The page prints both: the block's sentence paragraph and the caveat paragraph.
