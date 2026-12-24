@@ -200,13 +200,6 @@
       "count": 1
     },
     {
-      "file": "tests/unit/receipt-reminder-retry.spec.ts",
-      "line": 91,
-      "code": "TS2349",
-      "message": "This expression is not callable.",
-      "count": 4
-    },
-    {
       "file": "tests/unit/reconciliation-stamp-lock.spec.ts",
       "line": 229,
       "code": "TS2339",
