@@ -108,6 +108,30 @@ it("counts an unticked in-stock as applied, in the pill, the chips row and the b
   expect(screen.getByText(/In stock only: off/)).toBeTruthy();
 });
 
+it("shows the untick on arrival at ?inStock=false, with nothing else in the address", async () => {
+  // The reported path, and the one neither case above takes: the buyer never touched the drawer. A
+  // link or a reload lands them on a search that is already narrowed, and the question is whether
+  // the page says so. Everything here is read off the address, so nothing has to be clicked first.
+  (global as any).__searchParams = new URLSearchParams("inStock=false");
+  renderPage();
+
+  await waitFor(() => expect(screen.getByText("Active")).toBeTruthy());
+  expect(screen.getByText(/In stock only: off/)).toBeTruthy();
+
+  // The chip is the whole row: nothing else is set, and a chip for a filter the address does not
+  // carry would be a second wrong answer in the other direction.
+  const chips = document.querySelectorAll("span.inline-flex");
+  expect(chips.length).toBe(1);
+
+  // And the filter reached the request, which is why the list on screen is short: the chip explains
+  // it rather than being the only trace of it.
+  const searched = get.mock.calls
+    .map((call) => String(call[0]))
+    .filter((url) => url.includes("search-advanced"));
+  expect(searched.length).toBeGreaterThan(0);
+  expect(searched[searched.length - 1]).toContain("inStock=false");
+});
+
 it("takes the untick back from its chip, and the pill goes with it", async () => {
   renderPage();
 
