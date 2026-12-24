@@ -436,6 +436,40 @@ const refuseRefundOverMoneyOnRecord = async (details: {
   return true;
 };
 
+// The row a refused claim actually met.
+//
+// A claim is a compare-and-set against what this run read, and the gate above it read the same row
+// earlier still - so a refund record written in between makes the claim match nothing while the row
+// in hand still reads clean. That is the one window the claim exists for: the provider has already
+// moved the money, the row keeps a case's figure, which is right, and without this the run leaves
+// nothing at all behind. So a refusal asks the row again rather than trusting the copy it holds.
+//
+// The select is the four fields the note reads, and no more: this is a read on a refusal path, and
+// the row it answers about is the one the note describes, not a row anything writes.
+const rowTheClaimMet = async (order: any): Promise<any | null> => {
+  if (orderCarriesARefundRecord(order)) return order;
+  // Read through the ROOT client, not the transaction this claim ran in: a snapshot inside that
+  // transaction would answer with the row as the claim found it, which is the very read that missed
+  // the record. It is a read on a refusal path and it changes nothing - but do not "fix" it to `tx`.
+  //
+  // And it cannot fail the request: this runs on every refused claim, and a throw here would turn a
+  // silent refusal into a 500 on a webhook. A failed re-read means no note, which is the behaviour
+  // before this cut - a failure costs the note, not the request.
+  try {
+    return await prisma.orders.findUnique({
+      where: { id: order.id },
+      select: { id: true, status: true, total: true, refundStatus: true },
+    });
+  } catch (error) {
+    logger.error(
+      `Order ${order.id}: the row could not be re-read after its claim matched nothing, so nothing is noted for it. The row keeps its own figure; this is the pre-note behaviour, not a failure. ${
+        error instanceof Error ? error.message : String(error)
+      }`
+    );
+    return null;
+  }
+};
+
 // A payment that landed on an order that was cancelled while it was in flight.
 //
 // Not the released-stock case below: that one stamps the order as waiting to be
@@ -1477,6 +1511,12 @@ export const createOrder = async (
           // than from the refund result, so a refund that settled here cannot sit
           // unaccounted until some unrelated event syncs the order.
           const claimedIds: string[] = [];
+          // The orders a note has already been left for on this run. One refund reaches BOTH loops
+          // below - the claim first, then the reclaim - so an order the claim refused is asked
+          // again by the reclaim and would be noted twice, with two discriminators and two lines for
+          // one fact. The header's argument is that a refusal on its own is silence; a pair of
+          // identical notes is the other way of getting it wrong.
+          const notedIds = new Set<string>();
           for (const order of orders) {
             const claimed = await withOrderEvent(
               prisma,
@@ -1518,9 +1558,19 @@ export const createOrder = async (
               // Either the order moved, or its refund belongs to a case or a person. The
               // second is the one that used to overwrite: the row keeps its own figure and
               // the provider's refund is recorded on the log with the amount and the id.
-              if (claimed.count === 0 && orderCarriesARefundRecord(order)) {
+              //
+              // The row asked about is the one the claim met, not the one this run read: a record
+              // written between that read and this transaction leaves the copy in hand clean, and
+              // the note below would be skipped on exactly the window the claim exists for. A
+              // re-read that also carries nothing says nothing - the claim can lose on the status
+              // or on the settled marker alone, and a line on every one of those turns a silent
+              // window into a noisy one. Nothing is retried here: the money does not move on this
+              // run either way, and the note is what tells a person it did not.
+              const carrying = claimed.count === 0 ? await rowTheClaimMet(order) : null;
+              if (carrying && orderCarriesARefundRecord(carrying) && !notedIds.has(carrying.id)) {
+                notedIds.add(carrying.id);
                 await noteProviderRefundOwnedElsewhere({
-                  order,
+                  order: carrying,
                   refunded,
                   refundId: refundIdsForRecord?.[0] ?? refundId ?? null,
                   eventId: event.id,
@@ -1589,14 +1639,22 @@ export const createOrder = async (
               },
             });
             if (reclaimed.count === 1) claimedIds.push(order.id);
-            else if (reclaimed.count === 0 && orderCarriesARefundRecord(order)) {
-              await noteProviderRefundOwnedElsewhere({
-                order,
-                refunded,
-                refundId: refundIdsForRecord?.[0] ?? refundId ?? null,
-                eventId: event.id,
-                arm: "replaced-session-reclaim",
-              });
+            else if (reclaimed.count === 0) {
+              // The same window as the claim above, and the same answer: ask the row the refusal
+              // met. The reclaim runs after the cron may have moved the order, so it loses more
+              // often than the claim does, and every one of those losses is silent without this.
+              const carrying = await rowTheClaimMet(order);
+              // Unless the claim above already said it for this order: one refund, one line.
+              if (carrying && orderCarriesARefundRecord(carrying) && !notedIds.has(carrying.id)) {
+                notedIds.add(carrying.id);
+                await noteProviderRefundOwnedElsewhere({
+                  order: carrying,
+                  refunded,
+                  refundId: refundIdsForRecord?.[0] ?? refundId ?? null,
+                  eventId: event.id,
+                  arm: "replaced-session-reclaim",
+                });
+              }
             }
           }
           for (const orderId of claimedIds) {
