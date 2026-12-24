@@ -617,6 +617,17 @@ describe("paging past one batch", () => {
 
   beforeAll(async () => {
     connect(DATABASE);
+    // Cleared before it is seeded, so a second run against a server that outlives the file starts
+    // clean. The fixed `_id`s below are what the paging assertion compares against, and without this
+    // delete the second run did not fail - it went green having seeded nothing, because a raw insert
+    // of an `_id` that already exists comes back as a write error inside a successful reply rather
+    // than raising, and the case then asserted against the rows the first run left behind. Measured
+    // against one persistent server: the base left 1001 rows behind after a run and the next run
+    // inserted none of them.
+    await raw({
+      delete: "order_cases",
+      deletes: [{ q: { _id: { $in: ids.map((id) => ({ $oid: id })) } }, limit: 0 }],
+    });
     await raw({
       update: "orders",
       updates: [
@@ -664,9 +675,12 @@ describe("paging past one batch", () => {
   });
 
   afterAll(async () => {
-    // The client is closed and the database left to the replica set, which is destroyed with the run:
-    // see the note on the describe above for why `dropDatabase` is not used here.
-    await prisma?.$disconnect();
+    // This describe drops its own database, which the one above cannot: that database had rows
+    // converted and reverted, and `dropDatabase` never answered for it afterwards (measured). The
+    // reason was inherited here by analogy and it does not hold - this case runs the report and
+    // converts nothing, so the hang it cites cannot happen on this database. Leaving it behind is
+    // what made a second run against a persistent server seed into its own leftovers.
+    await disconnect();
   });
 });
 
