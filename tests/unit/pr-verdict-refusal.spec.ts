@@ -182,4 +182,165 @@ describe("the verdict gate and a refusal", () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("a reviewer refused this cut's patch-id");
   });
+
+  // A refusal says what it is about: `for: diff` names the content the reviewer examined and blocks
+  // while the cut's patch-id is unchanged, and `for: subject` names the commit message and blocks
+  // while that message is unchanged. Without the field a refusal naming a patch-id blocked a cut that
+  // had been repaired in a way the patch-id cannot see - #2605 was refused for a subject with no pull
+  // number, amended, and the tree and patch-id did not move. The body could not record the refusal
+  // honestly, because recording it made the repaired cut unlandable.
+  const amended = (dir: string, subject: string) => {
+    git(dir, ["commit", "-q", "--amend", "-m", subject]);
+    return git(dir, ["rev-parse", "HEAD"]);
+  };
+  const rangeLine = (dir: string) => {
+    const head = git(dir, ["rev-parse", "HEAD"]);
+    const base = git(dir, ["rev-parse", "HEAD~1"]);
+    return `Reviewed-by: independent-reviewer, head ${head}, range ${base}..${head}`;
+  };
+
+  it("blocks on a `for: diff` refusal while the patch-id it names is the one being merged", () => {
+    const { dir, patchId } = repo();
+    const result = runGate(
+      dir,
+      `${rangeLine(dir)}\n` + `Refused-by: money and security reviewer 2, patch-id ${patchId}, for: diff (the door prices before the round trip)\n`,
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("a reviewer refused this cut's patch-id");
+    expect(result.stderr).toContain("This refusal is about the diff");
+  });
+
+  it("clears a `for: diff` refusal when the cut's patch-id has moved", () => {
+    // The same cut, re-cut: one more line of content moves the patch-id, so the reviewer's objection
+    // is to something that is no longer being merged.
+    const { dir, patchId } = repo();
+    fs.appendFileSync(path.join(dir, "f.txt"), "three\n");
+    git(dir, ["add", "."]);
+    amended(dir, "head again");
+
+    const result = runGate(dir, `${rangeLine(dir)}\n` + `Refused-by: money and security reviewer 2, patch-id ${patchId}, for: diff (the door prices before the round trip)\n`);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("pr verdict: OK");
+  });
+
+  it("blocks on a `for: subject` refusal while the commit message is unchanged, even though the head moved", () => {
+    // The head this refusal names is not the head being merged, so the head arm cannot catch it. The
+    // subject is what it objected to, and the subject is the same - so it still blocks. Without the
+    // field this line would have been cleared by the amend alone.
+    const { dir } = repo();
+    const refusedHead = git(dir, ["rev-parse", "HEAD"]);
+    fs.appendFileSync(path.join(dir, "f.txt"), "three\n");
+    git(dir, ["add", "."]);
+    amended(dir, "head");
+
+    const result = runGate(dir, `${rangeLine(dir)}\n` + `Refused-by: independent-reviewer, head ${refusedHead}, for: subject (the subject carries no pull number)\n`);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("a reviewer refused this head");
+    expect(result.stderr).toContain("the message it named");
+  });
+
+  it("clears a `for: subject` refusal once the subject is amended, without claiming the refusal was void", () => {
+    // #2605's shape: the objection was to the commit subject, and the amend fixed exactly that while
+    // the tree and the patch-id stayed put. The refusal keeps standing in the body as the record, and
+    // the log says which message it named and which message is being merged.
+    const { dir } = repo();
+    const refusedHead = git(dir, ["rev-parse", "HEAD"]);
+    amended(dir, "head (#2605)");
+
+    const result = runGate(dir, `${rangeLine(dir)}\n` + `Refused-by: independent-reviewer, head ${refusedHead}, for: subject (the subject carries no pull number)\n`);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("pr verdict: OK");
+    expect(result.stdout).toContain("was about the commit subject, and the subject has since changed");
+    expect(result.stdout).toContain('it named "head", the head being merged says "head (#2605)"');
+  });
+
+  it("reads a refusal with no `for:` exactly as it did before the field existed", () => {
+    // The additive case: every refusal already in a body has no field, so the absent field has to
+    // mean what the gate did before - blocks while the patch-id it names is the one being merged.
+    // Without this the change is not additive and the two open cuts that carry refusals become
+    // ambiguous.
+    const { dir, patchId } = repo();
+    const result = runGate(dir, `${rangeLine(dir)}\n` + `Refused-by: independent-reviewer, patch-id ${patchId} (the door prices before the round trip)\n`);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("a reviewer refused this cut's patch-id");
+    expect(result.stderr).toContain("This refusal is about the diff");
+  });
+
+  it("stops on a `for: subject` refusal that names no commit, because the subject cannot be recovered from a patch-id", () => {
+    // A patch-id hashes the change and not the message. Treating this line as blocking would be
+    // wrong the moment the subject was fixed; treating it as cleared would let a refusal naming the
+    // exact content through. It stops and says what to write instead.
+    const { dir, patchId } = repo();
+    const result = runGate(dir, `${rangeLine(dir)}\n` + `Refused-by: independent-reviewer, patch-id ${patchId}, for: subject (the subject carries no pull number)\n`);
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("names no commit this gate can read the subject from");
+    expect(result.stderr).toContain("head <sha>, for: subject");
+  });
+
+  it("stops on a `for: subject` refusal naming a commit this checkout does not have", () => {
+    // The state a refused head is in after a force-push, which is the ordinary way a subject gets
+    // amended. `subjectAt` swallows the git error and returns an empty string, so a comparison reads
+    // it as "not this message" and the refusal clears at exactly the moment it should still block.
+    // The patch-id spelling of the same uncertainty already stops; this is the same branch.
+    const { dir } = repo();
+    const result = runGate(
+      dir,
+      `${rangeLine(dir)}\n` + "Refused-by: independent-reviewer, head 9f3c1a2b4d5e6f708192a3b4c5d6e7f8091a2b3c, for: subject (the subject carries no pull number)\n",
+    );
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("names no commit this gate can read the subject from");
+    expect(result.stderr).toContain("which this checkout does not have");
+  });
+
+  it("stops on a `for: subject` refusal naming a tree, which has no message to compare", () => {
+    // A tree has no message, so the block came from the tree arm while the message claimed a subject
+    // match that was never computed - and it could never clear by the amend it asks for, because
+    // amending a subject leaves the tree identical.
+    const { dir } = repo();
+    const tree = git(dir, ["rev-parse", "HEAD^{tree}"]);
+    const result = runGate(
+      dir,
+      `${rangeLine(dir)}\n` + `Refused-by: independent-reviewer, tree ${tree}, for: subject (the subject carries no pull number)\n`,
+    );
+
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("names no commit this gate can read the subject from");
+    expect(result.stderr).toContain("a tree carries no message");
+    expect(result.stderr).not.toContain("carries the message it named");
+  });
+
+  it("still admits a plain verdict carrying a trailing parenthetical, which is not a condition", () => {
+    // The refused-`for:` rule is new, not inherited: this gate has always read a parenthetical after
+    // a signature as a note and signed anyway. The case is here so the sentence that claimed
+    // otherwise cannot come back without reding.
+    const { dir } = repo();
+    const result = runGate(dir, `${rangeLine(dir)} (read the gate diff)\n`);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("pr verdict: OK");
+  });
+
+  it("refuses a `for:` it cannot read rather than reading it as the default", () => {
+    const { dir, patchId } = repo();
+    const result = runGate(dir, `${rangeLine(dir)}\n` + `Refused-by: independent-reviewer, patch-id ${patchId}, for: vibes (a reason)\n`);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("names a `for:` this gate cannot read");
+    expect(result.stderr).toContain("for: vibes");
+  });
+
+  it("refuses a verdict line that carries `for:`, which is a refusal's field", () => {
+    const { dir } = repo();
+    const result = runGate(dir, `${rangeLine(dir)}, for: diff\n`);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("a verdict line carries `for:`");
+  });
 });
