@@ -296,7 +296,7 @@ describe("what must not move", () => {
     db.orders.count.mockResolvedValue(3);
     db.orders.findMany.mockResolvedValue([]);
     db.shopAnalytics.findUnique.mockResolvedValue({ totalVisitors: 10 });
-    db.shops.findUnique.mockResolvedValue({ ratings: 4 });
+    db.shops.findUnique.mockResolvedValue({ id: "shop-1", ratings: 4 });
     await fetchShopStats("seller-1");
 
     const todayCount = db.orders.count.mock.calls.find(

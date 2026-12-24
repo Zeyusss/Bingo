@@ -1,6 +1,7 @@
 import { unset } from "../mongo/unset";
 import { PUBLIC_REVIEW_WHERE } from "../reviews/moderation";
 import type { PrismaClient } from "@prisma/client";
+import { stringKeyedOrderIdsFor, withBothTypeScope } from "../../utils/shop-scoped-orders";
 
 // A review only counts while the order behind it still stands.
 //
@@ -68,12 +69,18 @@ export const standingProductReviews = async (
   if (reviews.length === 0) return [];
 
   const userIds = [...new Set(reviews.map((review: any) => review.userId))];
+  // Both types the owner column holds: a review by a buyer whose order carries their id as a plain
+  // string was dropped here, so the buyer saw their own review disappear from a product they had
+  // taken delivery of.
+  const userIdFilter = { in: userIds };
+  const stringKeyedIds = await stringKeyedOrderIdsFor(prisma, "userId", userIdFilter);
   const orders = await prisma.orders.findMany({
-    where: {
-      userId: { in: userIds },
-      ...STANDING_ORDER_WHERE,
-      items: { some: { productId: productsId } },
-    },
+    where: withBothTypeScope(
+      { ...STANDING_ORDER_WHERE, items: { some: { productId: productsId } } },
+      "userId",
+      userIdFilter,
+      stringKeyedIds,
+    ),
     select: { userId: true },
   });
   const standing = new Set(orders.map((order: any) => order.userId));
@@ -92,8 +99,17 @@ export const standingShopReviews = async (
   if (reviews.length === 0) return [];
 
   const userIds = [...new Set(reviews.map((review: any) => review.userId))];
+  // The same both-types arm, and the same reason. `shopId` beside it is the shop-side class, left
+  // to the shop-scoped read rather than widened here.
+  const userIdFilter = { in: userIds };
+  const stringKeyedIds = await stringKeyedOrderIdsFor(prisma, "userId", userIdFilter);
   const orders = await prisma.orders.findMany({
-    where: { userId: { in: userIds }, shopId: shopsId, ...STANDING_ORDER_WHERE },
+    where: withBothTypeScope(
+      { shopId: shopsId, ...STANDING_ORDER_WHERE },
+      "userId",
+      userIdFilter,
+      stringKeyedIds,
+    ),
     select: { userId: true },
   });
   const standing = new Set(orders.map((order: any) => order.userId));

@@ -1,5 +1,6 @@
 import { escapeRegex } from '@packages/libs/validation/escape-regex';
 import prisma from '@packages/libs/prisma';
+import { stringKeyedOrderIdsFor, withBothTypeScope } from '@packages/utils/shop-scoped-orders';
 import { unsubscribeUrlFor } from '@packages/utils/unsubscribe-token';
 import { sendEmail } from '@packages/mail';
 import { buyableProductWhere } from "@packages/libs/mongo/buyable-product";
@@ -80,12 +81,21 @@ const usersWithLiveOrder = async (
 ): Promise<Set<string>> => {
   const live = new Set<string>();
   if (userIds.length === 0) return live;
+  // Both types the owner column holds: a buyer whose order carries their id as a plain string read
+  // as never having bought, and the recovery sweep then emailed them about a cart they had already
+  // converted. `{ in: userIds }` is the batch form, and the scope takes it as it stands.
+  const userIdFilter = { in: userIds };
+  const stringKeyedIds = await stringKeyedOrderIdsFor(prisma, "userId", userIdFilter);
   const liveOrders = await prisma.orders.findMany({
-    where: {
-      userId: { in: userIds },
-      status: { in: ["Paid", "Pending"] },
-      createdAt: { gte: thresholdDate },
-    },
+    where: withBothTypeScope(
+      {
+        status: { in: ["Paid", "Pending"] },
+        createdAt: { gte: thresholdDate },
+      },
+      "userId",
+      userIdFilter,
+      stringKeyedIds,
+    ),
     select: { userId: true },
   });
   for (const order of liveOrders) live.add(order.userId);
@@ -637,11 +647,12 @@ export const getAbandonedCartStats = async (hoursThreshold = 24) => {
     });
     let recoveredCarts = 0;
     if (remindedCarts.length > 0) {
+      // Both types again: the recovery figure counts a buyer who paid after the reminder, and a
+      // string-keyed order made a recovered cart read as one that never came back.
+      const remindedUserIds = { in: remindedCarts.map((cart) => cart.userId) };
+      const remindedStringKeyedIds = await stringKeyedOrderIdsFor(prisma, "userId", remindedUserIds);
       const paidOrders = await prisma.orders.findMany({
-        where: {
-          userId: { in: remindedCarts.map((cart) => cart.userId) },
-          status: "Paid",
-        },
+        where: withBothTypeScope({ status: "Paid" }, "userId", remindedUserIds, remindedStringKeyedIds),
         select: { userId: true, createdAt: true },
       });
       const latestPaidByUser = new Map<string, number>();

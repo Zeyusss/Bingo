@@ -3,6 +3,7 @@ import { NextFunction, Request, Response } from "express";
 
 import { Prisma } from "@prisma/client";
 import prisma from "@packages/libs/prisma";
+import { stringKeyedOrderIdsFor, withBothTypeScope } from "@packages/utils/shop-scoped-orders";
 import redis from "@packages/libs/redis";
 import { ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
@@ -285,23 +286,41 @@ const sendCheckoutNotHeld = async (
 // so the status alone does not single out a row. (createdAt, id) makes the same
 // order come back on every read instead of whichever one the server returns
 // first.
-const paidOrderOf = async (sessionId: string, userId: string) =>
-  prisma.orders.findFirst({
-    where: { sessionId, userId, status: "Paid", isDeleted: false },
+const paidOrderOf = async (sessionId: string, userId: string) => {
+  // Both types the owner column holds, for the reason the buyer's list reads it that way: a row
+  // written with the id as a plain string cannot match a typed filter. This pair decides which
+  // order payment-success opens, so a miss here is not a hidden row - it is a buyer sent to a
+  // sibling order, or to none.
+  const stringKeyedIds = await stringKeyedOrderIdsFor(prisma, "userId", userId);
+  return prisma.orders.findFirst({
+    where: withBothTypeScope(
+      { sessionId, status: "Paid", isDeleted: false },
+      "userId",
+      userId,
+      stringKeyedIds,
+    ),
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     select: { id: true },
   });
+};
 
 // Before the webhook lands, no order of the session reads Paid yet and the buyer
 // still has a checkout to be sent to. The session's first order is the one to
 // open, and the tie is broken by id so two reads of the same session never
 // disagree about which row that is.
-const firstOrderOf = async (sessionId: string, userId: string) =>
-  prisma.orders.findFirst({
-    where: { sessionId, userId, isDeleted: false },
+const firstOrderOf = async (sessionId: string, userId: string) => {
+  const stringKeyedIds = await stringKeyedOrderIdsFor(prisma, "userId", userId);
+  return prisma.orders.findFirst({
+    where: withBothTypeScope(
+      { sessionId, isDeleted: false },
+      "userId",
+      userId,
+      stringKeyedIds,
+    ),
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     select: { id: true },
   });
+};
 
 // The owner is required here too: every caller of these lookups passes it, so
 // "no caller reads them unscoped" holds by construction rather than because the
@@ -1770,17 +1789,29 @@ export const createPaymentSession = async (
     // started is already valid, and the cron still closes the old orders.
     try {
       const staleCutoff = new Date(Date.now() - RESERVATION_MS);
+      // Found by both types the owner column holds: a stale pending order keyed as a string was
+      // never swept, and a late success on it completes a checkout next to the new one - the double
+      // charge this sweep exists to prevent. The arm goes into `AND`, so the window `OR` below
+      // still decides which of this buyer's orders count as stale.
+      const staleStringKeyedIds = await stringKeyedOrderIdsFor(prisma, "userId", userId);
+      // The where is held in a local and the scope is applied to it, the way the seller surfaces
+      // call the shopId scope - and not only for style. `optional-field-equality-scan` walks where
+      // clauses, and a where passed straight into a helper is an argument to it rather than a where:
+      // this clause stopped being visible to that scan when it moved inside the call, which made its
+      // exemption stale and would have left a new bare equality here unseen. The object stays a
+      // where, and the both-types arm goes into its AND.
+      const staleWhere = {
+        status: "pending_payment",
+        sessionId: { not: sessionId },
+        OR: [
+          { checkoutExpiresAt: { lt: new Date() } },
+          // Orders written before the sliding window existed carry no expiry.
+          { AND: [unset("checkoutExpiresAt")], createdAt: { lt: staleCutoff } },
+        ],
+      };
+      withBothTypeScope(staleWhere, "userId", userId, staleStringKeyedIds);
       const stalePending = await prisma.orders.findMany({
-        where: {
-          userId,
-          status: "pending_payment",
-          sessionId: { not: sessionId },
-          OR: [
-            { checkoutExpiresAt: { lt: new Date() } },
-            // Orders written before the sliding window existed carry no expiry.
-            { AND: [unset("checkoutExpiresAt")], createdAt: { lt: staleCutoff } },
-          ],
-        },
+        where: staleWhere,
         select: {
           id: true,
           sessionId: true,

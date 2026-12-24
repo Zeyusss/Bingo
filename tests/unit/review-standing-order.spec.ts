@@ -3,7 +3,7 @@
 const db: any = {
   productReviews: { findMany: jest.fn() },
   shopReviws: { findMany: jest.fn() },
-  orders: { findMany: jest.fn(), findUnique: jest.fn() },
+  orders: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(), findUnique: jest.fn() },
   products: { updateMany: jest.fn() },
   shops: { updateMany: jest.fn() },
 };
@@ -74,7 +74,9 @@ it("leaves a refunded buyer's review out of the product rating", async () => {
   });
   // only the buyers who reviewed are looked up, and only their standing orders
   const where = db.orders.findMany.mock.calls[0][0].where;
-  expect(where.userId).toEqual({ in: ["kept", "refunded"] });
+  // The owner filter rides inside `AND` now, because the read names both types the column can
+  // hold; the batch form it was asked about is unchanged.
+  expect(where.AND.at(-1)).toEqual({ userId: { in: ["kept", "refunded"] } });
   expect(where.items).toEqual({ some: { productId: "p1" } });
   expect(where.deliveryStatus).toBe("Delivered");
 });

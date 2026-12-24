@@ -12,6 +12,9 @@ jest.mock("@packages/libs/prisma", () => ({
     order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     $transaction: jest.fn(),
     orders: {
+      // Both types the owner column holds: the reads under test ask the raw pipeline for
+      // the string-keyed ids before they build the typed where.
+      aggregateRaw: jest.fn(async () => []),
       findMany: jest.fn(),
       updateMany: jest.fn(),
       // The read-back that turns the claim into the event's seq. The row follows its own writes:

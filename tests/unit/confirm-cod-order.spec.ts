@@ -38,6 +38,10 @@ jest.mock("@packages/libs/prisma", () => ({
     orders: {
       findMany: jest.fn(),
       findUnique: jest.fn(),
+      // The both-types owner read asks the raw pipeline for the string-keyed ids before it builds
+      // the typed where, so the double has to carry the method the real client has - the same
+      // reason the comment below gives for findFirst.
+      aggregateRaw: jest.fn(async () => []),
       // The closed-session answer asks for a Paid order of the session, so the
       // mock has to carry the method the real client has.
       findFirst: jest.fn(),

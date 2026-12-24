@@ -6,7 +6,7 @@ const db: any = {
   order_items: { findFirst: jest.fn(), findMany: jest.fn() },
   order_events: { findMany: jest.fn(async () => []) },
   productReviews: { findFirst: jest.fn(), create: jest.fn() },
-  orders: { findFirst: jest.fn() },
+  orders: { aggregateRaw: jest.fn(async () => []), findFirst: jest.fn() },
   shops: { findUnique: jest.fn(), updateMany: jest.fn() },
   shopReviws: { findFirst: jest.fn(), create: jest.fn(), delete: jest.fn() },
 };
@@ -65,7 +65,11 @@ it("looks for a delivered, standing order before accepting a shop review", async
     next,
   );
 
+  // The owner column rides inside `AND` now, so the premises are read from where the scope put
+  // them: the shop and the delivered status still have to be asked, and the buyer's own id is
+  // asked as one of the two arms the column can hold.
   const where = db.orders.findFirst.mock.calls[0][0].where;
+  expect(where.AND.at(-1)).toEqual({ userId: "u1" });
   expect(where.shopId).toBe(shopId);
   expect(where.deliveryStatus).toBe("Delivered");
   expect(next.mock.calls[0][0].message).toMatch(/delivery/i);

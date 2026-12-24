@@ -4,6 +4,7 @@ import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 import prisma from "@packages/libs/prisma";
+import { stringKeyedOrderIdsFor, withBothTypeScope } from "@packages/utils/shop-scoped-orders";
 import { buildWhatsAppUrl } from "@packages/utils/whatsapp";
 import { CHANNELS, isCashOnDelivery } from "@packages/utils/payment-method";
 import { PriceChangedError, PersonalizationRequiredAtConfirmError, revalidateSessionTotal, resolveCartFromDb } from "../../utils/resolve-cart-pricing";
@@ -133,8 +134,17 @@ export const confirmCashOnDelivery = async (
       return sendApiError(res, 400, "A delivery address is required.");
     }
 
+    // The session's pending order is found by both types the owner column holds. A row written
+    // with the caller's id as a plain string was invisible here, so the checkout created a second
+    // pending order for the same session: two live orders where the buyer asked for one.
+    const stringKeyedIds = await stringKeyedOrderIdsFor(prisma, "userId", req.user.id);
     const orders = await prisma.orders.findMany({
-      where: { sessionId, userId: req.user.id, status: "pending_payment" },
+      where: withBothTypeScope(
+        { sessionId, status: "pending_payment" },
+        "userId",
+        req.user.id,
+        stringKeyedIds,
+      ),
       include: {
         items: true,
         shop: {

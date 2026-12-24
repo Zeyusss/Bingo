@@ -65,6 +65,8 @@ jest.mock("@packages/libs/prisma", () => ({
       // this build cannot read folds its events rather than starting from the identity.
       findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     orders: {
+      // The both-types owner read asks the raw pipeline before it builds the typed where.
+      aggregateRaw: jest.fn(async () => []),
       // The row follows its own writes: the writer refuses a reply that is not the number its own
       // read computed, and this store outlives every case in the file.
       findUnique: jest.fn(async (args: any) => ({
@@ -1078,7 +1080,9 @@ describe("createPaymentSession", () => {
     expect(db.orders.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
         where: expect.objectContaining({
-          userId: "user-1",
+          // The owner column moved inside `AND` when the sweep started naming both types it can
+          // hold, so the premise travels with it; the window and the session arm are unchanged.
+          AND: [{ userId: "user-1" }],
           status: "pending_payment",
           sessionId: { not: expect.any(String) },
           OR: expect.arrayContaining([

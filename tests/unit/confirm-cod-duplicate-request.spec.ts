@@ -10,7 +10,7 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    orders: { findMany: jest.fn(), updateMany: jest.fn() },
+    orders: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(), updateMany: jest.fn() },
     products: { updateMany: jest.fn() },
     stock_reservations: {
       count: jest.fn().mockResolvedValue(0),

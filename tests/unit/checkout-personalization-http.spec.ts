@@ -24,7 +24,7 @@ jest.mock("@packages/libs/prisma", () => {
   const prisma: any = {
     address: model(),
     products: model(),
-    orders: model(),
+    orders: { ...model(), aggregateRaw: jest.fn(async () => []) },
     shops: model(),
     users: model(),
     help_requests: model(),

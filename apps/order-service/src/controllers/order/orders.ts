@@ -79,7 +79,12 @@ type HeadlineCaseRow = {
 import { ORDER_HEADLINE_UNAVAILABLE } from "@packages/utils/order-headline";
 import { readBuyerOrderSupport, widestReturnWindowDays } from "../../utils/order-support";
 import { handPayoutRecordedForCase } from "../../utils/case-hand-payout";
-import { stringKeyedOrderIds, withShopScope } from "@packages/utils/shop-scoped-orders";
+import {
+  stringKeyedOrderIds,
+  stringKeyedOrderIdsFor,
+  withBothTypeScope,
+  withShopScope,
+} from "@packages/utils/shop-scoped-orders";
 import { EMPTY_BUYER_SUPPORT, type BuyerOrderSupport } from "@packages/utils/order-support";
 import { caseRefundCloseReasonOf } from "@packages/utils/case-refund-close-reason";
 import { REFUND_STATES } from "@packages/utils/refund-copy";
@@ -6895,13 +6900,24 @@ export const getUserOrders = async (
     // bookkeeping and the payment intent id in the buyer's browser. No list
     // screen renders line items or the address, so neither is read here; the
     // order page fetches both for the one order it shows.
+    // `orders.userId` is `String @db.ObjectId` too, so a typed filter coerces the caller's hex id
+    // to an ObjectId and a row written with it as a plain string can never match. A buyer with four
+    // orders was shown three, and a "3 Total Orders" figure beside them that agreed with the wrong
+    // list: the counter is this list's own length, so one miss took both. The raw read answers the
+    // anomalous ids only and the scope below puts both arms into this one query, so the list, its
+    // page and that count stay one read.
+    const stringKeyedIds = await stringKeyedOrderIdsFor(prisma, "userId", req.user.id);
     const orders = await prisma.orders.findMany({
-      where: {
-        userId: req.user.id,
-        // Abandoned orders are soft-deleted by the lifecycle cron; a buyer does
-        // not see them in their order history.
-        isDeleted: false,
-      },
+      where: withBothTypeScope(
+        {
+          // Abandoned orders are soft-deleted by the lifecycle cron; a buyer does
+          // not see them in their order history.
+          isDeleted: false,
+        },
+        "userId",
+        req.user.id,
+        stringKeyedIds,
+      ),
       select: { ...orderListQuerySelect("buyer"), stateProjection: true, stateVersion: true },
       orderBy: {
         createdAt: "desc",
