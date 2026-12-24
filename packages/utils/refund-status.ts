@@ -555,6 +555,22 @@ const partAlreadyBack = (
 };
 
 /**
+ * The statuses whose own line already says the attempt failed, so the caveat under it
+ * would be that fact in a second voice.
+ *
+ * `manual_refused` is derived rather than stored (`refundStatusOf` folds a `manual` row
+ * whose provider refused the refund into it), and its line is the refusal itself: the
+ * attempt was made and the provider would not send the money. "The automatic refund did
+ * not go through" is strictly less than that, which is why printing it underneath is
+ * repetition rather than detail.
+ *
+ * A list rather than a comparison inside the guard, for the reason the copy module gives
+ * about word lists: a state added later that also reports the failure is a decision
+ * someone has to make here, in one place, rather than a condition they have to notice.
+ */
+const STATES_THAT_SAY_THE_FAILURE: readonly RefundStatus[] = ["manual_refused"];
+
+/**
  * The second Refund paragraph a row can carry: an automatic refund that failed to
  * record while the line above says something else about the money.
  *
@@ -565,9 +581,20 @@ const partAlreadyBack = (
  * clawback). A row whose money already came back gets none either: the failure
  * sentence says nothing has come back on the payment method, and on a settled row
  * that would be false.
+ *
+ * And it is suppressed on the states whose own line reports the failed attempt in its
+ * own words - see STATES_THAT_SAY_THE_FAILURE. That is a different reason from the two
+ * above: not that the sentence is forbidden or that the money came back, but that the
+ * line is already the whole of the news. On `manual_refused` the buyer read "We tried
+ * to send your refund back to your payment provider and it was refused..." and then,
+ * one paragraph under it, "The automatic refund did not go through..." - the same fact
+ * twice, and the second one promising a contact the product does not make.
  */
 const failureCaveat = (order: OrderRefund, status: RefundStatus | null): string | null =>
-  order.refundFailed === true && status !== "failed" && status !== "disputed"
+  order.refundFailed === true &&
+  status !== "failed" &&
+  status !== "disputed" &&
+  !(status !== null && STATES_THAT_SAY_THE_FAILURE.includes(status))
     ? refundLineFor("failed")
     : null;
 
