@@ -125,6 +125,10 @@ describe("the code dialog on the order route", () => {
 
     const select = await screen.findByRole("combobox");
     fireEvent.change(select, { target: { value: "Shipped" } });
+    // The picker is a question now, not the move: choosing a step holds it and asks what the step
+    // does, and only the answer sends the write. This case is about the refusal path, so it
+    // answers the question and then holds the refusal to the same expectation as before.
+    fireEvent.click(await screen.findByText("Move it to Shipped"));
 
     // The dialog, not a toast: this is the only thing that tells "wired" from "wired to a provider
     // that is not mounted", because the refusal path is identical and only the provider differs.
