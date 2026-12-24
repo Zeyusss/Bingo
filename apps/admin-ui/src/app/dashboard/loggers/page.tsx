@@ -1,5 +1,5 @@
 'use client';
-import React, { useEffect, useState, useRef, useMemo } from "react";
+import { useEffect, useState, useRef, useMemo } from "react";
 import { Download, Filter, Search, Play, Pause, Trash2, AlertCircle, CheckCircle, AlertTriangle, Info, Bug } from "lucide-react";
 import { Button } from "packages/ui";
 

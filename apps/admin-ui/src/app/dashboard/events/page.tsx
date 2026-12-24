@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { clampPage } from '@packages/utils/list-page';
 import { formatEgp } from "@/utils/format-currency";
 import {
