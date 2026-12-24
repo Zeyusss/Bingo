@@ -87,12 +87,23 @@ const ShopFilterSidebar: React.FC<ShopFilterSidebarProps> = ({
       {/* 320px fits a 390 phone with a strip of backdrop to spare, which is why this panel never
           had the catalogue panel's dead end. The cap is here for the narrow end: at a 320px
           viewport a fixed 320px panel is flush with both edges, and the mousedown handler that
-          closes it needs a strip outside to receive the tap. */}
+          closes it needs a strip outside to receive the tap.
+
+          The panel stays mounted while it is closed, so that it can slide rather than appear, and
+          that is what made it a keyboard defect: a transform moves a panel off screen without
+          taking it out of the page. Everything inside stayed in the tab order and stayed in the
+          accessibility tree - a keyboard user tabbed into controls they could not see, and a
+          screen reader announced them. `invisible` is the half that removes it from the tab order
+          (`visibility: hidden`), and `aria-hidden` bound to the closed state is the half that
+          removes it from the tree; the drawer beside this panel carries the same pair for the same
+          reason. Neither alone is the fix: `aria-hidden` on a container whose children can still
+          be focused is the arrangement browsers warn about, and the drawer's own case holds both. */}
       <div
         ref={sidebarRef}
         data-testid="shop-filter-panel"
+        aria-hidden={!isOpen}
         className={`fixed top-0 left-0 h-full w-80 max-w-[85vw] bg-white shadow-2xl z-50 transform transition-transform duration-300 ease-in-out ${
-          isOpen ? 'translate-x-0' : '-translate-x-full'
+          isOpen ? 'translate-x-0 visible' : '-translate-x-full invisible'
         }`}
       >
         <div className="flex flex-col h-full">
