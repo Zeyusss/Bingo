@@ -895,11 +895,30 @@ export const applyOrderEvent = (
       //     outcome, a cancellation) say it in their own arms. A released commitment therefore
       //     leaves `refund_pending` standing until one of those lands - the word the row carried
       //     before this kind existed, unchanged by it.
+      //
+      //     One exception, and it is the state this file gained after that paragraph was written: a
+      //     release that takes the last of the commitment off a row whose standing state is
+      //     `manual_pending` clears it back to `refund_pending`. The hand state says a person is
+      //     paying this refund, and the release that empties the commitment is the event that says
+      //     no hand payout is happening - the case reopen's own release, which clears the column in
+      //     the same transaction. `refund_pending` is a stopgap and not the honest answer: on a
+      //     reopened row it still reads "we are still watching it" over money nothing is watching.
+      //     The honest answer is the state the commitment displaced (paid, or partly_refunded when
+      //     part had already settled), which this arm cannot recover because a release carries an
+      //     amount and not the commitment it took back. That is the remembered-window design and its
+      //     own row; until it lands, this is the sentence master printed on that row before the hand
+      //     state existed, so the cut makes no new claim rather than a different wrong one.
       const released = data.amountMinor;
       const priced = typeof released === "number" && Number.isFinite(released);
       if (!priced || state.committedMinor === null) return next({});
       const movement = Math.max(0, Math.round(released));
-      return next({ committedMinor: Math.max(0, state.committedMinor - movement) });
+      const left = Math.max(0, state.committedMinor - movement);
+      return next({
+        committedMinor: left,
+        ...(left === 0 && state.moneyState === "manual_pending"
+          ? { moneyState: "refund_pending" as const }
+          : {}),
+      });
     }
     case "refund_settled":
       return next({
