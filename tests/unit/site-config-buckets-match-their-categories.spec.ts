@@ -29,9 +29,20 @@ const stringsAfter = (masked: string, marker: string): string[] => {
   return [...masked.slice(open, close).matchAll(/"([^"]+)"/g)].map((match) => match[1]);
 };
 
+/**
+ * The field itself, not any identifier that merely starts with it.
+ *
+ * `indexOf("subCategories")` found `subCategoriesRenamed:` too, so a rename of the field would leave
+ * this file green while the seller's form - which reads `subCategories[selectedCategory]` - broke.
+ * The assertion looked like it pinned the field and was pinning a prefix. The eight-entry floor
+ * below catches a parse that finds nothing; this boundary catches one that finds the wrong field,
+ * and the two are different failures.
+ */
+const SUBCATEGORY_KEY = /subCategories\s*:/;
+
 /** The keys of the `subCategories` object, whatever whitespace the writer used before `[`. */
 const bucketKeys = (masked: string): string[] => {
-  const at = masked.indexOf("subCategories");
+  const at = masked.search(SUBCATEGORY_KEY);
   if (at < 0) return [];
   const open = masked.indexOf("{", at);
   let depth = 0;
@@ -57,4 +68,17 @@ it("keys every subcategory bucket with a category the seed offers", () => {
   expect(categories.length).toBeGreaterThanOrEqual(8);
   expect(keys.length).toBeGreaterThanOrEqual(8);
   expect(keys.filter((key) => !categories.includes(key))).toEqual([]);
+});
+
+it("does not find the bucket under a field that only starts with its name", () => {
+  // The red-without for the boundary above. With a prefix match this returns the ten keys for a
+  // renamed field, so the case above would keep passing while the seller's form read a field the
+  // seed no longer has - the shape of a check that cannot fail. The rename is the mutation, and it
+  // is a real one: the field moved twice in this file's history.
+  const masked = maskComments(fs.readFileSync(path.join(ROOT, SEED), "utf8"));
+  expect(bucketKeys(masked).length).toBeGreaterThanOrEqual(8);
+
+  const renamed = masked.replace(/subCategories\s*:/, "subCategoriesRenamed:");
+  expect(renamed).not.toBe(masked);
+  expect(bucketKeys(renamed)).toEqual([]);
 });
