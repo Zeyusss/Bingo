@@ -97,13 +97,17 @@ export function readHeadlineForOrder(
     // says Shipped printed "Shipped" above "this order was cancelled". The headline answers from
     // the status first there, which is what the late line and the estimate already do.
     status: order.status ?? null,
-    // The window the fold cannot carry, and it is NOT the `handPaid` argument above: that one is a
-    // `cod_settlement` ledger row, the fact the cash clause names its rail from, and a row can be
-    // hand-pending with no ledger row yet because the payout has not been recorded. The fact the
-    // sentence is selected by is the row's own status, which the fold never sees: a hand payout the
-    // queue is paying reads `manual_pending` there while the log still says `refund_pending`.
-    // Two facts, two names - passing the ledger one here would leave this row reading the provider
-    // sentence and would put the hand sentence on a cash order whose refund is with the provider.
-    refundHandPaid: order.refundStatus === "manual_pending",
+    // The window the fold could not carry until it read the commitment's own window, and it is NOT
+    // the `handPaid` argument above: that one is a `cod_settlement` ledger row, the fact the cash
+    // clause names its rail from, and a row can be hand-pending with no ledger row yet because the
+    // payout has not been recorded. The fold answers it now - a `refund_committed` carrying
+    // `window: "manual_pending"` folds to that state - so the log is read first. The column stays
+    // as the fallback for the two shapes the log cannot answer: a row with no log at all, and the
+    // handoff write, which sets `manual_pending` on the column before any event names the new
+    // window. Two facts, two names - passing the ledger one here would leave this row reading the
+    // provider sentence and would put the hand sentence on a cash order whose refund is with the
+    // provider.
+    refundHandPaid:
+      state?.moneyState === "manual_pending" || order.refundStatus === "manual_pending",
   }, audience);
 }

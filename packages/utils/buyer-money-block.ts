@@ -354,7 +354,11 @@ export const buyerMoneyBlockOf = (row: BuyerMoneyRow, view: RefundView): BuyerMo
   const owedLines = (): BuyerMoneyLine[] => {
     if (!isHandPayoutStatus(inForce)) return [];
     if (committedMinor === null) {
-      return row.moneyState === "refund_pending"
+      // The fold's hand window is the same fact said from the log: a row whose commitment named
+      // `manual_pending` owes money nobody has priced yet, and it must say so in words rather than
+      // print nothing. `refund_pending` stays in the test for the row the column carries before
+      // any event names the new window.
+      return row.moneyState === "refund_pending" || row.moneyState === "manual_pending"
         ? [{ kind: "owed", label: BUYER_MONEY_LABEL.owed, value: BUYER_MONEY_LABEL.unpriced }]
         : [];
     }

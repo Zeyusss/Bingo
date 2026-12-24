@@ -93,6 +93,7 @@ export const moneyOutcomeOf = (input: {
     case "partly_refunded":
       return { kind: "given_back", inFull: false };
     case "refund_pending":
+    case "manual_pending":
     case "refund_manual":
     case "refund_unverified":
     case "refund_failed":

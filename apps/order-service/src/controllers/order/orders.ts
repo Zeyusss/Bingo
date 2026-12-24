@@ -10207,8 +10207,8 @@ export const cancelOrder = async (
     // The log entry that says what the columns below say.
     //
     // `refund_committed` is the vocabulary's word for money the shop has decided it owes and
-    // has not sent: the fold reads it as `refund_pending` and prints no figure, because a
-    // commitment is not money that moved. It has had no writer until now, which is why a
+    // has not sent: the fold reads it as the refund window it names and prints no figure, because a
+    // commitment is not money that moved. It had no writer until now, which is why a
     // cancelled order whose refund the queue is holding folded to `paid` - the buyer's own
     // money line said the shop had their payment while a person still owed it back, and
     // nothing in the order's log contradicted that.
@@ -10250,9 +10250,12 @@ export const cancelOrder = async (
           // row below refuses to carry. The fold reads this event for the money state it names,
           // not for an amount, so the commitment survives without one.
           ...(totalReadsAsMoney ? { amountMinor: Math.max(0, totalMinor - refundedMinor) } : {}),
-          // The column's own word for which arm committed it, so the log and the column
-          // cannot come to describe two different refunds.
-          status: refundStatus,
+          // Which window committed it: the column's own word, under the name every other writer of
+          // this event uses. The case decision and the reinstatement write `window` and the fold
+          // reads that key, so a second name here would be a vocabulary the fold has to learn twice
+          // - and the arm would answer `refund_pending` for a cancellation whose refund a person
+          // owes, which is the sentence this row exists to stop. One name, one reader.
+          window: refundStatus,
         },
       })
       : undefined;
