@@ -1,0 +1,131 @@
+// What each arm of the pre-push hook actually did, read from the gate's own record.
+//
+// The hook separates two greens: "the gate compiled this branch's files and found no error" and
+// "the gate had nothing to check". Both exit 0, so until now the hook told them apart by matching
+// the gate's prose - `/NOTHING TO CHECK/i` on the spec gate's output and `/nothing to check/i` on
+// the app gate's. That is a reader that depends on a sentence. Reword either gate's skip line,
+// which is the edit a gate's output gets for free the first time somebody tidies it, and the hook
+// reports "checked, no error" for an arm that looked at nothing: the same defect the hook was
+// written to close, one layer out.
+//
+// The evidence files are the signal. Both gates already write one (`--evidence-out`), because a
+// CI step reads what they compiled rather than inferring it from a status: the spec gate writes
+// `{ base, head, files, ran }`, the app gate `{ base, head, apps, reason }`. The hook reads the
+// same files, and this module is the one place that decides what an (exit code, evidence) pair
+// means.
+//
+// Four answers, and the last one is the point:
+//
+//   checked           the gate measured something and reported no error
+//   nothing-to-check  the gate measured nothing, and its own record says so
+//   not-applicable    the app gate's exit 3: a changed path no project owns
+//   unclassified      not a pair this module knows - no evidence, evidence for another diff, a
+//                     reason it does not recognise, an exit code outside 0/1/2/3
+//
+// `unclassified` is never a pass. A reader that treats an unfamiliar answer as clean is the defect
+// above wearing a different shape, so the caller refuses on it and names the arm and the reason.
+// The direction matters as much as the refusal: a gate that grows a new `reason` is unclassified
+// until this table learns it, while a gate that grows a new sentence is invisible to a matcher.
+const fs = require("node:fs");
+
+// Each gate's record, as predicates over the fields it writes - not a copy of its wording. `files`
+// and `apps` are the sets the gate says it compiled, so an empty one is a measurement of nothing
+// and is read as a skip rather than as a clean run.
+const RECORDS = {
+  specs: {
+    checked: (record) => record.ran === true && Array.isArray(record.files) && record.files.length > 0,
+    nothingToCheck: (record) =>
+      record.ran === false || (record.ran === true && Array.isArray(record.files) && record.files.length === 0),
+  },
+  apps: {
+    checked: (record) => record.reason === "measured",
+    nothingToCheck: (record) => record.reason === "no-changed-path" || record.reason === "no-importing-project",
+  },
+};
+
+/** The record a gate wrote, or null when there is nothing there this file can read. */
+const readRecord = (file) => {
+  if (!file) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
+/** The fields of a record this module reads, for a refusal that says what it saw. */
+const describe = (record) => {
+  const parts = [];
+  if ("ran" in record) parts.push(`ran=${JSON.stringify(record.ran)}`);
+  if (Array.isArray(record.files)) parts.push(`${record.files.length} compiled file(s)`);
+  if ("reason" in record) parts.push(`reason=${JSON.stringify(record.reason)}`);
+  if (Array.isArray(record.apps)) parts.push(`${record.apps.length} compiled project(s)`);
+  return parts.length > 0 ? parts.join(", ") : "no field this module reads";
+};
+
+/** The detail behind a skip, so the hook's line says which kind of "nothing" this was. */
+const skipDetail = (gate, record) => {
+  if (gate === "specs") {
+    return record.ran === false
+      ? "no spec file changed"
+      : "the compiler included none of the changed specs";
+  }
+  return record.reason === "no-importing-project"
+    ? "a changed spec whose imports belong to no project"
+    : "no changed path under apps/ or packages/";
+};
+
+/**
+ * Classify one arm.
+ *
+ * `status` is the gate's exit code, `record` the parsed evidence (or null), `base` and `head` the
+ * diff this push is being checked against. Evidence for another base or head is another run's
+ * answer and is not this arm's, so it is unclassified rather than read.
+ */
+const classifyArm = ({ gate, status, record, base, head }) => {
+  const records = RECORDS[gate];
+  if (!records) return { state: "unclassified", why: `${gate} is not an arm this module knows` };
+  if (status === 1) return { state: "failed", why: "the gate reported an error" };
+  if (status === 2) return { state: "did-not-run", why: "the gate could not run" };
+  if (status === 3) {
+    return gate === "apps"
+      ? { state: "not-applicable", why: "a changed path no project owns" }
+      : { state: "unclassified", why: "exit 3 is the app gate's not-applicable, and this arm does not give it" };
+  }
+  if (status !== 0) return { state: "unclassified", why: `exit ${status ?? "none"} is not one of 0, 1, 2 or 3` };
+  if (!record) return { state: "unclassified", why: "no evidence was written, so nothing says what it measured" };
+  if (base && record.base !== base) {
+    return { state: "unclassified", why: `its evidence is for ${record.base ?? "no base"}, not ${base}` };
+  }
+  if (head && record.head && record.head !== head) {
+    return { state: "unclassified", why: `its evidence is for head ${record.head}, not ${head}` };
+  }
+  if (records.checked(record)) {
+    return { state: "checked", why: "the gate measured this branch's files and reported no error" };
+  }
+  if (records.nothingToCheck(record)) {
+    return { state: "nothing-to-check", detail: skipDetail(gate, record), why: "the gate measured nothing" };
+  }
+  return { state: "unclassified", why: `its evidence carries ${describe(record)}, a result this module does not recognise` };
+};
+
+/** The phrase for one arm in the hook's closing line, and in a refusal. */
+const summarise = (arm) => {
+  switch (arm.state) {
+    case "checked":
+      return "checked, no error";
+    case "nothing-to-check":
+      return `nothing to check (${arm.detail ?? "the gate measured nothing"})`;
+    case "not-applicable":
+      return "not applicable (a changed path no project owns)";
+    case "did-not-run":
+      return "did not run";
+    case "failed":
+      return "failed";
+    default:
+      return `UNCLASSIFIED (${arm.why})`;
+  }
+};
+
+module.exports = { classifyArm, readRecord, summarise, describe, skipDetail, RECORDS };

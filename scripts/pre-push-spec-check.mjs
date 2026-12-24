@@ -25,6 +25,13 @@
 // origin/master to compare against, no node_modules, prisma generate failed, the compiler did not
 // finish - prints what happened and lets the push through. A hook that blocks on an environment
 // is a hook people learn to bypass, and a bypassed hook catches nothing.
+//
+// Which of those two greens an arm produced is read from the evidence the gate writes, never from
+// the sentence it prints. It was read from the sentence until 24 December: `/NOTHING TO CHECK/i`
+// on the spec gate's output, `/nothing to check/i` on the app gate's, which made the two greens
+// one substring of prose apart and turned any rewording of either into a skip reported as a pass.
+// `scripts/lib/pre-push-arms.js` is the classification, the gates write the record it reads, and
+// an arm whose record it cannot classify is a refusal here rather than a pass.
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import { existsSync, mkdtempSync } from "node:fs";
@@ -33,6 +40,7 @@ import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
 const { filesAddingARoute } = require("./lib/route-registration-diff.js");
+const { classifyArm, readRecord, summarise } = require("./lib/pre-push-arms.js");
 
 const say = (line) => process.stderr.write(`pre-push: ${line}\n`);
 
@@ -67,6 +75,8 @@ if (mergeBase.status !== 0 || !mergeBase.stdout.trim()) {
   process.exit(0);
 }
 const base = mergeBase.stdout.trim();
+const headRev = git("rev-parse", "HEAD");
+const head = headRev.status === 0 ? headRev.stdout.trim() : null;
 
 // The admin write canary, met before the push.
 //
@@ -118,13 +128,12 @@ const run = spawnSync(
   { encoding: "utf8" },
 );
 
-// The gate's own line says which of the two greens this is: it printed NOTHING TO CHECK when no
-// spec file changed, and a clean run otherwise. Both exit 0, so the hook reads the line rather than
-// the code - a hook that cannot tell "checked and found nothing" from "did not look" is the same
-// green this cut exists to separate.
-const specOut = `${run.stdout ?? ""}${run.stderr ?? ""}`;
-process.stdout.write(specOut);
-const specLooked = !/NOTHING TO CHECK/i.test(specOut);
+// Both greens exit 0, so the code alone cannot tell them apart either - the answer is in the record
+// the gate wrote at `evidence`, which names what it compiled. The line it printed is output for a
+// reader, not a result for this file: a gate that says "nothing to check" in a new sentence is
+// still a skip, and a gate that says "checked" while its record lists no file is still a skip.
+process.stdout.write(`${run.stdout ?? ""}${run.stderr ?? ""}`);
+const specArm = classifyArm({ gate: "specs", status: run.status, record: readRecord(evidence), base, head });
 if (run.status === 1) {
   say("the specs this branch changes do not type-check, and a push is the wrong place to find that out.");
   say("Each NEW_ERROR above is named with its file and code; TS6133 is an import nothing uses, so delete it or use it.");
@@ -141,15 +150,26 @@ if (run.status !== 0) {
 // 21 December (`dashboard/refunds/page.tsx`, `RefundsTable.tsx`). `typecheck-changed-apps.js` is the
 // gate that compiles the projects a branch touches, and it was documented as a command to run rather
 // than wired anywhere - the same shape this hook was written to close for the specs.
+// Its own record, at its own path: the spec gate's file is handed to it as `--specs-evidence`, and a
+// second write to that path would let one arm answer with the other's evidence.
+const appsEvidence = join(mkdtempSync(join(tmpdir(), "pre-push-apps-")), "apps-compiled.json");
 const apps = spawnSync(
   process.execPath,
-  ["--max-old-space-size=2048", "scripts/typecheck-changed-apps.js", "--base", base, "--specs-evidence", evidence],
+  [
+    "--max-old-space-size=2048",
+    "scripts/typecheck-changed-apps.js",
+    "--base",
+    base,
+    "--specs-evidence",
+    evidence,
+    "--evidence-out",
+    appsEvidence,
+  ],
   { encoding: "utf8" },
 );
 
-const appOut = `${apps.stdout ?? ""}${apps.stderr ?? ""}`;
-process.stdout.write(appOut);
-const appsLooked = !/nothing to check/i.test(appOut) && apps.status !== 3;
+process.stdout.write(`${apps.stdout ?? ""}${apps.stderr ?? ""}`);
+const appArm = classifyArm({ gate: "apps", status: apps.status, record: readRecord(appsEvidence), base, head });
 if (apps.status === 1) {
   say("the app files this branch changes do not type-check, and a push is the wrong place to find that out.");
   say("Each NEW_ERROR above is named with its file and code; TS6133 is an import nothing uses, so delete it or use it.");
@@ -310,12 +330,24 @@ if (touched.status !== 0) {
   }
 }
 
-// One line per arm, and it names which arms actually looked. "Nothing to check" and "checked and
-// found nothing" both exit 0 and both used to print nothing from here, so a push that changed no
-// spec file read exactly like a push whose specs compiled.
-say(
-  `pre-push type-check against ${base}: specs ${specLooked ? "checked, no error" : "nothing to check (no spec file changed)"}; ` +
-    `apps ${appsLooked ? "checked, no error" : apps.status === 3 ? "not applicable (a changed path no project owns)" : "nothing to check (no changed path under apps/ or packages/)"}; ` +
-    `aggregate ${aggregateState}.`,
-);
+// An arm whose record this file cannot classify is a refusal, not a skip. It may have checked
+// nothing, and it may have checked everything - the point is that nothing here can tell, so the
+// push does not go out carrying a green that was never earned. Refused before the closing line, so
+// no summary is printed that a reader could mistake for one.
+const unclassified = [
+  ["specs", specArm],
+  ["apps", appArm],
+].filter(([, arm]) => arm.state === "unclassified");
+if (unclassified.length > 0) {
+  for (const [gate, arm] of unclassified) {
+    say(`the ${gate} arm's result is not one this hook can read: ${arm.why}.`);
+  }
+  say("Nothing was pushed. That is a refusal rather than a skip: an arm whose result cannot be classified may have checked nothing, and reading it as clean is the defect this hook exists to close.");
+  say("The answer it gave has to be taught to scripts/lib/pre-push-arms.js before a push can report it as either. `git push --no-verify` skips this once, and the typecheck job will refuse it there instead.");
+  process.exit(1);
+}
+
+// One line per arm, and it names which arms actually looked - from each gate's record, so the line
+// says what the gate measured rather than what it said.
+say(`pre-push type-check against ${base}: specs ${summarise(specArm)}; apps ${summarise(appArm)}; aggregate ${aggregateState}.`);
 process.exit(0);
