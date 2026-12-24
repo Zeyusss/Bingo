@@ -59,6 +59,8 @@ import prisma from "@packages/libs/prisma";
 import redis from "@packages/libs/redis";
 import { stripe } from "../../apps/order-service/src/controllers/order/shared";
 import { createOrder } from "../../apps/order-service/src/controllers/order/orders";
+import { providerCloseNeedsNoRefundRecord } from "../../apps/order-service/src/utils/provider-refund-owned-elsewhere";
+import type { RefundWriterIdentity } from "../../apps/order-service/src/utils/order-refund-record";
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 
@@ -141,14 +143,9 @@ describe("a seller who is blocked or deleted by the time the payment lands", () 
         // The figure this write records is only safe over the one it read: the fixture row has no
         // refund marker, so the pin's absent-column arm is what it matches.
         AND: [
-          {
-            OR: [
-              { refundStatus: null },
-              { refundStatus: { isSet: false } },
-              // The obligation this same run wrote before the send, by the identity it minted there.
-              { refundStatus: "pending", refundWriterId: expect.any(String) },
-            ],
-          },
+          // The guard the close carries, through the shared function rather than a copy of its
+          // document: no record at all, or this run's own pending obligation on a row with no figure.
+          providerCloseNeedsNoRefundRecord(expect.any(String) as unknown as RefundWriterIdentity),
           { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },
         ],
       },

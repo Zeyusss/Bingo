@@ -281,7 +281,12 @@ describe("on the tree it runs against", () => {
     // the assertion that would have said so.
     // 30 on 2026-12-23, when the sweep's refusal arm began writing `manual` with the refusal stamp:
     // one more writer of the column in the tree, and one entry added beside it.
-    expect(rs1.findings.length).toBe(30);
+    //
+    // 31 on 2026-12-24: the refund obligation's record became two arms - the full record on a row
+    // carrying no figure, and `refundStatus: "pending"` alone on a row that already carries one, so
+    // the write no longer prices a row whose figure is a case's. One more statement writing the
+    // column, counted rather than exempted.
+    expect(rs1.findings.length).toBe(31);
   });
 
   it("would catch the word if a writer put it there", () => {

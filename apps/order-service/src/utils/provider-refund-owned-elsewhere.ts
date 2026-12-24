@@ -16,15 +16,15 @@
 // and the close walks away. So every arm that yields leaves the provider's refund on the
 // order's log, naming the arm that yielded.
 //
-// The two closes that end a session the buyer never received do NOT write a note, and the reason
-// is narrower than it looks: each refuses a row a case or a person owns earlier, before the provider
-// is asked - the seller-unavailable door through `refuseRefundOverMoneyOnRecord` ahead of its own
-// processRefund, the completion-refused path through the `hasRefundOnRecord` read over the session's
-// orders - so a case's record never reaches their claim, and a branch that noted one there could
-// never fire. Measured: with the assertion in place, the note was called on none of the nine rows
-// that carry a record across the two specs. Their refusal is made audible by the gate that returns:
-// the order ids are logged and an admin is notified. See the row on the replaced-session arms for
-// whether the same is true of these two.
+// All four arms write the note. That was two arms until the claim grew its second and third facts:
+// each of the two closes that end a session the buyer never received refuses a case-owned row
+// earlier, before the provider is asked - the seller-unavailable door through
+// `refuseRefundOverMoneyOnRecord` ahead of its own processRefund, the completion-refused path through
+// the `hasRefundOnRecord` read over the session's orders - so while the claim refused on
+// `refundStatus` alone, a row that reached their claim already carried a status and the note could
+// not fire. It can fire now: those earlier reads use `hasRefundOnRecord`, which does not see
+// `refundSettledMinor`, so a row carrying the settled marker and no status passes both doors, is
+// refused by the claim, and is recorded here rather than closed.
 //
 // What does reach those claims is the record this same handler wrote. `recordRefundObligation` runs
 // before the send and marks every row it claims pending, and the close runs in the same handler, so
@@ -34,9 +34,11 @@
 // true the moment the obligation was written first.
 import type { Prisma } from "@prisma/client";
 import prisma from "@packages/libs/prisma";
-import { unset } from "@packages/libs/mongo/unset";
-import { orderTotalMinor, type RefundWriterIdentity } from "./order-refund-record";
+import { orderTotalMinor, noRefundRecordClause, REFUND_RECORD_FIGURES, type RefundWriterIdentity } from "./order-refund-record";
 import { recordOrderEventOnly, type OrderEventInput } from "./order-events";
+import { createLogger } from "@packages/libs/logs/structured-logger";
+
+const logger = createLogger('order-service');
 
 // The provider-side close claims a row that carries no refund record at all.
 //
@@ -64,20 +66,60 @@ import { recordOrderEventOnly, type OrderEventInput } from "./order-events";
 // argument does not compile here. Until row 3813 that rule was this paragraph and nothing else.
 export const providerCloseNeedsNoRefundRecord = (
   writtenBy?: RefundWriterIdentity | null,
+  /**
+   * The row this run read, when the caller has it. The own-obligation arm is pinned to the figures
+   * that read saw: the obligation prices a row only where the read found no figure, so a row that
+   * carries one now is not this close's to write over - and a row the obligation priced matches the
+   * pin, because the figure it wrote is the one the read took.
+   */
+  figuresAsRead?: Record<string, any> | null,
 ): Record<string, any> => {
-  const noRecord = unset("refundStatus");
+  const noRecord = noRefundRecordClause();
   if (!writtenBy) return noRecord;
-  return { OR: [...(noRecord as any).OR, { refundStatus: "pending", refundWriterId: writtenBy }] };
+  // The own-obligation arm applies only where this run's read found no figure on the row. The
+  // obligation prices such a row (it writes `refundedMinor` as the order's total), so its own record
+  // must be claimable there or the session refunds and never closes. On a row that already carried a
+  // figure the obligation writes the status and the identity alone, and this close has no business
+  // writing its settled record over a case's figure - so there is no own arm, and the row is
+  // refused and noted instead.
+  if (REFUND_RECORD_FIGURES.some((field) => Number(figuresAsRead?.[field] ?? 0) > 0)) return noRecord;
+  return { OR: [noRecord, { refundStatus: "pending", refundWriterId: writtenBy }] };
 };
 
-/** Does this order carry a refund record this close must not write over? */
+/**
+ * Does this order carry a refund record this close must not write over?
+ *
+ * The same four facts the claim above refuses on, read off a row: any status at all, or any of the
+ * three figures above zero. The status-only version of this answered "no" for a row whose figure
+ * stood with no status - the row the claim now refuses - so the refusal would have been silent.
+ */
 export const orderCarriesARefundRecord = (order: any): boolean => {
   const status = order?.refundStatus ?? null;
-  return status !== null && status !== undefined && String(status).trim() !== "";
+  if (status !== null && status !== undefined && String(status).trim() !== "") return true;
+  return REFUND_RECORD_FIGURES.some((field) => Number(order?.[field] ?? 0) > 0);
 };
 
+/**
+ * Which close releases an order's stock: the run that claimed the row, and only for a row that is
+ * still holding units.
+ *
+ * A refused row releases nothing, and that is a decision rather than the shape the code fell into.
+ * The units belong to whatever closes the row - the cron's abandon path for a `pending_payment`
+ * row, or a case's own cancel - so a release here would either land twice against that path or
+ * leave a pending row holding no stock, which is the worse of the two. Written as one function so
+ * the three closes that release state it the same way, and so the rule has a case rather than a
+ * reader's inference from an `if`.
+ */
+export const closeReleasesStock = (
+  order: { status?: string | null } | null | undefined,
+): boolean => order?.status === "pending_payment";
+
 /** The provider-side closes that can yield a row to a refund record someone else owns. */
-export type ProviderCloseArm = "replaced-session" | "replaced-session-reclaim";
+export type ProviderCloseArm =
+  | "replaced-session"
+  | "replaced-session-reclaim"
+  | "seller-unavailable"
+  | "completion-refused";
 
 // What each arm's note says it was: the cause the close itself records, and the phrase that
 // names the session the money went back for. Kept per arm rather than composed from the arm's
@@ -86,6 +128,8 @@ export type ProviderCloseArm = "replaced-session" | "replaced-session-reclaim";
 const ARM_COPY: Record<ProviderCloseArm, { cause: string; session: string }> = {
   "replaced-session": { cause: "session_replaced", session: "for this replaced session" },
   "replaced-session-reclaim": { cause: "session_replaced", session: "for this replaced session" },
+  "seller-unavailable": { cause: "shop_blocked", session: "for this session whose seller is unavailable" },
+  "completion-refused": { cause: "completion_refused", session: "for this session whose commit was refused" },
 };
 
 /**
@@ -155,4 +199,46 @@ export const noteProviderRefundOwnedElsewhere = async (input: {
     maxWait: 5000,
     timeout: 15000,
   });
+};
+
+/**
+ * The row the claim actually met, for a close that lost it.
+ *
+ * The order the handler holds was read before the send; a record written between that read and
+ * this claim leaves the copy in hand clean, and a note built from it would say nothing. So a
+ * refusal asks the row again - and the select carries the figures the detector reads, not the
+ * status alone: a row whose refund is a figure with no status is exactly the shape this claim now
+ * refuses, and a select without those columns would answer "carries nothing" for it.
+ *
+ * Read through the ROOT client, not the transaction the claim ran in: a snapshot inside that
+ * transaction answers with the row as the claim found it, which is the read that missed the record.
+ * It is a read on a refusal path and it changes nothing - but do not "fix" it to `tx`.
+ *
+ * And it cannot fail the request: this runs on every refused claim, and a throw here would turn a
+ * silent refusal into a 500 on a webhook. A failed re-read means no note, which is the behaviour
+ * before the note existed - a failure costs the note, not the request.
+ */
+export const rowTheClaimMet = async (order: any): Promise<any | null> => {
+  if (orderCarriesARefundRecord(order)) return order;
+  try {
+    return await prisma.orders.findUnique({
+      where: { id: order.id },
+      select: {
+        id: true,
+        status: true,
+        total: true,
+        refundStatus: true,
+        refundedMinor: true,
+        refundSettledMinor: true,
+        refundOwedMinor: true,
+      },
+    });
+  } catch (error) {
+    logger.error(
+      `Order ${order.id}: the row could not be re-read after its claim matched nothing, so nothing is noted for it. The row keeps its own figure; this is the pre-note behaviour, not a failure. ${
+        error instanceof Error ? error.message : String(error)
+      }`,
+    );
+    return null;
+  }
 };

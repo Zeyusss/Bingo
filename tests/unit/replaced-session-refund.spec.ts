@@ -82,6 +82,8 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
   }),
 }));
 
+import { providerCloseNeedsNoRefundRecord } from "../../apps/order-service/src/utils/provider-refund-owned-elsewhere";
+import type { RefundWriterIdentity } from "../../apps/order-service/src/utils/order-refund-record";
 import { processRefund } from "../../apps/order-service/src/utils/processRefund";
 import { recordOrderEventOnly } from "../../apps/order-service/src/utils/order-events";
 
@@ -93,14 +95,14 @@ const NOTHING_SETTLED_ELSEWHERE = {
     { refundStatus: { notIn: ["refunded", "disputed", "manual_pending"] } },
   ],
 };
-/** The close's guard: no record at all, or the pending record this run's own obligation wrote. */
-const claimGuard = (writtenBy: string) => ({
-  OR: [
-    { refundStatus: null },
-    { refundStatus: { isSet: false } },
-    { refundStatus: "pending", refundWriterId: writtenBy },
-  ],
-});
+/**
+ * The close's guard, through the shared function rather than a copy of its document: no record at
+ * all, or the pending record this run's own obligation wrote on a row carrying no figure. The
+ * guard's own shape is pinned in provider-refund-yields-to-a-case-owned-row.spec.ts; here it is
+ * the claim's document that matters.
+ */
+const claimGuard = (writtenBy: string) =>
+  providerCloseNeedsNoRefundRecord(writtenBy as unknown as RefundWriterIdentity);
 import { releaseReservation } from "../../apps/order-service/src/utils/stock-reservation";
 import redis from "@packages/libs/redis";
 import { RECONCILIATION_QUEUE_KEY } from "../../apps/order-service/src/utils/reconciliation-queue";
@@ -490,12 +492,15 @@ describe("a refund record that lands between the gate read and the claim", () =>
       args?.data?.status === "Cancelled" ? { count: 0 } : { count: 1 },
     );
     mockLogLines.length = 0;
-    // Thrown only for the re-read's own select - `{ id, status, total, refundStatus }` - because
+    // Thrown only for the re-read's own select - the seven fields `rowTheClaimMet` reads, figures
+    // included, because the detector reads them - because
     // `findUnique` is also how the event writer reads the row it is about to append to, and a double
     // that throws for everything would be testing a broken transaction rather than this catch.
     db.orders.findUnique.mockImplementation(async (args: any) => {
       const keys = Object.keys(args?.select ?? {}).sort().join(",");
-      if (keys === "id,refundStatus,status,total") throw new Error("connection reset");
+      if (keys === "id,refundOwedMinor,refundSettledMinor,refundStatus,refundedMinor,status,total") {
+        throw new Error("connection reset");
+      }
       return {
         id: args?.where?.id,
         status: "pending_payment",
