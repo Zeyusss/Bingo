@@ -10,6 +10,7 @@ import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { formatEgp } from "@packages/utils/currency";
 import { updateStatusMessage } from "apps/seller-ui/src/shared/utils/update-status-message";
+import { RECORD_UNREADABLE_MESSAGE } from "@packages/error-handler/unreadable-record";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 import { orderPaymentSummary, type OrderPaymentRow } from "apps/seller-ui/src/shared/utils/order-payment-summary";
 import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-status";
@@ -142,7 +143,33 @@ type CaseOnOrder = {
  * defect this line exists to fix, one layer down: a page that says nothing while
  * a case waits on the person reading it.
  */
-type CaseRead = { kind: "case"; row: CaseOnOrder } | { kind: "none" } | { kind: "unreadable" };
+// `deadEnd` is a different fact from "the read failed": a retry cannot clear it, because the row
+// behind it is what is broken, and telling the seller to try again asks for the one action that
+// cannot work (the withdrawals panel has made this distinction since it was written; this screen
+// printed one sentence for both).
+type CaseRead =
+  | { kind: "case"; row: CaseOnOrder }
+  | { kind: "none" }
+  | { kind: "unreadable"; deadEnd: boolean };
+
+/** The codes whose failure a retry cannot clear, from the two the server sends. */
+const DEAD_END_CODES = new Set(["WALLET_FIGURES_UNREADABLE", "RECORD_UNREADABLE"]);
+
+/**
+ * What to say when a request failed.
+ *
+ * The server's own sentence wins when it sent one. When it did not - a body lost in transport, or a
+ * refusal that wrote none - the code still decides: a dead end prints the package's sentence, which
+ * says the request may have gone through and that retrying will not clear it, rather than the retry
+ * prompt this screen used to print for every failure.
+ */
+export const refusalSentenceOf = (err: any, fallback: string): string => {
+  const body = err?.response?.data ?? {};
+  const own = typeof body?.message === "string" && body.message.trim() ? body.message.trim() : null;
+  if (own) return own;
+  const code = typeof body?.code === "string" && body.code.trim() ? body.code.trim() : null;
+  return code && DEAD_END_CODES.has(code) ? RECORD_UNREADABLE_MESSAGE : fallback;
+};
 
 
 /**
@@ -335,8 +362,11 @@ const Page = () => {
     } catch (err: any) {
       // 404 is the route's answer for an order with no case. Everything else is a
       // read that failed, and it says so rather than passing for silence.
+      const code = err?.response?.data?.code;
       setCaseRead(
-        err?.response?.status === 404 ? { kind: "none" } : { kind: "unreadable" },
+        err?.response?.status === 404
+          ? { kind: "none" }
+          : { kind: "unreadable", deadEnd: typeof code === "string" && DEAD_END_CODES.has(code.trim()) },
       );
     }
   };
@@ -369,8 +399,7 @@ const Page = () => {
       });
     } catch (err: any) {
       setToast({
-        message:
-          err?.response?.data?.message || "Could not send your answer. Try again in a moment.",
+        message: refusalSentenceOf(err, "Could not send your answer. Try again in a moment."),
         type: "error",
       });
     } finally {
@@ -798,7 +827,15 @@ const Page = () => {
                   className="text-sm text-gray-700 font-[Work Sans]"
                   data-testid="seller-case-line"
                 >
-                  This page could not read whether there is a case on this order.
+                  {`This page could not read whether there is a case on this order.${
+                    // The prefix stops at the fact and lets the package sentence carry the rest:
+                    // `RECORD_UNREADABLE_MESSAGE` already says the retry will not clear it and names
+                    // support, so a clause here printed "retrying will not clear it" in two
+                    // consecutive sentences - the restatement this tree has a guard for, printed by
+                    // the fix for it. The case could not see it, because its two assertions are
+                    // both satisfied by the constant alone.
+                    caseRead.deadEnd ? ` ${RECORD_UNREADABLE_MESSAGE}` : ""
+                  }`}
                 </p>
               )}
               {caseRead?.kind === "case" && (() => {
