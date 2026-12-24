@@ -1,15 +1,31 @@
 // The admin orders table at a 1280 window: the region scrolls and reads as static.
 //
-// Why this file exists (row 3829): at 1280 the table is 993px of content inside an 886px card, so the
-// Actions column is cut and its labels break mid-word. The column is reachable - scrolled to the end
-// of the container, the button sits inside it and a click at its centre lands on the button - but
-// nothing on the screen says there is more table past the card's edge. The defect is the missing
-// signal, not an unreachable control.
+// Why this file exists (row 3829): at a 1280 window the table is wider than its card, so the Actions
+// column is cut and its labels break mid-word. The column is reachable - scrolled to the end, the
+// button sits inside the card and a click at its centre lands on the button - but nothing on the
+// screen says there is more table past the card's edge. The defect is the missing signal, not an
+// unreachable control.
 //
-// A unit spec cannot hold this: jsdom lays nothing out, so the numbers above are a browser's. What a
+// A unit spec cannot hold this: jsdom lays nothing out, so the numbers here are a browser's. What a
 // unit case could pin is a class name, and the class name can stay while the outcome breaks - change
 // the padding, add a column, or let the platform's overlay scrollbars come back, and the table clips
 // again with every class assertion still passing. So the case is this measurement.
+//
+// Two fixtures, because the table's width is driven by its widest row and one fixture cannot answer
+// both questions. A run of the previous version of this file proved it the hard way: it pinned the
+// page to its own single row and the table then measured 886 in 886 at 1280 - it fitted, because the
+// overflow it had been reporting came from other rows the page happened to be carrying. So:
+//
+//   - a NARROW shop row, which must FIT at 1440 and 1280. That is a real assertion: it catches a
+//     change that makes the table overflow where it should not.
+//   - a WIDE shop row, whose own 170-character name drives the overflow, which must OVERFLOW at 1280
+//     and 1024, carry the edge shadow at 1280, and stay reachable and pressable after a scroll.
+//
+// The two searches are disjoint strings, so each measurement sees only its own row and the width it
+// reports belongs to this script. The overflow is asserted relative to the container
+// (`scrollWidth > clientWidth`) rather than against an absolute number: an absolute width would be a
+// measurement of the font as much as of the layout, and would red on a machine with a different
+// fallback font for no reason anyone could trace.
 //
 // The fix this file guards: the shared table's edge shadow, made strong enough to read. The shadow
 // was already drawn whenever the table overflowed, at a ten-percent wash over white that faded over
@@ -17,22 +33,14 @@
 // headless Chromium draws overlay scrollbars that take no space and appear only while scrolling,
 // which is the platform behaviour that produced the row.
 //
-// What is asserted at each width:
-//   1. the seeded order's row is on the page at all (otherwise the width measured nothing);
-//   2. at 1440 the table does not overflow - the control;
-//   3. at 1280 the table does overflow, and the container's computed background carries the edge
-//      shadow with its strongest stop at an alpha of at least 0.3 - the signal as the browser
-//      resolved it, not a class name;
-//   4. at 1280 and 1024, after scrolling the container to its end, the Actions button is inside the
-//      container's box and `elementFromPoint` at its centre lands on the button.
-//
 // 0.3 is a floor, not the claim. It is there so a gradient that is present and faint reds; whether a
-// person reads the edge as a shadow is a picture, and the screenshot this file writes at each width
-// is where that is judged. A one-pixel band at 0.32 would pass the number and fail the eye, and the
+// person reads the edge as a shadow is a picture, and the frame this file writes at each case is
+// where that is judged. A one-pixel band at 0.32 would pass the number and fail the eye, and the
 // number is not pretending otherwise.
 //
-// 1440 is the control: a red there means the measurement or the build is wrong rather than the layout.
-
+// Every frame is written twice: one at rest, one after the scroll. A single post-scroll frame reads
+// as the opposite of the defect, because after a scroll to the end the LEFT is clipped and the
+// Actions column is fully visible - normal for a scrolled table, and not what an admin arrives at.
 import { createRequire } from "module";
 import fs from "fs";
 import { adminSignIn } from "../e2e/admin-factor.mjs";
@@ -49,35 +57,78 @@ fs.mkdirSync(OUT, { recursive: true });
 
 const prisma = new PrismaClient();
 const { assertTestDatabase } = require("../support/test-database.js");
-// This script seeds and removes rows on the stack it points at, so the name has to say it is a
-// test database before the first write.
+// This script seeds and removes rows on the stack it points at, so the name has to say it is a test
+// database before the first write.
 assertTestDatabase(process.env.DATABASE_URL, "tests/ui/orders-actions-column.mjs");
 
 const run = Date.now().toString(36);
 const PASSWORD = "Passw0rdTest1";
-// The fixture's strings are fixed, not suffixed with the run id. The row's width is driven by its
-// longest cell, so a name that changes every run makes the measured overflow depend on which machine
-// seeded it - two runs of this file measured 993 and 934 for the same 886px card. Only the columns
-// that must be unique per run (email, phone, slug) carry the run id.
-const SHOP_NAME = "Actions Column Shop";
-const BUYER_NAME = "Sami Buyer";
 let phoneSeq = 0;
 const freshPhone = () => String(2010000000000 + (Date.now() % 10000000) * 10 + phoneSeq++);
 let ipCounter = 700;
-const freshIp = () => `10.34.${(ipCounter >> 8) & 255}.${ipCounter++ & 255}`;
+const freshIp = () => `10.35.${(ipCounter >> 8) & 255}.${ipCounter++ & 255}`;
 
-// 1280 is the width the row was measured at and the width the fix has to hold. 1440 is the control.
-// 1024 is a second width where the table overflows, kept because reachability has to hold at more
-// than one width - a rule that holds at one width is not a rule.
-const WIDTHS = [1440, 1280, 1024];
+// The fixture's display strings are fixed, not run-suffixed: the table's width is driven by the
+// longest cell, so a name that changed every run would make the measured overflow depend on which
+// run seeded it. Only the columns that must be unique per run (email, phone, slug) carry the run id.
+const BUYER_NAME = "Sami Buyer";
+const NARROW_SHOP = "Narrow Actions Shop";
+// One unbroken run, the shape a cell cannot wrap and a layout has to clip: this is the row whose own
+// width drives the overflow, so the number belongs to this script and to nothing else on the page.
+const WIDE_SHOP = `Wide Actions Shop ${"Q".repeat(170)}`;
+
+// Each case is one page state: which row the list is narrowed to, and what that state must show.
+const CASES = [
+  { width: 1440, shop: NARROW_SHOP, label: "narrow", expect: "fits" },
+  { width: 1280, shop: NARROW_SHOP, label: "narrow", expect: "fits" },
+  { width: 1280, shop: WIDE_SHOP, label: "wide", expect: "overflows", shadow: true },
+  { width: 1024, shop: WIDE_SHOP, label: "wide", expect: "overflows" },
+];
 
 const seeded = { users: [], sellers: [], shops: [], orders: [] };
 
+async function seedShop(name, slug, buyerId) {
+  const seller = await prisma.sellers.create({
+    data: {
+      name: `Orders Actions Seller ${slug}`,
+      email: `orders-actions-seller-${slug}-${run}@bingo.test`,
+      phone_number: freshPhone(),
+      country: "EG",
+      password: await bcrypt.hash(PASSWORD, 10),
+      isVerified: true,
+      verificationStatus: "Approved",
+    },
+  });
+  seeded.sellers.push(seller.id);
+  const shop = await prisma.shops.create({
+    data: { name, slug: `${slug}-${run}`, address: "1 Test St", category: [], socialLinks: [], sellerId: seller.id },
+  });
+  seeded.shops.push(shop.id);
+  // The list reads createdAt desc with a 20-row page, so a stamp in the future puts these rows first.
+  // `notifiedAt` empty with a paid status is the shape that draws both buttons in the Actions cell -
+  // the widest that column gets, and therefore the shape the row was measured on.
+  const order = await prisma.orders.create({
+    data: {
+      status: "Paid",
+      shopId: shop.id,
+      userId: buyerId,
+      total: 487,
+      paymentMethod: "Credit Card",
+      notifiedAt: null,
+      isDeleted: false,
+      createdAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    },
+  });
+  seeded.orders.push(order.id);
+}
+
 async function seed() {
-  // The shop name is fixed, so a run that died before its cleanup would leave a row with the same
-  // name and the next run would find the older one first. Clear it before seeding rather than
-  // accumulating rows this check then measures at random.
-  const stale = await prisma.shops.findMany({ where: { name: SHOP_NAME }, select: { id: true } });
+  // The display names are fixed, so a run that died before its cleanup would leave rows with the
+  // same names and the next run would find the older ones first. Clear them before seeding.
+  const stale = await prisma.shops.findMany({
+    where: { name: { in: [NARROW_SHOP, WIDE_SHOP] } },
+    select: { id: true },
+  });
   if (stale.length) {
     const ids = stale.map((shop) => shop.id);
     await prisma.orders.deleteMany({ where: { shopId: { in: ids } } });
@@ -104,46 +155,8 @@ async function seed() {
     },
   });
   seeded.users.push(buyer.id);
-  const seller = await prisma.sellers.create({
-    data: {
-      name: `Orders Actions Seller ${run}`,
-      email: `orders-actions-seller-${run}@bingo.test`,
-      phone_number: freshPhone(),
-      country: "EG",
-      password: await bcrypt.hash(PASSWORD, 10),
-      isVerified: true,
-      verificationStatus: "Approved",
-    },
-  });
-  seeded.sellers.push(seller.id);
-  const shop = await prisma.shops.create({
-    data: {
-      name: SHOP_NAME,
-      slug: `oa-${run}`,
-      address: "1 Test St",
-      category: [],
-      socialLinks: [],
-      sellerId: seller.id,
-    },
-  });
-  seeded.shops.push(shop.id);
-  // The list reads createdAt desc with a 20-row page, so a stamp in the future puts this row first
-  // and the page a browser shows is the page it is on. `notifiedAt` empty with a paid status is the
-  // shape that draws both buttons in the Actions cell - the widest this column gets, and therefore
-  // the shape the row was measured on.
-  const order = await prisma.orders.create({
-    data: {
-      status: "Paid",
-      shopId: shop.id,
-      userId: buyer.id,
-      total: 487,
-      paymentMethod: "Credit Card",
-      notifiedAt: null,
-      isDeleted: false,
-      createdAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
-    },
-  });
-  seeded.orders.push(order.id);
+  await seedShop(NARROW_SHOP, "narrow", buyer.id);
+  await seedShop(WIDE_SHOP, "wide", buyer.id);
   return adminEmail;
 }
 
@@ -175,8 +188,7 @@ const measure = (shopName) =>
     const before = {
       container: box(container),
       // The signal, as the browser resolved it. A class name proves nothing here: the shadow is an
-      // inline style, and its alphas are what make it readable. The case reads the computed value
-      // and the strongest alpha in it, so a gradient that is present but too faint fails.
+      // inline style, and its alphas are what make it readable.
       backgroundImage: computed.backgroundImage,
       shadowAlpha: Math.max(
         0,
@@ -187,14 +199,12 @@ const measure = (shopName) =>
       ),
       scrollWidth: container.scrollWidth,
       clientWidth: container.clientWidth,
-      offsetHeight: container.offsetHeight,
-      clientHeight: container.clientHeight,
       scrollLeft: container.scrollLeft,
       button: button ? box(button) : null,
       buttonLabel: button ? (button.innerText || "").trim() : null,
     };
     // Scroll to the end, which is the action the fix makes discoverable, then measure again and ask
-    // what is under the button's centre: the point the verifier found landing on the container.
+    // what is under the button's centre.
     container.scrollLeft = container.scrollWidth;
     const after = button ? box(button) : null;
     const hit = after
@@ -209,40 +219,12 @@ const measure = (shopName) =>
   })();
 
 /**
- * Narrow the list to this script's own rows before measuring.
- *
- * The table's width is driven by its widest row, and the page a stack carries may hold orders left by
- * earlier scripts in the same job - which is why two runs measured 993 and 934 for the same 886px
- * card with identical seeded strings. The page's search is a server-side filter, so typing the shop
- * name leaves only rows that match it, and the width measured is the width of this fixture.
- */
-async function pinToSeededRows(page, width) {
-  const search = page.getByPlaceholder("Search by full order ID, shop, or buyer...");
-  await search.fill(SHOP_NAME);
-  // The page debounces the term by 300ms and the answer is a fresh read, so wait for the list to
-  // come back carrying only this script's rows rather than for a fixed delay.
-  const deadline = Date.now() + 45000;
-  for (;;) {
-    const rows = await page
-      .evaluate(() => Array.from(document.querySelectorAll("tbody tr")).map((tr) => tr.innerText || ""))
-      .catch(() => []);
-    if (rows.length > 0 && rows.every((text) => text.includes(SHOP_NAME))) return rows.length;
-    if (Date.now() > deadline) {
-      throw new Error(
-        `at ${width}px the list never narrowed to the seeded rows after 45s: ${rows.length} row(s) drawn, ${rows.filter((t) => t.includes(SHOP_NAME)).length} of them this script's. That is the page's own state, not a measurement.`,
-      );
-    }
-    await new Promise((done) => setTimeout(done, 500));
-  }
-}
-
-/**
- * Write one of the two frames, and fail if it does not write.
+ * Write one of the frames, and fail if it does not write.
  *
  * These pictures are this case's evidence: the at-rest frame is the one that did not exist before,
- * and every earlier image was post-scroll and read as the opposite of the defect. A run that cannot
- * produce them must fail and say which frame it was - a green with no picture is compatible with the
- * absence of the evidence, which is the failure mode this cut exists to remove.
+ * and a post-scroll frame on its own reads as the opposite of the defect. A run that cannot produce
+ * them must fail and say which frame it was - a green with no picture is compatible with the absence
+ * of the evidence, which is the failure mode this case exists to remove.
  */
 async function writeFrame(page, path) {
   try {
@@ -255,19 +237,27 @@ async function writeFrame(page, path) {
   }
 }
 
-async function waitForSeededRow(page, width) {
+/**
+ * Narrow the list to one of this fixture's rows before measuring, and wait until the page shows only
+ * that row.
+ *
+ * The table's width is driven by its widest row, and the page a stack carries may hold orders left by
+ * earlier scripts in the same job. Without this the number reported is partly a measurement of
+ * whatever else was on the page. The two search terms are disjoint, so each measurement sees exactly
+ * one of the two seeded rows.
+ */
+async function pinToRow(page, width, shopName) {
+  const search = page.getByPlaceholder("Search by full order ID, shop, or buyer...");
+  await search.fill(shopName);
   const deadline = Date.now() + 45000;
   for (;;) {
-    const drawn = await page
+    const rows = await page
       .evaluate(() => Array.from(document.querySelectorAll("tbody tr")).map((tr) => tr.innerText || ""))
       .catch(() => []);
-    if (drawn.some((text) => text.includes(SHOP_NAME))) return;
+    if (rows.length === 1 && rows[0].includes(shopName)) return rows.length;
     if (Date.now() > deadline) {
-      const seen = drawn.length
-        ? drawn.map((text) => `"${text.replace(/\s+/g, " ").slice(0, 90)}"`).join(" / ")
-        : "no rows at all";
       throw new Error(
-        `at ${width}px the orders list never drew the seeded row after 45s. What it drew instead: ${seen}. That is the page's own state, not a measurement - a row reading "Loading orders..." is a read still in flight, a banner is a refused read, and no rows at all is neither.`,
+        `at ${width}px the list never narrowed to the ${shopName.slice(0, 24)}... row after 45s: ${rows.length} row(s) drawn, ${rows.filter((text) => text.includes(shopName)).length} of them this row. That is the page's own state, not a measurement.`,
       );
     }
     await new Promise((done) => setTimeout(done, 500));
@@ -286,68 +276,63 @@ async function main() {
 
     const failures = [];
     const report = [];
-    for (const width of WIDTHS) {
+    for (const testCase of CASES) {
+      const { width, shop, label, expect } = testCase;
       await page.setViewportSize({ width, height: 1000 });
       await page.goto(`${ADMIN_UI}/dashboard/orders`, { waitUntil: "domcontentloaded", timeout: 60000 });
-      await waitForSeededRow(page, width);
-      // Pinned to this fixture's rows before anything is measured: see pinToSeededRows for why the
-      // widest row on the page decides the number this case reports.
-      const pinnedRows = await pinToSeededRows(page, width);
-      // A webfont that settles after the measure moves a boundary by a pixel, which reads as a
-      // layout regression that is not there. Fonts, then two frames, then measure.
+      const pinned = await pinToRow(page, width, shop);
+      // A webfont that settles after the measure moves a boundary by a pixel, which reads as a layout
+      // regression that is not there. Fonts, then two frames, then measure.
       await page.evaluate(() => document.fonts.ready);
       await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
 
-      // Two frames, labelled, because one frame of the scrolled state reads as the opposite of the
-      // defect: after a scroll to the end the LEFT is clipped and the Actions column is fully
-      // visible, which is normal for a scrolled table and is not what an admin arrives at. The
-      // resting frame is the one the row is about.
-      await writeFrame(page, `${OUT}/orders-actions-${width}-at-rest.png`);
-      const measured = await page.evaluate(measure, SHOP_NAME);
-      await writeFrame(page, `${OUT}/orders-actions-${width}-scrolled.png`);
+      await writeFrame(page, `${OUT}/orders-actions-${width}-${label}-at-rest.png`);
+      const measured = await page.evaluate(measure, shop);
+      await writeFrame(page, `${OUT}/orders-actions-${width}-${label}-scrolled.png`);
 
-      const label = `at ${width}px`;
+      const at = `at ${width}px, the ${label} row`;
       if (!measured.row) {
-        failures.push(`${label}: the seeded order's row is not on the page, so this width measured nothing`);
-        report.push({ width, measured });
+        failures.push(`${at}: the seeded row is not on the page, so this case measured nothing`);
+        report.push({ width, label, measured });
         continue;
       }
       if (!measured.container) {
-        failures.push(`${label}: the row has no table container, so there is nothing to measure against`);
-        report.push({ width, measured });
+        failures.push(`${at}: the row has no table container, so there is nothing to measure against`);
+        report.push({ width, label, measured });
         continue;
       }
       const { before, after, hit } = measured;
       const overflows = before.scrollWidth > before.clientWidth + 1;
-      report.push({ width, pinnedRows, overflows, ...measured });
+      report.push({ width, label, pinned, overflows, ...measured });
 
       if (!before.button) {
-        failures.push(`${label}: the Actions cell carries no button, so the control the row is about is missing`);
+        failures.push(`${at}: the Actions cell carries no button, so the control the row is about is missing`);
         continue;
       }
-      if (width === 1440) {
-        // The control: the table fits, so there is nothing to signal and nothing to cut.
+      if (expect === "fits") {
+        // A real assertion: this row must not be clipped at these widths, and a change that makes the
+        // table overflow here has broken something the row is not about.
         if (overflows) {
           failures.push(
-            `${label} (the control): the table is clipped here too (${before.scrollWidth}px in ${before.clientWidth}px), which is not what this width was chosen to show`,
+            `${at}: the table is ${before.scrollWidth}px of content in a ${before.clientWidth}px card, so this row is clipped where it should fit`,
           );
         }
       } else {
-        // The row's state: the table is wider than the card. If that ever stops being true, the case
-        // is measuring something other than the row and should be rewritten rather than passing.
+        // The row's own width drives this. If it ever stops overflowing, the fixture has stopped
+        // reproducing the defect and the case needs rewriting rather than passing quietly.
         if (!overflows) {
           failures.push(
-            `${label}: the table fits here (${before.scrollWidth}px in ${before.clientWidth}px), so the row's premise no longer holds - the case needs rewriting, not a green`,
+            `${at}: the table fits here (${before.scrollWidth}px in ${before.clientWidth}px), so the row's premise no longer holds - the case needs rewriting, not a green`,
           );
         }
-        if (width === 1280) {
-          // The fix: the edge shadow is present and strong enough to read. Weakening the alphas
-          // back to a wash reds this line, which is the mutation the row asks for.
+        if (testCase.shadow) {
+          // The fix: the edge shadow is present and strong enough to read. Weakening the alphas back
+          // to a wash reds this line, which is the mutation the row asks for.
           if (!/gradient/.test(before.backgroundImage)) {
-            failures.push(`${label}: the container draws no edge shadow at all (background-image ${before.backgroundImage}) - a region that scrolls looks static`);
+            failures.push(`${at}: the container draws no edge shadow at all (background-image ${before.backgroundImage}) - a region that scrolls looks static`);
           } else if (before.shadowAlpha < 0.3) {
             failures.push(
-              `${label}: the edge shadow is drawn but too faint to read - its strongest stop is ${before.shadowAlpha} alpha, and a wash of that strength is what the row was filed about`,
+              `${at}: the edge shadow is drawn but too faint to read - its strongest stop is ${before.shadowAlpha} alpha, and a wash of that strength is what the row was filed about`,
             );
           }
         }
@@ -361,24 +346,24 @@ async function main() {
         after.width > 0;
       if (!inside) {
         failures.push(
-          `${label}: after scrolling to the end the Actions button is still outside the container (button ${Math.round(after ? after.left : 0)}..${Math.round(after ? after.right : 0)} against container ${Math.round(before.container.left)}..${Math.round(before.container.right)})`,
+          `${at}: after scrolling to the end the Actions button is still outside the card (button ${Math.round(after ? after.left : 0)}..${Math.round(after ? after.right : 0)} against container ${Math.round(before.container.left)}..${Math.round(before.container.right)})`,
         );
       }
       if (!hit || !hit.inButton) {
         failures.push(
-          `${label}: a point at the centre of the Actions button ("${before.buttonLabel}") lands on something else - the control is visible but not pressable`,
+          `${at}: a point at the centre of the Actions button ("${before.buttonLabel}") lands on something else - the control is visible but not pressable`,
         );
       }
       console.log(
-        `${label}: content ${before.scrollWidth} in ${before.clientWidth} (${overflows ? "overflows" : "fits"}), shadow alpha ${before.shadowAlpha}, button inside after scroll: ${Boolean(inside)}, pressable: ${Boolean(hit && hit.inButton)}`,
+        `${at}: content ${before.scrollWidth} in ${before.clientWidth} (${overflows ? "overflows" : "fits"}), shadow alpha ${before.shadowAlpha}, button inside after scroll: ${Boolean(inside)}, pressable: ${Boolean(hit && hit.inButton)}`,
       );
     }
 
     fs.writeFileSync(
       `${OUT}/orders-actions-column.json`,
-      JSON.stringify({ seeded, widths: WIDTHS, report, failures }, null, 2),
+      JSON.stringify({ seeded, cases: CASES.map(({ width, label, expect }) => ({ width, label, expect })), report, failures }, null, 2),
     );
-    console.log(`orders actions column: ${WIDTHS.length} widths, ${failures.length} finding(s)`);
+    console.log(`orders actions column: ${CASES.length} cases, ${failures.length} finding(s)`);
     for (const failure of failures) console.error(`  ${failure}`);
     if (failures.length) process.exitCode = 1;
   } finally {
