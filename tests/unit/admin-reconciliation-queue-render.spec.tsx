@@ -8,7 +8,6 @@
 // source: the action's label, the order reference being a way to reach the order,
 // the default reason not filling a column, the payment method in words, and an
 // empty queue not drawn as a table with a pager.
-import React from "react";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { hrefIsServed } from "@packages/utils/spec-tree";
 import { join } from "path";

@@ -14,7 +14,6 @@
 //
 // The socket is stubbed, so this is about the effect's own lifecycle, not about
 // what a server does.
-import React from "react";
 import { render, screen, cleanup, fireEvent, act } from "@testing-library/react";
 
 jest.mock("lucide-react", () => {

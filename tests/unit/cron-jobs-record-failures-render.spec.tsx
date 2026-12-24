@@ -9,7 +9,6 @@
 // that stopped. These assert what the screen says, not what the source contains:
 // the failure row, a broken read shown as a broken read, and the per-process
 // counter either displayed or reported as unreadable rather than as zero.
-import React from "react";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 
 import CronJobsPage from "../../apps/admin-ui/src/app/dashboard/cron-jobs/page";

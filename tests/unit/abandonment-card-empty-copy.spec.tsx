@@ -13,7 +13,6 @@ jest.mock("apps/seller-ui/src/hooks/useDashboardData", () => ({
   useSellerAbandonmentAnalytics: () => state.current,
 }));
 
-import React from "react";
 import { render, cleanup } from "@testing-library/react";
 import AbandonmentAnalytics from "../../apps/seller-ui/src/shared/components/dashboard/AbandonmentAnalytics";
 

@@ -1,4 +1,3 @@
-import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 jest.mock("@/utils/format-currency", () => jest.requireActual("../../apps/admin-ui/src/utils/format-currency"), { virtual: true });

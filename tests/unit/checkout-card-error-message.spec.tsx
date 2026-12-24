@@ -5,7 +5,6 @@
 // threw away whatever the server said when it refused: a specific instruction
 // reached the buyer as one generic line. This drives the real page and looks at
 // the screen.
-import React from "react";
 import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 
 const mockPush = jest.fn();

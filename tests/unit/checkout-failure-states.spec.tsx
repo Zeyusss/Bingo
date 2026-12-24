@@ -5,7 +5,6 @@
 // the review of the 226 work: a session the page cannot render reported as a
 // failed payment, and a 5xx reported either as a failed payment or, worse, in
 // the server's own words - "Internal Server Error" - with no way to retry.
-import React from "react";
 import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 
 const mockPush = jest.fn();

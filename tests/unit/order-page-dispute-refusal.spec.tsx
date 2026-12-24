@@ -8,7 +8,6 @@
 // had happened and invited another click. Row 831 folded the help request into
 // the same entry point: the ask is written first, the stamp second, and the page
 // has to stay honest about which of the two it knows landed.
-import React from "react";
 import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 
 jest.mock("next/navigation", () => ({

@@ -3,7 +3,6 @@
  */
 // Row 484, the surfaces the seller's answer touches: the screen they answer from,
 // and the line it leaves in both inboxes.
-import React from "react";
 import fs from "fs";
 import path from "path";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";

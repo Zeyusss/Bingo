@@ -1,7 +1,6 @@
 /**
  * @jest-environment jsdom
  */
-import React from "react";
 import { readFileSync } from "fs";
 import { join } from "path";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";

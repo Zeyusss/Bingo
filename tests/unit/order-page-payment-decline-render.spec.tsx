@@ -7,7 +7,6 @@
 // it: the page printed the order status and a total and left the buyer to work
 // out why nothing had been paid. This drives the real page with a declined order
 // and looks at the screen.
-import React from "react";
 import { render, screen, cleanup, waitFor } from "@testing-library/react";
 
 jest.mock("next/navigation", () => ({

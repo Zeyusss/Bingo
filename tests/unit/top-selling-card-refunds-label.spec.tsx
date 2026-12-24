@@ -28,7 +28,6 @@ jest.mock("@packages/utils/currency", () => ({
   formatEgp: (value: number) => `${value} EGP`,
 }));
 
-import React from "react";
 import { render, cleanup } from "@testing-library/react";
 import TopSellingProducts from "../../apps/seller-ui/src/shared/components/dashboard/TopSellingProducts";
 

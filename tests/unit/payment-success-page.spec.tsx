@@ -55,7 +55,6 @@ jest.mock("apps/user-ui/src/store", () => ({
 
 jest.mock("canvas-confetti", () => ({ __esModule: true, default: jest.fn() }));
 
-import React from "react";
 import { render, waitFor, cleanup } from "@testing-library/react";
 import PaymentSuccessPage from "../../apps/user-ui/src/app/(routes)/payment-success/page";
 import { useStore } from "apps/user-ui/src/store";
