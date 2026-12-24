@@ -1,6 +1,6 @@
 'use client';
 
-import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
+import { MARKETPLACE_TIME_ZONE } from "@packages/utils/day-window";
 
 /**
  * The day a product was last viewed, in the shop's zone rather than the device's.
@@ -12,7 +12,7 @@ import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
 export const lastViewedDay = (lastViewed: string | number | Date, now: Date = new Date()): string => {
   const date = new Date(lastViewed);
   return date.toLocaleDateString("en-US", {
-    timeZone: BUSINESS_TIME_ZONE,
+    timeZone: MARKETPLACE_TIME_ZONE,
     month: "short",
     day: "numeric",
     year: date.getFullYear() !== now.getFullYear() ? "numeric" : undefined,

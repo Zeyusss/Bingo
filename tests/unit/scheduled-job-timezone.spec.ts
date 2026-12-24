@@ -398,4 +398,77 @@ describe("the two literals that name one clock", () => {
     expect(lines.join("\n")).toContain("is not on this tree");
     fs.rmSync(root, { recursive: true, force: true });
   });
+
+  // The audit line names its zone through the constant now, not as a literal, and a scan that
+  // could only read literals refused the tree it was meant to check. It resolves the constant from
+  // the one place that defines it - which is reading the value, not re-implementing it - and it
+  // still fails closed when that definition is missing or ambiguous, because a comparison against
+  // nothing is the failure this arm exists to catch.
+  const treeWithConstant = (jobZone: string, constantZone: string | null, definitions = 1) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "job-timezones-constant-"));
+    write(
+      root,
+      "apps/order-service/src/jobs/case-photo-sweep.schedule.ts",
+      `// max-gap: 1d\nscheduleJob("photo-sweep", "0 3 * * *", handler, { timezone: "${jobZone}" });\n`
+    );
+    write(
+      root,
+      "apps/auth-service/src/utils/auth.helper.ts",
+      `const line = new Date().toLocaleString("en-GB", { timeZone: MARKETPLACE_TIME_ZONE });\n`
+    );
+    if (constantZone !== null) {
+      for (let i = 0; i < definitions; i += 1) {
+        write(root, `packages/utils/zone-${i}.ts`, `export const MARKETPLACE_TIME_ZONE = "${constantZone}";\n`);
+      }
+    }
+    return root;
+  };
+
+  it("reads the audit line's zone through the one constant that defines it", () => {
+    const root = treeWithConstant("Africa/Cairo", "Africa/Cairo");
+
+    const { displayZone, zoneDisagreements } = scanJobTimezones(root);
+
+    expect(displayZone).toMatchObject({ state: "read", zone: "Africa/Cairo", via: "MARKETPLACE_TIME_ZONE" });
+    expect(displayZone.definedAt).toBe("packages/utils/zone-0.ts:1");
+    expect(zoneDisagreements).toEqual([]);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("compares the zone the constant defines, so moving it alone is a finding", () => {
+    const root = treeWithConstant("Africa/Cairo", "Africa/Lagos");
+
+    const { zoneDisagreements } = scanJobTimezones(root);
+
+    expect(zoneDisagreements).toHaveLength(1);
+    expect(zoneDisagreements[0]).toContain("names Africa/Cairo while");
+    expect(zoneDisagreements[0]).toContain("names Africa/Lagos");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("fails closed when the constant has two definitions", () => {
+    const root = treeWithConstant("Africa/Cairo", "Africa/Cairo", 2);
+
+    const lines: string[] = [];
+    const code = report(root, (line: string) => lines.push(line), (line: string) => lines.push(line), {
+      requireDisplaySite: true,
+    });
+
+    expect(code).toBe(1);
+    expect(lines.join("\n")).toContain("names MARKETPLACE_TIME_ZONE, and this tree carries 2 definition(s) of it");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("fails closed when the constant has no definition", () => {
+    const root = treeWithConstant("Africa/Cairo", null);
+
+    const lines: string[] = [];
+    const code = report(root, (line: string) => lines.push(line), (line: string) => lines.push(line), {
+      requireDisplaySite: true,
+    });
+
+    expect(code).toBe(1);
+    expect(lines.join("\n")).toContain("carries 0 definition(s) of it");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
 });

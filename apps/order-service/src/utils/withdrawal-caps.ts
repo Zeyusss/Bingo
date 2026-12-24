@@ -1,5 +1,5 @@
 import prisma from "@packages/libs/prisma";
-import { BUSINESS_TIME_ZONE, startOfBusinessMonthIn, startOfDayIn } from "@packages/utils/day-window";
+import { MARKETPLACE_TIME_ZONE, startOfBusinessMonthIn, startOfDayIn } from "@packages/utils/day-window";
 import { WALLET_CAP_MINOR, isWalletIssuer, WITHDRAWAL_STATUSES, type WithdrawalStatus } from "@packages/utils/seller-withdrawal";
 import { rowAmountMinor } from "@packages/utils/seller-ledger";
 
@@ -118,10 +118,10 @@ export const capsCommittedFor = async (
   now: Date = new Date(),
   client: any = prisma,
 ): Promise<{ sentTodayMinor: number; sentThisMonthMinor: number }> => ({
-  sentTodayMinor: await sumCountedTowardCaps(methodIdentifierHash, startOfDayIn(BUSINESS_TIME_ZONE, now), client),
+  sentTodayMinor: await sumCountedTowardCaps(methodIdentifierHash, startOfDayIn(MARKETPLACE_TIME_ZONE, now), client),
   sentThisMonthMinor: await sumCountedTowardCaps(
     methodIdentifierHash,
-    startOfBusinessMonthIn(BUSINESS_TIME_ZONE, now),
+    startOfBusinessMonthIn(MARKETPLACE_TIME_ZONE, now),
     client,
   ),
 });

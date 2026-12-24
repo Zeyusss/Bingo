@@ -15,7 +15,7 @@ process.env.TZ = "UTC";
 import { caseMoment } from "../../apps/seller-ui/src/app/(routes)/order/[id]/page";
 import { shopDay } from "../../apps/seller-ui/src/app/page";
 import { lastViewedDay } from "../../apps/user-ui/src/hooks/useComparisonRecovery";
-import { BUSINESS_TIME_ZONE } from "../../packages/utils/day-window";
+import { MARKETPLACE_TIME_ZONE } from "../../packages/utils/day-window";
 
 const INSTANT = "2026-12-01T23:30:00.000Z";
 const NOW = new Date("2026-12-20T12:00:00.000Z");
@@ -28,7 +28,7 @@ const naiveDay = (iso: string) =>
   new Date(iso).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" });
 const zonedDay = (iso: string) =>
   new Date(iso).toLocaleDateString("en-GB", {
-    timeZone: BUSINESS_TIME_ZONE,
+    timeZone: MARKETPLACE_TIME_ZONE,
     day: "numeric",
     month: "long",
     year: "numeric",

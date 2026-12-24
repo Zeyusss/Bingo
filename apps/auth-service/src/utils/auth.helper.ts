@@ -2,6 +2,7 @@ import { NextFunction, Request, Response } from "express";
 import crypto from "crypto";
 import { ValidationError } from "@packages/error-handler";
 import redis from "@packages/libs/redis";
+import { MARKETPLACE_TIME_ZONE } from "@packages/utils/day-window";
 import { sendEmail } from "@packages/mail";
 import prisma from "@packages/libs/prisma";
 import { collisionIds, findByAddress, normaliseEmail } from "@packages/utils/email";
@@ -604,7 +605,14 @@ export const sendPasswordChangedEmail = async (
     const sent = await sendEmail(email, "Your Bingo password was changed", "password-changed", {
       name: name || "there",
       accountType: accountType === "seller" ? "seller" : "customer",
-      changedAt: new Date().toLocaleString("en-GB", { timeZone: "Africa/Cairo" }) + " (Cairo time)",
+      // The marketplace's zone, imported rather than spelled, and the note beside it derived from the
+      // same constant. A literal "(Cairo time)" next to a zone read from the constant is a second name
+      // for the zone: move the constant and the sentence prints the new zone's time under the old
+      // zone's name, which is the drift this cut exists to stop. For Africa/Cairo the note still reads
+      // "(Cairo time)" and the sentence is byte-identical.
+      changedAt:
+        new Date().toLocaleString("en-GB", { timeZone: MARKETPLACE_TIME_ZONE }) +
+        ` (${MARKETPLACE_TIME_ZONE.split("/").pop()!.replace(/_/g, " ")} time)`,
     });
     if (!sent) {
       console.error(`Password changed for ${accountType} ${email} but the confirmation email was not sent.`);

@@ -1,8 +1,5 @@
 "use client";
-import { civilDayIn } from "@packages/utils/day-window";
-import { MARKETPLACE_TIME_ZONE } from "@packages/utils/date";
-
-import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
+import { civilDayIn, MARKETPLACE_TIME_ZONE } from "@packages/utils/day-window";
 import React, { useEffect, useState } from "react";
 import { ArrowLeft, Loader2, CheckCircle2, XCircle } from "lucide-react";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
@@ -200,7 +197,7 @@ export const caseMoment = (value: string | null): string | null => {
   // so both halves of the line read the shop's moment, which is what
   // `case-moment-clock-is-the-shops.spec.ts` pins.
   const day = date.toLocaleDateString("en-GB", {
-    timeZone: BUSINESS_TIME_ZONE,
+    timeZone: MARKETPLACE_TIME_ZONE,
     day: "numeric",
     month: "long",
     year: "numeric",

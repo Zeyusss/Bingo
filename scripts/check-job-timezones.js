@@ -160,7 +160,14 @@ const DISPLAY_ZONE_SITE = path.join("apps", "auth-service", "src", "utils", "aut
 // jobs name UTC on purpose and are not part of this comparison - a scan that held every zone to the
 // audit line's would red the tree it was written on.
 const LOCAL_CLOCK_JOB = path.join("apps", "order-service", "src", "jobs", "case-photo-sweep.schedule.ts");
-const DISPLAY_ZONE_LITERAL = /timeZone\s*:\s*(['"`])([^'"`]*)\1/;
+// The audit line names its zone either as a literal or as the constant the tree defines for it.
+// Reading that one definition is not a second implementation of the constant: it is reading the
+// constant, which is the only place the zone is spelled. The schedule arm below still refuses an
+// expression, and the two rules are not in tension - a `timezone:` argument is text a job is
+// registered with, so expanding it would check a schedule nobody wrote, while a display zone has to
+// be a value this scan can compare or the comparison below compares nothing.
+const DISPLAY_ZONE_USE = /timeZone\s*:\s*(?:(['"`])([^'"`]*)\1|([A-Za-z_$][\w$]*))/;
+const ZONE_CONSTANT = /export\s+const\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(['"])([^'"]*)\2/g;
 
 const lineOfIndex = (text, index) => text.slice(0, index).split("\n").length;
 
@@ -176,13 +183,56 @@ const zoneLiteralLine = (root, relative, zone) => {
   return at === -1 ? null : lineOfIndex(text, at);
 };
 
+const SCANNED_CONSTANT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
+
+// Every `export const NAME = "..."` in the tree, by name. A name with more than one definition is
+// not a value this scan can read, and neither is a name with none: both come back as counts so the
+// report can say which it found rather than failing with a shape the reader has to guess.
+const zoneConstants = (root) => {
+  const found = new Map();
+  const walk = (dir) => {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+        continue;
+      }
+      if (!SCANNED_CONSTANT.test(entry.name) || /\.(spec|test)\./.test(entry.name)) continue;
+      const text = fs.readFileSync(full, "utf8");
+      for (const match of text.matchAll(ZONE_CONSTANT)) {
+        const list = found.get(match[1]) ?? [];
+        list.push({ file: path.relative(root, full), zone: match[3], line: lineOfIndex(text, match.index) });
+        found.set(match[1], list);
+      }
+    }
+  };
+  walk(path.join(root, "apps"));
+  walk(path.join(root, "packages"));
+  return found;
+};
+
 const displayZoneOf = (root) => {
   const file = path.join(root, DISPLAY_ZONE_SITE);
   if (!fs.existsSync(file)) return { state: "absent" };
   const text = fs.readFileSync(file, "utf8");
-  const literal = DISPLAY_ZONE_LITERAL.exec(text);
-  if (!literal) return { state: "unreadable" };
-  return { state: "read", zone: literal[2].trim(), line: lineOfIndex(text, literal.index) };
+  const use = DISPLAY_ZONE_USE.exec(text);
+  if (!use) return { state: "unreadable" };
+  const line = lineOfIndex(text, use.index);
+  if (use[2] !== undefined) return { state: "read", zone: use[2].trim(), line };
+  const identifier = use[3];
+  const definitions = zoneConstants(root).get(identifier) ?? [];
+  if (definitions.length !== 1) {
+    return { state: "unresolved", identifier, definitions: definitions.length, line };
+  }
+  return {
+    state: "read",
+    zone: definitions[0].zone.trim(),
+    line,
+    via: identifier,
+    definedAt: `${definitions[0].file}:${definitions[0].line}`,
+  };
 };
 
 // Naming a clock is a value, not the presence of a key. "local" is a string the
@@ -527,7 +577,9 @@ const report = (root, out = console.log, err = console.error, { requireDisplaySi
     err(
       displayZone.state === "absent"
         ? `job timezones: ${DISPLAY_ZONE_SITE} is not on this tree, so the zone the audit line prints was not compared to the zone the jobs fire on.`
-        : `job timezones: ${DISPLAY_ZONE_SITE} carries no readable timeZone literal, so the zone the audit line prints was not compared to the zone the jobs fire on.`
+        : displayZone.state === "unresolved"
+          ? `job timezones: ${DISPLAY_ZONE_SITE}:${displayZone.line} names ${displayZone.identifier}, and this tree carries ${displayZone.definitions} definition(s) of it, so the zone the audit line prints was not compared to the zone the jobs fire on.`
+          : `job timezones: ${DISPLAY_ZONE_SITE} carries no readable timeZone literal, so the zone the audit line prints was not compared to the zone the jobs fire on.`
     );
   }
   if (zoneDisagreements.length) {
@@ -548,7 +600,7 @@ const report = (root, out = console.log, err = console.error, { requireDisplaySi
     return 1;
   out(
     displayZone.state === "read"
-      ? `every fixed-hour job names its clock, every schedule fires inside the gap it declares, and every zone matches ${DISPLAY_ZONE_SITE} (${displayZone.zone})`
+      ? `every fixed-hour job names its clock, every schedule fires inside the gap it declares, and every zone matches ${DISPLAY_ZONE_SITE} (${displayZone.zone}${displayZone.via ? ` via ${displayZone.via} at ${displayZone.definedAt}` : ""})`
       : "every fixed-hour job names its clock, and every schedule fires inside the gap it declares"
   );
   return 0;

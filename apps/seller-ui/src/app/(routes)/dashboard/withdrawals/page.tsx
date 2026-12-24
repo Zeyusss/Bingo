@@ -35,7 +35,7 @@ import {
 } from "@packages/utils/seller-withdrawal";
 import { storedDirectionOf } from "@packages/utils/withdrawal-direction";
 import type { SettlementPromise } from "@packages/utils/seller-withdrawal";
-import { BUSINESS_TIME_ZONE, civilDayIn } from "@packages/utils/day-window";
+import { MARKETPLACE_TIME_ZONE, civilDayIn } from "@packages/utils/day-window";
 import { SELLER_WALLET_QUERY_KEY, fetchSellerWallet } from "apps/seller-ui/src/shared/utils/seller-wallet";
 
 /**
@@ -67,7 +67,7 @@ export type StatementRow = {
  * in Cairo, and the request cell said 11 Dec while the paid row's settled line beside it said
  * 10 Dec - the day before the request was made.
  *
- * The basis is the shop's civil day, `BUSINESS_TIME_ZONE`, not the reader's: a money date is a
+ * The basis is the shop's civil day, `MARKETPLACE_TIME_ZONE`, not the reader's: a money date is a
  * fact about the seller's account, so it must not change when the seller travels or when
  * support reads it from a third zone. Nothing new is declared here - `day-window.ts` already
  * states the zone and `civilDayIn` already reads a day through it, and the buyer's case page
@@ -87,7 +87,7 @@ export const pageDayOf = (value?: string | null): string => {
   const at = new Date(value);
   if (Number.isNaN(at.getTime())) return "";
   return new Intl.DateTimeFormat("en-GB", {
-    timeZone: BUSINESS_TIME_ZONE,
+    timeZone: MARKETPLACE_TIME_ZONE,
     day: "numeric",
     month: "short",
     year: "numeric",
@@ -105,7 +105,7 @@ export const pageDayOf = (value?: string | null): string => {
  */
 const civilDayOf = (value?: string | null): string | null => {
   const at = Date.parse(String(value ?? ""));
-  return Number.isFinite(at) ? civilDayIn(BUSINESS_TIME_ZONE, new Date(at)) : null;
+  return Number.isFinite(at) ? civilDayIn(MARKETPLACE_TIME_ZONE, new Date(at)) : null;
 };
 
 import { isEgyptBankHoliday } from "@packages/utils/egypt-bank-holidays";
@@ -996,7 +996,7 @@ const WithdrawalsPage = () => {
   const open = wallet.data?.withdrawalsOpen === true;
   // The Cairo civil day, read once: every date on this screen is the seller's day, and two rows
   // on one screen cannot disagree about what day it is.
-  const today = civilDayIn(BUSINESS_TIME_ZONE);
+  const today = civilDayIn(MARKETPLACE_TIME_ZONE);
   // Already net of what this seller has asked for and nobody has decided: the endpoint does
   // that subtraction once. Subtracting the pending sum again here would offer less than the
   // request route allows, which is the same bug pointing the other way.
