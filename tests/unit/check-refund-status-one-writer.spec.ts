@@ -1,4 +1,4 @@
-// The refund-status rule is proved by fixtures, not by the tree it reads.
+// The refund-status rule is proved by fixtures, and by one case that reads the tree itself.
 //
 // Each tree under fixtures/refund-status-one-writer is a shape the check has to get right:
 // either it must report the write, or it must say why the write is out of scope. The
@@ -18,9 +18,13 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 
-const { scan, report, ALLOW, FIELD, MODEL } = require("../../scripts/check-refund-status-one-writer");
+const { scan, report, ALLOW, FIELD, MODEL, DEFAULT_ROOTS } = require("../../scripts/check-refund-status-one-writer");
 
 const FIXTURES = path.join(__dirname, "fixtures/refund-status-one-writer");
+
+// The tree the check actually reads. One case below scans it, so an entry that stops matching a
+// statement in it reds here rather than in CI after a verdict is already signed.
+const REPO_ROOT = path.resolve(__dirname, "../..");
 
 function materialise(name: string): string {
   const from = path.join(FIXTURES, name);
@@ -191,5 +195,18 @@ describe("the refund-status check", () => {
     const doubled = ALLOW.filter((entry: any) => entry.count);
     expect(doubled).toHaveLength(1);
     expect(doubled[0].fn).toBe("closeLostChargeback");
+  });
+
+  it("finds nothing to object to in the real tree, which is the half the fixtures cannot see", () => {
+    // The fixtures prove the rule on shapes; this proves the entries against the statements that
+    // are actually in the tree. It is the case that was missing on 2026-12-24: a cut changed a
+    // pinned statement in case-decision.ts and refreshed the sibling script's entry while the
+    // count guard's entry for the same write went dead - jest stayed green and the red arrived in
+    // CI with the verdict already signed. Any unrelated statement change reds this too, and that
+    // is the point rather than a cost: a guard whose objection arrives after the signature is a
+    // guard whose objection gets waived.
+    const result = scan({ rootDir: REPO_ROOT, roots: DEFAULT_ROOTS, allow: ALLOW });
+    expect(result.problems).toEqual([]);
+    expect(report(result, { strict: true })).toBe(0);
   });
 });

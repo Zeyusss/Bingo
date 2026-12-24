@@ -1150,6 +1150,9 @@ module.exports = {
   report,
   scanForbiddenWord,
   ALLOW,
+  // The roots the CLI walks, exported so the spec that scans the real tree walks the same three
+  // directories rather than a copy of the list that can drift from them.
+  DEFAULT_ROOTS,
   FIELD,
   RULE,
   WORD_RULE,
