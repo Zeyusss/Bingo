@@ -551,7 +551,12 @@ describe("fixture-marked rows", () => {
     expect(result.excludedFixtures).toBe(1);
     expect(result.findings.map((finding) => finding.orderId)).not.toContain(FIXTURE);
     const { summary } = summariseReplayFindings(result);
-    expect(summary).toMatch(/1 order\(s\) left out because their sessionId is not one this checkout minted/);
+    expect(summary).toMatch(/1 order\(s\) not compared: their session id is not a bare UUID/);
+    // The copy states the test and nothing beyond it. "Minted" was the over-claim this replaced:
+    // the predicate is a whole-string bare-UUID match, so a row written by a path that does not
+    // mint a UUID is indistinguishable from a fixture to it, and the sentence was choosing which
+    // one the row was on evidence that cannot separate them.
+    expect(summary).not.toMatch(/minted/);
   });
 
   it("leaves out a fixture written under another lane's convention, which the prefix list missed", async () => {
@@ -572,7 +577,7 @@ describe("fixture-marked rows", () => {
 
     expect(result.findings.map((finding) => finding.orderId)).not.toContain(otherLane);
     expect(result.excludedFixtures).toBe(1);
-    expect(summariseReplayFindings(result).summary).toMatch(/1 order\(s\) left out/);
+    expect(summariseReplayFindings(result).summary).toMatch(/1 order\(s\) not compared/);
   });
 
   it("leaves out a row with no session id at all, because the checkout writes one on every order", async () => {
@@ -631,7 +636,7 @@ describe("fixture-marked rows", () => {
     expect(result.excludedFixtures).toBe(7);
     expect(result.excludedOver).toBe("table");
     // No window in the sentence: this number is about the set.
-    expect(summariseReplayFindings(result).summary).toMatch(/7 order\(s\) left out/);
+    expect(summariseReplayFindings(result).summary).toMatch(/7 order\(s\) not compared/);
     expect(summariseReplayFindings(result).summary).not.toMatch(/of the first/);
   });
 
@@ -655,7 +660,7 @@ describe("fixture-marked rows", () => {
     expect(result.excludedOver).toBe("page");
     // A count over one row, said to be a count over the first one read: honest either way, and the
     // alternative would be printing a number the run did not get.
-    expect(summariseReplayFindings(result).summary).toMatch(/1 of the first 1 read order\(s\) left out/);
+    expect(summariseReplayFindings(result).summary).toMatch(/1 of the first 1 read order\(s\) not compared/);
   });
 
   it("says nothing about fixtures when the set holds none", async () => {
