@@ -242,15 +242,16 @@ const ALLOW = [
     fnHash: "3a0e90987f999b9a",
     claimHash: "eb45507d6f67c74a",
   },
-  {
-    rule: "A",
-    file: "apps/order-service/src/utils/case-decision.ts",
-    fn: "decideCase",
-    stmt: "tx.orders.updateMany({ where: refundRecordWhere({ orderId: existing.orderId, statusAsRead: null, refundedMinor: beforeProvider?.refundedMinor ?? null, refundSettledMinor: beforeProvider?.refundSettledMinor ?? null, }), data: { refundStatus: \"manual\", refundProviderRefusedAt: null, ...(queued.owedMinor === null ? { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null } : { refundOwedMinor: queued.owedMinor, refundOwedSource: \"cap\", refundSettledBaseMinor: queued.baseMinor, }), refundNote: \"The refund needs a person: this order's payment method has no provider that can send it.\", }, })",
-    reason: "The order-side record of a case decision that pays the refund by hand: it writes the `manual` the refund queue reads, priced by the cancel door's own function and guarded by that door's own where, rather than a second document written here. The status arm is `unset(\"refundStatus\")`, which matches both shapes the collection holds, so the write lands only on an order no other path has given a refund state, and the two figures the cap and its base were priced from go in as separate AND entries because the provider call sits between the read and this write. A zero therefore means the order's refund state was already set, or a marker moved in that window, and this write deliberately does not replace it: the case keeps its own record of the decision either way. The count is not read because a zero is the guard working, not a lost write. Re-read on 2026-12-23 when this cut made the write clear the refusal stamp: the obligation it records is a person sending a refund, not a provider refusing one, so a stamp left on the row would pair with this `manual` and put an earlier refusal's sentence in front of the buyer; the where, the pricing and the two data arms are unchanged.",
-    fnHash: "33ddec64b6c38e5b",
-    claimHash: "52d9d7e7d350630f",
-  },
+  // RETIRED 2026-12-24, row 1300: this entry was the allowance for the order-side record in
+  // decideCase, whose count was dropped. The cut now reads it - `const queuedOrderWrite = await
+  // tx.orders.updateMany(...)` and `if (queuedOrderWrite?.count === 1 && queued.owedMinor !== null)`
+  // - because the count decides whether the commitment the same transaction appends to the order's
+  // log is true. So the write satisfies the rule it was excused from, and the entry is retired
+  // rather than lost: the same statement is still guarded on `refundRecordWhere` with
+  // `statusAsRead: null` and the two figures the cap was priced from, and a zero still means the
+  // order's refund state was already set, or a marker moved while the provider was asked, so this
+  // write does not replace another path's answer. The count is now read for a second question -
+  // whether the append beside it may run - and a zero there means the append records nothing.
   {
     rule: "A",
     file: "apps/order-service/src/jobs/order-lifecycle.job.ts",

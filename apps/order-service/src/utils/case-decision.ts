@@ -78,7 +78,7 @@ import {
   settledMarkerFor,
 } from "./order-refund-record";
 import { drainRefundObligation } from "./refund-obligations";
-import { recordOrderEventIn } from "./order-events";
+import { recordOrderEventIn, recordOrderEventOnly } from "./order-events";
 import { couponUseComesBackOnRefund, releaseOrderRedemptions } from "./coupon-claim";
 import {
   HOLDING_CASE_STATUSES,
@@ -2551,7 +2551,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             // left none - is one this write can land on, and the sentence says that rather than
             // claiming the row carries no refund record at all. The case keeps its own record either way.
             const queued = refundCapThisCancelQueues(beforeProvider as any);
-            await tx.orders.updateMany({
+            const queuedOrderWrite = await tx.orders.updateMany({
               // The cancel door's own where, from the module that prices the cap, rather than a second
               // document written here. The status arm is `unset("refundStatus")`, which matches both
               // shapes this collection holds: checkout writes the column as null on every order it
@@ -2602,6 +2602,21 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                   "The refund needs a person: this order's payment method has no provider that can send it.",
               },
             });
+            // The log entry that says what this write says. The cap above is money the shop owes and
+            // has not sent, which is what `refund_committed` means; without it the fold's
+            // `committedMinor` never hears about a commitment this door recorded, and a surface
+            // reading the fold reports nothing owed on a row that carries one.
+            if (queuedOrderWrite?.count === 1 && queued.owedMinor !== null) {
+              await recordOrderEventOnly(tx, {
+                orderId: existing.orderId,
+                kind: "refund_committed",
+                actorType,
+                actorId: input.actorId ?? null,
+                discriminator: "case-not-sent-queued",
+                position: "rowVersion",
+                data: { amountMinor: queued.owedMinor, window: "manual", caseId: input.caseId },
+              });
+            }
           }
           const claimedNotice = await tx.order_cases.updateMany({
             where: { id: input.caseId, refundStatus: recordedStatus, AND: [unset("refundOutcomeNotifiedAt")] },
