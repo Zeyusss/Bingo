@@ -29,7 +29,7 @@
 // the payments page should not meet a different name for it on the order.
 import { netRevenueOf, orderStatusLabel, refundOwedReading } from "@packages/utils/order-status";
 import { orderTotalLabel } from "@packages/utils/order-total-label";
-import { ORDER_HEADLINE_LABEL, type DerivedOrderState } from "@packages/utils/order-state";
+import { ORDER_HEADLINE_LABEL, refundUnattributedOf, type DerivedOrderState } from "@packages/utils/order-state";
 import { CASE_REFUND_CLOSE_REASON, type CaseRefundCloseReason } from "@packages/utils/case-refund-close-reason";
 import { formatEgp } from "@packages/utils/currency";
 
@@ -220,7 +220,15 @@ export const orderPaymentSummary = (
   // A row the provider reports as fully refunded is not this case even with no
   // amount on it: the status rule says the whole order went back, so that figure
   // is backed and the branch below prices it.
-  if (order.refundUnattributedAt && recordedRefund === null && refundStatus !== "refunded") {
+  // The mark has two homes and the column is only one of them. `state` is already this function's
+  // third argument - it answers the headline a few lines up - so the fold that may add a mark the
+  // column has not caught up with was in scope and unread here. `refundUnattributedOf` is the one
+  // place the rule between the two homes is written; this arm asks it instead of the column.
+  if (
+    refundUnattributedOf({ refundUnattributedAt: order.refundUnattributedAt, state }) &&
+    recordedRefund === null &&
+    refundStatus !== "refunded"
+  ) {
     // This arm has to stay first, because it is the one that refuses to price:
     // `netRevenueOf` answers 0 for a row like this, so a dispute decided ahead of
     // it would print "Refunded: 500.00" against money nobody attributed. It is

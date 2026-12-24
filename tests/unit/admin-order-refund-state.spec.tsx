@@ -79,6 +79,35 @@ const refundRow = () => {
   return { label, row, word: row.children[1] as HTMLElement };
 };
 
+describe("the admin order detail reads the mark from both homes", () => {
+  // The mark has two homes and this card read one of them. The payload carries the fold -
+  // `get-order-details` returns `state.unattributedAt` - and the page's own type did not declare it,
+  // so a mark that lived only in the log was invisible here and the card drew no refund row at all.
+  // The row is the evidence: an admin who cannot see a refund must not be told there is none.
+
+  it("draws the refund row when only the fold carries the mark", async () => {
+    await mountWith({ state: { status: "Paid", unattributedAt: "2026-12-24T12:05:00.936Z" } });
+
+    const row = refundRow();
+    expect(row).not.toBeNull();
+    // Money moved and the row cannot say how much: the word that says the state is the missing
+    // part, rather than the whole record being absent.
+    expect(row!.word.textContent).toBe("state not recorded");
+  });
+
+  it("draws no refund row when neither home carries the mark", async () => {
+    await mountWith({});
+
+    expect(refundRow()).toBeNull();
+  });
+
+  it("still draws it when the column carries the mark, which is the arm that already worked", async () => {
+    await mountWith({ refundUnattributedAt: "2026-12-24T12:05:00.936Z" });
+
+    expect(refundRow()!.word.textContent).toBe("state not recorded");
+  });
+});
+
 describe("the admin order detail prints the refund state", () => {
   it("says a refunded order was refunded, instead of only a yellow Paid", async () => {
     await mountWith({ refundStatus: "refunded" });

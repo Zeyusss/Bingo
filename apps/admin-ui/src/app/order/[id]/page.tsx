@@ -20,6 +20,7 @@ import { orderCouponUsedLabel, orderDiscountLine, orderDiscountParts } from "../
 import { adminRefundStateWord, caseRefundWord } from "../../../utils/order-refund-state";
 import { DELIVERY_STEPS, deliveryProgressOf, isCancellableDeliveryStatusByOperator } from "@packages/utils/delivery-status";
 import { netRevenueOf } from "@packages/utils/order-status";
+import { refundUnattributedOf } from "@packages/utils/order-state";
 import DeliveryProgressCard from "packages/ui/components/delivery-progress";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 import { formatMoment } from "@packages/utils/date";
@@ -65,7 +66,12 @@ interface Order {
    * last stored; the fold is what the order's own log says, and the admin orders list and the admin
    * order detail are supposed to print the same word for the same order.
    */
-  state?: { status?: string | null } | null;
+  // The fold, from the same `get-order-details` payload this page already fetches. `status` is the
+  // word the status row prints; `unattributedAt` is the mark, which has two homes and may live only
+  // here - the page read the column alone, so a mark the log carried never reached this screen.
+  // Both fields are declared because the payload carries both and a type narrower than the response
+  // is how a fold field becomes invisible without anyone deciding it should.
+  state?: { status?: string | null; unattributedAt?: string | null } | null;
   stateKnown?: boolean;
   /**
    * The word every other screen prints for this order: the buyer's list, the buyer's page, the
@@ -271,6 +277,15 @@ const Page = () => {
   // order status at all), so the header read as a plain paid order with nothing refunded
   // on the surface where an admin decides what to do next. One predicate now feeds the
   // rows and the label, so the card cannot say two things about the same money.
+  // The mark has two homes and this card read only one of them. `refundUnattributedOf` is the one
+  // place the rule between the column and the fold is written - column wins, the fold may add, the
+  // fold may never take one away - and this page's payload carries both: the same
+  // `get-order-details` route returns `state.unattributedAt`, which the page's type was dropping.
+  // Read once here so the verdict, the row and the price cannot answer differently about it.
+  const refundUnattributed = refundUnattributedOf({
+    refundUnattributedAt: order?.refundUnattributedAt ?? null,
+    state: order?.state ?? null,
+  });
   const refundOnRecord =
     Boolean(order?.refundStatus) ||
     Boolean(order?.chargebackLostAt) ||
@@ -279,7 +294,7 @@ const Page = () => {
     // (netRevenueOf), so a row where it is the only thing on record must not price a figure
     // the card refuses to acknowledge with a row.
     Number(order?.refundSettledMinor ?? 0) > 0 ||
-    Boolean(order?.refundUnattributedAt);
+    refundUnattributed;
   // Which half of the record is missing, for the Refund row when it is drawn with no state
   // word to print. The order records money without recording a word for it: a committed or
   // settled figure, or the stamp that says money moved and the row cannot say how much. Then
@@ -289,7 +304,7 @@ const Page = () => {
   const moneyOnRecord =
     Number(order?.refundedMinor ?? 0) > 0 ||
     Number(order?.refundSettledMinor ?? 0) > 0 ||
-    Boolean(order?.refundUnattributedAt);
+    refundUnattributed;
   // When there is no state word but a figure is on the order, the state line reads the figure rather
   // than denying it. "state not recorded" sat directly above "100.00 EGP" after a hand clear - a word
   // saying nothing was recorded over a number saying a hundred was. The two words below are the row's
@@ -371,7 +386,11 @@ const Page = () => {
         // The field the hand-built object used to omit. The same page reads it separately into the
         // verdict below, so passing it here is what makes one function answer instead of two reads
         // agreeing by luck.
-        refundUnattributedAt: order.refundUnattributedAt ?? null,
+        // The stamp, from whichever home carries it: the price only asks whether money moved, and
+        // passing the column alone is what let a fold-only mark price the row as revenue.
+        refundUnattributedAt: refundUnattributed
+          ? order.refundUnattributedAt ?? order.state?.unattributedAt ?? null
+          : null,
       }) < Number(order.total ?? 0)
     : false;
   const paid = order?.status === 'Paid' && !moneyCameBack && !refundOnRecord && !refundCaseWord;
