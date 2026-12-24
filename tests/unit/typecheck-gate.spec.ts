@@ -39,9 +39,14 @@ const cleanOutput = (name: string) =>
 const generatedClient = `export type ordersWhereInput = { id?: string };\nmodel ${SCHEMA_CANARY}`;
 
 describe("the type-check gate's checks", () => {
-  it("passes a run that listed this service's source and a client from this schema", () => {
+  it("passes a run that listed this service's source and the generated client's types", () => {
+    // What this pins is the other direction: an output that answers both questions is refused
+    // for nothing. It cannot red on a missing check - removing either refusal leaves it green,
+    // measured - so the three cases below are the ones that hold those refusals. The client's
+    // age is not this function's question at all (see the case below), which is why no client
+    // text is passed: `problemsFor` takes `{ name, status, output }` and reads nothing else.
     expect(
-      problemsFor({ name: "order-service", status: 0, output: cleanOutput("order-service"), clientText: generatedClient }),
+      problemsFor({ name: "order-service", status: 0, output: cleanOutput("order-service") }),
     ).toEqual([]);
   });
 
@@ -49,7 +54,7 @@ describe("the type-check gate's checks", () => {
     // `tsc -p apps/order-service/tsconfig.json --noEmit --listFiles` exits 0 and
     // lists nothing at all: measured, and the reason the CI step asserts on the
     // file list.
-    expect(problemsFor({ name: "order-service", status: 0, output: "", clientText: null })).toEqual([
+    expect(problemsFor({ name: "order-service", status: 0, output: "" })).toEqual([
       expect.stringContaining("covered no source files"),
       expect.stringContaining("without a generated Prisma client"),
     ]);
@@ -60,7 +65,6 @@ describe("the type-check gate's checks", () => {
       name: "order-service",
       status: 0,
       output: cleanOutput("admin-service"),
-      clientText: generatedClient,
     });
     expect(problems[0]).toContain("covered no source files");
   });
@@ -70,7 +74,6 @@ describe("the type-check gate's checks", () => {
       name: "order-service",
       status: 0,
       output: "/home/runner/work/Bingo/apps/order-service/src/main.ts",
-      clientText: null,
     });
     expect(problems).toHaveLength(1);
     expect(problems[0]).toContain("without a generated Prisma client");
