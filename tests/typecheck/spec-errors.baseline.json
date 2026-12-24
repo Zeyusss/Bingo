@@ -144,27 +144,6 @@
       "count": 1
     },
     {
-      "file": "tests/unit/error-envelope.spec.ts",
-      "line": 24,
-      "code": "TS7006",
-      "message": "Parameter 'r' implicitly has an 'any' type.",
-      "count": 6
-    },
-    {
-      "file": "tests/unit/error-envelope.spec.ts",
-      "line": 37,
-      "code": "TS7006",
-      "message": "Parameter 'res' implicitly has an 'any' type.",
-      "count": 1
-    },
-    {
-      "file": "tests/unit/error-envelope.spec.ts",
-      "line": 3,
-      "code": "TS7016",
-      "message": "Could not find a declaration file for module '../../scripts/error-census'. 'scripts/error-census.js' implicitly has an 'any' type.",
-      "count": 1
-    },
-    {
       "file": "tests/unit/help-request-answer-ui.spec.tsx",
       "line": 6,
       "code": "TS6133",
@@ -267,13 +246,6 @@
       "line": 23,
       "code": "TS7016",
       "message": "Could not find a declaration file for module '../../scripts/check-route-guards'. 'scripts/check-route-guards.js' implicitly has an 'any' type.",
-      "count": 1
-    },
-    {
-      "file": "tests/unit/limiter-group-ceilings.spec.ts",
-      "line": 21,
-      "code": "TS7016",
-      "message": "Could not find a declaration file for module '../../scripts/lib/strip-comments'. 'scripts/lib/strip-comments.js' implicitly has an 'any' type.",
       "count": 1
     },
     {
@@ -515,13 +487,6 @@
       "count": 1
     },
     {
-      "file": "tests/unit/route-guards.spec.ts",
-      "line": 12,
-      "code": "TS7016",
-      "message": "Could not find a declaration file for module '../../scripts/lib/strip-comments'. 'scripts/lib/strip-comments.js' implicitly has an 'any' type.",
-      "count": 1
-    },
-    {
       "file": "tests/unit/route-reader-tsx.spec.ts",
       "line": 16,
       "code": "TS7016",
@@ -645,13 +610,6 @@
       "line": 13,
       "code": "TS6133",
       "message": "'React' is declared but its value is never read.",
-      "count": 1
-    },
-    {
-      "file": "tests/unit/ui-noise-masks.spec.ts",
-      "line": 13,
-      "code": "TS7016",
-      "message": "Could not find a declaration file for module '../../tests/ui/noise'. 'tests/ui/noise.js' implicitly has an 'any' type.",
       "count": 1
     },
     {
