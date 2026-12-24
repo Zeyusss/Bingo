@@ -68,6 +68,26 @@
 // holding each cut kept them out; that is the shape the first case in
 // tests/unit/pr-verdict-refusal.spec.ts pins.
 //
+// A refusal also says what it is about, because the two kinds clear differently:
+//
+//   Refused-by: <agent or name>, patch-id <id>, for: diff      - the content the reviewer examined
+//   Refused-by: <agent or name>, head <sha>, for: subject      - the commit message
+//
+// `for: diff` blocks while the patch-id it names is the one being merged, which is what a refusal
+// meant before the field existed - an absent `for:` reads as `diff`, so every refusal already in a
+// body keeps its meaning and nothing needs retrofitting. `for: subject` blocks while the message it
+// named is the message being merged, so an amend that fixes a subject clears it without anyone
+// claiming the refusal was void. That is the case it exists for: #2605 was refused because the
+// commit subject carried no pull number, the amend fixed exactly that, and the tree and the patch-id
+// did not move - so a refusal naming the patch-id would have kept a repaired cut unlandable, and the
+// body could not record the refusal honestly.
+//
+// A patch-id hashes the change and not the message, so `for: subject` needs a commit to read the
+// subject from: a line carrying only a patch-id STOPS (exit 2) rather than blocking or passing on a
+// subject it cannot recover. A `for:` with any other value is a line this cannot read and is refused
+// by name rather than read as the default, and a `Reviewed-by:` line carrying `for:` is refused too -
+// a signature with a condition attached is a refusal.
+//
 // How many signatures a cut needs is the caller's to declare: `--require-signatures <n>`, default 1.
 // A money cut needs the lanes it is supposed to have rather than any one verdict line, and nothing
 // in this tree decides which cuts are money cuts - so the merge lane passes 2 for those instead of
@@ -472,6 +492,21 @@ const parseReviewLine = (line) => {
     reason = trailing[1].trim();
     tail = tail.slice(0, trailing.index);
   }
+  // A refusal may say what it is about: `for: diff` or `for: subject`. Read before the field walk,
+  // because its value is a word rather than a sha and the walk accepts nothing but commas and
+  // whitespace between fields - left in, the line would read as unreadable.
+  let forField = "";
+  let badFor = "";
+  const forMatch = /\bfor\s*:\s*([A-Za-z-]+)/i.exec(tail);
+  if (forMatch) {
+    const spelled = forMatch[1].toLowerCase();
+    if (spelled === "diff" || spelled === "subject") forField = spelled;
+    else badFor = forMatch[1];
+    tail = `${tail.slice(0, forMatch.index)} ${tail.slice(forMatch.index + forMatch[0].length)}`;
+  }
+  // An unreadable value is the line's answer, whatever else on it parses: reading it as absent would
+  // make a refusal about a subject a refusal about content that has since moved.
+  if (badFor) return { kind, bad: true, raw: line, badFor };
   VERDICT_FIELDS.lastIndex = 0;
   const first = VERDICT_FIELDS.exec(tail);
   if (!first) return { kind, bad: true, raw: line };
@@ -494,8 +529,8 @@ const parseReviewLine = (line) => {
     cursor = match.index + match[0].length;
     match = VERDICT_FIELDS.exec(tail);
   }
-  if (tail.slice(cursor).replace(/[,\s]+/g, "") !== "") return { kind, bad: true, raw: line };
-  return { kind, reviewer, fields, reason };
+  if (tail.slice(cursor).replace(/[,\s]+/g, "") !== "") return { kind, bad: true, raw: line, badFor };
+  return { kind, reviewer, fields, reason, forField };
 };
 
 /** The fields that can identify what a reviewer read. A base is not one of them. */
@@ -529,6 +564,7 @@ const verdicts = [];
 const refusals = [];
 const indented = [];
 const unreadable = [];
+const badForLines = [];
 const rangeOnly = [];
 let inFence = false;
 let mentions = 0;
@@ -551,6 +587,7 @@ for (const line of body.split("\n")) {
     continue;
   }
   if (parsed.bad) {
+    if (parsed.badFor) badForLines.push({ value: parsed.badFor, raw: line.trim() });
     unreadable.push(line.trim());
     continue;
   }
@@ -569,6 +606,31 @@ if (rangeOnly.length > 0) {
     "a review line names only a base or a range",
     rangeOnly.map((v) => `Line: ${v.reviewer}: ${v.fields.map((f) => `${f.field} ${f.sha}`).join(", ")}`).join("\n") +
       "\nA line has to name the head, its tree, or the cut's patch-id - the things this gate can match against what is being merged. A base or a merge-base says what the diff was taken against, which is context and not the thing that was read."
+  );
+}
+
+// A `for:` this cannot read is not the same as no `for:`: the absent field means `for: diff`, and
+// reading an unknown word as that default is how a refusal about a subject becomes a refusal about
+// content that has since moved. The two it accepts are named, and the line is refused by name.
+if (badForLines.length > 0) {
+  fail(
+    "a review line names a `for:` this gate cannot read",
+    badForLines.map((entry) => `Line: ${entry.raw} (for: ${entry.value})`).join("\n") +
+      "\nA refusal may say what it is about with `for: diff` or `for: subject`, and nothing else. `for: diff` names the content the reviewer examined and blocks while the cut's patch-id is unchanged; `for: subject` names the commit message and blocks while that message is unchanged, so an amend that fixes the subject clears it. Omit the field and it reads as `for: diff`, which is what this gate did before the field existed."
+  );
+}
+
+// `for:` is a refusal's word for what it objects to, and a signature carrying one is a signature with
+// a reservation attached. This gate admits a trailing parenthetical on a `Reviewed-by:` line - it is
+// read as a note and the line still signs - so this is a new rule rather than an inherited one, and
+// it is deliberately narrower than that: a condition is not a note. A reviewer who objects writes
+// `Refused-by:`, which carries the reason in the clause it already has.
+const verdictsWithFor = verdicts.filter((review) => review.forField);
+if (verdictsWithFor.length > 0) {
+  fail(
+    "a verdict line carries `for:`, which is a field of a refusal",
+    verdictsWithFor.map((review) => `Line: ${review.reviewer}: ${review.fields.map((field) => `${field.field} ${field.sha}`).join(", ")}, for: ${review.forField}`).join("\n") +
+      "\n`Reviewed-by:` says a reviewer read this and signed it. If the reviewer objects, the line is `Refused-by:` and carries `for: diff` or `for: subject`; a signature does not carry a condition."
   );
 }
 
@@ -601,13 +663,69 @@ const namesHeadTree = (sha) => Boolean(headTree) && (headTree === sha || headTre
 const fieldOf = (review, name) => review.fields.find((field) => field.field === name);
 const namesPatchId = (sha) => Boolean(cutPatchId()) && sha === cutPatchId();
 
+// What a refusal is about. Absent reads as `for: diff`, which is what this gate did before the field
+// existed: every refusal already written keeps its meaning and nothing needs retrofitting.
+const forOf = (review) => review.forField || "diff";
+
+// The subject of a commit, read rather than inferred. `for: subject` is only checkable against the
+// message of the commit the reviewer named, which is why a line that names none stops below rather
+// than passing.
+const subjectAt = (sha) => {
+  try {
+    return String(gitText(["log", "-1", "--format=%s", sha])).trim();
+  } catch {
+    return "";
+  }
+};
+const cutSubject = () => subjectAt(head);
+
+// A `for: subject` line is checkable only against a commit whose message this gate can read, and
+// there are three ways it cannot: it names a tree, which has no message; it names only a patch-id,
+// which hashes the change and not the message; or it names a commit this checkout does not have,
+// which is the ordinary state of a head after a force-push - exactly when a subject gets amended.
+//
+// All three stop. Blocking on them is the failure this cut was written to remove, and clearing them
+// is worse: `subjectAt` returns an empty string for a commit it cannot read, so a comparison would
+// answer "the message changed" and a refusal about a subject would stop blocking precisely when the
+// amend it was written for happened. This is the same branch the patch-id spelling already takes.
+const unreadableSubjectRefusal = refusals.find((review) => {
+  if (forOf(review) !== "subject") return false;
+  const headField = fieldOf(review, "head");
+  if (!headField) return true;
+  return subjectAt(headField.sha) === "";
+});
+if (unreadableSubjectRefusal) {
+  const headField = fieldOf(unreadableSubjectRefusal, "head");
+  const treeField = fieldOf(unreadableSubjectRefusal, "tree");
+  const patchField = fieldOf(unreadableSubjectRefusal, "patch-id");
+  const why = !headField
+    ? treeField
+      ? `it names a tree (${treeField.sha}), and a tree carries no message`
+      : `it names only a patch-id (${patchField ? patchField.sha : "none"}), which hashes the change and not the message`
+    : `it names commit ${headField.sha}, which this checkout does not have`;
+  stop(
+    "a refusal says it is about the commit subject and names no commit this gate can read the subject from",
+    `Refused-by: ${unreadableSubjectRefusal.reviewer}` +
+      (unreadableSubjectRefusal.reason ? ` - ${unreadableSubjectRefusal.reason}` : "") +
+      `\nWhy it cannot be read: ${why}.` +
+      "\nA `for: subject` refusal blocks while the message it named is the message being merged, so the gate has to read that message. Name the refused commit - `Refused-by: <name>, head <sha>, for: subject` - and make sure that commit is in this checkout; or write `for: diff` if the objection was to the content, which is what an absent field means."
+  );
+}
+
 // A refusal blocks the thing it names whatever sits beside it, and it is checked before any
 // signature. With several fields on a line, any of them matching is enough: a reviewer who refused
 // a cut is refusing that content, whichever of its names they wrote down.
 const refusedHead = refusals.find((r) => {
   const headField = fieldOf(r, "head");
   const treeField = fieldOf(r, "tree");
-  return Boolean((headField && (namesHead(headField.sha) || namesHeadTree(headField.sha))) || (treeField && namesHeadTree(treeField.sha)));
+  if ((headField && (namesHead(headField.sha) || namesHeadTree(headField.sha))) || (treeField && namesHeadTree(treeField.sha))) {
+    return true;
+  }
+  // A refusal about the subject outlives the commit it was written against: an amend moves the head
+  // and can leave the message exactly as it was, which is the case this field exists for. It clears
+  // when the message it named is no longer the message being merged.
+  if (forOf(r) !== "subject") return false;
+  return Boolean(headField) && subjectAt(headField.sha) === cutSubject();
 });
 if (refusedHead) {
   fail(
@@ -615,19 +733,48 @@ if (refusedHead) {
     `Refused-by: ${refusedHead.reviewer}` +
       (refusedHead.reason ? ` - ${refusedHead.reason}` : "") +
       `\nHead: ${head}${headTree ? ` (tree ${headTree})` : ""}` +
+      (forOf(refusedHead) === "subject"
+        ? `\nThis refusal is about the commit subject, and the head being merged carries the message it named: "${cutSubject()}".`
+        : "") +
       "\nA refusal on the head being merged blocks it whatever signatures the body also carries. Resolve the objection and have the reviewer sign the head that lands."
   );
 }
 
 const patchRefusals = refusals.filter((r) => fieldOf(r, "patch-id"));
-const refusedPatch = patchRefusals.find((r) => namesPatchId(fieldOf(r, "patch-id").sha));
+const refusedPatch = patchRefusals.find((r) => {
+  if (!namesPatchId(fieldOf(r, "patch-id").sha)) return false;
+  // `for: diff`, and every refusal written before the field existed, blocks while the patch-id it
+  // names is the one being merged: the reviewer examined exactly that content.
+  if (forOf(r) !== "subject") return true;
+  // `for: subject` blocks while the message is unchanged. A line with no readable head has already
+  // stopped above, so the subject here comes from a commit the gate has read.
+  return subjectAt(fieldOf(r, "head").sha) === cutSubject();
+});
 if (refusedPatch) {
   fail(
     "a reviewer refused this cut's patch-id",
     `Refused-by: ${refusedPatch.reviewer}, patch-id ${fieldOf(refusedPatch, "patch-id").sha}` +
       (refusedPatch.reason ? `\nThe reviewer's reason, in its own words: ${refusedPatch.reason}` : "") +
       `\nThe gate computes ${cutPatchId()} for the diff ${patchIdRange} (head ${head}${headTree ? `, tree ${headTree}` : ""}).` +
+      (forOf(refusedPatch) === "subject"
+        ? `\nThis refusal is about the commit subject, and the head being merged carries the message it named: "${cutSubject()}".`
+        : "\nThis refusal is about the diff, and the cut's patch-id is the one it names.") +
       "\nA refusal blocks the patch-id it names however many signatures sit beside it. A cut that is refused and signed is refused: re-cut it, have the reviewer sign the new id, and leave the refusal in the body as the record."
+  );
+}
+
+// A refusal about the subject that has since been repaired is reported rather than silently dropped:
+// the line stays in the body as the record, and the reader of this log is told which message it named
+// and that the message being merged is no longer it. Printed before anything can pass, because a
+// cleared refusal is the whole point of the field and a log that says only "OK" hides it.
+for (const review of refusals) {
+  if (forOf(review) !== "subject") continue;
+  const named = fieldOf(review, "head") ?? fieldOf(review, "tree");
+  if (!named) continue;
+  const was = subjectAt(named.sha);
+  if (was === "" || was === cutSubject()) continue;
+  console.log(
+    `pr verdict: the refusal by ${review.reviewer} was about the commit subject, and the subject has since changed - it named "${was}", the head being merged says "${cutSubject()}". It does not block.`
   );
 }
 
