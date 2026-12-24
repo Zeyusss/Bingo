@@ -416,14 +416,25 @@ describe("settlePendingRefund only closes the order on money that is back", () =
           refundStatus: "refunded",
           refundedMinor: 500_00,
           // The movement this write counted, in the one shape a later failure can match on.
-          // It carries the payment it was counted against too, and here that is null: this write
-          // counts exactly one named refund, so the entry's identity is the provider's refund id
-          // and no payment is recorded beside it. An id-less entry is the one that needs the
-          // payment, and this helper is handed the order id and the ids rather than the row, so
-          // it has none to record - a release of such an entry refuses rather than guessing.
+          // It carries the payment it was counted against: `recordSettledRefund` took the order id
+          // and the ids and no payment, so an entry it wrote could only ever be matched by amount
+          // and answered `entry_names_no_payment` - a refusal, not a match. Both callers hold the
+          // order's payment, so the writer now records it, and this is the case that pins it: drop
+          // the `paymentIntentId` the writer hands `settledRefundMovement` and this line reds.
+          //
+          // What this does not do is drive the whole loop: the claim side is pinned separately
+          // (`settled-refund-movement-claim.spec.ts`, the `matchedBy: "payment"` case) and the two
+          // halves are joined by the data shape - the entry this writer pushes, and the field the
+          // claim reads off an entry - rather than by one case that runs the writer and then the
+          // claim over its output. Saying so is worth more than a case that pretends otherwise.
           refundSettledMovements: {
             push: [
-              { refundId: "re_succeeded", amountMinor: 500_00, landedMinor: 500_00, paymentIntentId: null },
+              {
+                refundId: "re_succeeded",
+                amountMinor: 500_00,
+                landedMinor: 500_00,
+                paymentIntentId: "pi_refund_state",
+              },
             ],
           },
           refundOwedMinor: null,

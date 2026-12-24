@@ -85,6 +85,24 @@ const recordSettledRefund = async (
   orderId: string,
   initialData: Record<string, unknown>,
   /**
+   * The payment this money moved on, when the caller knows it.
+   *
+   * It is the only identity an entry with no provider refund id has: `countedMovementClaim` matches
+   * such an entry on the payment and the amount, and an entry written without one can only ever
+   * answer `entry_names_no_payment` - a refusal, not a match. The other two movement writers record
+   * it (`cases.ts`, `order-refund-record.ts`); this one did not, so the money it settles could not
+   * be matched by payment at all. Both callers hold `order.paymentIntentId`, so the field states
+   * what the write knows rather than what it happened to receive.
+   *
+   * Required, and nullable, on purpose. A default of `null` would leave this row's own defect one
+   * refactor away: a third caller would compile, inherit the silence, and every gate would stay
+   * green - which is exactly the state this field was added to end. Required, the next writer has
+   * to type `null` or pass a payment, and that is a decision at the call rather than a default
+   * here. Nullable because a Stripe order carries no payment intent, and that null is a fact about
+   * the order rather than an omission by the caller.
+   */
+  paymentIntentId: string | null,
+  /**
    * The refund ids this write counts. Refused here, inside the write's own transaction, rather
    * than from the row the sweep loaded: the failure arm writes the marker and the tombstone and
    * deliberately leaves refundStatus alone, so the status compare-and-set below cannot see a
@@ -254,6 +272,7 @@ const recordSettledRefund = async (
             refundId: refundIds.length === 1 ? refundIds[0] : null,
             amountMinor: movedMinor,
             landedMinor,
+            paymentIntentId,
           })
         : null;
     if (movement) data = { ...data, refundSettledMovements: { push: [movement] } };
@@ -830,7 +849,7 @@ export const settlePendingRefund = async (
       // A marker that rises in that window would then satisfy the pin and take a remainder computed
       // against the figure it has already left, landing past the order's total. So the figure and
       // the arm both come from the transaction's own read: see `settledMarker` on the writer.
-    }, paidOutRefundIds, { at: new Date(now) }, order.refundedMinor, {
+    }, order.paymentIntentId ?? null, paidOutRefundIds, { at: new Date(now) }, order.refundedMinor, {
       toTotalMinor: recordTotalMinor,
       // "pending" is what this write finds, not what the row said when it was read:
       // recordSettledRefund matches only a row whose status is still "pending", so a row
@@ -1410,7 +1429,7 @@ export const settlePendingRefund = async (
         // orders.ts:2367) - and the cap this write clears goes in the same data, so nothing is left
         // for a baseline to be a baseline of. A base and a live cap never coexist: every writer that
         // sets a cap sets the base beside it, and every other clear sets both to null.
-      }, result.refundId ? [result.refundId] : [], { amountMovedMinor: owedMinor, at: new Date(now) }, order.refundedMinor, {
+      }, order.paymentIntentId ?? null, result.refundId ? [result.refundId] : [], { amountMovedMinor: owedMinor, at: new Date(now) }, order.refundedMinor, {
         // The marker is NOT built here, and its form is the delta: what this pass moved is the
         // figure the provider was asked for, and the row it is added to may have moved since
         // the sweep loaded it. Built here, the arm (increment on a row that has one, absolute on
