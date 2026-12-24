@@ -49,6 +49,14 @@ jest.mock("@packages/libs/prisma", () => ({
   },
 }));
 
+// The append is stubbed the way the sibling spec for this family stubs it: the note is an
+// `order_events` row, and the interactive-transaction view this file builds is not a client the
+// writer accepts. Everything else in the module stays real, so the claim's own append still behaves.
+jest.mock("../../apps/order-service/src/utils/order-events", () => ({
+  ...jest.requireActual("../../apps/order-service/src/utils/order-events"),
+  recordOrderEventOnly: jest.fn(async () => ({ count: 1, seq: 1 })),
+}));
+
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   processRefund: jest.fn().mockResolvedValue({ refunded: true, message: "Stripe refund issued successfully." }),
   refundAlreadyIssued: jest.fn().mockResolvedValue(true),
@@ -72,6 +80,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 
 import { processRefund } from "../../apps/order-service/src/utils/processRefund";
+import { recordOrderEventOnly } from "../../apps/order-service/src/utils/order-events";
 
 /** The obligation's guard: any status the record after the send would still price. */
 const NOTHING_SETTLED_ELSEWHERE = {
@@ -394,6 +403,85 @@ describe("payment succeeded on a replaced session", () => {
 // outcome and the committed figure and no settled marker, and caseHandRefundPrice
 // refuses that shape as unprovable - so a hand payout on one of these orders was
 // refused rather than priced, and the buyer's page had no settled figure to read.
+describe("a refund record that lands between the gate read and the claim", () => {
+  // This describe installs implementations rather than queued values, and the file's shared reset is
+  // `jest.clearAllMocks()` - which clears CALLS and keeps IMPLEMENTATIONS. Without this afterEach the
+  // doubles leak into every case below and refuse the claims they expect to succeed, which is what
+  // made three of them fail while passing alone. `resetAllMocks` on the file's own hook would work
+  // too, and it re-opens every case in the file; this scopes the reset to the describe that needs it.
+  afterEach(() => {
+    db.orders.updateMany.mockReset();
+    db.orders.findUnique.mockReset();
+  });
+
+  // The window the claims exist for. The gate at `refuseRefundOverMoneyOnRecord` reads the session's
+  // orders before the provider is asked, so a record written after that read and before the claim
+  // makes the claim match nothing while the row in hand still reads clean. The refusal used to ask
+  // the stale row and skip the note, which left the provider's money moved and nothing said about
+  // it - the one window where the note could fire was the one window that stayed silent.
+  //
+  // The doubles answer by what they are GIVEN, not by which call they are on: the obligation write
+  // carries the pending record, the close carries `status: "Cancelled"`, and the re-read asks by id.
+  const claimRefusesAndTheRowCarries = (carrying: any) => {
+    db.orders.updateMany.mockImplementation(async (args: any) =>
+      args?.data?.status === "Cancelled" ? { count: 0 } : { count: 1 },
+    );
+    db.orders.findUnique.mockImplementation(async (args: any) => ({
+      id: args?.where?.id,
+      status: "pending_payment",
+      total: 200,
+      refundStatus: args?.where?.id === "order-p" ? carrying : null,
+      stateVersion: 1,
+      stateProjection: null,
+      lastEventAt: null,
+    }));
+  };
+
+  const append = recordOrderEventOnly as unknown as jest.Mock;
+  // The note is identified by what it carries rather than by how many appends happened: the claim's
+  // own event is appended too, and a count would pass on the wrong one.
+  const notedRows = () =>
+    append.mock.calls
+      .map((call: any) => call[1])
+      .filter((event: any) => event?.data?.refundStatusAsRead === "manual_pending");
+
+  it("notes the refund the claim refused, on the row the claim met", async () => {
+    db.orders.findMany.mockResolvedValue([pending, abandoned]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    claimRefusesAndTheRowCarries("manual_pending");
+
+    await run();
+
+    // The provider moved the money, the row kept the case's figure, and the run that lost the claim
+    // left the sentence a person needs. Without the re-read this is zero, which is the defect.
+    const noted = notedRows();
+    expect(noted).toHaveLength(1);
+    expect(noted[0].orderId).toBe("order-p");
+    // The kind follows what the provider did, and this fixture's provider answer is unknown, so the
+    // note is `refund_committed` rather than `refund_settled`. The expectation was wrong, not the
+    // product.
+    expect(noted[0].kind).toBe("refund_committed");
+    expect(noted[0].data.note).toContain("manual_pending");
+  });
+
+  it("says nothing when the row the claim met carries no refund record either", async () => {
+    // The claim also loses when the status or the settled marker moved, and a line on every one of
+    // those turns a silent window into a noisy one. Only a record the run could not see is worth a
+    // sentence, so a clean re-read is silent.
+    db.orders.findMany.mockResolvedValue([pending, abandoned]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    claimRefusesAndTheRowCarries(null);
+
+    await run();
+
+    expect(notedRows()).toEqual([]);
+  });
+});
+
 describe("what the replaced-session close writes about the money", () => {
   const closedWrites = () =>
     db.orders.updateMany.mock.calls
