@@ -109,7 +109,11 @@ const RecentOrdersTable: React.FC = () => {
               Latest {orders.length} transactions
             </CardDescription>
           </div>
-          <Link href="/orders" className="text-blue-600 hover:text-blue-800 flex items-center gap-1 text-sm font-medium transition-colors">
+          {/* `/orders` is user-ui's route: the admin console serves its orders list at
+              `/dashboard/orders`, and the link pointed at the sibling app's path, which this app has
+              no page for. It only 404ed once the browser suite ran a production build - a dev server
+              resolved it quietly - so the destination is named in full here. */}
+          <Link href="/dashboard/orders" className="text-blue-600 hover:text-blue-800 flex items-center gap-1 text-sm font-medium transition-colors">
             View all
             <ExternalLink className="h-4 w-4" />
           </Link>
@@ -182,7 +186,7 @@ const RecentOrdersTable: React.FC = () => {
                     <td className="py-3 px-4">
                       {order.items?.[0]?.product?.slug ? (
                         <Link
-                          href={`/products/${order.items[0].product.slug}`}
+                          href={`${process.env.NEXT_PUBLIC_USER_UI_LINK}/product/${order.items[0].product.slug}`}
                           className="text-blue-600 hover:text-blue-800 flex items-center gap-1 text-sm transition-colors"
                           target="_blank"
                           rel="noopener noreferrer"
@@ -233,7 +237,7 @@ const RecentOrdersTable: React.FC = () => {
                   </div>
                   {order.items?.[0]?.product?.slug ? (
                     <Link
-                      href={`/products/${order.items[0].product.slug}`}
+                      href={`${process.env.NEXT_PUBLIC_USER_UI_LINK}/product/${order.items[0].product.slug}`}
                       className="text-blue-600 hover:text-blue-800 flex items-center gap-1 text-sm transition-colors"
                       target="_blank"
                       rel="noopener noreferrer"
