@@ -34,7 +34,7 @@ import { CASE_NOTE_MIN_CHARS } from "@packages/utils/case-note";
 import { closedCaseSentence, decidedCaseSentence } from "@packages/utils/case-closed-sentence";
 import { CASE_NOTE_ACCEPTING_STATUSES } from "@packages/utils/case-status";
 // The zone the buyer lives in, named once for the whole app rather than here.
-import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
+import { MARKETPLACE_TIME_ZONE } from "@packages/utils/day-window";
 import { Loader2 } from "lucide-react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
@@ -68,7 +68,7 @@ type HelpState = {
 // move, but the cap arm and every stored timestamp here can, so the zone is the buyer's.
 const dateWords = (iso: string) =>
   new Date(iso).toLocaleDateString("en-GB", {
-    timeZone: BUSINESS_TIME_ZONE,
+    timeZone: MARKETPLACE_TIME_ZONE,
     day: "numeric",
     month: "short",
     year: "numeric",

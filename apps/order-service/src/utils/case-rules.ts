@@ -16,7 +16,7 @@ import {
   returnWindowDaysOf,
 } from "@packages/utils/return-window";
 // The window shuts at the end of a Cairo day, and Cairo's offset is not a constant.
-import { BUSINESS_TIME_ZONE, businessDayWindow } from "@packages/utils/day-window";
+import { MARKETPLACE_TIME_ZONE, businessDayWindow } from "@packages/utils/day-window";
 
 // The window and its default live in packages/utils/return-window, because
 // product-service returns the same effective number to a buyer. Re-exported from
@@ -400,7 +400,7 @@ export const caseWindowClosesAt = (input: {
   const open = Math.max(estimateAt ?? -Infinity, deliveredAt ?? -Infinity);
   if (!Number.isFinite(open)) return null;
   // The window's own last day, and then the end of that day in Cairo.
-  const closesAt = businessDayWindow(new Date(open), BUSINESS_TIME_ZONE).end;
+  const closesAt = businessDayWindow(new Date(open), MARKETPLACE_TIME_ZONE).end;
   // The refund limit stays a ceiling at its own instant and is never stretched to a day's
   // end: it is a money rule about when a refund can still be paid, not part of the window,
   // and the route refuses on it separately. When it binds, the buyer is refused there

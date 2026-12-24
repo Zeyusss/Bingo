@@ -14,15 +14,18 @@
 // arithmetic this batch exists to remove. So the offset is read from the
 // timezone database through Intl, at the moment that matters.
 //
-// This is the one place `packages/utils` spells the zone, and the one the formatters read.
-// `date.ts` binds it as MARKETPLACE_TIME_ZONE, the name its formatters and their callers already
-// import, so inside this package a zone change is one edit and the screens cannot split: a day
-// formatter reading Cairo and a business-day window reading Cairo are the same string or they are
-// two answers to one question. Two production places outside this package still spell the zone
-// themselves - `apps/auth-service/src/utils/auth.helper.ts` in the password-changed email, and
-// `apps/order-service/src/jobs/case-photo-sweep.schedule.ts` in the sweep's schedule - so a zone
-// change is not yet one edit across the whole tree.
-export const BUSINESS_TIME_ZONE = "Africa/Cairo";
+// This is the one place the tree spells the zone, and there is one name for it. It used to be two:
+// `BUSINESS_TIME_ZONE` here and `MARKETPLACE_TIME_ZONE` in `date.ts`, the second bound to the first.
+// An alias is two names that can still be changed apart, and the direction that matters is the one
+// that fails quietly - someone moving the marketplace edits the constant that reads like the concept
+// and every call site under the other name stays on Cairo. So the second name is gone and the
+// literal lives here.
+//
+// One production place still spells it: `apps/order-service/src/jobs/case-photo-sweep.schedule.ts`,
+// because `scripts/check-job-timezones.js` reads that argument out of the source without executing
+// it and reports an expression it cannot read. `marketplace-zone-one-literal.spec.ts` exempts that
+// file by name and says why.
+export const MARKETPLACE_TIME_ZONE = "Africa/Cairo";
 
 type Parts = { year: number; month: number; day: number; hour: number; minute: number; second: number };
 
@@ -94,7 +97,7 @@ export const startOfDayIn = (timeZone: string, now: Date = new Date()): Date => 
  */
 export const businessDayWindow = (
   now: Date = new Date(),
-  timeZone: string = BUSINESS_TIME_ZONE,
+  timeZone: string = MARKETPLACE_TIME_ZONE,
 ): { start: Date; end: Date } => {
   const start = startOfDayIn(timeZone, now);
   // 26 hours is safely inside the next local day whatever the offset does.
@@ -123,7 +126,7 @@ const startOfMonthIn = (timeZone: string, year: number, month: number): Date => 
  * arithmetic is how one of them ends up on UTC again.
  */
 export const startOfBusinessMonthIn = (
-  timeZone: string = BUSINESS_TIME_ZONE,
+  timeZone: string = MARKETPLACE_TIME_ZONE,
   now: Date = new Date(),
 ): Date => {
   const p = partsIn(now, timeZone);
@@ -146,7 +149,7 @@ export type BusinessMonth = { label: string; start: Date; end: Date };
 export const businessMonthsIn = (
   months: number,
   now: Date = new Date(),
-  timeZone: string = BUSINESS_TIME_ZONE,
+  timeZone: string = MARKETPLACE_TIME_ZONE,
 ): BusinessMonth[] => {
   const p = partsIn(now, timeZone);
   const current = p.year * 12 + (p.month - 1);
@@ -190,7 +193,7 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 export const businessDaysIn = (
   days: number,
   now: Date = new Date(),
-  timeZone: string = BUSINESS_TIME_ZONE,
+  timeZone: string = MARKETPLACE_TIME_ZONE,
 ): BusinessDay[] => {
   const todayStart = startOfDayIn(timeZone, now);
   const out: BusinessDay[] = [];

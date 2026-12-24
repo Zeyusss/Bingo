@@ -26,7 +26,7 @@
 // No provider client lives here or anywhere in this slice. The table says what each rail
 // needs and whether we can pay it; sending is a later slice, and the send path refuses by
 // type rather than falling through a chain of ifs.
-import { BUSINESS_TIME_ZONE } from "./day-window";
+import { MARKETPLACE_TIME_ZONE } from "./day-window";
 import { RETIRED_DESTINATION_SENTENCE, isRetiredDestination } from "./seller-payout-retired";
 import { settlementWindowReasonForType } from "./seller-withdrawal";
 import {
@@ -749,7 +749,7 @@ const OPENS_AT = new Intl.DateTimeFormat("en-GB", {
   // The one business timezone, from the module that owns the day and month windows: the hour
   // printed here and the window the caps count in are the same zone or they are two answers
   // to one question. A second literal "Africa/Cairo" here is how one of them ends up on UTC.
-  timeZone: BUSINESS_TIME_ZONE,
+  timeZone: MARKETPLACE_TIME_ZONE,
   day: "numeric",
   month: "long",
   year: "numeric",

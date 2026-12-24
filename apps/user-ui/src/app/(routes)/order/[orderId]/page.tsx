@@ -44,7 +44,7 @@ import { buyerMoneyBlockOf, refundStatusInForce, type BuyerMoneyLine } from "@pa
 import { moneyOutcomeOf } from "@packages/utils/money-outcome";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 // The zone the buyer lives in, named once for the whole app rather than here.
-import { BUSINESS_TIME_ZONE, businessDayWindow } from "@packages/utils/day-window";
+import { MARKETPLACE_TIME_ZONE, businessDayWindow } from "@packages/utils/day-window";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 import { formatDay } from "@packages/utils/date";
 
@@ -56,7 +56,7 @@ import { formatDay } from "@packages/utils/date";
 // 22:30Z is already the next day in Cairo.
 const buyerDay = (iso: string) =>
   new Date(iso).toLocaleDateString("en-GB", {
-    timeZone: BUSINESS_TIME_ZONE,
+    timeZone: MARKETPLACE_TIME_ZONE,
     day: "numeric",
     month: "short",
     year: "numeric",
@@ -936,7 +936,7 @@ const page = () => {
   // storage convention happened to produce". The zone comes from day-window.ts, never a +2.
   const estimatePassed =
     Boolean(order?.estimatedDeliveryAt) &&
-    businessDayWindow(new Date(order.estimatedDeliveryAt as string), BUSINESS_TIME_ZONE).end.getTime() <
+    businessDayWindow(new Date(order.estimatedDeliveryAt as string), MARKETPLACE_TIME_ZONE).end.getTime() <
       Date.now();
   const parcelMoving =
     order?.deliveryStatus === "Shipped" || order?.deliveryStatus === "Out for Delivery";

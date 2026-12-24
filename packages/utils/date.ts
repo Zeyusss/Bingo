@@ -24,13 +24,13 @@
 // clock have to agree for every reader, and "when did this happen" has to have one answer. The
 // first cut of this module kept the reader's zone for moments, which made the day and the moment
 // agree only for a reader in Cairo - the same defect, moved to a smaller set of readers.
-// The zone itself is spelled once inside `packages/utils`, in `day-window.ts`, beside the
-// reasoning about its DST; this is the name the formatters below and their callers import. A
-// second literal here is how a zone change reaches the day formatter and misses the business-day
-// window. Bound rather than re-exported with `export ... from`, because the formatters below read
-// the name in this module's own scope.
-import { BUSINESS_TIME_ZONE } from "./day-window";
-export const MARKETPLACE_TIME_ZONE = BUSINESS_TIME_ZONE;
+// The zone is spelled once, in `day-window.ts`, beside the reasoning about its DST. This module
+// imports that one name and re-exports it, because the formatters below read it in this module's own
+// scope and the callers of these formatters import it from here. One name, one literal: the second
+// name this used to bind (`BUSINESS_TIME_ZONE`) is gone, and `marketplace-zone-one-literal.spec.ts`
+// fails if it comes back.
+import { MARKETPLACE_TIME_ZONE } from "./day-window";
+export { MARKETPLACE_TIME_ZONE };
 const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})/;
 
 // The day, in the marketplace's zone. One formatter for the module: a formatter is not cheap

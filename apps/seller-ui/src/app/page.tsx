@@ -1,5 +1,5 @@
 "use client";
-import { BUSINESS_TIME_ZONE } from "@packages/utils/day-window";
+import { MARKETPLACE_TIME_ZONE } from "@packages/utils/day-window";
 
 /**
  * A shop's Joined / Updated day, in the platform's zone rather than the device's.
@@ -19,12 +19,12 @@ export const shopDay = (value: string | Date, shape: "joined" | "updated"): stri
   // fix decides.
   return shape === "joined"
     ? date.toLocaleDateString("en-US", {
-        timeZone: BUSINESS_TIME_ZONE,
+        timeZone: MARKETPLACE_TIME_ZONE,
         month: "short",
         year: "numeric",
       })
     : date.toLocaleDateString("en-US", {
-        timeZone: BUSINESS_TIME_ZONE,
+        timeZone: MARKETPLACE_TIME_ZONE,
         month: "short",
         day: "numeric",
       });

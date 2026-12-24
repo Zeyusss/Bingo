@@ -11,7 +11,7 @@
 // October. A hardcoded +2 would be an hour wrong for half the year, which is the
 // same "right today" arithmetic this batch exists to remove.
 import {
-  BUSINESS_TIME_ZONE,
+  MARKETPLACE_TIME_ZONE,
   businessDayWhere,
   businessDayWindow,
   startOfDayIn,
@@ -20,7 +20,7 @@ import {
 const iso = (d: Date) => d.toISOString();
 
 it("is Cairo, not the server's zone", () => {
-  expect(BUSINESS_TIME_ZONE).toBe("Africa/Cairo");
+  expect(MARKETPLACE_TIME_ZONE).toBe("Africa/Cairo");
 });
 
 describe("winter, when Cairo is UTC+2", () => {
