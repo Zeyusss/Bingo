@@ -368,11 +368,14 @@ describe("a check that did not happen", () => {
     expect(result.stderr).toContain("left over from another diff");
   });
 
-  it("compiles scoped a declaration file the other check excludes, rather than failing it", () => {
+  it("hands a declaration file the other check excludes to the step that measures it", () => {
     // The control that broke the pattern version: tests/unit/x.d.ts matches the path shape, and
-    // typecheck-changed-specs.js excludes declaration files from its own selection, so nothing
-    // compiled it. The scoped compile now measures it instead, so the gate reports a compile rather
-    // than a check that did not happen - a file nothing compiles is a file nobody can be wrong in.
+    // typecheck-changed-specs.js excludes declaration files from its own selection, so nothing there
+    // compiled it. The scoped compile that used to run inside this step moved to
+    // `scripts/typecheck-changed-tests.js`, so what this step does now is name the file and hand it
+    // over rather than measure it - and the step that owns it is the one that fails on an error in
+    // it. A file nothing compiles is a file nobody can be wrong in, and that is still what this pair
+    // of steps exists to stop.
     //
     // The file is written for this case and removed again: a declaration file committed to the
     // tree would be a changed file in the very pull request that adds it, which this step would
@@ -385,22 +388,28 @@ describe("a check that did not happen", () => {
 
       expect(result.status).toBe(0);
       expect(result.stderr).not.toContain("are not in the evidence");
-      expect(result.stdout + result.stderr).toContain("scoped to them");
+      const output = result.stdout + result.stderr;
+      expect(output).toContain("measured by typecheck-changed-tests, not here");
+      expect(output).toContain("tests/unit/fixtures/typecheck-gate-control.d.ts");
     } finally {
       unlinkSync(control);
     }
   });
 
-  it("compiles scoped a test file neither instrument compiles, rather than failing it", () => {
-    // The same shape as the declaration file above, on a real helper: neither instrument's own
-    // selection covers it, so before the scoped compile the gate could only report that nothing
-    // checked it. Reporting is not a check - the file is now compiled and its errors count.
+  it("hands a test file neither instrument compiles to the step that measures it", () => {
+    // The same shape as the declaration file above, on a real helper: neither this step's project
+    // selection nor the changed-specs check covers it. Before the handover this step compiled it;
+    // now it names it and returns 0, and `typecheck-changed-tests` compiles it and fails on an error
+    // in it. The guarantee moved, and both halves are asserted here and there rather than deleted
+    // with the compile.
     const evidence = evidenceFor([]);
     const result = runGate("tests/helpers/env.ts", "--specs-evidence", evidence);
 
     expect(result.status).toBe(0);
     expect(result.stderr).not.toContain("are not in the evidence");
-    expect(result.stdout + result.stderr).toContain("scoped to them");
+    const output = result.stdout + result.stderr;
+    expect(output).toContain("measured by typecheck-changed-tests, not here");
+    expect(output).toContain("tests/helpers/env.ts");
   });
 
   // Two facts that used to be one case, and the difference is the whole point of the cut this
