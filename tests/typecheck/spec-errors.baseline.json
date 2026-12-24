@@ -431,41 +431,6 @@
       "count": 1
     },
     {
-      "file": "tests/unit/schedule-job-timezone-throw.spec.ts",
-      "line": 13,
-      "code": "TS7016",
-      "message": "Could not find a declaration file for module '../../scripts/check-job-timezones'. 'scripts/check-job-timezones.js' implicitly has an 'any' type.",
-      "count": 1
-    },
-    {
-      "file": "tests/unit/scheduled-job-timezone.spec.ts",
-      "line": 140,
-      "code": "TS7006",
-      "message": "Parameter 'c' implicitly has an 'any' type.",
-      "count": 2
-    },
-    {
-      "file": "tests/unit/scheduled-job-timezone.spec.ts",
-      "line": 98,
-      "code": "TS7006",
-      "message": "Parameter 'entry' implicitly has an 'any' type.",
-      "count": 3
-    },
-    {
-      "file": "tests/unit/scheduled-job-timezone.spec.ts",
-      "line": 152,
-      "code": "TS7006",
-      "message": "Parameter 'f' implicitly has an 'any' type.",
-      "count": 2
-    },
-    {
-      "file": "tests/unit/scheduled-job-timezone.spec.ts",
-      "line": 25,
-      "code": "TS7016",
-      "message": "Could not find a declaration file for module '../../scripts/check-job-timezones'. 'scripts/check-job-timezones.js' implicitly has an 'any' type.",
-      "count": 1
-    },
-    {
       "file": "tests/unit/seller-orders-status-column.spec.tsx",
       "line": 15,
       "code": "TS6133",
