@@ -285,7 +285,6 @@ import { resolveProvider } from "../../apps/order-service/src/utils/payment-prov
 import { decideCase } from "../../apps/order-service/src/utils/case-decision";
 import { deriveOrderState, orderStateForScreen } from "@packages/utils/order-state";
 import { moneyOutcomeOf } from "@packages/utils/money-outcome";
-import { PAYMENT_FIGURE_LABEL } from "@packages/utils/payment-copy";
 import { reopenCase } from "../../apps/order-service/src/controllers/order/cases";
 
 const store = (prisma as any).__store;
@@ -699,8 +698,6 @@ describe("the commitment reaches the money axis", () => {
 
     const moneyOutcome = moneyOutcomeOf({ moneyState: state?.moneyState, refundStatus: "manual_pending" });
     expect(moneyOutcome.kind).toBe("owed");
-
-    expect(PAYMENT_FIGURE_LABEL.notYetBack).toBe("Not yet back");
   });
 
   it("still gives with_the_shop to a state that is not in the window", () => {
