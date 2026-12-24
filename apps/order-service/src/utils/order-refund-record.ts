@@ -362,9 +362,60 @@ export type RefundWriterIdentity = string & {
   readonly [refundWriterBrand]: "minted by recordRefundObligation";
 };
 
+/**
+ * The three figures a refund record can carry.
+ *
+ * One list, because two expressions of this rule live beside it - the claim that refuses a row
+ * carrying one (a Prisma where) and the detector that reads a row to say why it was refused (a
+ * plain function in provider-refund-owned-elsewhere) - and two lists become two answers the first
+ * time a column is added. `refundStatus` is deliberately absent: it is a free String, so its absent
+ * shape needs `unset` and any word at all is a fact, while a figure carries one only above zero.
+ */
+export const REFUND_RECORD_FIGURES = ["refundedMinor", "refundSettledMinor", "refundOwedMinor"] as const;
+
+/**
+ * The clause for "no figure stands on this row".
+ *
+ * Written as the positive test, not as the negation of one. `{ NOT: { OR: [{ field: { gt: 0 } }] } }`
+ * reads as "not a figure above zero" and matches nothing on a row where the column was never
+ * written - measured on a replica set: a clean row returned 0 for that shape and 1 for the three-arm
+ * form below, which is every order this guard exists to let through. The three arms are the three
+ * shapes the collection holds for a column carrying no figure: written null, never written, and
+ * written as zero or below.
+ */
+export const noRefundFigureClause = (): Record<string, any> => ({
+  AND: REFUND_RECORD_FIGURES.map((field) => ({
+    OR: [{ [field]: null }, { [field]: { isSet: false } }, { [field]: { lte: 0 } }],
+  })),
+});
+
+/**
+ * The clause for "this row carries no refund record at all": no status in either shape the
+ * collection holds, and no figure above zero.
+ *
+ * The status-only version of this was the hole: a row whose `refundOwedMinor` or
+ * `refundSettledMinor` stood with no status read as carrying nothing, so the write that followed
+ * replaced its figure - and the row then said a different amount had gone back.
+ */
+export const noRefundRecordClause = (): Record<string, any> => ({
+  AND: [unset("refundStatus"), noRefundFigureClause()],
+});
+
 export const recordRefundObligation = async (
   db: any,
-  orders: { id?: string | null; status?: string | null; total?: number | null }[],
+  orders: {
+    id?: string | null;
+    status?: string | null;
+    total?: number | null;
+    /**
+     * The figures the caller's read found on this row. They decide whether this write may price the
+     * row: see the data below. Not required, because the arms read the whole order and a caller that
+     * did not would rather write the record than skip the row.
+     */
+    refundedMinor?: number | null;
+    refundSettledMinor?: number | null;
+    refundOwedMinor?: number | null;
+  }[],
 ): Promise<{ claimed: string[]; identity: RefundWriterIdentity }> => {
   // The identity of this write, minted here and handed back to the caller. The close that follows
   // the send claims the row it just marked pending by this value, so the claim can tell its own
@@ -393,7 +444,22 @@ export const recordRefundObligation = async (
           },
         ],
       },
-      data: { ...refundRecord(false, order.total), refundWriterId: identity, updatedAt: new Date() },
+      // The record, except for the figure where the row already carries one.
+      //
+      // `refundRecord(false, total)` assigns `refundedMinor` the order's whole total. On a row that
+      // recorded a part refund, or a committed figure with no status, that restates a partial refund
+      // as a complete one - measured on a scratch row: it ended with `refundedMinor: 50000` beside
+      // `refundOwedMinor: 50000`, saying at once that the whole order had gone back and that 500.00
+      // was still owed. The status is still written, because the window this record exists to close
+      // is the cancel door's and that reads the status; the figures are the case's or the person's
+      // and this write has no business pricing them.
+      data: {
+        ...(REFUND_RECORD_FIGURES.some((field) => Number((order as any)[field] ?? 0) > 0)
+          ? { refundStatus: "pending" }
+          : refundRecord(false, order.total)),
+        refundWriterId: identity,
+        updatedAt: new Date(),
+      },
     });
     if (Number(written?.count ?? 0) > 0) claimed.push(order.id);
   }

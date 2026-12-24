@@ -36,6 +36,12 @@ const ROWS = {
   null: id(),
   manualPending: id(),
   refunded: id(),
+  // The two other shapes a column carrying no figure holds. They are here because the clause that
+  // refuses a row with a figure was once the negation of `gt: 0`, and that negation matched nothing
+  // on a column that was never written: every clean order was refused. A mocked client cannot see
+  // that - the where document is only a document until a server answers it.
+  zeroFigures: id(),
+  nullFigures: id(),
 };
 const shopId = id();
 const userId = id();
@@ -117,6 +123,22 @@ describe("the provider-close claim, against a real server", () => {
     await prisma.orders.create({ data: row(ROWS.absent) });
     await prisma.orders.create({ data: row(ROWS.null, { refundStatus: null }) });
     for (const rowId of [ROWS.absent, ROWS.null]) {
+      const order = await prisma.orders.findUnique({ where: { id: rowId } });
+      expect(await closeWith(claimNow(order), order)).toBe(1);
+      const after = await read(rowId);
+      expect(after.status).toBe("Cancelled");
+      expect(after.refundStatus).toBe("refunded");
+    }
+  });
+
+  it("claims a row whose figure columns are written as zero or as null, which is no record at all", async () => {
+    await prisma.orders.create({
+      data: row(ROWS.zeroFigures, { refundedMinor: 0, refundOwedMinor: 0, refundSettledMinor: 0 }),
+    });
+    await prisma.orders.create({
+      data: row(ROWS.nullFigures, { refundedMinor: null, refundOwedMinor: null, refundSettledMinor: null }),
+    });
+    for (const rowId of [ROWS.zeroFigures, ROWS.nullFigures]) {
       const order = await prisma.orders.findUnique({ where: { id: rowId } });
       expect(await closeWith(claimNow(order), order)).toBe(1);
       const after = await read(rowId);

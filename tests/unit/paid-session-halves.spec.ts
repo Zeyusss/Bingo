@@ -67,6 +67,8 @@ import redis from "@packages/libs/redis";
 import { RECONCILIATION_QUEUE_KEY } from "../../apps/order-service/src/utils/reconciliation-queue";
 import { stripe, logger } from "../../apps/order-service/src/controllers/order/shared";
 import { createOrder } from "../../apps/order-service/src/controllers/order/orders";
+import { providerCloseNeedsNoRefundRecord } from "../../apps/order-service/src/utils/provider-refund-owned-elsewhere";
+import type { RefundWriterIdentity } from "../../apps/order-service/src/utils/order-refund-record";
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 
@@ -386,14 +388,9 @@ describe("a success on a session the buyer already replaced", () => {
         id: "o2",
         status: "abandoned",
         AND: [
-          {
-            OR: [
-              { refundStatus: null },
-              { refundStatus: { isSet: false } },
-              // The obligation this same run wrote before the send, by the identity it minted there.
-              { refundStatus: "pending", refundWriterId: expect.any(String) },
-            ],
-          },
+          // The guard the close carries, through the shared function rather than a copy of its
+          // document: no record at all, or this run's own pending obligation on a row with no figure.
+          providerCloseNeedsNoRefundRecord(expect.any(String) as unknown as RefundWriterIdentity),
           // The settled marker pinned to the figure this request read. This order carries none,
           // which is the absent-column arm - the arm a fresh row takes.
           { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },

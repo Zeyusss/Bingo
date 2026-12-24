@@ -17,7 +17,7 @@ import { redemptionAlreadyRecorded, redemptionDedupeKey } from "../../utils/coup
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { drainRefundObligationBySession } from "../../utils/refund-obligations";
 import { recordRefundObligation, refundRecord, sameNumberAsRead, settledRefundRecord } from "../../utils/order-refund-record";
-import { providerCloseNeedsNoRefundRecord } from "../../utils/provider-refund-owned-elsewhere";
+import { closeReleasesStock, noteProviderRefundOwnedElsewhere, orderCarriesARefundRecord, providerCloseNeedsNoRefundRecord, rowTheClaimMet } from "../../utils/provider-refund-owned-elsewhere";
 import { syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
 import { claimableOrderWhere } from "../../utils/order-claim-filters";
 import { mergeUserAnalyticsAction } from "@packages/utils/user-analytics-actions";
@@ -514,7 +514,7 @@ export const handlePaidOrderCannotComplete = async (details: {
         // and this write raises it alone, and an unpinned increment would land on a figure that
         // has already moved and overshoot.
         AND: [
-          providerCloseNeedsNoRefundRecord(completionObligation.identity),
+          providerCloseNeedsNoRefundRecord(completionObligation.identity, order),
           sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null),
         ],
       },
@@ -532,21 +532,31 @@ export const handlePaidOrderCannotComplete = async (details: {
     });
     if (closed.count !== 1) {
       // The order moved, or its refund record is one this run did not write and the claim above
-      // refused it. Nothing is written over that figure, and this arm does not record the
-      // provider's refund either: the refusal for a case-owned row is made above, before the
-      // provider is asked, where the session's orders are read - such an order returns "held" with
-      // its ids logged and an admin notified. What this loop's rows do carry is the record this
-      // run's own obligation wrote, and the claim accepts that one by identity, which is why the
-      // close still closes. A row carrying anyone else's record reaches this branch only if it was
-      // written between that read and this claim, and this branch notes nothing for it.
+      // refused it. Nothing is written over that figure, and the provider's refund goes on the log.
+      //
+      // The read above this loop returns "held" for a row a case owns - but it reads
+      // `hasRefundOnRecord`, which does not see `refundSettledMinor`. A row carrying the settled
+      // marker and no status passes it, is refused here, and would be refused in silence: the note
+      // is the only thing that says the money went back and the row was left alone.
+      const carrying = closed.count === 0 ? await rowTheClaimMet(order) : null;
+      if (carrying && orderCarriesARefundRecord(carrying)) {
+        await noteProviderRefundOwnedElsewhere({
+          order: carrying,
+          refunded,
+          refundId: refundIdsForRecord?.[0] ?? refundId ?? null,
+          eventId: details.paymentReference,
+          arm: "completion-refused",
+        });
+      }
       continue;
     }
     closedCount += closed.count;
     closedIds.push(order.id);
     // The stock was reserved when the session was created and the commit is
     // what just failed, so a pending_payment order still holds its units. An
-    // abandoned one gave them back when the cron closed it.
-    if (order.status === "pending_payment") {
+    // abandoned one gave them back when the cron closed it - and only a row this
+    // run claimed releases them; see closeReleasesStock.
+    if (closeReleasesStock(order)) {
       releasedItems.push(...(order.items ?? []));
     }
   }

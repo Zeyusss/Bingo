@@ -23,7 +23,7 @@ import { refundOnRecordRefusal } from "../../utils/order-cancel-refund-on-record
 import { refundPromiseKey } from "@packages/utils/refund-promise-key";
 import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../utils/case-decision";
 import { orderReferenceOf } from "@packages/utils/order-number";
-import { noteProviderRefundOwnedElsewhere, orderCarriesARefundRecord, providerCloseNeedsNoRefundRecord } from "../../utils/provider-refund-owned-elsewhere";
+import { closeReleasesStock, noteProviderRefundOwnedElsewhere, orderCarriesARefundRecord, providerCloseNeedsNoRefundRecord, rowTheClaimMet } from "../../utils/provider-refund-owned-elsewhere";
 import { standingDecisionRefusal } from "../../utils/order-cancel-decision";
 import {
   cancelClaimReleaseArms,
@@ -434,40 +434,6 @@ const refuseRefundOverMoneyOnRecord = async (details: {
   }
   await redis.set(`stripe-event:${details.eventId}`, 'needs-reconciliation', 'EX', 86400);
   return true;
-};
-
-// The row a refused claim actually met.
-//
-// A claim is a compare-and-set against what this run read, and the gate above it read the same row
-// earlier still - so a refund record written in between makes the claim match nothing while the row
-// in hand still reads clean. That is the one window the claim exists for: the provider has already
-// moved the money, the row keeps a case's figure, which is right, and without this the run leaves
-// nothing at all behind. So a refusal asks the row again rather than trusting the copy it holds.
-//
-// The select is the four fields the note reads, and no more: this is a read on a refusal path, and
-// the row it answers about is the one the note describes, not a row anything writes.
-const rowTheClaimMet = async (order: any): Promise<any | null> => {
-  if (orderCarriesARefundRecord(order)) return order;
-  // Read through the ROOT client, not the transaction this claim ran in: a snapshot inside that
-  // transaction would answer with the row as the claim found it, which is the very read that missed
-  // the record. It is a read on a refusal path and it changes nothing - but do not "fix" it to `tx`.
-  //
-  // And it cannot fail the request: this runs on every refused claim, and a throw here would turn a
-  // silent refusal into a 500 on a webhook. A failed re-read means no note, which is the behaviour
-  // before this cut - a failure costs the note, not the request.
-  try {
-    return await prisma.orders.findUnique({
-      where: { id: order.id },
-      select: { id: true, status: true, total: true, refundStatus: true },
-    });
-  } catch (error) {
-    logger.error(
-      `Order ${order.id}: the row could not be re-read after its claim matched nothing, so nothing is noted for it. The row keeps its own figure; this is the pre-note behaviour, not a failure. ${
-        error instanceof Error ? error.message : String(error)
-      }`
-    );
-    return null;
-  }
 };
 
 // A payment that landed on an order that was cancelled while it was in flight.
@@ -1537,7 +1503,7 @@ export const createOrder = async (
                   // every other term still matches and the increment lands on a marker that has
                   // already moved. Pinned, that race makes the write match nothing.
                   AND: [
-                    providerCloseNeedsNoRefundRecord(replacedObligation.identity),
+                    providerCloseNeedsNoRefundRecord(replacedObligation.identity, order),
                     sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null),
                   ],
                 },
@@ -1582,8 +1548,10 @@ export const createOrder = async (
             claimedIds.push(order.id);
             // An abandoned order gave its stock back when the cron closed it
             // (the cron releases on that transition), so only a pending_payment
-            // order is still holding units here.
-            if (order.status === "pending_payment") {
+            // order is still holding units here - and only a row this run claimed
+            // releases anything at all. A refused row is not this run's to close, so
+            // its units stay with whatever closes it; see closeReleasesStock.
+            if (closeReleasesStock(order)) {
               releasedItems.push(
                 ...(order.items ?? []).map((item: any) => ({
                   productId: item.productId,
@@ -1624,7 +1592,7 @@ export const createOrder = async (
                 // it, so it has to be the marker this request read.
                 AND: [
                   unset("needsReconciliationAt"),
-                  providerCloseNeedsNoRefundRecord(replacedObligation.identity),
+                  providerCloseNeedsNoRefundRecord(replacedObligation.identity, order),
                   sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null),
                 ],
               },
@@ -1795,7 +1763,7 @@ export const createOrder = async (
                 // refuses it. The marker is pinned for the reason that claim states - the settled
                 // write below increments it, so it has to be the one this request read.
                 AND: [
-                  providerCloseNeedsNoRefundRecord(sellerUnavailableObligation.identity),
+                  providerCloseNeedsNoRefundRecord(sellerUnavailableObligation.identity, order),
                   sameNumberAsRead("refundSettledMinor", order.refundSettledMinor ?? null),
                 ],
               },
@@ -1813,22 +1781,31 @@ export const createOrder = async (
           );
           if (claimedOrder.count !== 1) {
             // The order moved, or its refund record is one this run did not write and the claim
-            // above refused it. Nothing is written over that figure, and this arm does not record
-            // the provider's refund either: a row a case or a person owns is returned earlier by
-            // `refuseRefundOverMoneyOnRecord`, before the provider is asked, with the order ids
-            // logged and an admin notified, which is where that refusal is made audible. What this
-            // loop's rows do carry is the record this run's own obligation wrote - the claim accepts
-            // that one by identity, which is why the close still closes. A row carrying anyone
-            // else's record reaches this branch only if it was written between that gate's read and
-            // this claim, and this branch notes nothing for it: the note would restate a fact the
-            // earlier gate already records, and it could not fire for the case-owned shape it was
-            // written for.
+            // above refused it. Nothing is written over that figure, and the provider's refund is
+            // recorded on the log instead.
+            //
+            // The earlier gate, `refuseRefundOverMoneyOnRecord`, returns a row a case or a person
+            // owns before the provider is asked - but it reads `hasRefundOnRecord`, which does not
+            // see `refundSettledMinor`. A row carrying the settled marker and no status therefore
+            // passes that gate, is refused here, and would be refused in silence: the note is the
+            // only thing that says the money went back and the row was left alone.
+            const carrying = claimedOrder.count === 0 ? await rowTheClaimMet(order) : null;
+            if (carrying && orderCarriesARefundRecord(carrying)) {
+              await noteProviderRefundOwnedElsewhere({
+                order: carrying,
+                refunded,
+                refundId: refundIdsForRecord?.[0] ?? refundId ?? null,
+                eventId: event.id,
+                arm: "seller-unavailable",
+              });
+            }
             continue;
           }
           claimedIds.push(order.id);
           // An abandoned order gave its stock back when the cron closed it;
-          // only a pending_payment one is still holding units.
-          if (order.status === "pending_payment") {
+          // only a pending_payment one is still holding units, and only a row this
+          // run claimed releases them; see closeReleasesStock.
+          if (closeReleasesStock(order)) {
             releasedItems.push(
               ...(order.items ?? []).map((item: any) => ({
                 productId: item.productId,

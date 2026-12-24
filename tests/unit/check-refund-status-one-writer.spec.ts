@@ -183,7 +183,11 @@ describe("the refund-status check", () => {
     // tell from a row nobody had managed to ask about. The day-long hand-over beside it was re-keyed,
     // not counted twice: its statement changed and its entry was rewritten to match, which is why the
     // number moves by one.
-    expect(declared).toBe(30);
+    // The thirty-first is the refund obligation: its record became two arms, and the status-only arm
+    // is a literal the census can walk where the single spread it replaces was one of the unresolved
+    // patch-builders. So the tree writes one more `refundStatus` statement, and the entry beside it
+    // says why the figure is not written on a row that already carries one.
+    expect(declared).toBe(31);
     const doubled = ALLOW.filter((entry: any) => entry.count);
     expect(doubled).toHaveLength(1);
     expect(doubled[0].fn).toBe("closeLostChargeback");
