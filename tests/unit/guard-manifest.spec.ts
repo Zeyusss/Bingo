@@ -169,6 +169,22 @@ describe("the script register", () => {
     expect(result.findings.map((finding: any) => finding.detail).join(" | ")).toContain('no ci.yml job is named "typecheck"');
   });
 
+  it("fails when a gate names a job and a step that runs something else", () => {
+    // The shape that went unchecked for a year. The job branch verified the job existed and that a
+    // step carried that name, and the body test that holds an entry to its script sat in the other
+    // branch - so an entry naming a job and a step that runs a different script passed the gate
+    // that exists to hold the two together. This case is red on the old checker, which is why it is
+    // the case that shows the hole; what was green on the old checker is the SHAPE - no finding at
+    // all for an entry naming a job and a step that runs something else.
+    const manifest = {
+      ...base(),
+      "typecheck.js": { kind: "guard", job: "unit", step: "Guarded writes read their count", covers: COVERS, doesNotCover: NOT_COVERED },
+    };
+    const result = tree({ scripts: ["count-guard-check.js", SELF, "typecheck.js"], manifest, steps: baseSteps });
+    expect(codes(result)).toEqual(["UNWIRED_GUARD"]);
+    expect(result.findings[0].detail).toContain("does not run scripts/typecheck.js");
+  });
+
   it("fails when a manual gate has no reason a reviewer can argue with", () => {
     const manifest = { ...base(), "check-open-cases-per-order.mjs": { kind: "manual", documented: "DEPLOY.md", why: "manual" } };
     const result = tree({
