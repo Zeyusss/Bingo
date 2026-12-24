@@ -289,9 +289,22 @@ export const HAND_REFUND_OWED_AFTER_PROVIDER_REFUSAL_SENTENCE =
 export const HAND_REFUND_OWED_SENTENCE =
   "The money is still owed to you. Our team pays these back by hand rather than through your payment method.";
 
-/** A refund the provider refused and a person has to settle with the buyer directly. */
+/**
+ * A refund the automatic attempt did not send and a person has to send by hand.
+ *
+ * The sentence used to end "Our team has it and will settle it with you directly", which is a promise
+ * of contact in substance even though it names no call: nothing in the product contacts a buyer about
+ * a hand refund, and the destination for the money is never collected from them, so there was nothing
+ * behind the promise at either end. A promise nobody keeps is worse than a short sentence - the buyer
+ * waits for a call instead of asking - so it says what is true and gives them the one route that
+ * reaches a person.
+ *
+ * The route is real: `/contact` posts to `/api/contact` and reaches a human (the same fact
+ * `checkout-unconfirmed-copy.ts` relies on when it names the page). It promises no reply time, no
+ * call and no date, and names no rail - the rules this module's other sentences follow.
+ */
 export const HAND_REFUND_OWED_AFTER_REFUSAL_BY_PERSON_SENTENCE =
-  "The automatic refund did not go through. Our team has it and will settle it with you directly; nothing has come back on your payment method yet.";
+  "The automatic refund did not go through. Nothing has come back on your payment method yet, and a person on our team has to send this refund by hand. If you need to reach us about it, use the contact page.";
 
 /**
  * Every sentence this module writes about money a person paid back.
@@ -311,9 +324,8 @@ export const HAND_PAYOUT_SENTENCES: readonly string[] = [
  * The arms of `refundLineFor` that describe money a person pays back, declared here rather than read
  * out of the prose.
  *
- * `failed` is in the family and belongs there: "Our team has it and will settle it with you directly;
- * nothing has come back on your payment method yet" is a person settling the money outside the
- * payment method. `refundLineFor("failed")` returns exactly that sentence -
+ * `failed` is in the family and belongs there: "a person on our team has to send this refund by hand"
+ * is a person settling the money outside the payment method. `refundLineFor("failed")` returns exactly that sentence -
  * `HAND_REFUND_OWED_AFTER_REFUSAL_BY_PERSON_SENTENCE` - and the buyer's page prints it as
  * `refundView.line` in the failed branch; the refused block prints `caseRefusedLine`, a different
  * sentence. It was the arm both reviewers' guards missed, because it says none of the words a hand

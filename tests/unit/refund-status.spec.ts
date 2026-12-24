@@ -402,9 +402,15 @@ describe("the buyer-facing words", () => {
     // the only thing on the page that can carry the failure.
     const line = refundFailedLine({ refundFailed: true });
     expect(line).toBe(
-      "The automatic refund did not go through. Our team has it and will settle it with you directly; nothing has come back on your payment method yet.",
+      "The automatic refund did not go through. Nothing has come back on your payment method yet, and a person on our team has to send this refund by hand. If you need to reach us about it, use the contact page.",
     );
     expect(line).not.toContain("5 to 10 business days");
+    // The sentence promised contact it could not keep: "our team has it and will settle it with you
+    // directly" told the buyer to expect a call, and nothing in the product contacts a buyer about a
+    // hand refund. It names the one route that does reach a person instead, and promises nothing
+    // about when (todo-01MAJZT8NF3C34SKGTZ0WK5Y9Y).
+    expect(line).not.toMatch(/settle it with you|be in touch|we will contact you|call you/i);
+    expect(line).toContain("contact page");
     expect(refundFailedLine({ refundFailed: false })).toBeNull();
     expect(refundFailedLine({})).toBeNull();
     expect(refundFailedLine({ refundStatus: "refunded" })).toBeNull();
