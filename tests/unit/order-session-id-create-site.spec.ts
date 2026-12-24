@@ -24,6 +24,22 @@
 // pass, and the scanner is exercised against a good and several bad fixtures - including a
 // second create path that receives the id as a parameter - so a change that breaks the scanner
 // reds the suite rather than approving every file.
+//
+// WHAT THIS SCAN'S POPULATION IS. The matcher below reads every `.orders.create|createMany|upsert`
+// call under `apps/` and `packages/`, and at this tree that set has exactly one member: the
+// `tx.orders.create` in `apps/order-service/src/controllers/order/payment.ts`, the one place an
+// order row is created. So "every create" and "this create" are the same set here, and a second
+// create path anywhere under those two directories is the only thing that would separate them.
+//
+// One call in that file is mistaken for a member often enough to write down: the same checkout
+// passes a `sessionId` to `claimCouponForCheckout`, 118 lines above the create (`:1348` to `:1466`). That is
+// an argument of the coupon claim, not a create - it writes a claim, never an order row - and it
+// is outside this population. A placeholder put on it changes no order row and reds nothing here,
+// and that silence is the instrument working: the probe asked about a site the scan never claimed
+// to read. The question "is this call in the population" is answered by the matcher, not by
+// whether a `sessionId` appears in the file; measured at 28ec8303, a placeholder on the create
+// reds this suite and names the site, and the same placeholder on the claim's argument gives 13
+// passed and 0 failed.
 import fs from "node:fs";
 import path from "node:path";
 
