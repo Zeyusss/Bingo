@@ -839,7 +839,10 @@ describe("the bank returns the money from a dispute", () => {
 
     const folded = foldLogState(written as any[]);
     expect(folded).not.toBeNull();
-    expect(folded!.fields.moneyState).toBe("refund_pending");
+    // The reinstatement names its window - `manual_pending`, the queue paying what a person owes -
+    // so the fold answers that window. It answered `refund_pending` for every commitment until the
+    // fold read the key, which is the false sentence on this row: nothing is watching it.
+    expect(folded!.fields.moneyState).toBe("manual_pending");
     expect(folded!.fields.committedMinor).toBe(10000);
   });
 

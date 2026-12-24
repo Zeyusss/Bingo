@@ -1636,9 +1636,11 @@ describe("the refund the cancel commits is a fact in the order's log", () => {
 
     const [event] = written();
     expect(event).toBeDefined();
-    // The figure the column records, not a figure of the log's own: the fold adds nothing
-    // for this kind, so the amount is here for a person reading the log.
-    expect(event.data).toEqual({ amountMinor: 10_000, status: "manual" });
+    // The figure the column records, not a figure of the log's own: the fold counts no figure
+    // from this kind, so the amount is here for a person reading the log. The window is the
+    // column's own word under the name every other writer of this event already uses, and the
+    // fold reads it - without it a hand refund folds to the provider's sentence.
+    expect(event.data).toEqual({ amountMinor: 10_000, window: "manual" });
     // Whoever ended the order, which is the actor the cancellation itself was recorded under.
     expect(event.actorType).toBe("buyer");
     expect(event.actorId).toBe("user-1");
@@ -1671,7 +1673,7 @@ describe("the refund the cancel commits is a fact in the order's log", () => {
     await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
 
     expect(written().map((event: any) => event.data)).toEqual([
-      { amountMinor: 10_000, status: "pending" },
+      { amountMinor: 10_000, window: "pending" },
     ]);
   });
 
@@ -1706,7 +1708,11 @@ describe("the refund the cancel commits is a fact in the order's log", () => {
     await run({ ...baseOrder, status: "Paid", paymentMethod: "Cash on Delivery" });
 
     const state = foldedLog();
-    expect(state?.moneyState).toBe("refund_pending");
+    // The window this cancellation names is `manual` - a person hands the cash back - so the fold
+    // answers the hand state and not the provider one. Before the fold read the window, this row
+    // folded to `refund_pending` and the buyer's line promised a provider check on a payout no
+    // provider was making.
+    expect(state?.moneyState).toBe("refund_manual");
     // A commitment is not money that moved. The figure lives on the row (`refundOwedMinor`)
     // and in the event's data; the fold must not count it as returned.
     expect(state?.refundedMinor).toBe(0);

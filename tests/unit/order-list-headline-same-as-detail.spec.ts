@@ -468,7 +468,13 @@ it("says a person pays it, on both screens, when the row is hand-pending", async
   expect(listed.orderHeadline.sentence).not.toContain("still watching it");
 });
 
-it("keeps the provider sentence on both screens when nothing says a person pays it", async () => {
+it("reads the log's window over a column that is behind it", async () => {
+  // The same log as the case above, and a column that has not caught up: `pending` where the log
+  // names the hand window. Before the fold read the window these two rows were two sentences,
+  // because the column decided; now the log decides, and the column is what it is here - a summary
+  // that lags the record. The other reading would let the column veto the log whenever it
+  // disagreed, which leaves the fold reading the column, just less often, and it tells a buyer on
+  // this row that the system is still watching when nothing is.
   const row = () => orderRow({ status: "Paid", total: 80, refundStatus: "pending", refundSettledMinor: 0 });
   const committed = {
     orderId: OID,
@@ -477,6 +483,40 @@ it("keeps the provider sentence on both screens when nothing says a person pays 
     actorType: "admin",
     at: new Date("2026-12-02T10:00:00Z"),
     data: { amountMinor: 8000, window: "manual_pending" },
+  };
+
+  const listed = await listOnce(row(), [placedEvent, committed]);
+  const page = await detailOnce(row(), [placedEvent, committed]);
+
+  // The pair above and this one now differ only in the column and read the same sentence, which is
+  // the fact worth pinning: the log's window outranks a column that is behind it.
+  expect(listed.orderHeadline.sentence).toBe(HAND_OWED);
+  expect(page.orderHeadline.sentence).toBe(HAND_OWED);
+  expect(listed.orderHeadline.sentence).not.toContain("still watching it");
+});
+
+it("keeps the provider sentence on both screens when the log names the provider window", async () => {
+  // The other half of the precedence above, and the reason this file still pins the provider
+  // sentence after the column stopped deciding: a log naming the provider window is the record
+  // saying a provider holds this refund, so the buyer reads the provider sentence on both screens.
+  //
+  // The rule is asymmetric, and it is worth saying in those terms rather than as "the log wins":
+  // the log can add a hand answer, the column can give one, and NEITHER can force the provider
+  // sentence over the other's hand answer. `refundHandPaid` is a disjunction for that reason, and
+  // it is what keeps a handoff row - column `manual_pending`, log still naming the provider window
+  // - payable. So this case pins the log's provider window over a column that agrees, the case
+  // above pins the log's hand window over a column that lags, and the shape neither covers is a
+  // column that gives the hand answer over a log that does not: the column wins there, and that is
+  // correct rather than a gap. Without this case the file would only ever prove the hand answer,
+  // and a change that made every commitment read as hand pay would pass it.
+  const row = () => orderRow({ status: "Paid", total: 80, refundStatus: "pending", refundSettledMinor: 0 });
+  const committed = {
+    orderId: OID,
+    seq: 2,
+    kind: "refund_committed",
+    actorType: "admin",
+    at: new Date("2026-12-02T10:00:00Z"),
+    data: { amountMinor: 8000, window: "pending" },
   };
 
   const listed = await listOnce(row(), [placedEvent, committed]);

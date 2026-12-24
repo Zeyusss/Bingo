@@ -689,20 +689,22 @@ describe("the commitment reaches the money axis", () => {
     return deriveOrderState(events);
   };
 
-  it("folds the commitment into refund_pending, which the money axis reads as owed", async () => {
+  it("folds the commitment into manual_pending, which the money axis reads as owed", async () => {
     const state = await foldAfterDecision();
 
-    // The state the log now reaches, and which nothing wrote before this cut.
-    expect(state?.moneyState).toBe("refund_pending");
+    // The state the log now reaches, and which nothing wrote before this cut. The decision names
+    // its window - the `manual_pending` it also leaves on the column - so the fold answers that
+    // window rather than the `refund_pending` it used to answer for every commitment.
+    expect(state?.moneyState).toBe("manual_pending");
 
-    const moneyOutcome = moneyOutcomeOf({ moneyState: state?.moneyState, refundStatus: "pending" });
+    const moneyOutcome = moneyOutcomeOf({ moneyState: state?.moneyState, refundStatus: "manual_pending" });
     expect(moneyOutcome.kind).toBe("owed");
 
     expect(PAYMENT_FIGURE_LABEL.notYetBack).toBe("Not yet back");
   });
 
   it("still gives with_the_shop to a state that is not in the window", () => {
-    // The mapping has to be a mapping and not a constant: without this, "refund_pending gives owed"
+    // The mapping has to be a mapping and not a constant: without this, "manual_pending gives owed"
     // would pass just as well on an arm that answered owed to everything.
     expect(moneyOutcomeOf({ moneyState: "paid", refundStatus: null }).kind).toBe("with_the_shop");
   });
@@ -717,7 +719,7 @@ describe("the screen's money state comes from the log, not the row's status colu
   // Stated about the derivation rather than about the endpoint, because the derivation is what a later
   // "fix" would break: someone making the screen read the row would red this, where a case that drove
   // the whole endpoint could pass while the row's column happened to agree.
-  it("derives refund_pending for a row whose status column still says Paid", async () => {
+  it("derives manual_pending for a row whose status column still says Paid", async () => {
     const decided = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
     expect(decided).toMatchObject({ ok: true, refundStatus: "manual_pending" });
 
@@ -732,7 +734,7 @@ describe("the screen's money state comes from the log, not the row's status colu
     // No usable projection: the screen falls back to the log, which is the arm that has to be right.
     const state = orderStateForScreen(null, null, events);
 
-    expect(state?.moneyState).toBe("refund_pending");
+    expect(state?.moneyState).toBe("manual_pending");
     expect(moneyOutcomeOf({ moneyState: state?.moneyState, refundStatus: null }).kind).toBe("owed");
   });
 });
