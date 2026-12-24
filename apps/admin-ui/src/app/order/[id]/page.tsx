@@ -1070,6 +1070,11 @@ const Page = () => {
           // order, so the form needs no second request and no new field.
           orderTotalMinor={orderTotalMinorOf(order.total)}
           orderRefundedMinor={Number(order.refundedMinor ?? 0)}
+          // The server's sentence for a refused refund, the same one the top of this page
+          // prints. The panel offers the payout, so the warning belongs beside the control as
+          // well as above the fold: the person who sends the money should not have to scroll
+          // back past the order to be told the provider may already have sent it.
+          paymentCaveat={order?.paymentCaveat ?? null}
           onOrderRefundFigures={onOrderRefundFigures}
           // The lines a refund gives back. A decision names them by id, and the admin's
           // read carries each line's id for that reason alone; the row's own figures are

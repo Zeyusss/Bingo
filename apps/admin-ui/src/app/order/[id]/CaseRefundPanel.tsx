@@ -374,6 +374,7 @@ export default function CaseRefundPanel({
   orderRefundedMinor,
   orderLines,
   onOrderRefundFigures,
+  paymentCaveat,
 }: {
   orderId: string;
   orderRef: string;
@@ -397,6 +398,18 @@ export default function CaseRefundPanel({
    * person decides whether to pay.
    */
   onOrderRefundFigures?: (figures: { committedMinor: number; settledMinor: number }) => void;
+  /**
+   * The server's own sentence for a refund the provider refused, or null when there is none.
+   *
+   * The page prints this line at the top of the order and the panel now prints it here too, because
+   * this is the panel that prices the payout and offers "I paid this by hand". The line is composed
+   * on the server (`operatorRefundCaveatOf`) and passed down rather than re-derived: a screen that
+   * built its own would be a second vocabulary for one state, and the whole point of the sentence is
+   * that it is the same wherever the money is about to move. Null and undefined both mean "nothing
+   * to say" - a row that carries no refusal must render nothing, because a line under every panel is
+   * a column and this is an exception.
+   */
+  paymentCaveat?: string | null;
   orderLines?: {
     id: string;
     productId?: string | null;
@@ -1299,6 +1312,14 @@ export default function CaseRefundPanel({
                 ? "Refund by hand"
                 : "Case on this order"}
         </h2>
+        {paymentCaveat ? (
+          <p
+            className="mb-4 rounded-md border border-amber-700/60 bg-amber-950/30 px-3 py-2 text-sm text-amber-200"
+            role="status"
+          >
+            {paymentCaveat}
+          </p>
+        ) : null}
         {blocked ? (
           <p className="text-sm text-amber-300 mb-4" role="status">
             {blocked}
