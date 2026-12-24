@@ -8,7 +8,7 @@
 // This is that queue. It is read-only on purpose: the money is moved from the
 // order itself, so this screen cannot become a second place that refunds.
 
-import React, { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { clampPage } from "@packages/utils/list-page";
 import { AlertTriangle, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";

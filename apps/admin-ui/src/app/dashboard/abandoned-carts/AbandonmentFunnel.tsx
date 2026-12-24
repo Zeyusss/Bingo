@@ -1,5 +1,4 @@
 "use client";
-import React from "react";
 import { useQuery } from "@tanstack/react-query";
 import axiosInstance from "../../../utils/axiosInstance";
 import { TrendingDown, TrendingUp, DollarSign, ShoppingCart, Mail, AlertCircle, RefreshCw } from "lucide-react";

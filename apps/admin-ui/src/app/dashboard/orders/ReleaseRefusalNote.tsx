@@ -18,7 +18,7 @@
 // Read only: nothing here writes a refusal, a case or a release.
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   hasReleaseRefusal,
   releaseRefusalOrigin,

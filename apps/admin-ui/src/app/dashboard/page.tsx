@@ -1,5 +1,5 @@
 "use client";
-import React, { useState } from "react";
+import { useState } from "react";
 import { MetricsOverview } from "./components/MetricsOverview";
 import RevenueChart from "./components/RevenueChart";
 import RecentOrdersTable from "./components/RecentOrdersTable";

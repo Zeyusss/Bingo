@@ -15,7 +15,7 @@
 // completes the order in the same write that clears the stamp. Nothing here
 // decides anything: it shows the queue and sends the decision.
 
-import React, { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { clampPage } from "@packages/utils/list-page";
 import { formatEgp } from "@packages/utils/currency";
