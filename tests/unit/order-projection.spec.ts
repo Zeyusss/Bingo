@@ -437,6 +437,28 @@ beforeEach(() => {
 
 // Row 1442's admin-only columns, spelled here rather than read from the view they come
 // from: a spec that imports the list it checks cannot catch a field leaving or joining it.
+// The fields inside the fold the detail hands a page, listed rather than derived. A key set read off
+// `deriveOrderState` would move with the fold and pin nothing, which is what the seller's three cases
+// below already do: they build their expectation with the same function under test, so a field
+// dropped from the fold moves both sides and all three stay green.
+const DERIVED_STATE_KEYS = [
+  "axis",
+  "caseOpen",
+  "committedMinor",
+  "deliveryStatus",
+  "headline",
+  "moneyState",
+  "paymentTerms",
+  "problemOpen",
+  "problemResolved",
+  "refundedMinor",
+  "status",
+  "unknownKinds",
+  "unattributedAt",
+  "wasCancelled",
+  "wasDelivered",
+] as const;
+
 const ADMIN_HAND_PAYOUT_KEYS = [
   "handPayoutUnrecordedDeclaredAt",
   "handPayoutUnrecordedDeclaredBy",
@@ -450,6 +472,41 @@ describe("the order a buyer gets", () => {
     expect(Object.keys(order).sort()).toEqual(
       [...BUYER_KEYS, ...BUYER_REFUND_KEYS, ...BUYER_RECEIPT_KEYS, ...HEADLINE_KEY, ...BUYER_SUPPORT_KEY].sort(),
     );
+  });
+
+  it("hands the buyer the fold with every field inside it, one level down from the pin above", async () => {
+    // The pin above says which fields the buyer's page receives; this says which fields are inside
+    // `state`. Nothing else in this file does: the three snapshot cases drive `runDetail("seller")`,
+    // so a nested field dropped or renamed on the buyer's route reds nothing without this.
+    db.order_events.findMany.mockResolvedValue([
+      { seq: 1, kind: "order_placed", actorType: "buyer", at: new Date("2026-12-01T10:00:00Z"), data: null },
+      { seq: 2, kind: "packed", actorType: "seller", at: new Date("2026-12-02T10:00:00Z"), data: null },
+    ]);
+
+    const order = await runDetail("user");
+
+    expect(Object.keys(order.state).sort()).toEqual([...DERIVED_STATE_KEYS].sort());
+    // A field that exists but is filled from the row's column rather than the fold would pass the key
+    // pin and still be a different answer to the page, so one value is asserted with the set.
+    expect(order.state.deliveryStatus).toBe("Packed");
+  });
+
+  it("answers the buyer from the log when the snapshot is stale, as the seller's route does", async () => {
+    // The detail read carries `stateProjection` and `stateVersion` for every audience
+    // (`orders.ts:5225`), so the buyer's route can read a snapshot too - and the case a reader that
+    // looks for a snapshot and not for its stamp fails is the buyer's as much as the seller's.
+    const log = [
+      { seq: 1, kind: "order_placed", actorType: "buyer", at: new Date("2026-12-01T10:00:00Z"), data: null },
+      { seq: 2, kind: "packed", actorType: "seller", at: new Date("2026-12-02T10:00:00Z"), data: null },
+    ];
+    const stale = projectOrderState(null, log[0] as any, 1);
+    db.order_events.findMany.mockResolvedValue(log);
+    db.orders.findUnique.mockResolvedValue({ ...fullOrderRow(), stateVersion: 2, stateProjection: stale });
+
+    const order = await runDetail("user");
+
+    expect(order.state.deliveryStatus).toBe("Packed");
+    expect(order.state).not.toEqual(deriveOrderStateFromProjection(stale as any));
   });
 
   it("selects the columns the refund-sweep stop is computed from, on the detail and the list", () => {
