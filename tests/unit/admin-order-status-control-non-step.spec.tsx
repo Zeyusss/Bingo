@@ -4,7 +4,7 @@
 // option and read "Ordered", and a status outside the list did the same with
 // "Ordered" as the only option - wrong, and with no way to act on it either. This
 // pins what an operator sees now, and that the page reads the shared list.
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, act } from "@testing-library/react";
 
 jest.mock("next/navigation", () => ({
   useParams: () => ({ id: "order-1" }),
@@ -147,6 +147,11 @@ describe("the admin order page's delivery control", () => {
     get.mockResolvedValue({ data: { order: order("Ordered") } });
     const select = document.getElementById("status-select") as HTMLSelectElement;
     fireEvent.change(select, { target: { value: "Ordered" } });
+    // The picker asks before it moves the order; this case is about where the
+    // recovery is sent, so it answers the question.
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("delivery-step-confirm-yes"));
+    });
     await screen.findByText("Status updated successfully!");
     expect(put).toHaveBeenCalledWith("/order/api/admin-update-status/order-1", {
       deliveryStatus: "Ordered",
