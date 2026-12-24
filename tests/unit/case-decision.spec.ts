@@ -1869,6 +1869,52 @@ describe("a provider answer and a provider call that threw are recorded differen
     });
   });
 
+  // The log entry beside that write. The cap is money the shop owes and has not sent, which is what
+  // `refund_committed` means, and the fold's `committedMinor` only hears about a commitment from this
+  // event: without it a surface reading the fold reports nothing owed on a row that carries a figure.
+  it("appends the commitment the queue cap records, so the fold can see it", async () => {
+    const actualProvider = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+    resolveProvider.mockImplementation(actualProvider.resolveProvider);
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      paymentMethod: "paymob",
+      paymentIntentId: null,
+      refundSettledMinor: 5000,
+    });
+
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    const committed = prisma.__tx.order_events.create.mock.calls
+      .map(([arg]: any) => arg.data)
+      .filter((data: any) => data?.kind === "refund_committed");
+    expect(committed).toHaveLength(1);
+    // The figure is the cap, and the window is the state the write beside it recorded: a commitment
+    // with no window folds to `refund_pending`, which on a hand obligation says nobody owes it.
+    expect(committed[0].data).toMatchObject({ amountMinor: 8000, window: "manual" });
+  });
+
+  // And the other direction: a cap that prices nothing appends nothing. A commitment of zero would
+  // tell the fold the shop owes money it never priced.
+  it("appends no commitment when the total prices no cap", async () => {
+    const actualProvider = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+    resolveProvider.mockImplementation(actualProvider.resolveProvider);
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      paymentMethod: "paymob",
+      paymentIntentId: null,
+      total: 1e308,
+    });
+
+    await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    const committed = prisma.__tx.order_events.create.mock.calls
+      .map(([arg]: any) => arg.data)
+      .filter((data: any) => data?.kind === "refund_committed");
+    expect(committed).toHaveLength(0);
+  });
+
   // The other half of the same write: a total that cannot be priced leaves no cap, and the three
   // fields the status implies are written as nulls rather than dropped. Without this the data could
   // be a spread that omits them on this row and every case would still pass.
