@@ -276,6 +276,15 @@ export type BuyerMoneyRow = {
   paid: boolean;
   /** What a cash-on-delivery buyer still hands over, from `cashOwedLineFor`, when anything. */
   cashOwed?: string | null;
+  /**
+   * Whether the order carries the unattributable-refund mark, from `refundUnattributedOf` - both
+   * homes, not the column alone.
+   *
+   * A boolean rather than the stamp, because this block asks one question about it: does the page
+   * have to say that money moved and no amount was recorded. The rule that decides it lives in
+   * `refundUnattributedOf` and is not re-derived here; the caller passes its answer.
+   */
+  refundUnattributed?: boolean;
 };
 
 /** A figure in minor units, or null when the row does not carry one. */
@@ -294,6 +303,19 @@ const minorOf = (value: number | null | undefined): number | null => {
 const assertNever = (value: never): never => {
   throw new Error(`Unhandled refund view kind: ${JSON.stringify(value)}`);
 };
+
+/**
+ * What the page says when the order carries the unattributable-refund mark and nothing else.
+ *
+ * The operator's sentence is the same fact - "A refund was recorded on this order without an amount,
+ * so how much came back is not recorded here" - and this is it in the buyer's voice, where the one
+ * word that changes is `recorded` to `shown`: the row cannot record the amount and this page cannot
+ * show it. It says what was recorded, not what will happen, so it is true whether the money is
+ * still coming or has already arrived, and it carries no timeframe and no promise for the same
+ * reason. A later edit that adds either would be a claim neither the row nor the fold can support.
+ */
+const UNATTRIBUTED_REFUND_SENTENCE =
+  "A refund was recorded on this order without an amount, so how much came back is not shown here.";
 
 export const buyerMoneyBlockOf = (row: BuyerMoneyRow, view: RefundView): BuyerMoneyBlock => {
   const cost: BuyerMoneyLine = {
@@ -421,7 +443,15 @@ export const buyerMoneyBlockOf = (row: BuyerMoneyRow, view: RefundView): BuyerMo
       // Nothing to say about a refund: the cost line, and the cash line when the buyer still owes
       // the courier. A cash order lands here by construction - `refundViewOf` answers `silent` for
       // one before it reads any status, because nothing went through the platform.
-      return { lines: [cost, ...cashLines()], sentence: null, note: null };
+      // The silent arm is where the mark used to disappear: a row that carries it has no refund
+      // state to say it in, so the block said nothing about it and the buyer's page printed nothing
+      // from either home. The sentence fills this arm only, never one that already wrote its own,
+      // because a second sentence about one sum is how a buyer gets told two things at once.
+      return {
+        lines: [cost, ...cashLines()],
+        sentence: row.refundUnattributed ? UNATTRIBUTED_REFUND_SENTENCE : null,
+        note: null,
+      };
 
     case "refused":
       // A case decided no refund is due. No figure line: nothing moved, and the refusal is the

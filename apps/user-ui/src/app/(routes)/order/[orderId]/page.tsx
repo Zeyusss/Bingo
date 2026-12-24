@@ -20,6 +20,7 @@ import {
 } from "apps/user-ui/src/shared/refund-status";
 import {
   MONEY_STATES_THAT_SAY_THE_FAILURE,
+  refundUnattributedOf,
   stateCarriesMoneyFact,
   type MoneyFactState,
 } from "@packages/utils/order-state";
@@ -1107,6 +1108,14 @@ const page = () => {
           refundedMinor: order.refundedMinor ?? null,
           refundSettledMinor: order.refundSettledMinor ?? null,
           moneyState: order.state?.moneyState ?? null,
+          // The mark from both homes. The page read neither: `refundUnattributedAt` was not in the
+          // block's row and the fold's `unattributedAt` was not asked for, so an order whose refund
+          // moved with no amount recorded printed nothing about it at all - not the figure, which it
+          // cannot know, and not the fact, which it can.
+          refundUnattributed: refundUnattributedOf({
+            refundUnattributedAt: order.refundUnattributedAt ?? null,
+            state: order.state ?? null,
+          }),
           // A live case moves the remainder's word from "Remaining" to "Still with the shop": the
           // money is not late, it is with the shop while the case is open, and that is the only
           // place on the page that answers "when".

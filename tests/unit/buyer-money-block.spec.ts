@@ -609,3 +609,37 @@ it("answers every kind in the union, and the switch has no default arm that retu
   // Every label the block prints is written here, not by a caller.
   expect(source).not.toContain('"Total Paid"');
 });
+
+describe("the buyer's block says the unattributable-refund fact", () => {
+  // The mark is money that moved with no amount recorded. The block had no arm for it: a row that
+  // carries it has no refund state to say it in, so it landed in the silent case and the buyer's
+  // page printed nothing about it at all. These three cases are the arm, its absence, and the rule
+  // that keeps it from printing beside another sentence about the same money.
+
+  const SENTENCE =
+    "A refund was recorded on this order without an amount, so how much came back is not shown here.";
+
+  it("prints the sentence in the silent case when the mark is set", () => {
+    const block = buyerMoneyBlockOf(row({ refundUnattributed: true }), SILENT);
+
+    expect(block.sentence).toBe(SENTENCE);
+    // The cost line is the only one: the block says the fact, not a figure it cannot know.
+    expect(block.lines).toHaveLength(1);
+    expect(block.lines[0].kind).toBe("cost");
+  });
+
+  it("prints nothing in the silent case without the mark", () => {
+    expect(buyerMoneyBlockOf(row(), SILENT).sentence).toBeNull();
+  });
+
+  it("does not add a second sentence about the same money", () => {
+    // A row whose refund state already writes a sentence keeps that one. Two sentences about one
+    // sum is how a buyer is told two things at once, which is the defect this block exists to stop.
+    const withState = buyerMoneyBlockOf(
+      row({ refundUnattributed: true, refundStatus: "failed", refundedMinor: 50000 }),
+      { kind: "refused", label: "Refund refused", line: REFUND_UNVERIFIED_SENTENCE, caveat: null } as RefundView,
+    );
+
+    expect(withState.sentence).toBe(REFUND_UNVERIFIED_SENTENCE);
+  });
+});
