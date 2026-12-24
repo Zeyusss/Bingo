@@ -210,6 +210,43 @@ function refundedRowText(
   return "None recorded on the order";
 }
 
+/**
+ * What a delivery step does that choosing the step before it again does not undo. The picker asks
+ * before it moves the order, and a question that only says "are you sure" leaves the person
+ * answering it with nothing they did not already know. The two steps that carry a consequence
+ * outside the order's own column are named; every other step says what the log records.
+ *
+ * The Delivered sentence is the route's behaviour, not a summary of it: `updateDeliveryStatus`
+ * writes `deliveredAt` on that step and syncs the seller's ledger, and `reverseDeliveryStep`
+ * refuses once the earning is available (orders.ts:5891) or a refund is on the order (:5879).
+ * Those are the two refusals that apply to an order in a normal state - the route also refuses a
+ * cancelled order, a status off the ladder, the first step and an order naming no shop, and none
+ * of those is a delivery step an operator is choosing between here. The pair is chosen, not
+ * exhaustive.
+ *
+ * The buyer's window is the one clause this panel first got wrong. It is NOT ended by delivery:
+ * `caseWindowClosesAt` (case-rules.ts:387) closes it at the LATER of the estimate plus thirty
+ * days and `deliveredAt` plus the product's return window, so an on-time delivery does not move
+ * the deadline at all and a late one pushes it out. The sentence says what the code does.
+ */
+function stepConsequenceOf(step: string): string {
+  if (step === "Delivered") {
+    return (
+      "It records the delivery time, starts the seller's release clock, and moves the buyer's " +
+      "case deadline to the later of the two clocks - so a late delivery pushes that deadline " +
+      "out rather than shutting it. Undoing it is refused once the seller's money has been " +
+      "released, or while a refund is on the order."
+    );
+  }
+  if (step === "Shipped") {
+    return (
+      "It records the date the buyer is told to expect the parcel, and a not-received case " +
+      "counts from that date."
+    );
+  }
+  return "The order moves one step on, and its log records who moved it and when.";
+}
+
 const Page = () => {
   // A delivery step starts a seller's money on its way into the wallet, so the server refuses it
   // without a code entered in the last fifteen minutes. Same prompt as the money screens.
@@ -340,6 +377,13 @@ const Page = () => {
   const paid = order?.status === 'Paid' && !moneyCameBack && !refundOnRecord && !refundCaseWord;
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);
+  // The step the operator picked but has not committed. The picker used to send the change from
+  // its own onChange, so one notch of the wheel - on a control whose only offered option is the
+  // next step - moved a real order: on Delivered that writes the delivery time and starts the
+  // seller's release clock. It does not shut the buyer's window: `caseWindowClosesAt` closes that
+  // at the later of the estimate plus thirty days and the delivery plus the return window, so a
+  // late delivery pushes it out. The step is held here until a person says yes.
+  const [pendingStep, setPendingStep] = useState<string | null>(null);
   // The declaration below is a money record, so it waits on a code like every other one on
   // this page, and the button stays disabled while it is in flight.
   const [declaring, setDeclaring] = useState(false);
@@ -393,13 +437,22 @@ const Page = () => {
     }
   };
 
-  const handleStatusChange = async (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const newStatus = e.target.value;
+  // A change of the picker is a question, not the move. Nothing is sent here: the step waits in
+  // `pendingStep` until the panel beside the control is answered.
+  const handleStatusChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const chosen = e.target.value;
+    setPendingStep(chosen === (order?.deliveryStatus ?? '') ? null : chosen);
+  };
+
+  const handleStatusChangeConfirmed = async () => {
+    const newStatus = pendingStep;
+    if (!newStatus) return;
     setUpdating(true);
     try {
       await withStepUp(stepUp.ensure, () =>
         axiosInstance.put(`/order/api/admin-update-status/${order?.id}`, { deliveryStatus: newStatus })
       );
+      setPendingStep(null);
       await fetchOrder();
       setToast({ message: 'Status updated successfully!', type: 'success' });
     } catch (err: any) {
@@ -410,10 +463,16 @@ const Page = () => {
       // Nothing changed, so the select must not keep showing the status that was
       // refused. The page-level error is left alone on purpose: it replaces the
       // whole order view, and a refused status is not a reason to lose it.
+      setPendingStep(null);
       if (statusSelect.current) statusSelect.current.value = order?.deliveryStatus ?? '';
     } finally {
       setUpdating(false);
     }
+  };
+
+  const handleStatusChangeAbandoned = () => {
+    setPendingStep(null);
+    if (statusSelect.current) statusSelect.current.value = order?.deliveryStatus ?? '';
   };
 
   // One step back, with a reason. The route refuses when money is attached to the delivery, and
@@ -648,7 +707,7 @@ const Page = () => {
               <select
                 id="status-select"
                 ref={statusSelect}
-                value={unknownStatus ?? order.deliveryStatus}
+                value={pendingStep ?? unknownStatus ?? order.deliveryStatus}
                 onChange={handleStatusChange}
                 disabled={updating}
                 className={`border border-gray-700 bg-gray-900 text-gray-200 px-4 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-150 ${
@@ -695,6 +754,40 @@ const Page = () => {
               )}
               {updating && <Loader2 className='animate-spin w-4 h-4 text-blue-500 ml-2' />}
             </div>
+            {/* The question the picker used to skip. It names what the chosen step does that
+                choosing the step before it again does not undo, so the answer is given with the
+                cost in front of it rather than after the order has already moved. */}
+            {pendingStep !== null && (
+              <div
+                data-testid="delivery-step-confirm"
+                className="mt-3 flex flex-col gap-3 rounded-md border border-amber-700/60 bg-amber-950/30 p-4"
+              >
+                <p className="text-sm text-gray-200">
+                  <span className="font-semibold">Move this order to {pendingStep}?</span>{' '}
+                  {stepConsequenceOf(pendingStep)}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    data-testid="delivery-step-confirm-yes"
+                    onClick={handleStatusChangeConfirmed}
+                    disabled={updating}
+                    className="bg-amber-600 hover:bg-amber-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-semibold px-4 py-2 rounded-md transition duration-150"
+                  >
+                    {updating ? 'Moving...' : `Move it to ${pendingStep}`}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="delivery-step-confirm-no"
+                    onClick={handleStatusChangeAbandoned}
+                    disabled={updating}
+                    className="bg-gray-700 hover:bg-gray-600 disabled:opacity-50 disabled:cursor-not-allowed text-gray-100 text-sm font-semibold px-4 py-2 rounded-md transition duration-150"
+                  >
+                    Leave it at {order.deliveryStatus}
+                  </button>
+                </div>
+              </div>
+            )}
             {/* Undoing a step, on the card that moves it. The forward control offers one step
                 ahead and disables everything behind it, which is right - and it left a mis-click
                 with no correction at all: the parcel never arrived, the order says it did, and
