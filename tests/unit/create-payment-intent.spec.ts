@@ -46,6 +46,9 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     orders: {
+      // Both types the owner column holds: the reads under test ask the raw pipeline for
+      // the string-keyed ids before they build the typed where.
+      aggregateRaw: jest.fn(async () => []),
       findMany: jest.fn(),
       findUnique: jest.fn(),
       update: jest.fn(),
@@ -722,11 +725,14 @@ describe("createPaymentIntent", () => {
     // way the database would: it returns that row unless the filter names a
     // different user, so an unscoped read returns it and the case fails for the
     // right reason rather than only on the shape assertion.
-    db.orders.findFirst.mockImplementation(async (args: any) =>
-      args?.where?.userId && args.where.userId !== "user-2"
-        ? null
-        : { id: "other-buyer-order" },
-    );
+    // The owner filter rides inside `AND` now, because the read names both types the column can
+    // hold, so the fake reads it from there. It still answers the way the database would: a filter
+    // that names a different buyer matches nothing, and one that names nobody widens the read.
+    db.orders.findFirst.mockImplementation(async (args: any) => {
+      const arms = (args?.where?.AND ?? []).map((arm: any) => arm.userId ?? arm.OR?.[0]?.userId);
+      const owner = args?.where?.userId ?? arms.find(Boolean);
+      return owner && owner !== "user-2" ? null : { id: "other-buyer-order" };
+    });
     const res = makeRes();
     const next = jest.fn();
 
@@ -747,7 +753,10 @@ describe("createPaymentIntent", () => {
     // And the read that answered it was the caller's, not the session's alone.
     expect(db.orders.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ sessionId: "session-1", userId: "user-1" }),
+        where: expect.objectContaining({
+          sessionId: "session-1",
+          AND: [{ userId: "user-1" }],
+        }),
       }),
     );
   });

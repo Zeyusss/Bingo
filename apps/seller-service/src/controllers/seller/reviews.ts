@@ -1,6 +1,7 @@
 import { NextFunction, Request, Response } from "express";
 import { AuthError, ValidationError } from "@packages/error-handler";
 import prisma from "@packages/libs/prisma";
+import { stringKeyedOrderIdsFor, withBothTypeScope } from "@packages/utils/shop-scoped-orders";
 import {
   STANDING_ORDER_WHERE,
   recalculateShopRating,
@@ -67,12 +68,20 @@ export const createShopReview = async (
 
     // Same rule as product reviews: a delivered order, and one that still
     // stands. A refunded or disputed order does not earn a shop review.
+    // `orders.userId` is `String @db.ObjectId`, so this typed filter cannot match a buyer whose
+    // order holds their id as a plain string - and the answer is not a display detail: the buyer is
+    // told they have not taken delivery, and cannot leave the review they earned. The `shopId` arm
+    // beside it is the same class and is deliberately left as it is: which buyers may review a shop
+    // whose orders are string-keyed is a behaviour change that needs its own measurement, not one
+    // riding silently on this cut.
+    const stringKeyedIds = await stringKeyedOrderIdsFor(prisma, "userId", req.user.id);
     const hasPurchased = await prisma.orders.findFirst({
-      where: {
-        shopId,
-        userId: req.user.id,
-        ...STANDING_ORDER_WHERE,
-      },
+      where: withBothTypeScope(
+        { shopId, ...STANDING_ORDER_WHERE },
+        "userId",
+        req.user.id,
+        stringKeyedIds,
+      ),
     });
 
     if (!hasPurchased) {

@@ -15,7 +15,7 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    orders: { findMany: jest.fn(), findUnique: jest.fn() },
+    orders: { findMany: jest.fn(), findUnique: jest.fn(), aggregateRaw: jest.fn(async () => []) },
     order_events: { findMany: jest.fn(async () => []) },
     // The list and the detail both read cases through the both-types aggregation now.
     order_cases: {

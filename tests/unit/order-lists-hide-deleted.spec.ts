@@ -16,7 +16,7 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    orders: { findMany: jest.fn(), count: jest.fn() },
+    orders: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(), count: jest.fn() },
     products: { findMany: jest.fn() },
   },
 }));
@@ -54,9 +54,12 @@ describe("order lists leave soft-deleted orders out", () => {
   it("getUserOrders", async () => {
     await getUserOrders({ user: { id: "user-1" }, query: {} } as any, makeRes(), jest.fn());
 
+    // The owner column moved inside `AND` when the read started naming both types it can hold,
+    // so the premise travels with it: the list is still scoped to the caller and still hides
+    // soft-deleted rows, and the arm that carries the caller's id is asserted by name.
     expect(db.orders.findMany).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: expect.objectContaining({ userId: "user-1", isDeleted: false }),
+        where: { isDeleted: false, AND: [{ userId: "user-1" }] },
       }),
     );
   });

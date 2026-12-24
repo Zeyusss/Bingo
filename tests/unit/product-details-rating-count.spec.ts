@@ -11,7 +11,7 @@ jest.mock("@packages/libs/prisma", () => ({
     sellers: { findMany: jest.fn() },
     shops: { findMany: jest.fn() },
     productReviews: { findMany: jest.fn(), count: jest.fn() },
-    orders: { findMany: jest.fn() },
+    orders: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn() },
   },
 }));
 

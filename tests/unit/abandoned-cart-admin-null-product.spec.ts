@@ -11,7 +11,7 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     cart_items: { groupBy: jest.fn(), findMany: jest.fn() },
     users: { findMany: jest.fn() },
-    orders: { findMany: jest.fn() },
+    orders: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn() },
   },
 }));
 

@@ -54,9 +54,16 @@ jest.mock("@packages/libs/prisma", () => ({
       ),
     },
     orders: {
-      findMany: jest.fn(async ({ where }: any) =>
-        store.orders.filter((o) => where.userId.in.includes(o.userId)),
-      ),
+      // The read now scopes the owner column inside `AND`, because the column holds both an
+      // ObjectId and a plain string and the scope names both arms. The fake reads the filter from
+      // whichever place the scope put it, so it still answers the same question: does this buyer
+      // have a live order since the window opened.
+      aggregateRaw: jest.fn(async () => []),
+      findMany: jest.fn(async ({ where }: any) => {
+        const arms = (where.AND ?? []).map((arm: any) => arm.userId ?? arm.OR?.[0]?.userId);
+        const userIdFilter = where.userId ?? arms.find(Boolean);
+        return store.orders.filter((o) => userIdFilter.in.includes(o.userId));
+      }),
     },
     abandoned_carts: {
       aggregate: jest.fn(async () => ({ _sum: { emailCount: 0 } })),

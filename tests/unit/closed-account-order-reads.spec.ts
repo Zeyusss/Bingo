@@ -28,7 +28,7 @@ jest.mock("@packages/libs/prisma", () => ({
     order_events: { findMany: jest.fn(async () => []) },
     users: { findUnique: (...a: any[]) => findUser(...a) },
     sellers: { findUnique: (...a: any[]) => findSeller(...a) },
-    orders: { findMany: jest.fn(), findUnique: jest.fn() },
+    orders: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn(), findUnique: jest.fn() },
     order_cases: { findMany: jest.fn().mockResolvedValue([]), aggregateRaw: jest.fn(async () => []) },
     // The list's rows now carry the order's headline, folded from its log, so the read asks
     // for the page's events (already mocked above) and for the cash rows that name a hand
@@ -118,9 +118,11 @@ describe("a closed buyer on a route that opted in", () => {
     const body = listRes.json.mock.calls[0][0];
     expect(body.orders).toHaveLength(1);
     expect(body.orders[0].id).toBe("order-1");
-    // The list is still scoped to the caller's own row.
+    // The list is still scoped to the caller's own row. The owner column now rides inside `AND`,
+    // because the read names both types it can hold, so the arm that carries the caller's id is
+    // what this pins.
     expect(db.orders.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ userId: "buyer-1" }) }),
+      expect.objectContaining({ where: { isDeleted: false, AND: [{ userId: "buyer-1" }] } }),
     );
   });
 });

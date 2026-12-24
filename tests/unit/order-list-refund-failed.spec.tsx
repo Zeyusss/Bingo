@@ -13,7 +13,7 @@ jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jes
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    orders: { findMany: jest.fn() },
+    orders: { aggregateRaw: jest.fn(async () => []), findMany: jest.fn() },
     products: { findMany: jest.fn() },
     // The list's cases are the both-types aggregation now: a typed `findMany` cannot see a row
     // holding a plain string `orderId`, which is the miss the read exists to stop.
