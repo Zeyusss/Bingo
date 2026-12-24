@@ -5,7 +5,7 @@ import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { CATEGORY_OPTIONS, resolveCategoryValues } from "@packages/libs/validation/categories";
 import { buildSearchClause, tokenizeSearch } from "../../utils/product-query";
 import { visibleProductShopFilter, visibleShopIds } from "../../utils/shop-visibility";
-import { notDeletedOptional, withProductNotDeleted } from "@packages/libs/mongo/unset";
+import { notDeletedOptional, unset, withProductNotDeleted } from "@packages/libs/mongo/unset";
 
 // The price slider's ceiling: the highest price actually listed, so the most
 // expensive item can always be reached. A fixed number hid every product above
@@ -16,15 +16,35 @@ export const getPriceCeiling = async (
   next: NextFunction,
 ) => {
   try {
-    const ceiling = await prisma.products.aggregate({
-      where: withProductNotDeleted({
-        status: "Active",
-        shopId: { in: await visibleShopIds() },
-      }),
-      _max: { sale_price: true },
-    });
+    const where = {
+      status: "Active",
+      shopId: { in: await visibleShopIds() },
+    };
 
-    const max = Number(ceiling._max.sale_price ?? 0);
+    // The highest price a buyer can pay is the sale price where the product has
+    // one and the regular price where it has none, and those are the two arms
+    // `priceRangeFilter` matches on. A max over `sale_price` alone is the
+    // highest *discounted* price, so a full-price product above it sat outside
+    // the range the listing pages send and never appeared: on a nine-product
+    // catalogue the ceiling was 1550 against a 3200 regular price and the
+    // default listing held 7 of 8. The second read asks for the regular price
+    // of the products that have no sale price, not of every product, because a
+    // discounted product's crossed-out price is not a price anyone pays.
+    const [discounted, fullPrice] = await Promise.all([
+      prisma.products.aggregate({
+        where: withProductNotDeleted(where),
+        _max: { sale_price: true },
+      }),
+      prisma.products.aggregate({
+        where: withProductNotDeleted({ ...where, AND: [unset("sale_price")] }),
+        _max: { regular_price: true },
+      }),
+    ]);
+
+    const max = Math.max(
+      Number(discounted._max.sale_price ?? 0),
+      Number(fullPrice._max.regular_price ?? 0),
+    );
 
     return res.status(200).json({
       max: Number.isFinite(max) && max > 0 ? Math.ceil(max) : 0,
