@@ -942,9 +942,10 @@ model orders {
   //
   // It is NEVER CLEARED BY DESIGN. The settle writers do not touch it (measured: a
   // `settle-pending-refund` pass over a stamped row writes `refundStatus: "refunded"` and no
-  // `refundProviderRefusedAt` key), and only the cancel door's own `refundRecord` clears it,
-  // on its non-refusal arms. So a refused row that was paid back afterwards still carries
-  // it, and the stamp says what happened, not what is true now.
+  // `refundProviderRefusedAt` key), and only the cancel door clears it, on its non-refusal
+  // arms - through `refundRecord`, and through `nothingOwedRecord` for the row that has
+  // nothing left to send. So a refused row that was paid back afterwards still carries it,
+  // and the stamp says what happened, not what is true now.
   //
   // Read it through `providerRefusedRefund` in `packages/utils/refund-refusal.ts`, which
   // pairs it with the `manual` status a refusal leaves behind. Naming the column directly
