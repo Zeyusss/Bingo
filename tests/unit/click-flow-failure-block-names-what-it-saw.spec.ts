@@ -123,6 +123,33 @@ describe("the browser-flow failure block", () => {
     expect(code).toContain(".catch(() => {});");
   });
 
+  it("reads the request's kind nowhere above the handler, so a copy outside the slice cannot ride along", () => {
+    // The case above proves every read sits inside the handler's own guard, but its slice STARTS at
+    // `page.on("response"` - so a copy placed above that line is outside the slice and passes. The
+    // reviewer's first mutation did exactly that and the suite stayed green, which is the gap here.
+    //
+    // This half reads the whole file instead, and asks a different question: is every occurrence of
+    // the read inside the handler at all. Duplicates inside the handler stay legal - the guard's own
+    // arms legitimately read the same thing more than once - so the rule is "none outside it".
+    //
+    // The handler's extent is both ends: `page.on("response"` opens it and the first two-space
+    // `});` after it closes it. Anchoring the end on the flow's outer `try` instead leaves the gap
+    // between the handler's close and that `try` - where a copy landed when this was first written -
+    // outside the window but inside the file.
+    //
+    // There is no legitimate read outside the handler to accommodate: the read can throw, so it
+    // belongs inside a try that answers for it. Above the flow's outer `try` it is outside every
+    // try; between that `try` and the handler's own it is inside a try answering a different
+    // question. Neither is a refactor worth a hole in the guard.
+    const handlerAt = source.indexOf('page.on("response"');
+    const handlerEndsAt = source.indexOf("\n  });", handlerAt);
+    expect(handlerAt).toBeGreaterThan(-1);
+    expect(handlerEndsAt).toBeGreaterThan(handlerAt);
+    const occurrences = [...source.matchAll(/request\.resourceType\(\)/g)].map((match) => match.index ?? -1);
+    expect(occurrences.length).toBeGreaterThan(0);
+    expect(occurrences.filter((at) => at < handlerAt || at > handlerEndsAt)).toEqual([]);
+  });
+
   it("says what kind of request failed and whether it came from the main frame", () => {
     // The cart-button red held three valid cookies and sent none, and the block could not say
     // whether that was a server-side fetch during the render or a client request on a path that
