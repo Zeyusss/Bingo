@@ -17,6 +17,7 @@ import path from "node:path";
 
 const ROOT = path.join(__dirname, "..", "..");
 const SCRIPT = path.join(ROOT, "scripts", "check-attribution-names.js");
+const IDENTITY = path.join(ROOT, "scripts", "check-commit-identity.js");
 const NAME = "Zeyad  Ali";
 const EMAIL = "dght839@gmail.com";
 
@@ -329,5 +330,99 @@ describe("it is a gate an author can read", () => {
     const entry = manifest.scripts["check-attribution-names.js"];
     expect(entry).toBeTruthy();
     expect(entry.doesNotCover).toMatch(/the diff/i);
+  });
+});
+
+// The gate keeps its own ref per pull (`refs/gate/pull-<n>`) so it can answer whether a commit
+// belongs to the pull its subject names. A head that moves is normal - every amend, every rebase,
+// every force-push - and the fetch that refreshed that ref was not forced, so the second run of a
+// moved head was rejected as a non-fast-forward and the gate exited 2: "could not check", which a
+// reader cannot tell apart from a problem with the cut. Measured on #2601, where deleting the ref
+// turned exit 2 into exit 0 without the cut changing at all.
+//
+// Driven twice against one ref rather than asserted about fetch flags: the first run creates the
+// ref at one sha, the head is then amended so the new sha does not contain the old one - the shape
+// a non-forced fetch is rejected for - and the second run has to check the diff.
+describe("a head that moved since the last run", () => {
+  it("fetches the moved head into the gate's own ref instead of reporting that it could not check", () => {
+    const dir = repo();
+    const base = commit(dir, "A base commit");
+    commit(dir, "A pull's first head (#600)");
+
+    const first = run(dir, ["--range", `${base}..HEAD`]);
+    expect(first.status).not.toBe(2);
+
+    const heldByTheGate = git(dir, "rev-parse", "--verify", "refs/gate/pull-600");
+    git(dir, "commit", "--quiet", "--amend", "--allow-empty", "-m", "A pull's amended head (#600)");
+    const amended = git(dir, "rev-parse", "HEAD");
+    expect(amended).not.toBe(heldByTheGate);
+
+    const second = run(dir, ["--range", `${base}..HEAD`]);
+
+    expect(second.stderr).not.toContain("could not be fetched");
+    // Checked and passed, not merely "not an exit 2": a gate made to refuse every commit also
+    // answers 1, so a case that only excludes 2 stays green while nothing is checked.
+    expect(second.status).toBe(0);
+    expect(git(dir, "rev-parse", "refs/gate/pull-600")).toBe(amended);
+  });
+
+  it("says nothing on a first run, when the ref it looks for does not exist yet", () => {
+    // The probe reads the ref before the fetch creates it. `rev-parse --verify` complains on stderr
+    // when it is missing, and that complaint is not a finding - it is the normal first-run answer.
+    // Driving only the stale case leaves this one unseen, which is how a fatal reached every lane's
+    // terminal while the suite was green.
+    const dir = repo();
+    const base = commit(dir, "A base commit");
+    commit(dir, "A pull's first head (#600)");
+
+    // The child itself, before anything has created the ref: the leak this case is named for is the
+    // child's own probe on a first run, when refs/gate/pull-600 does not exist yet. The parent cannot
+    // see it - `check-attribution-names.js` spawns `check-commit-identity.js` with its stderr piped
+    // and reads it only in its catch - so put the noisy probe back and the case stays green while
+    // every lane's terminal fills with a fatal. That is why a case named for the leak could not fail
+    // on the leak. The order is the assertion: after the run below, the ref exists and the probe is
+    // quiet either way.
+    // Published first, so the child has an origin to read: it refuses a commit whose subject names a
+    // pull that does not contain it, and that refusal is not this case's subject. What has to be
+    // absent when the child runs is the gate's own ref, not the origin's.
+    publishPulls(dir);
+    const identity = spawnSync(process.execPath, [IDENTITY, "--no-fetch", `${base}..HEAD`], {
+      cwd: dir,
+      encoding: "utf8",
+      env: env(),
+    });
+    expect(identity.status).toBe(0);
+    expect(identity.stderr).toBe("");
+
+    const first = run(dir, ["--range", `${base}..HEAD`]);
+
+    expect(first.status).toBe(0);
+    expect(first.stderr).toBe("");
+  });
+
+  it("exits 2 naming the ref and both shas when its own ref cannot be moved", () => {
+    // The other way the fetch fails, and it is not a disappearing remote: the gate's ref is held by
+    // another run. Two gate runs on one pull is the ordinary version of that, and a held lock is
+    // how it presents itself to git. The message has to name the ref, what it held and what origin
+    // says the head is, because the reader's question is whether this is the cut or the ref.
+    const dir = repo();
+    const base = commit(dir, "A base commit");
+    commit(dir, "A pull's first head (#600)");
+
+    const first = run(dir, ["--range", `${base}..HEAD`]);
+    expect(first.status).toBe(0);
+    const held = git(dir, "rev-parse", "refs/gate/pull-600");
+
+    git(dir, "commit", "--quiet", "--amend", "--allow-empty", "-m", "A pull's amended head (#600)");
+    const amended = git(dir, "rev-parse", "HEAD");
+    expect(amended).not.toBe(held);
+    fs.writeFileSync(path.join(dir, ".git", "refs", "gate", "pull-600.lock"), "");
+
+    const second = run(dir, ["--range", `${base}..HEAD`]);
+
+    expect(second.status).toBe(2);
+    expect(second.stderr).toContain(
+      `refs/gate/pull-600 could not be fetched: it held ${held.slice(0, 8)}, and refs/pull/600/head is ${amended.slice(0, 8)}`,
+    );
   });
 });
