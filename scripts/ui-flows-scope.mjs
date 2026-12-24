@@ -2,9 +2,12 @@
 //
 // Every UI landing pays ui-flows, eleven to thirteen minutes of it, and the job
 // builds ten services and starts three UIs before it looks at a page. A change
-// that touches only a jest spec under apps/ or packages/ cannot change what the
-// browser loads - a spec is not in the bundle - so paying that cost for it is
-// paying it for nothing. This decides that one class and nothing else.
+// that touches only a jest spec or a markdown file cannot change what the
+// browser loads - a spec is not in the bundle and neither is a doc - so paying
+// that cost for it is paying it for nothing. This decides that class, and it is
+// the only thing that decides it: the workflow itself no longer filters on paths,
+// because a filtered-out workflow creates no run at all and an absent check reads
+// as a passing one. The decision has to be a job that always runs and says so.
 //
 // What it deliberately does not decide, and why the answer to "skip a component
 // and its spec" is no: tests/ui selects by DOM (click-flows.mjs alone is 69
@@ -40,6 +43,22 @@ import fs from "node:fs";
 
 const TEST_FILE = /(^|\/)(__tests__\/|[^/]+\.(spec|test)\.(ts|tsx|js|jsx|mjs|cjs)$)/;
 const SCOPE = /^(apps|packages)\//;
+// A jest spec under tests/unit is a jest test the browser never loads, the same
+// argument as an app spec. A spec under tests/ui or tests/e2e is not in that
+// class: those are the checks themselves, and changing one has to run them.
+const UNIT_SPEC = /^tests\/unit\//;
+// Markdown is never imported into a bundle - next.config.js handles .mdx, not
+// .md - so a docs edit cannot change what a browser loads. .mdx is deliberately
+// outside this class, because an mdx file IS a page.
+const DOC = /^(docs\/.+\.md|[^/]+\.md)$/;
+
+/**
+ * A file whose change cannot change what the browser loads: a jest spec the
+ * bundle never contains, or documentation. Everything else runs the checks.
+ * @param {string} file
+ */
+const cannotReachTheBrowser = (file) =>
+  DOC.test(file) || (TEST_FILE.test(file) && (SCOPE.test(file) || UNIT_SPEC.test(file)));
 
 /**
  * The decision, as a pure function of the changed paths and the event, so it has
@@ -52,9 +71,18 @@ export const scope = ({ files, event }) => {
   // a few minutes for a hole in that record.
   if (event !== "pull_request") return { needed: true, reason: "not a pull request: the master record runs in full" };
   if (files.length === 0) return { needed: true, reason: "no changed files could be read" };
-  const outside = files.filter((file) => !(SCOPE.test(file) && TEST_FILE.test(file)));
-  if (outside.length > 0) return { needed: true, reason: `${outside[0]} is not a jest test under apps/ or packages/`, outside };
-  return { needed: false, reason: `every changed file is a jest test under apps/ or packages/ (${files.length})`, outside: [] };
+  const outside = files.filter((file) => !cannotReachTheBrowser(file));
+  if (outside.length > 0)
+    return {
+      needed: true,
+      reason: `${outside[0]} is not a jest test under apps/, packages/ or tests/unit, and is not documentation`,
+      outside,
+    };
+  return {
+    needed: false,
+    reason: `every changed file is a jest test under apps/, packages/ or tests/unit, or documentation (${files.length})`,
+    outside: [],
+  };
 };
 
 const invokedDirectly = () => process.argv[1] && process.argv[1].endsWith("ui-flows-scope.mjs");
