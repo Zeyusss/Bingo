@@ -195,6 +195,21 @@ const handPayoutAnswerIn = (data: any): boolean | undefined =>
   typeof data?.handPayoutRecorded === "boolean" ? data.handPayoutRecorded : undefined;
 
 /**
+ * The reference the hand payout was recorded with, in the same three states the answer above has.
+ *
+ * A string is the reference. Null is the ledger's own answer that the payout carries none - a payout
+ * recorded before the settle route required one - and it has to print as that sentence rather than as
+ * nothing, because an absent reference on a cash refund is the fact a person reconciling the transfer
+ * is looking for. An absent key is a read that did not answer, and it must not print the sentence
+ * about a payout that has no reference: that would be this screen inventing a fact from a failed read.
+ */
+const handPayoutReferenceIn = (data: any): string | null | undefined => {
+  if (typeof data?.handPayoutReference === "string") return data.handPayoutReference;
+  if (data?.handPayoutReference === null) return null;
+  return undefined;
+};
+
+/**
  * The memo a hand refund left on the ORDER, and the three states it can be in.
  *
  * Not the case's payout answer, and deliberately a separate value: the ledger row this comes from is
@@ -420,6 +435,10 @@ export default function CaseRefundPanel({
   // above this panel prints a third word for it, and two words for one payout on one screen is the
   // disagreement this panel exists to stop (row 2617).
   const [handPayoutRecorded, setHandPayoutRecorded] = useState<boolean | undefined>(undefined);
+  // The reference that payout was recorded with, from the same read. Held apart from the click's own
+  // `recordedReference` below: that one answers a click that is still in memory, and this one answers
+  // a row somebody reloaded.
+  const [handPayoutReference, setHandPayoutReference] = useState<string | null | undefined>(undefined);
   const [handPayoutMemo, setHandPayoutMemo] = useState<HandPayoutMemoPayload | null>(null);
   // The figure the order records as still owed. It comes from the case route rather than from
   // the row, because the row is the case and this figure lives on the order. The clear control
@@ -555,6 +574,7 @@ export default function CaseRefundPanel({
           setSettledAt(res?.data?.refundSettledAt ?? null);
           setOrderRefundStatus(res?.data?.orderRefundStatus ?? null);
           setHandPayoutRecorded(handPayoutAnswerIn(res?.data));
+        setHandPayoutReference(handPayoutReferenceIn(res?.data));
           setHandPayoutMemo(handPayoutMemoIn(res?.data));
           setOrderRefundOwedMinor(readMinor(res?.data?.orderRefundOwedMinor));
         }
@@ -915,6 +935,7 @@ export default function CaseRefundPanel({
         // read, so after this screen recorded a payout the cell still had the flag false and printed
         // the order's word rather than the ledger's on the very path that just wrote the row.
         setHandPayoutRecorded(handPayoutAnswerIn(fresh?.data));
+        setHandPayoutReference(handPayoutReferenceIn(fresh?.data));
         setHandPayoutMemo(handPayoutMemoIn(fresh?.data));
         setOrderRefundOwedMinor(readMinor(fresh?.data?.orderRefundOwedMinor));
       } catch {
@@ -1080,6 +1101,7 @@ export default function CaseRefundPanel({
         setOrderStamp(data.orderStamp ?? null);
         setOrderRefundStatus(data.orderRefundStatus ?? null);
         setHandPayoutRecorded(handPayoutAnswerIn(data));
+        setHandPayoutReference(handPayoutReferenceIn(data));
         setHandPayoutMemo(handPayoutMemoIn(data));
         setSettledMinor(readMinor(data.refundSettledMinor));
         // The committed figure rides every re-read, this one included: a decision writes it and
@@ -1376,6 +1398,27 @@ export default function CaseRefundPanel({
               : "This case is decided and the order records no refund. Nothing is paid by hand from this screen."}
           </p>
         )}
+
+        {/* The reference the payout was recorded with, on the load that reaches this arm rather than
+            on the click that recorded it. The click's own line below holds it in state because the
+            re-read could not answer it; now it can, and a settled row that prints "paid by hand" with
+            a figure and no reference leaves off the screen the one thing a person reconciles against
+            a bank statement. Not drawn twice: on the click arm the line below already prints it. */}
+        {handPayoutRecorded && !recorded ? (
+          handPayoutReference ? (
+            <p className="text-sm text-gray-300 mb-4">
+              Reference: <span className="font-semibold text-gray-100">{handPayoutReference}</span>
+            </p>
+          ) : handPayoutReference === null ? (
+            <p className="text-sm text-gray-400 mb-4">
+              No transfer reference was recorded with this payout.
+            </p>
+          ) : (
+            <p className="text-sm text-amber-300 mb-4" role="status">
+              The reference this payout was recorded with could not be read. Reload to try again.
+            </p>
+          )
+        ) : null}
 
         <dl className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-5">
           <div>

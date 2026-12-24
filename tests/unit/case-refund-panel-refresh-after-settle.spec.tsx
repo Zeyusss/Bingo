@@ -163,6 +163,62 @@ it("takes the settled figures from the re-read, not the ones the panel priced be
   expect(screen.queryByText("No hand payout")).toBeNull();
 });
 
+it("prints the reference the payout was recorded with, on a row somebody reloaded", async () => {
+  // A reload has no click behind it: the panel's only source is the row, and the reference is the
+  // one thing tying the ledger row to a bank statement. This is the whole row of the defect - a
+  // settled case that printed "paid by hand" and a figure, with nothing to check the figure against.
+  getMock.mockResolvedValue(
+    body(handCase({ refundStatus: "manual_settled" }), {
+      refundSettledMinor: 125000,
+      refundSettledBaseMinor: 0,
+      handPayoutRecorded: true,
+      handPayoutReference: "TRX-9001",
+    }),
+  );
+
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+
+  await waitFor(() => expect(screen.getByText("Refund paid by hand")).toBeTruthy());
+  expect(screen.getByText("TRX-9001")).toBeTruthy();
+  expect(screen.getByText(/^Reference:/)).toBeTruthy();
+});
+
+it("says no reference was recorded when the payout's ledger row carries none", async () => {
+  // A payout recorded before the settle route required a reference. Null is the ledger's answer, and
+  // it prints as a sentence: an absent reference on a cash refund is a fact worth seeing, not a gap.
+  getMock.mockResolvedValue(
+    body(handCase({ refundStatus: "manual_settled" }), {
+      refundSettledMinor: 125000,
+      refundSettledBaseMinor: 0,
+      handPayoutRecorded: true,
+      handPayoutReference: null,
+    }),
+  );
+
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+
+  await waitFor(() => expect(screen.getByText("Refund paid by hand")).toBeTruthy());
+  expect(screen.getByText(/No transfer reference was recorded with this payout/)).toBeTruthy();
+});
+
+it("does not answer the reference question when the read did not carry one", async () => {
+  // The third state, and the one a case can easily get wrong: a read that failed says nothing about
+  // whether a reference exists, so it must not print the sentence about a payout that has none.
+  getMock.mockResolvedValue(
+    body(handCase({ refundStatus: "manual_settled" }), {
+      refundSettledMinor: 125000,
+      refundSettledBaseMinor: 0,
+      handPayoutRecorded: true,
+    }),
+  );
+
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+
+  await waitFor(() => expect(screen.getByText("Refund paid by hand")).toBeTruthy());
+  expect(screen.getByText(/could not be read\. Reload to try again/)).toBeTruthy();
+  expect(screen.queryByText(/No transfer reference was recorded/)).toBeNull();
+});
+
 it("takes the settled stamp from the re-read too, on a row that has no base figure", async () => {
   // A row written before the base existed is priced from its own stamps, and a settle that
   // lands after the decision makes it unprovable - which is what this case used to assert
