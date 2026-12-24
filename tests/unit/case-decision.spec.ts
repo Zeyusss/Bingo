@@ -31,6 +31,14 @@ jest.mock("../../apps/order-service/src/utils/order-events", () => {
   };
 });
 
+// The structured logger, doubled so a case can say which arm wrote a line rather than only that a
+// line was written. `createLogger` is called once at module load in `case-decision.ts`, so the
+// instance is shared for the file: each case that asserts on it clears it first.
+jest.mock("@packages/libs/logs/structured-logger", () => {
+  const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn(), success: jest.fn() };
+  return { __esModule: true, createLogger: () => logger, __logger: logger };
+});
+
 jest.mock("@packages/libs/prisma", () => {
   // The order's log, as a real table behaves for this writer: a row is claimable once, so
   // findFirst answers only after a create has stored it. A double that answered a fixed
@@ -5047,9 +5055,9 @@ describe("a hand payout that covers part of the decision", () => {
 // could be deleted with every suite green, and the one line telling an admin an order went past its
 // total would stop being written.
 //
-// What this case does not cover: the `logger.warning` beside the event. Nothing in this file doubles
-// the structured logger, so deleting that call alone stays green - the event and the warning are one
-// block, and this pins the half a reader sees without opening a log.
+// The warning is pinned below, in both directions. It is the half a reader sees without opening a
+// log, and it was unpinned until this: the file had no logger double, so deleting the call stayed
+// green.
 describe("a decision that records a refund past the order's total", () => {
   it("writes the case event an admin reads, not only the log line", async () => {
     const { recordRefundedMinor } = require("../../apps/order-service/src/utils/order-refund-record");
@@ -5084,5 +5092,63 @@ describe("a decision that records a refund past the order's total", () => {
     // now recorded against the order, and what the order is worth.
     expect(overTotal.note).toContain("12500");
     expect(overTotal.note).toContain("8000");
+  });
+
+  // The warning and the event are one block, and the block is the whole of this arm: a case that
+  // asserted only "a warning happened" would stay green if the call moved one line up into
+  // `if (recorded.ok)` and fired on every settled refund. So the pair below asserts the call on the
+  // over-total arm AND its absence on the arm beside it - the second is what reds when the call
+  // moves, and moving it is the mutation this is written against.
+  const loggerDouble = () => require("@packages/libs/logs/structured-logger").__logger;
+
+  const decideWithRefundRecorded = async (answer: Record<string, unknown>) => {
+    const { recordRefundedMinor } = require("../../apps/order-service/src/utils/order-refund-record");
+    recordRefundedMinor.mockClear();
+    provider(async () => ({
+      provider: "stripe",
+      refunded: true,
+      pending: false,
+      reference: "re_over_total",
+      message: "refunded",
+    }));
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_over_total",
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: null });
+    recordRefundedMinor.mockResolvedValueOnce(answer);
+    loggerDouble().warning.mockClear();
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    const events = prisma.__tx.case_events.create.mock.calls.map((call: any[]) => call[0]?.data);
+    return { result, events, warning: loggerDouble().warning };
+  };
+
+  it("warns on the over-total arm, naming the order and both figures", async () => {
+    const { result, warning } = await decideWithRefundRecorded({ ok: true, refundedTotal: 12_500, overTotal: true });
+
+    expect(result).toMatchObject({ ok: true });
+    // The path writes other warnings, so this picks the one this arm is about rather than counting
+    // every line: the phrase is the one a reader acts on, and the two figures are the ones the case
+    // event states, so a reader of the log and a reader of the event cannot be told different
+    // numbers by the same decision.
+    const pastTotal = warning.mock.calls.map((call: any[]) => String(call[0])).filter((line: string) => line.includes("past its total"));
+    expect(pastTotal).toHaveLength(1);
+    expect(pastTotal[0]).toContain(ORDER_ID);
+    expect(pastTotal[0]).toContain("12500");
+    expect(pastTotal[0]).toContain("8000");
+  });
+
+  it("says nothing when the refund stays inside the order's total", async () => {
+    // The arm beside it. This is the case that reds if the call is moved out of the `overTotal`
+    // guard: every settled refund would then write a line telling a reader an order went past its
+    // total, which is a warning about money that did not happen.
+    const { result, events, warning } = await decideWithRefundRecorded({ ok: true, refundedTotal: 4_000, overTotal: false });
+
+    expect(result).toMatchObject({ ok: true });
+    const pastTotal = warning.mock.calls.map((call: any[]) => String(call[0])).filter((line: string) => line.includes("past its total"));
+    expect(pastTotal).toHaveLength(0);
+    expect(events.find((data: any) => data?.kind === "refund_over_total")).toBeFalsy();
   });
 });
