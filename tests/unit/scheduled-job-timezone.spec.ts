@@ -430,7 +430,7 @@ describe("the two literals that name one clock", () => {
     const { displayZone, zoneDisagreements } = scanJobTimezones(root);
 
     expect(displayZone).toMatchObject({ state: "read", zone: "Africa/Cairo", via: "MARKETPLACE_TIME_ZONE" });
-    expect(displayZone.definedAt).toBe("packages/utils/zone-0.ts:1");
+    expect(displayZone).toHaveProperty("definedAt", "packages/utils/zone-0.ts:1");
     expect(zoneDisagreements).toEqual([]);
     fs.rmSync(root, { recursive: true, force: true });
   });
