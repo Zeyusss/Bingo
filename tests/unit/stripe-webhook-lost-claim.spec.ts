@@ -114,7 +114,6 @@ const sessionOrder = {
   items: [{ productId: "product-1", quantity: 2, price: 100, selectedOptions: {} }],
 };
 
-const claimValue = () => expect.stringMatching(/^\{"at":\d+\}$/);
 
 // The same event with the amount Stripe puts on it. A payment intent that took
 // money carries it, and that is what tells the handler the charge is real.

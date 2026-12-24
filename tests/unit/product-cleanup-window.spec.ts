@@ -90,7 +90,7 @@ const answerRows = (
 describe("runProductCleanup", () => {
   it("only touches products that are still doomed when it deletes", async () => {
     // p1 was revived between the two reads.
-    const { db, tx, deps } = makeDeps(["p2"]);
+    const { tx, deps } = makeDeps(["p2"]);
 
     await runProductCleanup(deps as any);
 
@@ -136,7 +136,7 @@ describe("runProductCleanup", () => {
   });
 
   it("asks for every reservation row of the products it was about to purge", async () => {
-    const { db, tx, deps } = makeDeps(["p2"]);
+    const { tx, deps } = makeDeps(["p2"]);
 
     await runProductCleanup(deps as any);
 
@@ -152,7 +152,7 @@ describe("runProductCleanup", () => {
     // A product held by a session is still there and a restore can bring it back
     // inside its window, so its reviews and cart lines have to survive the run
     // that deferred it.
-    const { db, tx, deps } = makeDeps(["p2", "p3"]);
+    const { tx, deps } = makeDeps(["p2", "p3"]);
     answerRows(tx, [
       { productId: "p2", state: "released" },
       { productId: "p3", state: "held" },
@@ -169,7 +169,7 @@ describe("runProductCleanup", () => {
   });
 
   it("purges a product whose reservation rows are all terminal", async () => {
-    const { db, tx, deps } = makeDeps(["p2"]);
+    const { tx, deps } = makeDeps(["p2"]);
     answerRows(tx, [
       { productId: "p2", state: "released" },
       { productId: "p2", state: "transferred" },
@@ -184,7 +184,7 @@ describe("runProductCleanup", () => {
   it("defers a product whose row has no state at all", async () => {
     // Mongo's notIn never matches an absent field, so a gate written the other
     // way round would purge exactly the row nobody can account for.
-    const { db, tx, deps } = makeDeps(["p2"]);
+    const { tx, deps } = makeDeps(["p2"]);
     answerRows(tx, [{ productId: "p2" }]);
 
     await runProductCleanup(deps as any);
@@ -194,7 +194,7 @@ describe("runProductCleanup", () => {
   });
 
   it("defers a product whose row is in a state it does not know", async () => {
-    const { db, tx, deps } = makeDeps(["p2"]);
+    const { tx, deps } = makeDeps(["p2"]);
     answerRows(tx, [{ productId: "p2", state: "parked" }]);
 
     await runProductCleanup(deps as any);
@@ -204,7 +204,7 @@ describe("runProductCleanup", () => {
   });
 
   it("removes a purged product's terminal rows only after the product is gone", async () => {
-    const { db, tx, deps } = makeDeps(["p2"]);
+    const { tx, deps } = makeDeps(["p2"]);
 
     await runProductCleanup(deps as any);
 

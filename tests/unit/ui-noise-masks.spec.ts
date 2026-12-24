@@ -13,7 +13,7 @@
 // "[LogViewer]" with no space or colon, the resolved socket text once in the overlay's
 // own message, and the same line running on into the source frame, where the
 // component's code is printed with its interpolation unresolved.
-import { NOISE, NOISE_HAYSTACK, isNoise } from "../../tests/ui/noise";
+import { NOISE_HAYSTACK, isNoise } from "../../tests/ui/noise";
 
 const CONSOLE_FORM =
   "console: [LogViewer] WebSocket error: url=ws://localhost:4000 readyState=3";

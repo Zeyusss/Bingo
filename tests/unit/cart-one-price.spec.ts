@@ -19,7 +19,6 @@ import {
   cartSignature,
   couponRemovedMessage,
   couponTransition,
-  couponUncheckedMessage,
   reverifyCoupon,
   reverifyCouponForCart,
 } from "../../apps/user-ui/src/utils/cart-coupon";
