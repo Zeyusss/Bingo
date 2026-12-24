@@ -148,6 +148,11 @@ type OrderRefund = {
  */
 const MONEY_STATE_TO_REFUND_STATE: Partial<Record<MoneyFactState, RefundStatus>> = {
   refund_pending: "pending",
+  // The fold's hand window, mapped to the status that owns the hand words rather than to
+  // "pending". Without this entry the state falls through to the column, which answers the same
+  // word only while the column still carries it - and the row this cut is about is the one where
+  // the log knows and the column is behind.
+  manual_pending: "manual_pending",
   refund_manual: "manual",
   refunded: "refunded",
   disputed: "disputed",

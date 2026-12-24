@@ -344,6 +344,14 @@ export type FoldableOrderEvent = Omit<StoredOrderEvent, "seq">;
  */
 export const MONEY_FACT_STATE_LIST = [
   "refund_pending",
+  // The same money owed, on the other route: a hand payout the queue is paying rather than a
+  // provider refund it is still watching. Its own state because the two are two answers to one
+  // question - who has the money and what happens next - and the buyer's sentence, the label and
+  // the control that pays it all move with the answer. Collapsing it into `refund_pending` is
+  // what printed "we are still watching it" over money a person had to send (see the arm in
+  // `applyOrderEvent`), and collapsing it into `refund_manual` would say a person owes a refund
+  // the queue is already paying through the case route.
+  "manual_pending",
   "partly_refunded",
   "refunded",
   "refund_manual",
@@ -367,6 +375,16 @@ export type MoneyFactState = (typeof MONEY_FACT_STATE_LIST)[number];
  * second state added to the list is a missing property here and a compile error, which is the
  * mechanism this map was always described as having.
  */
+/**
+ * The stage line for a refund a person owes, on both hand windows.
+ *
+ * `refund_manual` and `manual_pending` are two states because they are two routes - a person owes
+ * the money and has not sent it, or the queue is paying it through the case route - and not because
+ * the buyer is in two situations. On both, the refund is not back and the team is what sends it.
+ */
+const REFUND_WITH_THE_TEAM_SENTENCE =
+  "Your refund is not back yet, and our team has it. The shop is not getting this order ready.";
+
 export const REFUND_STATE_SENTENCE: Omit<Record<MoneyFactState, string>, "disputed"> = {
   refund_pending:
     "Your refund is being arranged, so the shop is not getting this order ready.",
@@ -379,7 +397,12 @@ export const REFUND_STATE_SENTENCE: Omit<Record<MoneyFactState, string>, "disput
     // the stage line's own voice and claims nothing about the money having moved.
     "We could not confirm whether this order's refund went back, so the shop is not getting it ready.",
   refund_manual:
-    "Your refund is not back yet, and our team has it. The shop is not getting this order ready.",
+    REFUND_WITH_THE_TEAM_SENTENCE,
+  // The same fact as `refund_manual` in the buyer's own words, and the same string: the two states
+  // differ in which route pays the money, not in where it is. Written once so the two states cannot
+  // drift into two descriptions of one situation, and so a reader comparing them compares routes
+  // rather than prose.
+  manual_pending: REFUND_WITH_THE_TEAM_SENTENCE,
   refunded: "This order's payment has been refunded, so the shop is not getting it ready.",
   partly_refunded: "Part of this order's payment has been refunded.",
 };
@@ -656,6 +679,32 @@ export const KNOWN_ORDER_EVENT_KINDS = [
 export type DeterminedOrderStateFields = Partial<Record<keyof OrderStateFields, true>>;
 
 /**
+ * The money state a commitment's window names.
+ *
+ * `refund_committed` carries the figure and, on the writers that know it, which window the money is
+ * in: `pending` (the provider has it and has not paid out), `manual` (a person owes it), or
+ * `manual_pending` (the queue is paying it through the case route). The fold answered
+ * `refund_pending` for all three, so a cancelled order whose provider had refused its refund and
+ * left a person to send it printed "we have not been able to confirm this refund yet ... we are
+ * still watching it" - a false statement about where the money is and who is moving it, on a row
+ * nothing was watching.
+ *
+ * An event that names no window is a movement of the commitment figure rather than a statement
+ * about the route - the cap and allocation writers are shaped that way - so it leaves a hand state
+ * standing instead of demoting it back to `refund_pending`. On every other shape the answer is
+ * `refund_pending`, which is what the arm answered before it read the key: a row whose log never
+ * named a window folds exactly as it did, so this changes nothing for the rows that carry no event.
+ */
+const committedWindowState = (window: unknown, standing: OrderMoneyState): OrderMoneyState => {
+  if (window === "manual_pending") return "manual_pending";
+  if (window === "manual") return "refund_manual";
+  if (window === undefined || window === null) {
+    return standing === "manual_pending" || standing === "refund_manual" ? standing : "refund_pending";
+  }
+  return "refund_pending";
+};
+
+/**
  * One event, folded into the state before it.
  *
  * Pure, and a function of exactly its two arguments: it cannot see the rest of the log,
@@ -814,10 +863,14 @@ export const applyOrderEvent = (
       // was priced", never zero, and a default here would state money nobody was asked for. A
       // commitment adds to what is owed, not to what has moved, so this does not touch
       // `refundedMinor`.
+      //
+      // The window it names is the other half: which route owes the money. It used to be thrown
+      // away, so every commitment read `refund_pending` and the buyer's sentence promised a
+      // provider check on hand payouts nobody was watching (see `committedWindowState`).
       const committed = data.amountMinor;
       const priced = typeof committed === "number" && Number.isFinite(committed);
       return next({
-        moneyState: "refund_pending",
+        moneyState: committedWindowState(data.window, state.moneyState),
         ...(priced
           ? { committedMinor: Math.max(0, Math.round(Number(state.committedMinor ?? 0) + committed)) }
           : {}),
@@ -1586,6 +1639,12 @@ const moneyLineOf = (
       // sweep keeps watching the row and a person takes it over if it cannot confirm - describes a
       // queue this row is already past. The hand-payout sentence says the money is still owed and how
       // it travels, which is the fact a buyer can act on.
+      //
+      // This is the column's arm now, not the log's: a commitment that names `manual_pending` folds
+      // to that state and takes its own arm below. What still arrives here is the row whose column
+      // says `manual_pending` while its log's last window did not - the handoff write sets the
+      // column before any event names the new window - and `refundHandPaid` is how the caller says
+      // so.
       if (ctx.refundHandPaid) {
         // Part of the money already back, the rest to be paid by hand. The whole-order sentence
         // says all of it is still owed, which the fold's settled figure contradicts - and this line
@@ -1599,6 +1658,18 @@ const moneyLineOf = (
         return [refundLineFor("manual_pending")];
       }
       return [refundLineFor("pending")];
+    }
+    case "manual_pending": {
+      // The fold's own hand window, now that a commitment can name it. The words are the hand
+      // states' own from `refundLineFor`, and the part variant is the one the `refund_pending` arm
+      // above reaches from the column: the same pair, chosen from the log instead of from a field
+      // the log never sees. A buyer whose refund is being paid by a person must not read the
+      // provider sentence, which promises a check nobody is making.
+      const movedMinor = Math.max(0, Math.round(Number(state.refundedMinor || 0)));
+      if (movedMinor > 0 && totalMinor !== null && totalMinor > 0 && movedMinor < totalMinor) {
+        return [handRefundOverPartialLine(formatEgp(movedMinor / 100), formatEgp(totalMinor / 100))];
+      }
+      return [refundLineFor("manual_pending")];
     }
     case "refund_manual":
       return [refundLineFor("manual")];

@@ -158,6 +158,17 @@ const ROWS: Row[] = [
     money: [`Total Paid: 500 EGP ${METHOD}`],
   },
   {
+    moneyState: "manual_pending",
+    refundedMinor: 0,
+    refundSettledMinor: 0,
+    // The fold's hand window. Its sentence is the hand states' own, and it is not the pending one:
+    // that sentence promises a provider check, and nothing is watching a payout a person owes.
+    status: ["Cancelled", CANCELLED, refundLineFor("manual_pending")],
+    // No owed line: line 3 is the hand window's, and it is gated on the row's own `refundStatus`,
+    // which this fixture leaves null. A row that carries the column prints it (buyer-money-block).
+    money: [`Total Paid: 500 EGP ${METHOD}`],
+  },
+  {
     moneyState: "partly_refunded",
     refundedMinor: 15000,
     refundSettledMinor: 15000,
