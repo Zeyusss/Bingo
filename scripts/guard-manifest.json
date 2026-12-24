@@ -99,11 +99,11 @@
       "doesNotCover": "Whether a wired guard's own logic is right. That is what its spec and its planted violations are for."
     },
     "typecheck.js": {
-      "kind": "guard",
-      "job": "typecheck",
-      "step": "Type-check the services",
-      "covers": "The 14 projects the type-check job compiles: every backend service from its tsconfig.app.json and the two browser packages, each with the assertions that tsc saw the service's own source and a client generated from this schema.",
-      "doesNotCover": "tests/unit. No tsconfig covers that tree, so the 14 tsc runs do not type-check the specs, and jest.unit.config.js runs ts-jest with diagnostics off and isolatedModules on - a green unit suite is not evidence that the code under it compiles."
+      "kind": "manual",
+      "covers": "Every backend service from its own tsconfig.app.json, every *-ui app from its own tsconfig.json (the project `next build` uses) and the three package projects no service compiles (packages/ui, packages/utils, packages/libs) - seventeen projects - when a person runs the aggregate. The type-check job compiles the same seventeen in its own three steps.",
+      "doesNotCover": "tests/unit. No tsconfig covers that tree, so the aggregate's own tsc runs do not type-check the specs, and jest.unit.config.js runs ts-jest with diagnostics off and isolatedModules on - a green unit suite is not evidence that the code under it compiles.",
+      "why": "The repo's own aggregate type check, and no CI step runs it: the type-check job compiles the same seventeen projects in its own three steps (the services loop, the UI apps loop, and the three package projects), so `manual` here is a statement about the script not being invoked, not about coverage the job lacks. Declared manual rather than wired, because a CI step running this script would duplicate the aggregate those three steps already do.",
+      "documented": "docs/WORKFLOW.md"
     },
     "master-flows-alert.js": {
       "kind": "library",

@@ -17,9 +17,10 @@
 //   guard    runs in CI by its own step. The step is named here and the checker
 //            holds the two together: the step has to exist and has to run this
 //            script.
-//   guard    with a `job` instead of a `step`: the gate is workflow steps rather
-//            than one command (the type-check gate is 14 tsc runs plus three
-//            assertions each). The job and the step it names must exist.
+//   guard    with a `job` as well as a `step`: the gate is a job's several steps
+//            rather than one command. The job must exist, the step must exist, and
+//            the step must run this script - the same three claims the step-only
+//            shape makes, with the job name on top.
 //   manual   a documented gate a person runs at a stated moment. It needs the
 //            document that says so, and that document has to name the script.
 //   tool     a one-off, a backfill or a measurement. Nothing to enforce.
@@ -222,17 +223,28 @@ function audit({ rootDir = ROOT, manifest, ciText } = {}) {
       // The inline gate names a job and the step inside it, because the gate is
       // workflow steps rather than one command. Everything else names a step and
       // the step has to run this script.
-      if (entry.job) {
-        if (!jobs.has(entry.job)) add("UNWIRED_GUARD", script, `no ci.yml job is named "${entry.job}"`);
-        if (!entry.step || !steps.some((candidate) => candidate.name === entry.step)) {
-          add("UNWIRED_GUARD", script, `the job "${entry.job}" names no ci.yml step "${entry.step ?? ""}"`);
-        }
-      } else if (entry.step) {
-        const step = steps.find((candidate) => candidate.name === entry.step);
-        if (!step) add("UNWIRED_GUARD", script, `no ci.yml step is named "${entry.step}"`);
-        else if (!step.body.includes(`scripts/${script}`)) add("UNWIRED_GUARD", script, `the step "${entry.step}" does not run scripts/${script}`);
-      } else {
+      // One path for both shapes, because the `job` is an additional claim - that the gate is a
+      // job's several steps rather than one command - and not an alternative route around the
+      // check the other shape gets. It was a route for a year: the job branch verified that the
+      // job exists and that some step carries that name, and never that the step runs THIS script,
+      // because the body test sat in the `else if` branch. An entry naming a job and a step that
+      // runs something else passed the gate that exists to hold the two together, and the one entry
+      // that uses the shape - typecheck.js - was passing it while claiming a CI step that does not
+      // run it. Both branches are now one, and the job name is a check on top.
+      if (!entry.step) {
         add("UNWIRED_GUARD", script, "a guard needs the ci.yml step (or job and step) that runs it");
+      } else {
+        if (entry.job && !jobs.has(entry.job)) add("UNWIRED_GUARD", script, `no ci.yml job is named "${entry.job}"`);
+        const step = steps.find((candidate) => candidate.name === entry.step);
+        if (!step) {
+          add(
+            "UNWIRED_GUARD",
+            script,
+            entry.job ? `the job "${entry.job}" names no ci.yml step "${entry.step}"` : `no ci.yml step is named "${entry.step}"`,
+          );
+        } else if (!step.body.includes(`scripts/${script}`)) {
+          add("UNWIRED_GUARD", script, `the step "${entry.step}" does not run scripts/${script}`);
+        }
       }
       // A gate's presence is not coverage. The type-check job is the case that
       // makes this worth requiring: it compiles 14 projects and not one spec
