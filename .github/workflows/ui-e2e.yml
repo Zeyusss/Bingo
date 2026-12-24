@@ -6,31 +6,21 @@ name: UI browser checks
 # nothing, so it never asks for an intent, and e2e.yml is where a provider call
 # is proven.
 on:
+  # No `paths:` filter on pull requests, deliberately. It was there to keep
+  # backend-only and docs-only changes from paying for a browser run, and it did
+  # that by creating no run at all - so on those pull requests `ui-flows` was not
+  # skipped, it was absent, and an absent check reads as a passing one on the PR
+  # page. The saving is real but it was bought with a hole in the record.
+  #
+  # The decision now happens inside the run: `ui-scope` always runs, reads the
+  # changed paths and answers `needed`, and `ui-flows` is skipped when it says
+  # `false` - visible as a skipped check rather than a missing one. That job is
+  # the one place a path predicate lives, it fails closed, and it knows the two
+  # classes that cannot reach a browser: a jest spec under apps/, packages/ or
+  # tests/unit, and markdown under docs/ or at the root. Everything else runs the
+  # suite, including a workflow or config edit, because a dependency or
+  # Nx/TypeScript upgrade can break a UI build with no file under apps/ changing.
   pull_request:
-    # anything the local stack serves can break these checks, so all apps and
-    # shared packages trigger it; costs CI minutes on backend-only changes too.
-    # Dependency and build-config files are watched as well (same list as
-    # e2e.yml): a package or Nx/TypeScript upgrade can break a UI build with no
-    # file under apps/ changing.
-    paths:
-      - ".github/workflows/ui-e2e.yml"
-      - "tests/ui/**"
-      - "tests/e2e/**"
-      - "apps/**"
-      - "packages/**"
-      - "prisma/**"
-      - "package.json"
-      - "package-lock.json"
-      - "Dockerfile.service"
-      - "nx.json"
-      - "tsconfig*.json"
-      - "migrations.json"
-      - ".nvmrc"
-      - "prisma.config.js"
-      - "jest.preset.js"
-      - "jest.config.cts"
-      - "jest.unit.config.js"
-      - ".github/workflows/ci.yml"
   push:
     branches: [master]
   workflow_dispatch:
@@ -91,7 +81,13 @@ jobs:
         id: scope
         env:
           EVENT_NAME: ${{ github.event_name }}
-        run: node scripts/ui-flows-scope.mjs --base "origin/${{ github.base_ref || 'master' }}" --event "$EVENT_NAME" --github-output "$GITHUB_OUTPUT"
+        # The reason goes on the step summary as well as into the log: a skipped `ui-flows` shows
+        # nothing at all on the pull request page, so without this the reader sees a grey row and has
+        # to open another job's log to learn why. `pipefail` keeps a crashed script a failed step
+        # rather than a successful `tee`.
+        run: |
+          set -o pipefail
+          node scripts/ui-flows-scope.mjs --base "origin/${{ github.base_ref || 'master' }}" --event "$EVENT_NAME" --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
 
   ui-flows:
     needs: ui-scope
