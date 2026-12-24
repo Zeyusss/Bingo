@@ -20,6 +20,10 @@ import { spawn, type ChildProcess } from "child_process";
 import http from "node:http";
 import prisma from "@packages/libs/prisma";
 import { STRIPE_MAX_RETRIES } from "@packages/libs/stripe/client";
+import {
+  UNVERIFIED_REFUND_ESCALATED_NOTE,
+  UNVERIFIED_REFUND_NOTE,
+} from "../../apps/order-service/src/utils/settle-pending-refund";
 const { assertTestDatabase } = require("../support/test-database");
 
 jest.setTimeout(120000);
@@ -370,5 +374,172 @@ describe("a refund-list read that fails", () => {
     expect(answer.pending).toBe(false);
     expect(answer.manual).toBe(true);
     expect(answer.manualReason).toBe("provider-unreadable");
+  });
+});
+
+// The sweep's own read, and what it does when the provider cannot be asked.
+//
+// `processRefund` refusing to send is one function; the sweep that calls it is another, and its
+// unreadable arm is a different set of facts. It refuses the attempt, counts nothing, and moves the
+// row to `unverified` with the note that says nobody knows whether the money went back - which is
+// the only true thing available, because `pending` would claim the refund is owed and unsent when
+// the read that would have said so is the one that failed. The second pass is the half that makes
+// the state worth having: a row already unverified does not repeat the first pass, it tells a person
+// once the row has been unread past the band its amount is worth waiting for.
+//
+// The clock is the transition event's own timestamp, not the row's `updatedAt` - which every write
+// moves, so a clock read off it would never age. The case advances `deps.now` past the band rather
+// than editing the event: the sweep takes `now` as a dependency for exactly this, and a test that
+// rewrites the log would be measuring its own edit.
+describe("a refund-list read that fails, in the sweep", () => {
+  let provider: Awaited<ReturnType<typeof startFailingReadStub>>;
+  let settlePendingRefund: any;
+  let providerModule: any;
+
+  const logger = { info: () => {}, warning: () => {}, error: () => {} };
+
+  const makeOrder = async (intent: string, total = 300) =>
+    (prisma as any).orders.create({
+      data: {
+        stateVersion: 0,
+        shopId: "6b1afe1dae55aa51c5f74c63",
+        userId: "6b1afe1dae55aa51c5f74c64",
+        products: [],
+        total,
+        status: "Cancelled",
+        refundStatus: "pending",
+        isDeleted: false,
+        paymentMethod: "Credit Card",
+        paymentIntentId: intent,
+        sessionId: `cs_${intent}`,
+        platformFeeMinor: 0,
+        notifyAttempts: 0,
+        paymentFailureCount: 0,
+        refundedMinor: 0,
+        refundOwedMinor: 5000,
+        refundSettledMinor: 0,
+        refundSettledBaseMinor: 0,
+      },
+    });
+
+  const deps = (now?: number) => ({
+    prisma,
+    refundAlreadyIssued: providerModule.refundAlreadyIssued,
+    refundStateAtProvider: providerModule.refundAtProvider,
+    processRefund: providerModule.processRefund,
+    logger,
+    ...(now === undefined ? {} : { now }),
+  });
+
+  const cleanUp = async (orderId: string) => {
+    await (prisma as any).order_events.deleteMany({ where: { orderId } });
+    await (prisma as any).orders.deleteMany({ where: { id: orderId } });
+  };
+
+  beforeAll(async () => {
+    assertTestDatabase(
+      process.env.MONGO_TEST_URL ?? process.env.DATABASE_URL,
+      "tests/integration/settle-refund-amount-live.spec.ts",
+    );
+    provider = await startFailingReadStub();
+    // Same reason as the case above: the module under test builds its client from the environment
+    // when it first needs one, and the instance the earlier describes loaded points elsewhere.
+    process.env.STRIPE_SECRET_KEY ||= "sk_test_local_stub";
+    process.env.STRIPE_API_HOST = "127.0.0.1";
+    process.env.STRIPE_API_PORT = String(provider.port);
+    process.env.STRIPE_API_PROTOCOL = "http";
+    jest.resetModules();
+    providerModule = require("../../apps/order-service/src/utils/processRefund");
+    settlePendingRefund = require("../../apps/order-service/src/utils/settle-pending-refund").settlePendingRefund;
+  });
+
+  afterAll(async () => {
+    await provider.close();
+    process.env.STRIPE_API_PORT = String(PORT);
+    jest.resetModules();
+    await prisma.$disconnect();
+  });
+
+  it("refuses the attempt and records that the provider could not be read", async () => {
+    const order = await makeOrder("pi_stub_sweep_unreadable");
+    const before = provider.seen.length;
+
+    const result = await settlePendingRefund(
+      await (prisma as any).orders.findUnique({ where: { id: order.id } }),
+      deps(),
+    );
+
+    const made = provider.seen.slice(before);
+    const reads = made.filter((call) => call.method === "GET" && call.path === "/v1/refunds");
+    // The read was attempted for this payment and the provider answered it with a failure: one
+    // attempt plus the single retry the shared client options allow.
+    expect(reads).toHaveLength(STRIPE_MAX_RETRIES + 1);
+    expect(reads.map((call) => call.status)).toEqual(Array(STRIPE_MAX_RETRIES + 1).fill(500));
+    expect(reads.map((call) => call.query.payment_intent)).toEqual(
+      Array(STRIPE_MAX_RETRIES + 1).fill("pi_stub_sweep_unreadable"),
+    );
+    // And nothing was sent, because nothing was decided.
+    expect(made.filter((call) => call.method === "POST" && call.path === "/v1/refunds")).toHaveLength(0);
+
+    const after = await (prisma as any).orders.findUnique({ where: { id: order.id } });
+    // No attempt was counted and no backoff advanced: no attempt was made.
+    expect(after.refundAttempts ?? 0).toBe(0);
+    expect(after.refundLastAttemptAt ?? null).toBeNull();
+    // The only true state: nobody read the provider, so nobody knows whether the money went back.
+    expect(after.refundStatus).toBe("unverified");
+    expect(after.refundNote).toBe(UNVERIFIED_REFUND_NOTE);
+
+    const events = await (prisma as any).order_events.findMany({
+      where: { orderId: order.id, kind: "refund_unverified" },
+    });
+    expect(events).toHaveLength(1);
+    expect(result.state).toBe("pending");
+
+    await cleanUp(order.id);
+  });
+
+  it("escalates on a later pass instead of repeating the first", async () => {
+    // Six thousand pounds, because the band is what decides when a person is told: at this size the
+    // row is worth pulling someone in after two hours, and two hours is inside the day the
+    // hand-over above waits, so the escalation arm is reachable on its own terms. At 300 the band
+    // is a day - the same day the hand-over waits - and the hand-over would take the row first.
+    const order = await makeOrder("pi_stub_sweep_escalates", 6000);
+    // The first pass writes the transition the escalation is dated from.
+    await settlePendingRefund(
+      await (prisma as any).orders.findUnique({ where: { id: order.id } }),
+      deps(),
+    );
+    const marked = await (prisma as any).orders.findUnique({ where: { id: order.id } });
+    expect(marked.refundStatus).toBe("unverified");
+    expect(marked.refundNote).toBe(UNVERIFIED_REFUND_NOTE);
+
+    // Three hours on: past the two-hour band, short of the day the hand-over waits for.
+    const before = provider.seen.length;
+    const result = await settlePendingRefund(
+      await (prisma as any).orders.findUnique({ where: { id: order.id } }),
+      deps(Date.now() + 3 * 60 * 60 * 1000),
+    );
+
+    const made = provider.seen.slice(before);
+    // The pass still asked the provider, and still sent nothing.
+    expect(made.filter((call) => call.method === "GET" && call.path === "/v1/refunds").length).toBeGreaterThan(0);
+    expect(made.filter((call) => call.method === "POST" && call.path === "/v1/refunds")).toHaveLength(0);
+
+    const after = await (prisma as any).orders.findUnique({ where: { id: order.id } });
+    expect(after.refundStatus).toBe("unverified");
+    // The escalated note is the marker that a person has been told, and the dedupe that keeps the
+    // next pass from telling them again.
+    expect(after.refundNote).toBe(UNVERIFIED_REFUND_ESCALATED_NOTE);
+    expect(after.refundAttempts ?? 0).toBe(0);
+    expect(result.state).toBe("pending");
+
+    // One transition, not one per pass: the second pass escalates the row it found rather than
+    // appending a second transition.
+    const events = await (prisma as any).order_events.findMany({
+      where: { orderId: order.id, kind: "refund_unverified" },
+    });
+    expect(events).toHaveLength(1);
+
+    await cleanUp(order.id);
   });
 });
