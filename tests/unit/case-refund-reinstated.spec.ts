@@ -1132,7 +1132,11 @@ describe("the order's own log says the money went back on", () => {
 
     const folded = foldLogState(orderEvents as any[]);
     expect(folded).not.toBeNull();
-    expect(folded!.fields.moneyState).toBe("refund_pending");
+    // The append above names `window: "manual_pending"` - the queue paying what a person owes - so
+    // the fold answers that window rather than the provider's `refund_pending` it used to answer
+    // for every commitment. The row still says a refund is owed, on the arm `moneyOutcomeOf` maps
+    // this state to.
+    expect(folded!.fields.moneyState).toBe("manual_pending");
     expect(folded!.fields.committedMinor).toBe(10000);
 
     // And the same log without the append is the state this cut exists to stop: the money is in
