@@ -295,19 +295,64 @@ function containsByPatchId(sha, head) {
   }
 }
 
+// What origin currently says the pull's head is, for the message when the fetch fails. Best effort:
+// the point is to name a sha the reader can compare with the one the ref held, not to decide
+// anything from it.
+function remoteHeadOf(number) {
+  try {
+    const out = execFileSync("git", ["ls-remote", "origin", `refs/pull/${number}/head`], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: FETCH_TIMEOUT_MS,
+    }).trim();
+    return out ? out.split(/\s+/)[0] : null;
+  } catch {
+    return null;
+  }
+}
+
 function pullsThatContain(numbers, commits) {
   const heads = new Map();
   for (const number of numbers) {
     const local = `refs/gate/pull-${number}`;
+    // Forced, because this ref is the gate's own: it created it on an earlier run, nothing else
+    // writes it and nothing else reads it, so a head that moved - every amend, every rebase, every
+    // force-push - has to update it rather than being rejected as a non-fast-forward. Without the
+    // force, a lane whose head moved got a rejected fetch, and the gate reported that as "could not
+    // check" (exit 2), which reads as a problem with the cut rather than as the gate's own debris.
+    // Read quietly and with git's stderr discarded: on a first run this ref does not exist, and
+    // `rev-parse --verify` answers that with `fatal: Needed a single revision` on stderr. Passing
+    // that through put a fatal in every lane's terminal and red four cases in
+    // commit-identity-gate.spec.ts that assert a clean stderr - the probe's own noise, reported as
+    // the gate's finding. A missing ref is the normal first-run answer, not something to say.
+    let held = null;
     try {
-      execFileSync("git", ["fetch", "--quiet", "--no-tags", "origin", `refs/pull/${number}/head:${local}`], {
+      held = execFileSync("git", ["rev-parse", "--quiet", "--verify", `${local}^{commit}`], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      }).trim();
+    } catch {
+      held = null;
+    }
+    try {
+      execFileSync("git", ["fetch", "--quiet", "--no-tags", "origin", `+refs/pull/${number}/head:${local}`], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "pipe"],
         timeout: FETCH_TIMEOUT_MS,
       });
       heads.set(number, git(["rev-parse", "--verify", `${local}^{commit}`]));
     } catch (error) {
-      return { error: `refs/pull/${number}/head could not be fetched`, failure: gitFailure(error) };
+      // A forced fetch of a ref that exists can still fail - no network, no such pull, a remote that
+      // refused - and that is a real could-not-check. The message names the ref, what it held before
+      // the fetch and what origin says the head is, so the reader can tell a stale ref from a
+      // refusal without knowing this file.
+      const remote = remoteHeadOf(number);
+      return {
+        error:
+          `${local} could not be fetched: it held ${held ? held.slice(0, 8) : "nothing"}` +
+          `, and refs/pull/${number}/head is ${remote ? remote.slice(0, 8) : "unreadable"}`,
+        failure: gitFailure(error),
+      };
     }
   }
   const outside = new Map();
