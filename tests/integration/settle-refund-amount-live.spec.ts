@@ -10,8 +10,16 @@
 //
 // What it does not prove: that Stripe would accept this request. The stand-in answers the
 // calls our code makes and records them; it is the request we build that is under test.
+//
+// The last case here is the other direction: a provider read that fails. The stand-in cannot answer
+// an outage - it answers the calls our code makes - so that case starts a provider of its own that
+// fails exactly one route, the refund list, and answers the rest the way the stand-in does. What it
+// holds is the consequence no case held before: when the list read threw, nothing was sent. Sending
+// when the provider's state was never read is how a buyer is paid twice for one order.
 import { spawn, type ChildProcess } from "child_process";
+import http from "node:http";
 import prisma from "@packages/libs/prisma";
+import { STRIPE_MAX_RETRIES } from "@packages/libs/stripe/client";
 const { assertTestDatabase } = require("../support/test-database");
 
 jest.setTimeout(120000);
@@ -235,5 +243,132 @@ describe("the amount the settle asks the provider to send", () => {
     // itself and passes `providerChecked` to say so, which only works when the flag reaches
     // the send's options rather than riding on the order.
     expect(made.filter((call) => call.method === "GET" && call.path === "/v1/refunds")).toHaveLength(1);
+  });
+});
+
+// A provider that fails the one route the guard depends on.
+//
+// The refusal to send is only worth anything if the read that failed was a real attempt: a case
+// where nothing was asked would also see no send. So this records every call with the status it
+// answered, and the case reads both halves off that log - the read happened and failed, the send
+// did not happen.
+type ProviderCall = { method: string; path: string; query: Record<string, string>; status: number };
+
+const startFailingReadStub = async () => {
+  const seen: ProviderCall[] = [];
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://stub");
+    let raw = "";
+    req.on("data", (chunk) => (raw += chunk));
+    req.on("end", () => {
+      const reply = (status: number, body: unknown) => {
+        seen.push({
+          method: req.method ?? "",
+          path: url.pathname,
+          query: Object.fromEntries(url.searchParams),
+          status,
+        });
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify(body));
+      };
+      // The outage. A 5xx from the provider, which the real client answers by throwing rather
+      // than by returning an empty list - the distinction this whole guard exists for.
+      if (req.method === "GET" && url.pathname === "/v1/refunds") {
+        return reply(500, {
+          error: { type: "api_error", message: "stub: the refund list could not be read" },
+        });
+      }
+      // A send that does get made lands here and is counted, so the case can say it saw none
+      // rather than that the request failed somewhere the run cannot see.
+      if (req.method === "POST" && url.pathname === "/v1/refunds") {
+        const params = new URLSearchParams(raw);
+        return reply(200, {
+          id: "re_stub_failing_read",
+          object: "refund",
+          status: "succeeded",
+          amount: Number(params.get("amount") ?? 0),
+          currency: "egp",
+          payment_intent: params.get("payment_intent"),
+        });
+      }
+      // The intent read the send builds its body from, so a code path that got past the guard
+      // reaches the send instead of stopping on a missing route.
+      const intentMatch = /^\/v1\/payment_intents\/([^/]+)$/.exec(url.pathname);
+      if (req.method === "GET" && intentMatch) {
+        return reply(200, {
+          id: intentMatch[1],
+          object: "payment_intent",
+          status: "succeeded",
+          transfer_data: null,
+          application_fee_amount: null,
+        });
+      }
+      return reply(404, {
+        error: { type: "invalid_request_error", message: `stub: no route for ${req.method} ${url.pathname}` },
+      });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  return {
+    port: (server.address() as { port: number }).port,
+    seen,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+};
+
+describe("a refund-list read that fails", () => {
+  let provider: Awaited<ReturnType<typeof startFailingReadStub>>;
+  let refundModule: any;
+
+  beforeAll(async () => {
+    provider = await startFailingReadStub();
+    // processRefund builds its client on first use from the environment, and the module above is
+    // already loaded against the stand-in, so this one is required fresh with the failing host set.
+    // The suite requires a key to be set (jest.integration.config.js says so); this is the
+    // fallback for a run that has none, and the stub ignores what it signs.
+    process.env.STRIPE_SECRET_KEY ||= "sk_test_local_stub";
+    process.env.STRIPE_API_HOST = "127.0.0.1";
+    process.env.STRIPE_API_PORT = String(provider.port);
+    process.env.STRIPE_API_PROTOCOL = "http";
+    jest.resetModules();
+    refundModule = require("../../apps/order-service/src/utils/processRefund");
+  });
+
+  afterAll(async () => {
+    await provider.close();
+    // Back to the stand-in the rest of the file drives, so a case added after this one is not
+    // pointed at a provider that answers one route.
+    process.env.STRIPE_API_PORT = String(PORT);
+    jest.resetModules();
+  });
+
+  it("sends nothing when the provider's refund list cannot be read", async () => {
+    const answer = await refundModule.processRefund({
+      id: "order-stub-unreadable",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_stub_unreadable",
+      total: 300,
+    });
+
+    const reads = provider.seen.filter((call) => call.method === "GET" && call.path === "/v1/refunds");
+    const sends = provider.seen.filter((call) => call.method === "POST" && call.path === "/v1/refunds");
+
+    // The read was attempted, for this order's payment, and the provider answered it with a
+    // failure. Without this the "no send" below would pass on a run where nothing was asked:
+    // one attempt plus the single retry the shared client options allow.
+    expect(reads).toHaveLength(STRIPE_MAX_RETRIES + 1);
+    expect(reads.map((call) => call.query.payment_intent)).toEqual([
+      "pi_stub_unreadable",
+      "pi_stub_unreadable",
+    ]);
+    expect(reads.map((call) => call.status)).toEqual([500, 500]);
+
+    // The consequence, which is what the row is about: a provider whose state was never read is
+    // not a provider that said no, and nothing may be sent on an answer nobody got.
+    expect(sends).toHaveLength(0);
+    expect(answer.refunded).toBe(false);
+    expect(answer.pending).toBe(false);
+    expect(answer.manual).toBe(true);
+    expect(answer.manualReason).toBe("provider-unreadable");
   });
 });
