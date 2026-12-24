@@ -228,27 +228,6 @@
       "count": 1
     },
     {
-      "file": "tests/unit/limiter-group-ceilings.spec.ts",
-      "line": 135,
-      "code": "TS7006",
-      "message": "Parameter 'm' implicitly has an 'any' type.",
-      "count": 3
-    },
-    {
-      "file": "tests/unit/limiter-group-ceilings.spec.ts",
-      "line": 59,
-      "code": "TS7006",
-      "message": "Parameter 'mount' implicitly has an 'any' type.",
-      "count": 7
-    },
-    {
-      "file": "tests/unit/limiter-group-ceilings.spec.ts",
-      "line": 23,
-      "code": "TS7016",
-      "message": "Could not find a declaration file for module '../../scripts/check-route-guards'. 'scripts/check-route-guards.js' implicitly has an 'any' type.",
-      "count": 1
-    },
-    {
       "file": "tests/unit/listing-filters.spec.ts",
       "line": 44,
       "code": "TS2532",
@@ -442,55 +421,6 @@
       "line": 14,
       "code": "TS6133",
       "message": "'React' is declared but its value is never read.",
-      "count": 1
-    },
-    {
-      "file": "tests/unit/route-guards.spec.ts",
-      "line": 391,
-      "code": "TS7006",
-      "message": "Parameter 'e' implicitly has an 'any' type.",
-      "count": 1
-    },
-    {
-      "file": "tests/unit/route-guards.spec.ts",
-      "line": 738,
-      "code": "TS7006",
-      "message": "Parameter 'm' implicitly has an 'any' type.",
-      "count": 2
-    },
-    {
-      "file": "tests/unit/route-guards.spec.ts",
-      "line": 914,
-      "code": "TS7006",
-      "message": "Parameter 'mount' implicitly has an 'any' type.",
-      "count": 1
-    },
-    {
-      "file": "tests/unit/route-guards.spec.ts",
-      "line": 292,
-      "code": "TS7006",
-      "message": "Parameter 'r' implicitly has an 'any' type.",
-      "count": 1
-    },
-    {
-      "file": "tests/unit/route-guards.spec.ts",
-      "line": 76,
-      "code": "TS7006",
-      "message": "Parameter 'v' implicitly has an 'any' type.",
-      "count": 12
-    },
-    {
-      "file": "tests/unit/route-guards.spec.ts",
-      "line": 30,
-      "code": "TS7016",
-      "message": "Could not find a declaration file for module '../../scripts/check-route-guards'. 'scripts/check-route-guards.js' implicitly has an 'any' type.",
-      "count": 1
-    },
-    {
-      "file": "tests/unit/route-reader-tsx.spec.ts",
-      "line": 16,
-      "code": "TS7016",
-      "message": "Could not find a declaration file for module '../../scripts/check-route-guards'. 'scripts/check-route-guards.js' implicitly has an 'any' type.",
       "count": 1
     },
     {
