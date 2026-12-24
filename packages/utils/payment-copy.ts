@@ -269,25 +269,6 @@ const paymentLineEntryOf = (
 export type PaymentFigure = { label: string; value: string };
 
 /**
- * The labels the block may put on a figure, one per fact.
- *
- * The two halves of a refund are different facts and used to share one shape: a row
- * that owed the buyer money printed the total and nothing else, while a partly
- * refunded row printed the arithmetic. So the buyer most worried about their money was
- * the one given no number at all, told the amount was "still owed" and left to guess
- * it was the total they paid.
- *
- * Every label below says exactly one thing, and no figure is ever printed under a label
- * that overstates it:
- * - `Remaining` is the part of the order that stays with the shop on a partial refund.
- *   Nobody owes it, which is why the owed states do not use it.
- * - `Not yet back` is the order's money the row has not recorded as returned. It is the
- *   arithmetic the page can defend on every row.
- * - `Not confirmed back` is the same figure where the provider could not be read: what
- *   the row cannot confirm is whether the money landed, not how much of the order is
- *   outstanding.
- */
-/**
  * The case states this build reads as a live case: the case model's own list, less the one status
  * it lists as filed away.
  *
@@ -299,30 +280,6 @@ export type PaymentFigure = { label: string; value: string };
 export const CASE_STATES_WITH_SHOP: readonly string[] = CASE_STATUSES.filter(
   (status) => status !== "closed"
 );
-
-export const PAYMENT_FIGURE_LABEL = {
-  totalPaid: "Total Paid",
-  orderTotal: "Order total",
-  refunded: "Refunded",
-  // The same figure while the money is owed rather than returned. "Refunded 80.00 EGP" four lines
-  // under a sentence saying the money is still owed is the contradiction #1876 removed from the
-  // sentence, surviving in the label - and the label is what a buyer skims first.
-  refundOwed: "Refund owed",
-  remaining: "Remaining",
-  // The same figure where a case this build reads as live is open on the order. The money has not
-  // come back and the shop is the party holding it, so the word says where it is rather than
-  // naming a remainder the buyer might read as an amount still being argued about. "Remaining"
-  // stays on a part-refunded row with no case open, where the arithmetic remainder is exactly
-  // what it says, and on a row whose case state this build cannot read.
-  remainingWithShop: "Still with the shop",
-  notYetBack: "Not yet back",
-  notConfirmedBack: "Not confirmed back",
-  // The bank clawed the payment back. "Not confirmed back" said the opposite of the
-  // sentence above it on a loss row, so the figure names the party that has the money.
-  takenBackByBank: "Taken back by your bank",
-} as const;
-
-
 
 /**
  * What a cash-on-delivery buyer still has to hand over.

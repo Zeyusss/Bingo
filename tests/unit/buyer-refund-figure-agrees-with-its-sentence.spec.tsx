@@ -55,7 +55,7 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 }));
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
-import { PAYMENT_FIGURE_LABEL } from "../../packages/utils/payment-copy";
+import { BUYER_MONEY_LABEL } from "../../packages/utils/buyer-money-block";
 
 const row = (over: Record<string, any> = {}, state: Record<string, any> = {}) => ({
   id: mockOrderId,
@@ -115,11 +115,11 @@ it("names money a person owes as owed, on a row with no payout recorded yet", as
   render(<OrderPage />);
   await screen.findByTestId("status-block");
 
-  expect(money()).toContain(`${PAYMENT_FIGURE_LABEL.refundOwed} 80.00 EGP`);
+  expect(money()).toContain(`${BUYER_MONEY_LABEL.owed} 80.00 EGP`);
   // The sentence is the owed one - it renders in the status block on this fold state - and the
   // block may not say the money came back beside it.
   expect(card()).toContain("The money is still owed to you");
-  expect(money().some((line) => line.startsWith(`${PAYMENT_FIGURE_LABEL.refunded} `))).toBe(false);
+  expect(money().some((line) => line.startsWith(`${BUYER_MONEY_LABEL.returned} `))).toBe(false);
 });
 
 it("prints no figure for a commitment nobody has moved money against", async () => {
@@ -133,8 +133,7 @@ it("prints no figure for a commitment nobody has moved money against", async () 
   await screen.findByTestId("status-block");
 
   expect(status()).toContain("We have not been able to confirm this refund yet");
-  expect(money().some((line) => line.startsWith(`${PAYMENT_FIGURE_LABEL.notConfirmedBack} `))).toBe(false);
-  expect(money().some((line) => line.startsWith(`${PAYMENT_FIGURE_LABEL.refunded} `))).toBe(false);
+  expect(money().some((line) => line.startsWith(`${BUYER_MONEY_LABEL.returned} `))).toBe(false);
   // Nothing at all: the cost line and the date, and no second figure under any word.
   expect(money().filter((line) => /[0-9]\.[0-9]{2} EGP/.test(line))).toEqual(["Total Paid: 80.00 EGP (Credit Card)"]);
 });
@@ -148,8 +147,7 @@ it("keeps the settled word where the settled column holds the money that moved",
   render(<OrderPage />);
   await screen.findByTestId("status-block");
 
-  expect(money()).toContain(`${PAYMENT_FIGURE_LABEL.refunded} 80.00 EGP`);
-  expect(money().some((line) => line.startsWith(`${PAYMENT_FIGURE_LABEL.notConfirmedBack} `))).toBe(false);
+  expect(money()).toContain(`${BUYER_MONEY_LABEL.returned} 80.00 EGP`);
 });
 
 it("agrees with its sentence on every arm where both halves read the same fact", async () => {
@@ -158,18 +156,20 @@ it("agrees with its sentence on every arm where both halves read the same fact",
   // be confirmed. That is the agreement the old table could not state, because it was written around
   // a label ("Not confirmed back") that named the commitment as money in question.
   const arms: Array<{ name: string; payload: any; label: string | null; sentence: string }> = [
-    { name: "owed by hand", payload: row({ refundStatus: "manual" }, { moneyState: "refund_manual" }), label: PAYMENT_FIGURE_LABEL.refundOwed, sentence: "The money is still owed to you" },
+    { name: "owed by hand", payload: row({ refundStatus: "manual" }, { moneyState: "refund_manual" }), label: BUYER_MONEY_LABEL.owed, sentence: "The money is still owed to you" },
     { name: "unconfirmed", payload: row(), label: null, sentence: "We have not been able to confirm this refund yet" },
-    { name: "came back", payload: row({ refundStatus: "refunded", refundSettledMinor: 8000 }, { moneyState: "refunded" }), label: PAYMENT_FIGURE_LABEL.refunded, sentence: "The refund is complete" },
+    { name: "came back", payload: row({ refundStatus: "refunded", refundSettledMinor: 8000 }, { moneyState: "refunded" }), label: BUYER_MONEY_LABEL.returned, sentence: "The refund is complete" },
   ];
   // Every word this block can put on a refund figure, so an arm that prints the wrong one - or any
-  // one where it promised none - reds here.
+  // one where it promised none - reds here. `Not confirmed back` is not on the list and not asserted
+  // absent: nothing in the tree prints it, so an absence assertion on it could not fail. The words
+  // come from `BUYER_MONEY_LABEL` because that is the register the block prints from - reading them
+  // off a second table of the same strings made the case pass for the wrong reason.
   const refundWords = [
-    PAYMENT_FIGURE_LABEL.refunded,
-    PAYMENT_FIGURE_LABEL.refundOwed,
-    PAYMENT_FIGURE_LABEL.notConfirmedBack,
-    PAYMENT_FIGURE_LABEL.notYetBack,
-    PAYMENT_FIGURE_LABEL.remainingWithShop,
+    BUYER_MONEY_LABEL.returned,
+    BUYER_MONEY_LABEL.owed,
+    BUYER_MONEY_LABEL.notYetBack,
+    BUYER_MONEY_LABEL.remainingWithShop,
   ];
   const carrying = (lines: string[], words: string[]) =>
     lines.filter((line) => words.some((word) => line.startsWith(`${word} `)));
