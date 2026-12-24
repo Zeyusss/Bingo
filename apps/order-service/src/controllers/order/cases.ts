@@ -18,7 +18,7 @@ import { conversionFieldOf, conversionValueOf } from "../../utils/conversion-fai
 import { readCasePage, type UnreadableCaseDocument } from "../../utils/case-page-read";
 import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 import { HAND_PAYOUT_SECOND_CASE_MESSAGE } from "../../utils/case-refusal-messages";
-import { handPayoutMemoForOrder, handPayoutRecordedForCase, handPayoutRecordedForOrder, type HandPayoutMemo } from "../../utils/case-hand-payout";
+import { handPayoutMemoForOrder, handPayoutRecordedForCase, handPayoutRecordedForOrder, handPayoutReferenceForCase, type HandPayoutMemo } from "../../utils/case-hand-payout";
 import {
   CASE_TYPES,
   adminRequestDueAt,
@@ -1624,6 +1624,9 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     // admin's card prints a word for that answer, and the buyer's sentences refuse the payer claim
     // on it rather than guessing one.
     let handPayoutRecorded: boolean | undefined;
+    // Admin only, beside the answer it belongs to: the reference is a fact about the platform's own
+    // transfer, and the panel that reconciles it is the operator's.
+    let handPayoutReference: string | null | undefined;
     // The memo on the ORDER's own hand-refund row, and its three states. It rides the case read
     // because the admin's panel is the screen a person opens after a payout, but it is a fact about
     // the order: the case's own payout sentence answers "did this case's payer claim get paid", and
@@ -1681,6 +1684,7 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
         reconciliationReason: order?.reconciliationReason ?? null,
       };
       handPayoutRecorded = await handPayoutRecordedForCase(orderCase.id);
+      handPayoutReference = await handPayoutReferenceForCase(orderCase.id);
       handPayoutMemo = await handPayoutMemoForOrder(prisma, String(orderCase.orderId));
       refundSettledMinor = order?.refundSettledMinor ?? null;
       orderRefundedMinor = order?.refundedMinor ?? null;
@@ -1776,6 +1780,9 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       // Off the payload entirely for the seller and for a lookup that did not answer: an absent key is
       // the honest shape for both, and a `false` in its place is a claim about who paid.
       ...(handPayoutRecorded === undefined ? {} : { handPayoutRecorded }),
+      // Absent for every role the read never ran for, like the answer above it - and null is a real
+      // answer here: a payout recorded before the route required a reference carries none.
+      ...(handPayoutReference === undefined ? {} : { handPayoutReference }),
       ...(handPayoutMemo === null ? {} : { handPayoutMemo }),
       orderStamp,
       reopen,

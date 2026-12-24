@@ -109,6 +109,35 @@ describe("the hand-payout flag on the case read", () => {
     expect(db.ledger_entries.findFirst).toHaveBeenCalled();
   });
 
+  // The reference the payout was recorded with, off the same row this flag counts. Without it the
+  // panel could say "paid by hand" and print a figure with nothing to check the figure against: the
+  // reference is the only thing tying the ledger row to a bank statement.
+  it("carries the reference the same ledger row was recorded with", async () => {
+    db.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-1", reference: "TRX-9001" });
+
+    const body = await readAsAdmin();
+
+    expect(body.handPayoutReference).toBe("TRX-9001");
+    // The same where clause as the flag, and only the reference selected: a reader that asked the
+    // ledger a different question could print a reference belonging to another row.
+    expect(db.ledger_entries.findFirst).toHaveBeenCalledWith({
+      where: { caseId: CASE_ID, entryType: "cod_settlement", direction: "debit" },
+      select: { reference: true },
+    });
+  });
+
+  it("answers null when the payout's row carries no reference, which is a payout older than the refusal", async () => {
+    // The settle route refuses a payout of money with no reference today, so this row predates that
+    // refusal. Null is the ledger's answer and it has to travel as one: an absent reference on a cash
+    // refund is a fact the person reconciling the transfer needs, not a key to leave off.
+    db.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-1", reference: null });
+
+    const body = await readAsAdmin();
+
+    expect(body.handPayoutRecorded).toBe(true);
+    expect(body.handPayoutReference).toBeNull();
+  });
+
   // The buyer's two screens print a sentence naming who paid, so the buyer's copy needs the same
   // fact: it is the buyer's own money. Without this the buyer's payload carried `false`
   // unconditionally, which read as "the ledger was asked and found nothing" on every case.
@@ -127,13 +156,16 @@ describe("the hand-payout flag on the case read", () => {
   // The seller's list is silent about a hand payout on purpose - a seller is not owed an explanation
   // for how the buyer's money travels - so the field does not go on their copy at all. A field no
   // seller surface reads is a field that drifts.
-  it("leaves the seller's copy without the field", async () => {
+  it("leaves the seller's copy without the field, and without its reference", async () => {
     db.shops.findUnique.mockResolvedValue({ id: "shop-1", sellerId: "seller-9" });
     db.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-1" });
 
     const body = await readAsSeller();
 
     expect(body).not.toHaveProperty("handPayoutRecorded");
+    // Admin only, like the flag: the reference is a fact about the platform's own transfer, and the
+    // seller's list is silent about a hand payout on purpose.
+    expect(body).not.toHaveProperty("handPayoutReference");
   });
 
   // A lookup that fails is not an answer of "no hand payout": the buyer's sentences name no payer

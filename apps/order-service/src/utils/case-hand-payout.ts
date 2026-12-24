@@ -22,6 +22,26 @@ export const handPayoutRecordedForCase = async (caseId: string): Promise<boolean
 };
 
 /**
+ * The reference the hand payout for this case was recorded with, or null when that row carries none.
+ *
+ * The reference is the only thing tying the ledger row to a bank statement, and the settle route
+ * refuses a payout of money with no reference - so a row written by today's route always has one.
+ * Rows recorded before that refusal existed do not, and null is an answer rather than an absence: an
+ * absent reference on a cash refund is a fact a person reconciling the transfer needs to see, not a
+ * gap to leave blank.
+ *
+ * Read off the same where clause `handPayoutRecordedForCase` counts, so a screen cannot say "paid by
+ * hand" from one fact and print a reference from another.
+ */
+export const handPayoutReferenceForCase = async (caseId: string): Promise<string | null> => {
+  const row = await prisma.ledger_entries.findFirst({
+    where: { caseId, entryType: HEADLINE_CASH_ENTRY, direction: LEDGER_DIRECTION.debit },
+    select: { reference: true },
+  });
+  return row?.reference ?? null;
+};
+
+/**
  * Whether a person paid *this order* back by hand, read from the platform's own debit.
  *
  * The case-level question above cannot answer the order-level one: its where clause matches the case
