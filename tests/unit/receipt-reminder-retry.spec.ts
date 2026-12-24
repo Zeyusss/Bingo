@@ -56,7 +56,13 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-import { confirmDeliveredReceiptsJob } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+import { confirmDeliveredReceiptsJob as scheduledReceiptJob } from "../../apps/order-service/src/jobs/order-lifecycle.job";
+
+// `@packages/libs/lifecycle` is mocked above, so `scheduleJob` returns the body it was handed and
+// this export is that body at runtime - the cases below call it and pass. Its *type* is the real
+// `scheduleJob`'s return, which is a scheduled task rather than a function, so the callable shape
+// is asserted here at the boundary instead of being inferred from a mock TypeScript cannot see.
+const confirmDeliveredReceiptsJob = scheduledReceiptJob as unknown as () => Promise<void>;
 
 process.env.STRIPE_SECRET_KEY = "sk_test_receipt_retry";
 
