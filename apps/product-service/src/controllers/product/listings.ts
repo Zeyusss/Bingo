@@ -177,6 +177,7 @@ export const getFilteredProducts = async (
       page = 1,
       limit = 12,
       status = [],
+      inStock,
       sort,
       search,
     } = req.query;
@@ -219,6 +220,18 @@ export const getFilteredProducts = async (
 
     const stockFilter = stockFilterFromQuery(status);
     if (stockFilter) Object.assign(filters, stockFilter);
+
+    // The page-level availability narrowing the address carries (`?inStock=false`). The search page
+    // has read this since #2701; this endpoint ignored it, so the same link narrowed one page and
+    // did nothing on the other. Only "true" narrows, which is `searchAdvanced`'s reading too: a
+    // false value means out-of-stock items are included, and that is no constraint at all.
+    //
+    // The sidebar's own status checkboxes are the buyer's explicit answer about stock, so a status
+    // that names one wins and `inStock` only fills the gap. Without that, a page whose address says
+    // `inStock=true` could not reach its own "Out of Stock" option at all.
+    if (!stockFilter && String(inStock) === "true") {
+      filters.stock = { gt: 0 };
+    }
 
     const [products, total] = await Promise.all([
       prisma.products.findMany({

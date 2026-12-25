@@ -6,7 +6,7 @@ import ProductCard from "apps/user-ui/src/shared/components/cards/product-card";
 import axiosInstance from "apps/user-ui/src/utils/axiosInstance";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import React, { useEffect, useState, Suspense } from "react";
+import { useEffect, useState, Suspense } from "react";
 
 import { useSearchParams } from "next/navigation";
 import Footer from "apps/user-ui/src/shared/components/homepage/Footer";
@@ -30,6 +30,12 @@ const PageContent = () => {
   const [totalPages, setTotalPages] = useState(1);
   const [tempPriceRange, setTempPriceRange] = useState([0, PRICE_SLIDER_MAX]);
   const [selectedStatus, setSelectedStatus] = useState<string[]>([]);
+  // "In stock only" is on unless the address turns it off. That is the search page's rule
+  // (`filtersFromSearchParams`) and what `appendSearchFilters` writes into every URL this app
+  // makes, so an address that omits it means in stock only rather than unknown. This page used to
+  // drop the parameter entirely, which is why a link that turned it off narrowed one page and did
+  // nothing on this one.
+  const [inStockOnly, setInStockOnly] = useState(true);
   const [productSearch, setProductSearch] = useState("");
   const [debouncedProductSearch, setDebouncedProductSearch] = useState("");
   const [colorSearch, setColorSearch] = useState("");
@@ -88,6 +94,7 @@ const PageContent = () => {
     selectedColors.join(","),
     selectedSizes.join(","),
     selectedStatus.join(","),
+    inStockOnly,
     page,
     sortOption,
     itemsToShow,
@@ -122,6 +129,11 @@ const PageContent = () => {
       const uniqueStatus = [...new Set(selectedStatus)];
       params.set("status", uniqueStatus.join(","));
     }
+
+    // Only the departure is written, the way categories and status are: an address that says
+    // nothing about stock means in stock only, so writing the default would rewrite every bare
+    // /products visit's URL for a state it already had.
+    if (!inStockOnly) params.set("inStock", "false");
 
     params.set("page", page.toString());
     // Row 287, hardened after /products threw "Maximum update depth exceeded"
@@ -159,6 +171,10 @@ const PageContent = () => {
         query.set("sizes", selectedSizes.join(","));
       if (selectedStatus.length > 0)
         query.set("status", selectedStatus.join(","));
+      // The parameter the search page has sent to `search-advanced` since #2701. Sent on every
+      // request rather than only when it is off: the endpoint reads only "true", so a request
+      // that omits it is asking for out-of-stock items to be included.
+      query.set("inStock", String(inStockOnly));
       query.set("page", page.toString());
       query.set("limit", String(itemsToShow));
       if (sortOption) query.set("sort", sortOption);
@@ -199,6 +215,7 @@ const PageContent = () => {
     const sizesParam = searchParams.get("sizes");
     const pageParam = searchParams.get("page");
     const statusParam = searchParams.get("status");
+    const inStockParam = searchParams.get("inStock");
 
 
     if (categoriesParam) {
@@ -247,6 +264,10 @@ const PageContent = () => {
       setSelectedStatus(statuses);
     }
 
+    // Initialize the stock narrowing. Absent means in stock only: the same address means the same
+    // thing on the search page, and that is the contract this page was missing.
+    setInStockOnly(inStockParam !== "false");
+
     // Initialize page
     if (pageParam) {
       const pageNum = parseInt(pageParam);
@@ -275,6 +296,7 @@ const PageContent = () => {
       if (statusParam) {
         query.set("status", statusParam);
       }
+      query.set("inStock", String(inStockParam !== "false"));
       if (pageParam) {
         query.set("page", pageParam);
       } else {
@@ -523,6 +545,7 @@ const PageContent = () => {
                       selectedColors.length +
                       selectedSizes.length +
                       selectedStatus.length +
+                      (inStockOnly ? 0 : 1) +
                       (priceRange[0] !== 0 || priceRange[1] !== priceCeiling ? 1 : 0) +
                       (productSearch ? 1 : 0)
                     }
@@ -634,6 +657,26 @@ const PageContent = () => {
                 </div>
               </div>
 
+              {/* The chip the search page has had since #2701, in the same words and the same
+                  classes. A link that says ?inStock=false is a filter the buyer set, and this page
+                  used to drop it and render nothing that said so - the list on screen was the only
+                  trace, and it was the same list either way. */}
+              {inStockOnly === false && (
+                <div className="flex flex-wrap gap-2 mb-6">
+                  <span className="inline-flex items-center px-3 py-1 rounded-full text-sm bg-blue-100 text-blue-800">
+                    In stock only: off
+                    <button
+                      onClick={() => {
+                        setInStockOnly(true);
+                        setPage(1);
+                      }}
+                      className="ml-2 text-blue-600 hover:text-blue-800"
+                    >
+                      ×
+                    </button>
+                  </span>
+                </div>
+              )}
 
               {isProductLoading ? (
                 <div
