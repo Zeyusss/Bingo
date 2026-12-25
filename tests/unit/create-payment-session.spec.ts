@@ -1158,6 +1158,46 @@ describe("createPaymentSession", () => {
     delete (db as any).coupon_user_usage;
   };
 
+  it("sweeps typed-only when the string-keyed read fails, instead of sweeping nothing", async () => {
+    // The read is the one thing in the sweep that can fail without the sweep being wrong to run.
+    // Before this fallback the failure reached the block's outer catch and skipped the sweep
+    // entirely, where the block had run typed-only before the arm existed - a narrowing that
+    // reports as a log line. The case drives the failure and then asserts the sweep did its work,
+    // because a case asserting only "no throw" would pass on a fallback that silently did nothing.
+    replaceOldSession();
+    db.orders.findMany.mockImplementation(async (args: any) => {
+      if (args?.where?.sessionId === "old-session") {
+        return [{ id: "old-order", paymentIntentId: "pi_old", items: [] }];
+      }
+      // The stale sweep's own query, found typed-only: a row past its window, another session.
+      if (args?.where?.status === "pending_payment") {
+        return [{ id: "stale-order", paymentIntentId: "pi_stale", items: [] }];
+      }
+      return [];
+    });
+    const scoped = require("@packages/utils/shop-scoped-orders");
+    const readFailure = jest.spyOn(scoped, "stringKeyedOrderIdsFor").mockRejectedValue(new Error("mongo down"));
+    const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+
+    const { res } = await call();
+
+    expect(readFailure).toHaveBeenCalled();
+    // The checkout the buyer just started is unaffected by the sweep's read failing.
+    expect(res.status).toHaveBeenCalledWith(201);
+    // And the sweep still ran: the stale order is closed and its intent cancelled.
+    expect(db.orders.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: "stale-order", status: "pending_payment" }),
+        data: expect.objectContaining({ status: "abandoned" }),
+      }),
+    );
+    expect((globalThis as any).__stripe.paymentIntents.cancel).toHaveBeenCalledWith("pi_stale");
+
+    readFailure.mockRestore();
+    errorSpy.mockRestore();
+    dropCouponModels();
+  });
+
   it("releases the coupon claim the replaced session left behind, and still places the order", async () => {
     replaceOldSession();
     const { res } = await call();
