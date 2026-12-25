@@ -102,23 +102,38 @@ describe("the two _id columns and the acceptance baseline", () => {
     ]);
   });
 
-  it("states the table's size in its header, and the number it states is the table's", () => {
+  it("states the table's size and the schema's in its header, and both are the numbers it counts", () => {
     // The header is prose, and prose drifts: the count in it was unheld, so changing "Fourteen" to
     // "Nine" left every other case in this file green. This reads the word out of the guard's own
     // header and compares it to the table. It is not a restatement of the table - it is the one
     // claim the prose makes that a reader would check against `--columns`.
+    //
+    // The schema's figure drifted the other way, and this case was green over it: the header said 159
+    // while the schema declared 162, because the regex pinned 159 instead of reading the schema. Both
+    // numbers are held now - the word against the table, the figure against the schema itself, so a
+    // header that stops counting what it names reds here instead of reading as current.
     const guard = readFileSync(join(root, "scripts/check-objectid-columns.mjs"), "utf8");
-    const stated = /^\/\/ (\w+) of the schema's 159/m.exec(guard)?.[1];
+    const stated = /^\/\/ (\w+) of the schema's (\d+) `@db\.ObjectId`/m.exec(guard);
     const WORDS = [
       "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
       "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
       "nineteen", "twenty",
     ];
-    const claimed = WORDS.indexOf(String(stated ?? "").toLowerCase());
+    const claimed = WORDS.indexOf(String(stated?.[1] ?? "").toLowerCase());
     // A number this cannot read is not a number this can hold, so it fails rather than passing on a
     // word it did not recognise.
     expect(claimed).toBeGreaterThan(0);
     expect(claimed).toBe(table().length);
+
+    // Counted from the schema the guard reads, one `@db.ObjectId` per field line, rather than held as
+    // a literal here: a literal is what let the header say 159 while the schema declared 162. The
+    // count is lines matching the attribute, so a comment that mentions `@db.ObjectId` inflates it and
+    // reds this case with no column moving - a false red, which is the safe direction, but a reader
+    // meeting it should know it is possible before looking for a field that is not there.
+    const schema = readFileSync(join(root, "prisma/schema.prisma"), "utf8");
+    const declared = schema.split("\n").filter((line) => /@db\.ObjectId\b/.test(line)).length;
+    expect(declared).toBeGreaterThan(claimed);
+    expect(Number(stated?.[2])).toBe(declared);
   });
 
   it("reds on an entry the schema no longer declares, before measuring anything", () => {
