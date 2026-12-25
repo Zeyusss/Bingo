@@ -3058,6 +3058,49 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             { code: "CASE_ORDER_GONE" },
           );
         }
+        // The cap this clear records used to be a column and nothing else, so a surface reading the
+        // fold reported no obligation on a row that carries one - the last site the row
+        // `todo-01M9Q3E6YMR54D6K7J7W9VFC15` names, after four other doors taught `refund_committed`
+        // to speak (orders.ts:10491, case-decision.ts:2612, :3114 and :3456).
+        //
+        // A total, because the log carries totals: `committedMinor` is the sum of these amounts less
+        // what was released, and the figure a person types is a remainder - what the order still owes
+        // once this clear is recorded. So the amount is that remainder plus what has already gone
+        // back, which makes `committedMinor - refundedMinor` equal the cap exactly. Appending the cap
+        // alone would state a commitment smaller than the money and drive that difference negative by
+        // the settled total, which is worse than the gap this closes.
+        if (owedMinor !== null) {
+          const committedInLog = await recordOrderEventOnly(tx, {
+            orderId: order.id,
+            kind: "refund_committed",
+            actorType: "admin",
+            actorId: adminId ?? null,
+            // A person can clear the same order more than once, so the key names this clear rather
+            // than the order: a second clear is a second commitment, not a duplicate of the first.
+            discriminator: `person_cap:${order.id}:${now.toISOString()}`,
+            at: now,
+            // `manual`: the money is owed by a person, which is the window the buyer's own sentence
+            // reads. The case is named so the commitment can be traced to the door that recorded it.
+            //
+            // The figure is a MOVEMENT, not a total: the fold adds each of these to a running
+            // `committedMinor` and subtracts releases from it. It stands at the row's pre-clear
+            // `refundedMinor` (`case-reopen-refund-capacity.spec.ts` pins that equality), and the
+            // column rises by `amountMinor` in this same write. So the amount that leaves
+            // `committedMinor - refundedMinor` equal to the cap is `owedMinor + amountMinor`: the
+            // cap, plus the money this clear itself put on the books. A total
+            // (`owedMinor + refundedTotal`) overshoots by the pre-clear settled figure, and the cap
+            // alone leaves this clear's own movement uncovered.
+            data: { amountMinor: owedMinor + amountMinor, window: "manual", caseId: orderCase.id },
+          });
+          // Read, not only awaited. `count: 0` with a `seq` is a redelivery, which appends nothing on
+          // purpose; `count: 0` with `seq: null` is the row moving under this transaction, and that
+          // one rolls the clear back rather than committing an obligation whose record is missing.
+          if (committedInLog.count !== 1 && committedInLog.seq === null) {
+            throw new Error(
+              `order ${order.id}: the cap was written, but its log entry matched no row, so nothing is committed - a cap the fold cannot see is money nobody is told the shop owes`,
+            );
+          }
+        }
         // The clear carries an event of its own, in the same transaction as the clear: the mark had
         // two states and neither was in the log, so a projection could say a row was marked and
         // never that it stopped being marked. The event's instant is the write's own `now`, which is

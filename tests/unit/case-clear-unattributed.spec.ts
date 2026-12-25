@@ -155,6 +155,66 @@ describe("recording what the order still owes, on the same clear", () => {
     });
   });
 
+  it("rolls the clear back when the commitment's log entry matches no row", async () => {
+    // The safety property of the append: a cap the fold cannot see is money nobody is told the shop
+    // owes. `recordOrderEventOnly` answers `count: 0, seq: null` when its version move on the order
+    // matched no row - the row moving under this transaction - and that is the one arm this route
+    // must refuse rather than commit the figure alone. `count: 0` WITH a seq is the other arm and is
+    // a redelivery, which appends nothing on purpose.
+    //
+    // Targeted by shape rather than by call order: the write that misses here is the append's
+    // version move, which is the only `orders.updateMany` in this transaction carrying a
+    // `stateProjection`. Counting calls was the first attempt and it reddened the clear's own
+    // earlier write instead, which the route answers 409 rather than 500.
+    tx.orders.updateMany.mockImplementation(async (args: any) =>
+      args?.data?.stateProjection === undefined ? { count: 1 } : { count: 0 }
+    );
+
+    const res = await run({ amountMinor: 10_00, refundOwedMinor: 20_00 });
+
+    // Refused, and refused as a failure an admin can read: the handler answers 500 and says nothing
+    // was saved. Then the two writes that follow the append are checked directly, because a 500 is
+    // also what a throw from anywhere later in this transaction produces.
+    expect(res.status).toHaveBeenCalledWith(500);
+    expect(tx.payment_drifts.updateMany).not.toHaveBeenCalled();
+    expect(
+      tx.order_events.create.mock.calls.map((c: any[]) => c[0]?.data?.kind)
+    ).not.toContain("refund_attributed");
+  });
+
+  it("commits the person's cap to the log as a movement the fold can read back", async () => {
+    // The cap used to be a column and nothing else, so a surface reading the order's fold reported
+    // no obligation on a row that carries one. The fold adds each `refund_committed` to a running
+    // figure that already stands at the row's pre-clear settled total, and the clear raises that
+    // total by its own amount in the same write. So the movement that leaves
+    // `committedMinor - refundedMinor` equal to the figure the person typed is the cap PLUS this
+    // clear's amount: the cap alone leaves the clear's own movement uncovered, and a total
+    // overshoots by the pre-clear figure.
+    // The three figures are deliberately all different: with `refundedBefore === amountMinor` a
+    // total and a movement price the same and this case cannot tell them apart - which is how the
+    // first version of it passed the wrong value.
+    const refundedBefore = 30_00;
+    const amountMinor = 10_00;
+    const owedMinor = 20_00;
+    db.orders.findUnique.mockResolvedValue({ ...marked, refundedMinor: refundedBefore });
+    // The write re-reads the row inside its transaction, so the pre-clear total has to be there too:
+    // with the transaction client answering undefined the route priced the total at this clear's own
+    // amount, and a total and a movement then cost the same.
+    tx.orders.findUnique.mockResolvedValue({ ...marked, refundedMinor: refundedBefore });
+
+    await run({ amountMinor, refundOwedMinor: owedMinor });
+
+    const committed = tx.order_events.create.mock.calls
+      .map((call: any[]) => call[0].data)
+      .filter((data: any) => data?.kind === "refund_committed");
+    expect(committed).toHaveLength(1);
+    expect(committed[0].data.amountMinor).toBe(owedMinor + amountMinor);
+    // The invariant the row exists for, in the numbers this route wrote: the fold's commitment
+    // (the pre-clear total plus this movement) less the settled total after the clear is the figure
+    // the person recorded, not a figure off by the money that had already gone back.
+    expect(refundedBefore + committed[0].data.amountMinor - (refundedBefore + amountMinor)).toBe(owedMinor);
+  });
+
   it("writes the figure in the same operation that clears the mark", async () => {
     tx.case_events.create.mockResolvedValue({ id: "evt-3" });
     const res = await run({ amountMinor: 20_00, refundOwedMinor: 30_00 });
