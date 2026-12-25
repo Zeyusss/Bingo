@@ -55,13 +55,29 @@ const db = prisma as any;
 
 const NOTE = "الشاشة مكسورة من فوق والكرتونة كانت مفتوحة";
 
+// The dates below are relative to the run, not fixed.
+//
+// `openCase` asks `caseEligibility` whether the order's return window is still open, and that
+// answer reads the clock: the window is the delivery date plus the product's 30 days, and it
+// shuts at the end of that day in Cairo (`caseWindowClosesAt`). Fixed dates made this file a
+// calendar event. On 2026-12-25 it was green in CI at 21:46Z and red at 22:16Z, with no code
+// change behind the difference: `deliveredAt` was 2026-11-25, so the window's last day was that
+// same day and it closed at 22:00Z. The base commit reds the same five cases tonight, which is
+// what a clock in a fixture looks like.
+//
+// Ten days after delivery leaves twenty days of window, which is the state every case here is
+// written for: a delivered order, no case open, no refund on it, and a buyer still inside the
+// window. Nothing in this file asserts a date, so moving them moves no assertion.
+const DAY = 24 * 60 * 60 * 1000;
+const daysAgo = (days: number) => new Date(Date.now() - days * DAY);
+
 const request = (type: string) => ({
   id: "req-1",
   orderId: "order-1",
   type,
   message: NOTE,
-  createdAt: new Date("2026-11-01T10:00:00Z"),
-  caseUnlockedAt: new Date("2026-11-03T10:00:00Z"),
+  createdAt: daysAgo(50),
+  caseUnlockedAt: daysAgo(45),
   caseOpenedAt: null,
 });
 
@@ -88,10 +104,13 @@ beforeEach(() => {
     status: "Delivered",
     isDeleted: false,
     refundStatus: null,
-    estimatedDeliveryAt: new Date("2026-11-20T10:00:00Z"),
-    // Delivered on this date, with the 30-day window above, the deadline is 25 December
-    // 2026 - a fixed date the assertions can stand on.
-    deliveredAt: new Date("2026-11-25T10:00:00Z"),
+    estimatedDeliveryAt: daysAgo(15),
+    // Delivered ten days ago. The route takes the LATER of two arms - the estimate plus the
+    // product's 30 days, and the delivery plus the same 30 - so the delivery is the binding arm
+    // here and the window has twenty days left when the case is opened. The estimate sits five
+    // days before the delivery, as it does on a real order, and both are far enough back that
+    // `caseUnlockAt` (the estimate plus the seller's 48 hours) has passed.
+    deliveredAt: daysAgo(10),
   });
   db.order_cases.findFirst.mockResolvedValue(null);
   db.order_cases.create.mockImplementation(async ({ data }: any) => ({ id: "case-1", ...data }));
