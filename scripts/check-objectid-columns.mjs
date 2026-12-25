@@ -1,12 +1,29 @@
 // The columns below, checked for rows that are not an ObjectId - the ones where a typed read misses
 // a row and answers cleanly while doing it.
 //
-// Nine of the schema's 159 `@db.ObjectId` columns, chosen rather than sampled: every one of them is
-// filtered on by a read in the order and case paths, where a miss is a guard that lets something
-// through instead of refusing it. The rest are not covered, and this file does not claim they are -
-// a check that says "every column" over a table of nine is the defect this table's own history is
-// about, where the sentence citing it ("the only mixed column is orderId") rested on an instrument
-// that never looked at the other four.
+// Fourteen of the schema's 159 `@db.ObjectId` columns, chosen rather than derived. The failure the
+// set is for: a read filters on the column, so a value of the wrong type makes that read match
+// nothing and answer as if the row were absent - a refusal that reads empty instead of refusing, a
+// duplicate check that admits the duplicate, a list that comes back short.
+//
+// This is a chosen set and not a complete one. A column with that same failure may not be in the
+// table, and this file does not claim the other 145 are safe - only that these fourteen are checked.
+// The history it is written against is a sentence citing an instrument that never looked at the rest
+// ("the only mixed column is orderId", over a table of nine); the guard against repeating that is a
+// set that says what it is, not a set that claims to be everything. Growing it is a classification
+// per column, on evidence, and a column that belongs here and is missing is a defect in the table
+// rather than a licence to read the absence as safety.
+//
+// Two kinds of column are deliberately outside it. One whose only predicate is on a write path stays
+// out, because a write that silently matches nothing is a different failure from a read that comes
+// back empty and lets a guard pass, and one instrument reporting both would describe neither. One
+// that no read filters on at all stays out for the same reason: a wrong-typed value there is a value,
+// and no read is missing a row because of it.
+//
+// An entry naming a column the schema no longer declares is a row nobody maintains, and it is the
+// one thing this table can check about itself with no database and no inference. The run stops and
+// names it before measuring anything: a table that has drifted from the schema cannot say what it
+// measured.
 //
 //   DATABASE_URL='mongodb://...' node scripts/check-objectid-columns.mjs
 //
@@ -18,7 +35,7 @@
 // them wrong, and nothing in the code says which.
 //
 // So the question this asks is not "does a read look right" but "is the column one type".
-// Exit 0 means every row in the seven reference columns is an ObjectId, and that every row whose own
+// Exit 0 means every row in the twelve reference columns is an ObjectId, and that every row whose own
 // `_id` is not one is recorded in scripts/objectid-unaddressable.baseline.json. Exit 1 lists the
 // rows that are not, by collection and by column, so a person can decide whether they are scratch
 // data to delete or a write path nobody knows about. It reads only.
@@ -60,6 +77,18 @@ const COLUMNS = [
   { collection: "order_cases", column: "userId", label: "status" },
   { collection: "order_cases", column: "shopId", label: "status" },
   { collection: "order_cases", column: "helpRequestId", label: "status" },
+  // The blog path. Each of these is filtered on by a read - the report a seller already filed, a
+  // comment list, the like a reader already has, the report a comment already carries - so a string
+  // here is the same clean-but-wrong answer: an empty list, or a duplicate check that let one
+  // through. They are not on a refusal path, and the repair script does not convert them; see its
+  // header for why a report and a repair are not the same set here.
+  { collection: "reviewReports", column: "reviewId", label: "reviewType" },
+  { collection: "BlogComment", column: "blogId", label: "content" },
+  { collection: "BlogLike", column: "blogId", label: "userId" },
+  { collection: "BlogCommentReport", column: "commentId", label: "reason" },
+  // A user's own notification list: both reads filter on it beside the row's id, so a string here
+  // makes the list short for the one person it is about.
+  { collection: "notifications", column: "receiverId", label: "title" },
   // The row's own id. A string `_id` cannot be addressed as an ObjectId at all, so the row is
   // invisible to every typed read of its collection rather than to one column's filter - and no
   // update can repair it, which is why it is reported here and left to a person.
@@ -68,13 +97,35 @@ const COLUMNS = [
 ];
 
 /**
+ * The columns the schema declares as ObjectIds, as `collection.physicalName`.
+ *
+ * Read from `prisma/schema.prisma` and not from the database, because a query cannot tell a column
+ * that was renamed from a collection that has no rows: both answer with nothing. `@@map` gives the
+ * collection and `@map` the physical field, so an entry written the way a person reads the database
+ * (`orders._id`) resolves to the field that declares it. `OBJECTID_SCHEMA` points it at a copy, which
+ * is how the unit case drives a schema that has lost a column.
+ */
+const schemaColumns = (file = process.env.OBJECTID_SCHEMA || new URL("../prisma/schema.prisma", import.meta.url)) => {
+  const text = fs.readFileSync(file, "utf8");
+  const found = new Set();
+  for (const [, model, body] of text.matchAll(/^model\s+(\w+)\s*\{([\s\S]*?)^[ \t]*\}/gm)) {
+    const collection = body.match(/@@map\("([^"]+)"\)/)?.[1] ?? model;
+    for (const [, field, tail] of body.matchAll(/^[ \t]*(\w+)[ \t]+String\??[ \t]+([^\n]*@db\.ObjectId[^\n]*)/gm)) {
+      const physical = tail.match(/@map\("([^"]+)"\)/)?.[1] ?? field;
+      found.add(`${collection}.${physical}`);
+    }
+  }
+  return found;
+};
+
+/**
  * Whether a column is accepted by row id against the baseline rather than failed on sight.
  *
  * A named function because this is a decision about the table, not a property of a string: the case
  * that pins it reads the whole table through `--columns` and compares the two lists, so a widening -
  * `endsWith("Id")`, a hand-written list, `true` - changes the answer it prints and reds there. A
  * predicate the case can only see as a substring can be widened past it: `column === "_id" ||
- * column.endsWith("Id")` contains the substring the old case looked for and softens all seven
+ * column.endsWith("Id")` contains the substring the old case looked for and softens all twelve
  * reference columns, whose rows `idRows` never returns and `verdict` therefore passes with zero.
  */
 export const isAcceptanceBearing = (column) => column === "_id";
@@ -197,7 +248,7 @@ const unparsableStrings = async (collection, column) => {
 const main = async () => {
   // The routing, printed as the table it is, with no database: which columns are acceptance-bearing
   // and which are not. This is what the unit case compares, so the decision is pinned as an answer
-  // over nine entries rather than as three strings in the source.
+  // over fourteen entries rather than as three strings in the source.
   // The row printer, as an answer over rows handed to it, with no database: this is what the unit
   // case compares, so the difference between a convertible string and a thrower is pinned at the
   // line the report prints rather than in the shape of the code that builds it.
@@ -217,6 +268,20 @@ const main = async () => {
   }
 
   let failed = 0;
+
+  // The table against the schema it describes, before any database. An entry whose column the schema
+  // no longer declares is a row nobody maintains, and it is the one check the table can make about
+  // itself: a query cannot tell a renamed column from an empty collection, so this reads the schema
+  // and stops rather than printing "no rows" over a column that is not there.
+  const declared = schemaColumns();
+  const stale = COLUMNS.filter((entry) => !declared.has(`${entry.collection}.${entry.column}`));
+  if (stale.length > 0) {
+    for (const { collection, column } of stale) {
+      console.error(`${collection}.${column}: prisma/schema.prisma declares no @db.ObjectId column of that name, so this entry measures nothing - drop it or fix the name.`);
+    }
+    console.error(`${stale.length} of ${COLUMNS.length} entries no longer match the schema. Nothing was measured: a table that has drifted from the schema cannot say what it measured.`);
+    return 1;
+  }
 
   for (const { collection, column, label } of COLUMNS) {
     const counts = await typeCounts(collection, column);
