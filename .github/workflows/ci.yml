@@ -862,3 +862,74 @@ jobs:
           if [ "${{ steps.unit.outcome }}" = "failure" ]; then
             node scripts/name-failing-cases.js --log /tmp/ci-logs/unit.log --flavour jest
           fi
+
+  # The one job that can write the shared Nx Cloud cache, and the only one that holds a read-write
+  # token.
+  #
+  # Why it is its own job rather than a token inside `main`: an environment secret reaches only a job
+  # that declares that environment, and `environment:` cannot be conditional - so the token cannot go
+  # on `main`, which runs on `pull_request` as well as on a push. A job whose trigger is a push to
+  # `master` and nothing else is the only shape in which a pull-request build cannot inherit it by any
+  # route.
+  #
+  # Why the Nx steps are not moved out of `main`: `main` is the only job that runs the unit suite.
+  # Taking `build` and `test` out of it would leave a pull request running neither while `main` still
+  # reports success as a required check, which is a hole that looks exactly like a pass. So `main`
+  # keeps them, and a master push runs them twice - once there without a token, once here with one.
+  # The second run is minutes on a public repository and buys the cache write.
+  #
+  # Why the steps are gated on a variable rather than on a job-level `if:`: a job-level `if:` cannot
+  # read `secrets`, and the secret does not exist yet. Until it does, this job reports its state and
+  # skips every step, so landing this changes nothing and no master push goes red for a token nobody
+  # has created. The day the token exists in `nx-cloud-protected`, the steps start running with no
+  # further change.
+  #
+  # Why the job's own `env` carries a marker and not the token: a job-level `env` reaches every step,
+  # including `actions/checkout`, `npm ci` and any dependency's install script. `npm ci` runs this
+  # repository's `postinstall` and every dependency's lifecycle script, so a token there would be
+  # readable by all of them - the same exposure one level in. The secret is therefore set on the two
+  # Nx steps alone, and the marker is what the gates read. `secrets` is readable in a job-level `env`
+  # and `env` is readable in a step's `if`, which is why the marker can do the work the secret cannot.
+  cache-warm:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    environment: nx-cloud-protected
+    env:
+      NX_TOKEN_PRESENT: ${{ secrets.NX_CLOUD_ACCESS_TOKEN && 'present' || '' }}
+    steps:
+      - name: Say which state this job is in
+        run: |
+          if [ "${NX_TOKEN_PRESENT}" = "present" ]; then
+            echo "cache-warm: a read-write token is present, so this run may write the shared cache."
+          else
+            echo "cache-warm: no token in the nx-cloud-protected environment yet, so every step below is skipped and this run writes nothing. Create nothing else: the environment exists with a deployment branch policy that allows master only, and the only step left is to store the Nx Cloud token in that environment as NX_CLOUD_ACCESS_TOKEN. Do not add required reviewers to it, because with reviewers every master push waits for an approval before it can warm the cache."
+          fi
+      - uses: actions/checkout@v4
+        if: env.NX_TOKEN_PRESENT == 'present'
+        with:
+          filter: tree:0
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        if: env.NX_TOKEN_PRESENT == 'present'
+        with:
+          node-version-file: .nvmrc
+          cache: "npm"
+      - if: env.NX_TOKEN_PRESENT == 'present'
+        run: npm ci --legacy-peer-deps
+      - if: env.NX_TOKEN_PRESENT == 'present'
+        run: npx prisma generate
+      # The same two commands `main` runs, with the placeholders the build-time refusal in each app's
+      # next.config.js needs. `.invalid` is reserved and can never resolve.
+      - if: env.NX_TOKEN_PRESENT == 'present'
+        run: npx nx affected -t build
+        env:
+          # The token reaches these two steps and no other: this is where it is read.
+          NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN }}
+          NEXT_PUBLIC_SERVER_URL: https://example.invalid
+          NEXT_PUBLIC_SERVER_URI: https://example.invalid
+          NEXT_PUBLIC_SELLER_SERVER_URI: https://example.invalid
+          NEXT_PUBLIC_USER_UI_LINK: https://example.invalid
+      - if: env.NX_TOKEN_PRESENT == 'present'
+        run: npx nx affected -t test --exclude="*-e2e,@auth-service/*-e2e"
+        env:
+          NX_CLOUD_ACCESS_TOKEN: ${{ secrets.NX_CLOUD_ACCESS_TOKEN }}
