@@ -13,14 +13,17 @@
 // Delivered  received, or auto-confirmed after the cash-on-delivery window
 // Cancelled  legacy, and no writer sets it any more: the cancel paths write `status: "Cancelled"`
 //            and leave this column at the parcel's last real step, because the ending is the
-//            log's own fact (`wasCancelled`). It stays for rows written before that change and
-//            for nothing else, and no such row can hold it beside a live status: every writer
-//            that ever set it set `status: "Cancelled"` in the same write (d0f2cc787,
-//            50baccdec, 890c19d01), the writer that removed it did so on rows already carrying
-//            that status (0d29251be), and the receipt confirmation - the only writer that can
-//            move a status off cancelled - refuses a cancelled row. Deleting this member would
-//            turn those rows into `{ kind: "unrecognised" }` and print "Status not recognised"
-//            on a buyer's page, which is why it is a display arm rather than a value.
+//            log's own fact (`wasCancelled`). It stays for rows written before that change.
+//            Every writer that ever set it set `status: "Cancelled"` in the same write
+//            (d0f2cc787, 50baccdec, 890c19d01), and the writer that removed it did so on rows
+//            already carrying that status (0d29251be). But such a row can still hold it beside a
+//            live status: `cancellation_reverted` puts the row's own delivery value back
+//            (orders.ts:9992), and a dispute resolved as delivered writes `status: "Paid"` and
+//            touches this column not at all (orders.ts:6360) - either moves the status and
+//            leaves the member behind. So it is a display arm and must not be deleted: deleting
+//            it turns those rows into `{ kind: "unrecognised" }` and prints "Status not
+//            recognised" on a buyer's page. The receipt confirmation's refusal of a cancelled
+//            row is one route's reason, not the reason that shape is impossible.
 //
 // An order created before this field existed reads as absent, which every
 // consumer already treats as "Ordered".
