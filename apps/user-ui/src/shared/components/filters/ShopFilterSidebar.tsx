@@ -102,9 +102,20 @@ const ShopFilterSidebar: React.FC<ShopFilterSidebarProps> = ({
         ref={sidebarRef}
         data-testid="shop-filter-panel"
         aria-hidden={!isOpen}
-        className={`fixed top-0 left-0 h-full w-80 max-w-[85vw] bg-white shadow-2xl z-50 transform transition-transform duration-300 ease-in-out ${
+        className={`fixed top-0 left-0 h-full w-80 max-w-[85vw] bg-white shadow-2xl z-50 transform ${
           isOpen ? 'translate-x-0 visible' : '-translate-x-full invisible'
         }`}
+        style={{
+          // The slide is the transform; visibility is the tab-order half, and it must not flip in
+          // the same commit as the class change - a 300ms slide on an element that is already
+          // invisible is a panel that slides in and vanishes out. Delayed on close by the slide's
+          // own duration and immediate on open, so it is visible while it moves and leaves the tab
+          // order only once it has left the screen. Two values, in `transitionProperty` order.
+          transitionProperty: "transform, visibility",
+          transitionDuration: "300ms",
+          transitionTimingFunction: "ease-in-out",
+          transitionDelay: isOpen ? "0s, 0s" : "0s, 300ms",
+        }}
       >
         <div className="flex flex-col h-full">
           <div className="flex items-center justify-between p-4 border-b border-gray-200">
