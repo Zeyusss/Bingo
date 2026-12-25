@@ -130,7 +130,13 @@ jest.mock("@packages/libs/prisma", () => {
     // Row 729: a decision that keeps the money completes the order, and
     // completion needs the buyer.
     users: { findUnique: jest.fn() },
-    ledger_entries: { findFirst: jest.fn(), findMany: jest.fn(async () => []) },
+    ledger_entries: {
+      findFirst: jest.fn(),
+      findMany: jest.fn(async () => []),
+      // The case read's hand-payout answer is one aggregate over this table now (19 Dec row, the
+      // figure beside the flag), so a double without it throws inside the route.
+      aggregate: jest.fn(async () => ({ _sum: { amountMinor: 0 }, _count: { _all: 0 } })),
+    },
     // Same read, on the plain client: the belt that runs after the commit writes through
     // this one, so it has to answer the chargeback planning read too. See the note on the
     // transactional fake above for why it is empty here.

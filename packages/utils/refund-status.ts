@@ -29,6 +29,23 @@ export const caseHandPayoutAnswer = (payload: unknown): boolean | undefined => {
   const answer = (payload as { handPayoutRecorded?: unknown } | null | undefined)?.handPayoutRecorded;
   return typeof answer === "boolean" ? answer : undefined;
 };
+
+/**
+ * The figure that goes with that answer: what a person is recorded as having paid this case by hand,
+ * in minor units, read from the same response root.
+ *
+ * Absent is the third answer here too. A failed lookup leaves the key off rather than sending 0, so
+ * `undefined` means "nobody measured this" and a sentence that needs a figure falls back rather than
+ * printing one nobody read. A 0 does arrive on a successful read that found no row, and this
+ * answers `undefined` for it because a figure of nothing is not a figure to name - the boolean
+ * beside it is what says whether a payout was recorded. Zero is not a possible *ledger* answer:
+ * `case-decision.ts` refuses to write a `cod_settlement` row with `amountMinor <= 0`, so a payout
+ * row that adds up to nothing is not a row this system writes.
+ */
+export const caseHandPayoutMinor = (payload: unknown): number | undefined => {
+  const figure = (payload as { handPayoutRecordedMinor?: unknown } | null | undefined)?.handPayoutRecordedMinor;
+  return typeof figure === "number" && Number.isFinite(figure) && figure > 0 ? figure : undefined;
+};
 import { refundOwedReading } from "@packages/utils/order-status";
 import type { MoneyOutcome } from "@packages/utils/money-outcome";
 import { isCashOnDelivery } from "@packages/utils/payment-method";

@@ -20,7 +20,7 @@ jest.mock("@packages/libs/prisma", () => ({
     products: { findMany: jest.fn() },
     users: { findUnique: jest.fn() },
     shops: { findUnique: jest.fn() },
-    ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },
+    ledger_entries: { findFirst: jest.fn().mockResolvedValue(null), aggregate: jest.fn() },
     // The detail's case reads are the both-types aggregation now: `aggregateRaw`, and the row
     // filtering and ordering happen in the controller, so these cases pin the read's decision
     // rather than a fake's imitation of a Prisma query.
@@ -91,6 +91,7 @@ beforeEach(() => {
   // but keeps whatever implementation the previous test installed, and this read now asks the ledger a
   // second question on the admin arm.
   db.ledger_entries.findFirst.mockResolvedValue(null);
+  db.ledger_entries.aggregate.mockResolvedValue({ _sum: { amountMinor: 0 }, _count: { _all: 0 } });
   db.order_cases.aggregateRaw.mockResolvedValue([
     {
       _id: { $oid: "64c1d2e3f4a5b6c7d8e9f0a1" },
@@ -132,14 +133,17 @@ it("asks for the case carrying the refund evidence, not the newest one", async (
 // names the payer, so it needs the fact, and it asks the same helper the case panel's read asks so the
 // card and the panel cannot put two questions to the ledger.
 it("carries whether a person paid the case's refund, from the ledger", async () => {
-  db.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-1" });
+  db.ledger_entries.aggregate.mockResolvedValue({ _sum: { amountMinor: 30000 }, _count: { _all: 1 } });
 
   const { res } = await run("admin");
 
   expect(res.json.mock.calls[0][0].order.handPayoutRecorded).toBe(true);
-  expect(db.ledger_entries.findFirst).toHaveBeenCalledWith({
+  // One aggregate answers both the word and the figure, so this card and the case panel cannot put
+  // two questions to the ledger about the same money.
+  expect(db.ledger_entries.aggregate).toHaveBeenCalledWith({
     where: { caseId: "64c1d2e3f4a5b6c7d8e9f0a1", entryType: "cod_settlement", direction: "debit" },
-    select: { id: true },
+    _sum: { amountMinor: true },
+    _count: { _all: true },
   });
 });
 
@@ -152,7 +156,7 @@ it("says no hand payout was recorded when the ledger holds no such debit", async
 // A failed lookup is not "no hand payout". The card prints a third word for an unanswered read, and
 // it can only do that if the payload leaves the field off instead of answering false.
 it("sends no flag when the ledger lookup fails, rather than answering that nobody paid", async () => {
-  db.ledger_entries.findFirst.mockRejectedValue(new Error("the ledger is down"));
+  db.ledger_entries.aggregate.mockRejectedValue(new Error("the ledger is down"));
 
   const { res, next } = await run("admin");
 

@@ -194,6 +194,16 @@ type ReopenState = { available: boolean; refusal: { code: string; message: strin
 const handPayoutAnswerIn = (data: any): boolean | undefined =>
   typeof data?.handPayoutRecorded === "boolean" ? data.handPayoutRecorded : undefined;
 
+// The figure that belongs to that answer: what a person is recorded as having paid this case by hand,
+// in minor units. Absent when the read did not answer it, and absent is not 0 - a sentence that needs
+// a figure falls back to the unnamed one rather than printing a figure nobody measured.
+const handPayoutMinorIn = (data: any): number | undefined =>
+  typeof data?.handPayoutRecordedMinor === "number" &&
+  Number.isFinite(data.handPayoutRecordedMinor) &&
+  data.handPayoutRecordedMinor > 0
+    ? data.handPayoutRecordedMinor
+    : undefined;
+
 /**
  * The reference the hand payout was recorded with, in the same three states the answer above has.
  *
@@ -448,6 +458,10 @@ export default function CaseRefundPanel({
   // above this panel prints a third word for it, and two words for one payout on one screen is the
   // disagreement this panel exists to stop (row 2617).
   const [handPayoutRecorded, setHandPayoutRecorded] = useState<boolean | undefined>(undefined);
+  // The figure that answer carries, from the same read and the same aggregate behind it. Kept apart
+  // from `settledSinceDecisionMinor` below, which is every settlement since the decision from any
+  // source: this one is what a person paid, and only the ledger says it.
+  const [handPayoutRecordedMinor, setHandPayoutRecordedMinor] = useState<number | undefined>(undefined);
   // The reference that payout was recorded with, from the same read. Held apart from the click's own
   // `recordedReference` below: that one answers a click that is still in memory, and this one answers
   // a row somebody reloaded.
@@ -587,6 +601,7 @@ export default function CaseRefundPanel({
           setSettledAt(res?.data?.refundSettledAt ?? null);
           setOrderRefundStatus(res?.data?.orderRefundStatus ?? null);
           setHandPayoutRecorded(handPayoutAnswerIn(res?.data));
+        setHandPayoutRecordedMinor(handPayoutMinorIn(res?.data));
         setHandPayoutReference(handPayoutReferenceIn(res?.data));
           setHandPayoutMemo(handPayoutMemoIn(res?.data));
           setOrderRefundOwedMinor(readMinor(res?.data?.orderRefundOwedMinor));
@@ -788,17 +803,37 @@ export default function CaseRefundPanel({
   // The figure is the decision less what is still owed, which by identity is the order's marker less
   // the base it stood at when the decision wrote its cap - everything that settled since the
   // decision, from the provider, from a person, or from both. So neither the sentence nor the word
-  // may call it a hand payment: the case's own record of a hand payout is a separate fact
-  // (`handPayoutRecorded`) and it carries no figure, so a row where the provider returned 20.00 and a
-  // person paid 30.00 has 50.00 here and one payer named on the case. The panel says what it can
-  // prove - this much of the decision is back, this much is still owed - and leaves who sent it to
-  // the case's own log.
+  // may call it a hand payment: it is every settlement since the decision, and a row where the
+  // provider returned 20.00 and a person paid 30.00 has 50.00 here.
+  //
+  // What names the payer is the ledger's own figure beside it - `handPayoutRecordedMinor`, from the
+  // same aggregate as `handPayoutRecorded`. When the read answered it the sentence names what a
+  // person paid and keeps this total as the total; when it did not, the sentence falls back to the
+  // unnamed form rather than printing a figure nobody measured. The word above is unchanged: it
+  // reads the answer, not the figure.
   const settledSinceDecisionMinor =
     payableMinor !== null ? Math.max(0, decisionMinor - payableMinor) : 0;
   // Only on a waiting row. A decided case's state cell describes the case's own refund state, and the
   // money that came back is what the figure cell prints there; the partial word is about a row that
   // still owes a person's payout.
   const partlySettled = waiting && payableMinor !== null && settledSinceDecisionMinor > 0;
+  // The partly-settled sentence, built here so the two shapes stay one string each rather than a
+  // nested ternary in the JSX. The hand figure is named only when the read answered it: the two
+  // facts this screen always has are how much of the decision is back and how much is owed.
+  const partlySettledSentence =
+    payableMinor === null
+      ? ""
+      : handPayoutRecordedMinor !== undefined
+        ? `This order's refund was decided by hand, and part of it has come back: a person is recorded as having paid ${formatEgp(
+            handPayoutRecordedMinor / 100,
+          )} of this decision by hand, ${formatEgp(settledSinceDecisionMinor / 100)} of it is recorded as returned in all, and ${formatEgp(
+            payableMinor / 100,
+          )} is still owed. The money moves outside this dashboard: pay the buyer the rest, then record it here.`
+        : `This order's refund was decided by hand, and part of it has come back: ${formatEgp(
+            settledSinceDecisionMinor / 100,
+          )} of this decision is recorded as returned, and ${formatEgp(
+            payableMinor / 100,
+          )} is still owed. The money moves outside this dashboard: pay the buyer the rest, then record it here.`;
   // A ledger row with nothing settled since the decision: a person is on record as having paid this
   // case, and none of this decision's money has come back. "Refund paid by hand" would claim the
   // decision went back when the marker says none of it did, so the cell names the mechanism instead.
@@ -948,6 +983,7 @@ export default function CaseRefundPanel({
         // read, so after this screen recorded a payout the cell still had the flag false and printed
         // the order's word rather than the ledger's on the very path that just wrote the row.
         setHandPayoutRecorded(handPayoutAnswerIn(fresh?.data));
+        setHandPayoutRecordedMinor(handPayoutMinorIn(fresh?.data));
         setHandPayoutReference(handPayoutReferenceIn(fresh?.data));
         setHandPayoutMemo(handPayoutMemoIn(fresh?.data));
         setOrderRefundOwedMinor(readMinor(fresh?.data?.orderRefundOwedMinor));
@@ -1114,6 +1150,7 @@ export default function CaseRefundPanel({
         setOrderStamp(data.orderStamp ?? null);
         setOrderRefundStatus(data.orderRefundStatus ?? null);
         setHandPayoutRecorded(handPayoutAnswerIn(data));
+        setHandPayoutRecordedMinor(handPayoutMinorIn(data));
         setHandPayoutReference(handPayoutReferenceIn(data));
         setHandPayoutMemo(handPayoutMemoIn(data));
         setSettledMinor(readMinor(data.refundSettledMinor));
@@ -1362,9 +1399,7 @@ export default function CaseRefundPanel({
                       // figure carries its own word, so "30.00 EGP is still owed" cannot be read as
                       // the whole decision, and the returned figure names no sender - it is the
                       // marker's movement, and on a mixed row two senders made it.
-                      ? `This order's refund was decided by hand, and part of it has come back: ${formatEgp(
-                          settledSinceDecisionMinor / 100,
-                        )} of this decision is recorded as returned, and ${formatEgp(payableMinor / 100)} is still owed. The money moves outside this dashboard: pay the buyer the rest, then record it here.`
+                      ? partlySettledSentence
                       : "This order's refund was decided by hand and has not been paid out yet. The money moves outside this dashboard: pay the buyer, then record it here."}
           </p>
         ) : recorded ? null : taken ? (

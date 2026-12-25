@@ -1116,13 +1116,18 @@ it("offers no close on a row the read says was settled by another case", async (
 // it stood at when the decision wrote its cap - so it can be money from the provider, from a person, or
 // from both on one row. That is why neither the word nor the sentence calls it a hand payment: on the
 // row below, 30.00 was paid by hand and 20.00 came back from the provider.
-const partialCase = (settledMinor: number, handPayoutRecorded: boolean | undefined) =>
+const partialCase = (
+  settledMinor: number,
+  handPayoutRecorded: boolean | undefined,
+  handPayoutRecordedMinor?: number,
+) =>
   panelBody(handCase({ decisionAmountMinor: 8000, refundOwedMinor: 8000 }), {
     orderRefundStatus: "manual_pending",
     refundSettledMinor: settledMinor,
     refundSettledBaseMinor: 0,
     refundSettledAt: "2026-12-10T06:00:00.000Z",
     ...(handPayoutRecorded === undefined ? {} : { handPayoutRecorded }),
+    ...(handPayoutRecordedMinor === undefined ? {} : { handPayoutRecordedMinor }),
   });
 
 const cellUnder = (label: string): string =>
@@ -1167,6 +1172,38 @@ it("prices a row the provider partly returned as the marker's movement, not as a
   // The returned figure is the marker's movement, not a hand payment: the case's own event is the only
   // record of who sent the 30.00, and the panel does not claim the 50.00 for a person.
   expect(screen.queryByText(/recorded as paid/)).toBeNull();
+});
+
+it("names what a person paid when the read answered the figure, and keeps the total as the total", async () => {
+  // The row this cut exists for: 20.00 back from the provider and 30.00 paid by hand. Before the
+  // figure travelled, the sentence could only say 50.00 had come back and name no sender.
+  getMock.mockResolvedValue(partialCase(5000, true, 3000));
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await waitFor(() => expect(screen.getByText("Amount to pay the buyer")).toBeTruthy());
+
+  expect(cellUnder("Refund state")).toBe("Refund partly settled");
+  expect(cellUnder("Amount to pay the buyer")).toBe("30.00 EGP");
+  expect(
+    screen.getByText(
+      /a person is recorded as having paid 30\.00 EGP of this decision by hand, 50\.00 EGP of it is recorded as returned in all, and 30\.00 EGP is still owed/,
+    ),
+  ).toBeTruthy();
+});
+
+it("falls back to the unnamed sentence on a payload that carries no figure", async () => {
+  // The same row from a read that did not answer the figure - an older payload, or a lookup that
+  // failed. The sentence must not print a figure nobody measured, so it says what it always said.
+  getMock.mockResolvedValue(partialCase(5000, true));
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  await waitFor(() => expect(screen.getByText("Amount to pay the buyer")).toBeTruthy());
+
+  expect(
+    screen.getByText(
+      /part of it has come back: 50\.00 EGP of this decision is recorded as returned, and 30\.00 EGP is still owed/,
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByText(/recorded as having paid/)).toBeNull();
+  expect(screen.queryByText(/paid 0\.00 EGP/)).toBeNull();
 });
 
 it("says nothing has been paid when the ledger names a payer and no money has come back", async () => {

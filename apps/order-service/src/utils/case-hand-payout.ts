@@ -13,13 +13,39 @@ import prisma from "@packages/libs/prisma";
 import { LEDGER_DIRECTION } from "@packages/utils/seller-ledger";
 import { HEADLINE_CASH_ENTRY } from "./order-headline";
 
-export const handPayoutRecordedForCase = async (caseId: string): Promise<boolean> => {
-  const row = await prisma.ledger_entries.findFirst({
-    where: { caseId, entryType: HEADLINE_CASH_ENTRY, direction: LEDGER_DIRECTION.debit },
-    select: { id: true },
-  });
-  return row !== null;
+export type HandPayoutRecordedFacts = {
+  /** Whether the ledger carries a payout row at all - the answer the boolean reader below returns. */
+  recorded: boolean;
+  /** What those rows add up to, in minor units. 0 when there are no rows. */
+  minor: number;
 };
+
+/**
+ * The ledger's answer about a hand payout on this case, in one read: whether a person paid, and how
+ * much.
+ *
+ * Both answers come out of one query on purpose. The panel's sentence names a figure beside the word,
+ * and a second query would let the word and the figure answer two different questions - the shape
+ * this exists to remove rather than to move, and the reason the where clause below is written once
+ * (row 2617's rule).
+ *
+ * `recorded` is row existence and not `minor > 0`: every reader that came before asked whether the
+ * row was there, and a debit of nothing would still be the platform recording a payout.
+ */
+export const handPayoutRecordedFactsForCase = async (caseId: string): Promise<HandPayoutRecordedFacts> => {
+  const total = await prisma.ledger_entries.aggregate({
+    where: { caseId, entryType: HEADLINE_CASH_ENTRY, direction: LEDGER_DIRECTION.debit },
+    _sum: { amountMinor: true },
+    _count: { _all: true },
+  });
+  return {
+    recorded: (total?._count?._all ?? 0) > 0,
+    minor: total?._sum?.amountMinor ?? 0,
+  };
+};
+
+export const handPayoutRecordedForCase = async (caseId: string): Promise<boolean> =>
+  (await handPayoutRecordedFactsForCase(caseId)).recorded;
 
 /**
  * The reference the hand payout for this case was recorded with, or null when that row carries none.

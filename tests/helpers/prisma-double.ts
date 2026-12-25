@@ -703,6 +703,33 @@ export const prismaDouble = (
         const row = table().find((r) => matches(r, args?.where));
         return row ? project(row, args?.select) : null;
       },
+      // The one aggregate this double answers: a sum and a row count over a `where`, which is the
+      // shape the case read's hand-payout answer asks for (the figure beside the flag, 19 Dec row).
+      // Everything else an aggregate can carry - `_avg`, `_min`, `_max`, an offset, an order - is
+      // refused rather than ignored: answering without doing it would be a read the case never made,
+      // which is this file's rule everywhere else.
+      aggregate: async (args: any = {}) => {
+        checkQueryArgs(args, "findMany");
+        checkFields(model, args?.where, "where");
+        const refused = ["_avg", "_min", "_max", "orderBy", "take", "skip"].filter((key) => args?.[key] !== undefined);
+        if (refused.length > 0) {
+          fail(`the double does not implement \`${refused.join("`, `")}\` on aggregate: only \`_sum\` and \`_count._all\` are answered`);
+        }
+        entry("aggregate", args);
+        const found = table().filter((r) => matches(r, args?.where));
+        const out: any = {};
+        const summed: any = {};
+        for (const [field, wanted] of Object.entries(args?._sum ?? {})) {
+          if (!wanted) continue;
+          summed[field] = found.reduce(
+            (total, row) => total + (typeof (row as any)[field] === "number" ? (row as any)[field] : 0),
+            0,
+          );
+        }
+        if (Object.keys(summed).length > 0) out._sum = summed;
+        if (args?._count?._all) out._count = { _all: found.length };
+        return out;
+      },
       findMany: async (args: any = {}) => {
         checkQueryArgs(args, "findMany");
         checkFields(model, args?.where, "where");

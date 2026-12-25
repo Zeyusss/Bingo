@@ -18,7 +18,7 @@ import { conversionFieldOf, conversionValueOf } from "../../utils/conversion-fai
 import { readCasePage, type UnreadableCaseDocument } from "../../utils/case-page-read";
 import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 import { HAND_PAYOUT_SECOND_CASE_MESSAGE } from "../../utils/case-refusal-messages";
-import { handPayoutMemoForOrder, handPayoutRecordedForCase, handPayoutRecordedForOrder, handPayoutReferenceForCase, type HandPayoutMemo } from "../../utils/case-hand-payout";
+import { handPayoutMemoForOrder, handPayoutRecordedFactsForCase, handPayoutRecordedForOrder, handPayoutReferenceForCase, type HandPayoutMemo } from "../../utils/case-hand-payout";
 import {
   CASE_TYPES,
   adminRequestDueAt,
@@ -1624,6 +1624,11 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     // admin's card prints a word for that answer, and the buyer's sentences refuse the payer claim
     // on it rather than guessing one.
     let handPayoutRecorded: boolean | undefined;
+    // The figure that belongs to that answer, from the same aggregate rather than a second query: what
+    // a person is recorded as having paid this case by hand, in minor units. Absent for the same
+    // reason the answer above is - a failed read, or a role the read never ran for - and never 0 in
+    // its place, because 0 is this read claiming it asked the ledger and found nothing.
+    let handPayoutRecordedMinor: number | undefined;
     // Admin only, beside the answer it belongs to: the reference is a fact about the platform's own
     // transfer, and the panel that reconciles it is the operator's.
     let handPayoutReference: string | null | undefined;
@@ -1683,7 +1688,9 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
         reconciliationKind: order?.reconciliationKind ?? null,
         reconciliationReason: order?.reconciliationReason ?? null,
       };
-      handPayoutRecorded = await handPayoutRecordedForCase(orderCase.id);
+      const handPayoutFacts = await handPayoutRecordedFactsForCase(orderCase.id);
+      handPayoutRecorded = handPayoutFacts.recorded;
+      handPayoutRecordedMinor = handPayoutFacts.minor;
       handPayoutReference = await handPayoutReferenceForCase(orderCase.id);
       handPayoutMemo = await handPayoutMemoForOrder(prisma, String(orderCase.orderId));
       refundSettledMinor = order?.refundSettledMinor ?? null;
@@ -1703,12 +1710,16 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     // payer named", which is true, where a `false` would be this read claiming it asked and found
     // nothing.
     if (isBuyer) {
-      handPayoutRecorded = await handPayoutRecordedForCase(orderCase.id).catch((err: unknown) => {
+      const buyerHandPayout = await handPayoutRecordedFactsForCase(orderCase.id).catch((err: unknown) => {
         logger.warning(
           `case read: hand payout lookup failed for case ${orderCase.id}: ${(err as Error)?.message ?? String(err)}`,
         );
         return undefined;
       });
+      // The answer only. The figure beside it is the admin panel's - no buyer screen names a
+      // figure a person paid, and a field nothing reads is a field that drifts (the rule the
+      // seller's copy follows for both).
+      handPayoutRecorded = buyerHandPayout?.recorded;
     }
     // Row 1302: whether the admin's reopen control may be offered, and if not, why - from
     // the reopen route's own refusal function, so the sentence on the screen is the
@@ -1780,6 +1791,13 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       // Off the payload entirely for the seller and for a lookup that did not answer: an absent key is
       // the honest shape for both, and a `false` in its place is a claim about who paid.
       ...(handPayoutRecorded === undefined ? {} : { handPayoutRecorded }),
+      // Beside the answer it belongs to, and absent for the same reasons - a failed read, the
+      // buyer's copy, the seller's. A 0 is a real answer and it does travel: a successful read that
+      // found no payout row sends 0, which is this read saying it asked and found nothing. The key
+      // is off only when the read did not answer, so an absent key and a 0 stay distinguishable -
+      // and both readers below require a figure above 0 before naming one, which is what keeps
+      // "a person paid 0.00" off the screen.
+      ...(handPayoutRecordedMinor === undefined ? {} : { handPayoutRecordedMinor }),
       // Absent for every role the read never ran for, like the answer above it - and null is a real
       // answer here: a payout recorded before the route required a reference carries none.
       ...(handPayoutReference === undefined ? {} : { handPayoutReference }),

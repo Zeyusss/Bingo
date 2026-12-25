@@ -84,29 +84,33 @@ beforeEach(() => {
   db.ledger_entries.findFirst.mockResolvedValue(null);
   db.ledger_entries.findMany.mockResolvedValue([]);
   db.ledger_entries.count.mockResolvedValue(0);
-  db.ledger_entries.aggregate.mockResolvedValue({ _sum: { amountMinor: 0 } });
+  db.ledger_entries.aggregate.mockResolvedValue({ _sum: { amountMinor: 0 }, _count: { _all: 0 } });
 });
 
 describe("the hand-payout flag on the case read", () => {
   it("is true when the settle route's own debit exists for this case", async () => {
-    db.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-1" });
+    db.ledger_entries.aggregate.mockResolvedValue({ _sum: { amountMinor: 30000 }, _count: { _all: 1 } });
 
     const body = await readAsAdmin();
 
     expect(body.handPayoutRecorded).toBe(true);
     // Scoped to this case, this entry type and the debit side. A widened question - any ledger row
     // on the case, or either direction - would answer true for a credit the seller's wallet wrote.
-    expect(db.ledger_entries.findFirst).toHaveBeenCalledWith({
+    expect(db.ledger_entries.aggregate).toHaveBeenCalledWith({
       where: { caseId: CASE_ID, entryType: "cod_settlement", direction: "debit" },
-      select: { id: true },
+      _sum: { amountMinor: true },
+      _count: { _all: true },
     });
+    // One read, not two: the figure and the word come out of the same aggregate, so they cannot
+    // answer two different questions about the same money.
+    expect(db.ledger_entries.aggregate).toHaveBeenCalledTimes(1);
   });
 
   it("is false when the case settled with no such debit, which is both no-payout closes", async () => {
     const body = await readAsAdmin();
 
     expect(body.handPayoutRecorded).toBe(false);
-    expect(db.ledger_entries.findFirst).toHaveBeenCalled();
+    expect(db.ledger_entries.aggregate).toHaveBeenCalled();
   });
 
   // The reference the payout was recorded with, off the same row this flag counts. Without it the
@@ -114,6 +118,7 @@ describe("the hand-payout flag on the case read", () => {
   // reference is the only thing tying the ledger row to a bank statement.
   it("carries the reference the same ledger row was recorded with", async () => {
     db.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-1", reference: "TRX-9001" });
+    db.ledger_entries.aggregate.mockResolvedValue({ _sum: { amountMinor: 30000 }, _count: { _all: 1 } });
 
     const body = await readAsAdmin();
 
@@ -131,6 +136,7 @@ describe("the hand-payout flag on the case read", () => {
     // refusal. Null is the ledger's answer and it has to travel as one: an absent reference on a cash
     // refund is a fact the person reconciling the transfer needs, not a key to leave off.
     db.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-1", reference: null });
+    db.ledger_entries.aggregate.mockResolvedValue({ _sum: { amountMinor: 30000 }, _count: { _all: 1 } });
 
     const body = await readAsAdmin();
 
@@ -142,14 +148,17 @@ describe("the hand-payout flag on the case read", () => {
   // fact: it is the buyer's own money. Without this the buyer's payload carried `false`
   // unconditionally, which read as "the ledger was asked and found nothing" on every case.
   it("answers the buyer's own copy too, because their sentence names a payer as well", async () => {
-    db.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-1" });
+    db.ledger_entries.aggregate.mockResolvedValue({ _sum: { amountMinor: 30000 }, _count: { _all: 1 } });
 
     const body = await readAsBuyer();
 
     expect(body.handPayoutRecorded).toBe(true);
-    expect(db.ledger_entries.findFirst).toHaveBeenCalledWith({
+    // The answer, and not the figure: the figure is the admin panel's, and no buyer screen reads it.
+    expect(body).not.toHaveProperty("handPayoutRecordedMinor");
+    expect(db.ledger_entries.aggregate).toHaveBeenCalledWith({
       where: { caseId: CASE_ID, entryType: "cod_settlement", direction: "debit" },
-      select: { id: true },
+      _sum: { amountMinor: true },
+      _count: { _all: true },
     });
   });
 
@@ -158,26 +167,51 @@ describe("the hand-payout flag on the case read", () => {
   // seller surface reads is a field that drifts.
   it("leaves the seller's copy without the field, and without its reference", async () => {
     db.shops.findUnique.mockResolvedValue({ id: "shop-1", sellerId: "seller-9" });
-    db.ledger_entries.findFirst.mockResolvedValue({ id: "ledger-1" });
+    db.ledger_entries.aggregate.mockResolvedValue({ _sum: { amountMinor: 30000 }, _count: { _all: 1 } });
 
     const body = await readAsSeller();
 
     expect(body).not.toHaveProperty("handPayoutRecorded");
+    expect(body).not.toHaveProperty("handPayoutRecordedMinor");
     // Admin only, like the flag: the reference is a fact about the platform's own transfer, and the
     // seller's list is silent about a hand payout on purpose.
     expect(body).not.toHaveProperty("handPayoutReference");
   });
 
+  // The figure beside the word, from the same aggregate. The panel's sentence names what a person paid
+  // only when this answered, and it must be the ledger's own sum rather than anything the screen can
+  // derive: `settledSinceDecisionMinor` is every settlement since the decision, from any source.
+  it("carries what the ledger records a person paid, in minor units", async () => {
+    db.ledger_entries.aggregate.mockResolvedValue({ _sum: { amountMinor: 30000 }, _count: { _all: 1 } });
+
+    const body = await readAsAdmin();
+
+    expect(body.handPayoutRecorded).toBe(true);
+    expect(body.handPayoutRecordedMinor).toBe(30000);
+  });
+
+  it("carries no figure when the ledger has no payout row for this case", async () => {
+    const body = await readAsAdmin();
+
+    expect(body.handPayoutRecorded).toBe(false);
+    // Zero is an answer the read did make - it asked and there is no row - so the figure travels as 0
+    // rather than being left off. The absence rule is for a read that did not answer.
+    expect(body.handPayoutRecordedMinor).toBe(0);
+  });
+
   // A lookup that fails is not an answer of "no hand payout": the buyer's sentences name no payer
   // unless the answer is `true`, so the key is left off rather than sent as false.
   it("leaves the key off the buyer's copy when the lookup does not answer", async () => {
-    db.ledger_entries.findFirst.mockImplementation(async (args: any) => {
+    db.ledger_entries.aggregate.mockImplementation(async (args: any) => {
       if (args?.where?.caseId === CASE_ID) throw new Error("the ledger is down");
-      return null;
+      return { _sum: { amountMinor: 0 }, _count: { _all: 0 } };
     });
 
     const body = await readAsBuyer();
 
     expect(body).not.toHaveProperty("handPayoutRecorded");
+    // And the figure is absent with it, as it is on every buyer copy - the buyer's screens name a
+    // payer, and none of them names a figure.
+    expect(body).not.toHaveProperty("handPayoutRecordedMinor");
   });
 });

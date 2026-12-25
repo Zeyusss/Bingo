@@ -29,7 +29,13 @@ jest.mock("@packages/libs/prisma", () => {
       findMany: jest.fn(async () => []),
       aggregateRaw: jest.fn(async () => []),
     },
-    ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
+    ledger_entries: {
+      findMany: jest.fn(async () => []),
+      findFirst: jest.fn(async () => null),
+      // The case read's hand-payout answer is one aggregate over this table now, so a double without
+      // it throws inside the route and the panel paints an error instead of its own sentence.
+      aggregate: jest.fn(async () => ({ _sum: { amountMinor: 0 }, _count: { _all: 0 } })),
+    },
     withdrawal_requests: { findMany: jest.fn(async () => []) },
   };
   return { __esModule: true, default: prisma };
