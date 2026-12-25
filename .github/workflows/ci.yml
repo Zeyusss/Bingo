@@ -764,6 +764,14 @@ jobs:
       - name: Every empty arm asks the read's status before it states one
         run: node scripts/check-paused-empty-arms.js
 
+      # React reads a `'use client'` / `'use server'` directive only while it is the module's first
+      # statement. Above an import it is a string expression nothing reads, so the module quietly
+      # becomes a server module (or a client one) and nothing goes red. One patch in this tree had
+      # the directive first in two files and below an import in the third; the reviewer caught it
+      # because a person was reading, which is not a wire.
+      - name: Every module directive is the module's first statement
+        run: node scripts/check-use-directive-first.mjs
+
       - name: Every fixed-hour job names its clock, and every schedule fires inside the gap it declares
         run: node scripts/check-job-timezones.js
 
