@@ -209,14 +209,40 @@ export const providerRefundOwnedElsewhereNote = (input: {
   const copy = ARM_COPY[input.arm];
   return {
     orderId: input.orderId,
-    kind: input.refunded ? "refund_settled" : "refund_committed",
+    // A refusal, not a settlement. The provider moved the money and this order did not record it,
+    // so the fold must not add it to `refundedMinor`: `refund_record_refused` is the kind whose arm
+    // returns the state unchanged, because it is a fact about the record rather than about the
+    // money. It used to be `refund_settled` here, which put the provider's full total into the
+    // fold's sum on a row whose own column said a part of it - the log claiming a refund the row
+    // denies.
+    //
+    // The arm that did NOT send money keeps `refund_committed`: there the provider answered and no
+    // money moved, so the commitment is real and the fold should carry it. Two arms, two facts, and
+    // only the settled one was mislabelled.
+    kind: input.refunded ? "refund_record_refused" : "refund_committed",
     actorType: "provider",
     discriminator: `stripe:${input.eventId}:${input.arm}-owned-elsewhere`,
     data: {
       amountMinor: input.amountMinor,
+      // What the provider did with the money, in the vocabulary the refusal line reads
+      // (`refundNotRecordedLine`): "refunded" is money it sent. The other arm answers "manual" -
+      // nothing at the provider moved - and that value is NOT read by the refusal block, because
+      // that arm's kind stays `refund_committed` and the block filters on the refusal kind. It is
+      // carried anyway so the two arms describe the same fact in the same words, and so a later
+      // reader of this event does not have to infer which arm wrote it from the kind.
+      // `pending` is deliberately not used on either arm: it means the provider accepted a refund and
+      // has not paid it out, which is a third thing neither arm is.
+      refundOutcome: input.refunded ? "refunded" : "manual",
+      // The two fields `refundRecordRefusalsOf` (`orders.ts:9440`) reads to compose the sentence an
+      // admin sees: the reason, and the state that refused the write. With the kind above, this note
+      // now renders in the order's refusal block instead of being a settlement nobody could see.
+      reason: "settled_elsewhere",
+      refusedStatus: input.refundStatusAsRead,
       refundId: input.refundId,
       from: input.from,
       cause: copy.cause,
+      // Kept under its own name as well: `replaced-session-refund.spec.ts` finds this note by it,
+      // and a rename would move a reader that has nothing to do with the kind.
       refundStatusAsRead: input.refundStatusAsRead,
       note:
         `Stripe refunded ${(input.amountMinor / 100).toFixed(2)} EGP ${copy.session} ` +

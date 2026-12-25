@@ -629,10 +629,18 @@ describe("what the replaced-session close writes about the money", () => {
     // The append is the assertion, not the write count: the claim and the sweep both *ask*, and a
     // double records the question even when it matched nothing. What landed is what the appends say,
     // which is why the close's own event is what this case looks for.
+    //
+    // The note is looked for among ALL appends rather than among the settlements, and that is the
+    // correction this cut forced: while the note was written as `refund_settled`, the only way to
+    // find it here was through `settledAppends()` - a spec locating the note by the very
+    // mislabelling being fixed. It is a refusal now, so it is found by its discriminator, and the
+    // second assertion says what changed: the note is not in the settlement set at all.
     const settled = settledAppends();
     expect(settled.filter((e: any) => String(e.discriminator ?? "").startsWith("provider-refund:"))).toEqual([]);
-    const notes = settled.filter((e: any) => String(e.discriminator ?? "").endsWith("-owned-elsewhere"));
+    const appended = (recordOrderEventOnly as unknown as jest.Mock).mock.calls.map((call: any) => call[1]);
+    const notes = appended.filter((e: any) => String(e.discriminator ?? "").endsWith("-owned-elsewhere"));
     expect(notes).toHaveLength(1);
+    expect(notes[0].kind).toBe("refund_record_refused");
     expect(notes[0].data.amountMinor).toBe(200_00);
   });
 
