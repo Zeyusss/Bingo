@@ -437,8 +437,15 @@ describe("createPaymentSession", () => {
 
     expect(res.status).toHaveBeenCalledWith(201);
 
-    const byShop = new Map(
-      db.orders.create.mock.calls.map((call: any[]) => [call[0].data.shopId, call[0].data.total]),
+    // Typed at the map rather than left to inference: `mock.calls` is `any[][]`, so `new Map(...)`
+    // over a `map` that returns `any[]` infers `Map<unknown, unknown>`, and `[...values()]` is then
+    // `unknown[]` - which the two `reduce`s below cannot accept a `number` callback for. That is a
+    // type the code never meant, not a bug in the figures: the entries are the shop id and the
+    // total, so say so here and the totals are `number[]` without a cast anywhere.
+    const byShop = new Map<string, number>(
+      db.orders.create.mock.calls.map(
+        (call: any[]): [string, number] => [call[0].data.shopId, call[0].data.total],
+      ),
     );
     // The first shop can only absorb 10 of the 20; the rest goes on.
     expect(byShop.get("shop-a")).toBe(0);
