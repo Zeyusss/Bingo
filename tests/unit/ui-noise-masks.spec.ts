@@ -13,13 +13,37 @@
 // "[LogViewer]" with no space or colon, the resolved socket text once in the overlay's
 // own message, and the same line running on into the source frame, where the
 // component's code is printed with its interpolation unresolved.
-import { NOISE_HAYSTACK, isNoise } from "../../tests/ui/noise";
+import { NOISE_HAYSTACK, isNoise, summaryLine } from "../../tests/ui/noise";
 
 const CONSOLE_FORM =
   "console: [LogViewer] WebSocket error: url=ws://localhost:4000 readyState=3";
 
 it("masks the console form of the log-stream refusal", () => {
   expect(isNoise(CONSOLE_FORM)).toBe(true);
+});
+
+// The run's summary line, which used to count `error || issues.length` and print "44 of 77
+// with errors or issues" on a green run: a number that reads as a failure count, moves when
+// nothing changed, and tells a reader nothing about whether the job passed. It now counts what
+// the gate decides, and these are the two directions that separates.
+it("counts what the gate decides, not how many steps spoke", () => {
+  const findings = [
+    { name: "quiet", error: null, issues: [] },
+    { name: "noise only", error: null, issues: [CONSOLE_FORM] },
+    { name: "one real issue among noise", error: null, issues: [CONSOLE_FORM, "a real defect"] },
+    { name: "failed", error: "the page did not load", issues: [] },
+  ];
+  // Four steps spoke; two of them are the gate's business. A step with one real issue among
+  // noise is blocking, which is the direction a summary that counted noise would hide.
+  expect(summaryLine(findings)).toBe("4 steps, 2 blocking, 1 with known noise only.");
+});
+
+it("says nothing is blocking when every issue is on the list, and still says how many steps ran", () => {
+  // The green run, which is the shape the old line got wrong: the total stays because it is the
+  // one thing the old line did well, and the blocking count is stated rather than omitted.
+  expect(summaryLine([{ error: null, issues: [CONSOLE_FORM] }, { error: null, issues: [] }])).toBe(
+    "2 steps, 0 blocking, 1 with known noise only.",
+  );
 });
 
 it("masks nothing else about the log viewer", () => {
