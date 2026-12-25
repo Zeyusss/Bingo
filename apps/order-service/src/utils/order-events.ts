@@ -781,11 +781,31 @@ export const withOrderEvent = async (
   prisma: Pick<PrismaClient, "$transaction">,
   event: OrderEventInput,
   projection: OrderProjectionWrite,
+  /**
+   * A second event to write in the SAME transaction, after the claim lands.
+   *
+   * For the arms that close an order and move a refund figure in one write: the close is a fact the
+   * fold needs on its own, and the movement needs an event of its own, and neither may exist without
+   * the other. It is here rather than a call after this function returns because the transaction is
+   * this function's - an append after it would commit separately, and a crash between the two commits
+   * leaves the column moved and the log silent, which is the defect the append closes.
+   *
+   * Runs only when the claim landed (`count === 1`): a refused claim moved nothing, so there is no
+   * movement for the log to record, and the caller's own refusal branch stays the answer. It is
+   * inside the retried attempt, so a write conflict rolls the column and the append back together.
+   * If it throws, the close rolls back with it - a close recorded without the movement it caused is
+   * the defect, not a degraded state.
+   */
+  followUp?: (tx: Prisma.TransactionClient) => Promise<void>,
 ): Promise<RecordOrderEventResult> => {
   for (let attempt = 0; ; attempt++) {
     try {
       return await prisma.$transaction(
-        (tx: Prisma.TransactionClient) => recordOrderEvent(tx, event, projection),
+        async (tx: Prisma.TransactionClient) => {
+          const result = await recordOrderEvent(tx, event, projection);
+          if (result.count === 1 && followUp) await followUp(tx);
+          return result;
+        },
         { maxWait: 5000, timeout: 15000 },
       );
     } catch (error) {
