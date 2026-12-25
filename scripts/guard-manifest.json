@@ -680,6 +680,10 @@
       "step": "Every module directive is the module's first statement",
       "covers": "Every module under apps/ and packages/ whose top level carries a `'use client'` or `'use server'` directive: the directive must be the module's first statement, and a run names the statement that displaced it (an import, a declaration, an export, a type alias) with its line. Comments and blank lines are not statements, so a licence header or a doc comment above the directive passes - that shape is common in this tree and is not the defect. The run prints how many files it read and how many modules carry a directive, and refuses with exit 2 when it read no file or found no directive anywhere, because zero findings from zero directives is not a green run.",
       "doesNotCover": "A directive inside a function body: `'use server'` at the top of an action marks that action rather than the module, is legal below imports, and is out of scope rather than passed silently. A directive written as anything but a plain string-literal statement - a template literal, a concatenation, an escape - which no site uses and no reader could grep for. Files outside apps/ and packages/, where a directive does nothing. And what the directive says: this checks where it must sit, not whether `client` or `server` is the right one for that module."
+    },
+    "report-objectid-filters.mjs": {
+      "kind": "tool",
+      "why": "A read-only audit run by hand when someone wants the map: it lists every @db.ObjectId column a `where:` filters on that check-objectid-columns.mjs does not carry - 64 of them when it was written, against a name-keyed derivation that reported 126. It is deliberately not a guard. Which of those columns belong in the table is a classification per column, on evidence, and a gate over a lower bound would report green over the population it cannot see, which is the defect the family it audits exists to close. It needs no database and no credential, so it runs anywhere the tree is."
     }
   },
   "pinnedChecks": {
