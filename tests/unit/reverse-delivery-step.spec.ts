@@ -28,6 +28,8 @@ type Row = Record<string, any>;
 let row: Row;
 let ledger: Array<Record<string, any>>;
 let events: Array<Record<string, any>>;
+// What the log read answers. Empty by default, so every existing case keeps the log it had.
+let logRows: Array<Record<string, any>>;
 let updateAttempts: Array<Record<string, any>>;
 // Every call the handler made through the transaction client, by name, so a write that went
 // through the root client instead can be told apart rather than assumed.
@@ -104,7 +106,7 @@ if (set?.orderId !== undefined && typeof set.orderId?.$oid !== "string") {
       return { value: { stateVersion: row.stateVersion } };
     }),
     order_events: {
-      findMany: jest.fn(async () => []),
+      findMany: jest.fn(async () => logRows),
       findUnique: jest.fn(async () => null),
       create: jest.fn(async (args: any) => {
         events.push(args?.data ?? {});
@@ -232,6 +234,7 @@ beforeEach(() => {
   updateAttempts = [];
   calledInsideTransaction = [];
   events = [];
+  logRows = [];
   row = {
     id: oid,
     userId: "buyer-1",
@@ -262,6 +265,34 @@ afterEach(() => {
 });
 
 describe("reversing a delivery step", () => {
+  it("refuses to walk a step back when the log ended the order and the columns did not catch up", async () => {
+    // The row the columns cannot answer for: it still reads Paid/Delivered, because the cancel
+    // writer stopped writing the delivery column, and the only record that the order ended is the
+    // log. Without the fold arm this route walks the step back on an order that has no delivery to
+    // correct. Drive: drop `reverseHead?.wasCancelled` and this is the only case that reds.
+    logRows = [
+      { orderId: oid, seq: 1, kind: "placed", actorType: "buyer", at: new Date("2026-12-01T10:00:00Z"), data: null },
+      { orderId: oid, seq: 2, kind: "cancelled", actorType: "seller", at: new Date("2026-12-01T11:00:00Z"), data: null },
+    ];
+    const { next } = await reverse();
+    expect(next).toHaveBeenCalled();
+    expect(String(next.mock.calls[0][0]?.message)).toBe(
+      "This order was cancelled, so there is no delivery step to reverse.",
+    );
+    expect(updateAttempts).toEqual([]);
+  });
+
+  it("walks the step back when the log never ended the order, so the refusal above is the log speaking", async () => {
+    // The control: same row, same columns, a log that only ever placed it. Without it the refusal
+    // above could be coming from the column arms or from the fixture and still pass.
+    logRows = [
+      { orderId: oid, seq: 1, kind: "placed", actorType: "buyer", at: new Date("2026-12-01T10:00:00Z"), data: null },
+    ];
+    const { next } = await reverse();
+    expect(next).not.toHaveBeenCalled();
+    expect(updateAttempts.length).toBeGreaterThan(0);
+  });
+
   it("moves the release clock back with the step, and re-arms it on the next delivery", async () => {
     // The first delivery. The clock starts here.
     const delivered = await deliver("Delivered");
