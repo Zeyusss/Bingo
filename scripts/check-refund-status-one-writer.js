@@ -453,6 +453,15 @@ const ALLOW = [
   {
     rule: "RS1",
     file: "apps/order-service/src/utils/order-refund-record.ts",
+    fn: "refundUnverifiedTransition",
+    stmt:
+      "export const refundUnverifiedTransition = ( orderId: string, discriminator: string, amountMinor: number | null, at = new Date(), ) => ({ data: { refundStatus: \"unverified\", refundNote: UNVERIFIED_REFUND_NOTE }, event: { orderId, kind: \"refund_unverified\", actorType: \"system\", discriminator, position: \"rowVersion\", at, data: { amountMinor }, } as const, });",
+    reason:
+      "Writes only unverified with the provider-unreadable note. The sweep uses the descriptor on a guarded pending transition. A paid-order close uses it only after a send error without a provider refusal marker and under its own close claim. Neither use writes a refund figure; the dated refund_unverified event lands in the same transaction as the status so the sweep can date escalation.",
+  },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/utils/order-refund-record.ts",
     fn: "recordRefundObligation",
     stmt:
       "const written = await db.orders.updateMany({ where: { id: order.id, status: order.status, AND: [ { // No status at all, or any status the record that follows the send would still price. // `notIn` alone does not match an absent field on Mongo, so the two absent arms are // written out rather than implied. OR: [ { refundStatus: null }, { refundStatus: { isSet: false } }, { refundStatus: { notIn: REFUND_SETTLED_ELSEWHERE } }, ], }, ], }, // The record, except for the figure where the row already carries one. // // `refundRecord(false, total)` assigns `refundedMinor` the order's whole total. On a row that // recorded a part refund, or a committed figure with no status, that restates a partial refund // as a complete one - measured on a scratch row: it ended with `refundedMinor: 50000` beside // `refundOwedMinor: 50000`, saying at once that the whole order had gone back and that 500.00 // was still owed. The status is still written, because the window this record exists to close // is the cancel door's and that reads the status; the figures are the case's or the person's // and this write has no business pricing them. data: { ...(REFUND_RECORD_FIGURES.some((field) => Number((order as any)[field] ?? 0) > 0) ? { refundStatus: \"pending\" } : refundRecord(false, order.total)), refundWriterId: identity, updatedAt: new Date(), }, });",

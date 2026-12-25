@@ -4,7 +4,7 @@ import type { Prisma } from "@prisma/client";
 // provider-client imports that module carries: the job re-exports it.
 import { unset } from "@packages/libs/mongo/unset";
 import { chargebackLossAbsentWhere } from '@packages/utils/reconciliation-chargeback';
-import { orderTotalMinor, sameNumberAsRead, settledMarkerFor } from './order-refund-record';
+import { orderTotalMinor, refundUnverifiedTransition, sameNumberAsRead, settledMarkerFor, UNVERIFIED_REFUND_NOTE } from './order-refund-record';
 import { settledRefundMovement } from "@packages/utils/settled-refund-movement";
 import { formatEgp } from '@packages/utils/currency';
 import { refundPayoutPrice } from '@packages/utils/order-status';
@@ -494,8 +494,7 @@ export const UNVERIFIED_REFUND_ESCALATED_NOTE =
 export const PROVIDER_REFUSED_REFUND_NOTE =
   'The payment provider refused the refund request permanently, so asking again cannot change the answer: this refund has to be sent another way, by a person.';
 
-export const UNVERIFIED_REFUND_NOTE =
-  'The provider could not be read, so we do not know whether this refund went through. Ask the provider again before settling anything by hand.';
+export { UNVERIFIED_REFUND_NOTE } from './order-refund-record';
 
 export const PENDING_REFUND_SELECT = {
   id: true,
@@ -1110,34 +1109,13 @@ export const settlePendingRefund = async (
   // together, so a row that says "unverified" has the event that dates it. The note is written here
   // once for the same reason: rewriting it would overwrite the escalated marker and make the
   // escalation fire on every pass after the band - one stuck refund, an admin told every half hour.
-  const markUnverified = async () =>
-    recordOrderEventIn(
-      db,
-      {
-        orderId: order.id,
-        kind: 'refund_unverified',
-        actorType: 'system',
-        // The transition, named so a second one is a different key: the version is monotonic per
-        // event, so a row that somehow left "unverified" and came back would append a second event
-        // instead of colliding with the first and being silently dropped as a duplicate.
-        //
-        // The number comes from the row the writer reads inside this write, through `position`, and
-        // not from the sweep's own `order`. An earlier version built the key by hand out of
-        // `order.stateVersion` and was corrected against a measurement: the sweep reads a row, then
-        // spends a provider call, and writes afterwards, so the number it remembers is one the row
-        // may already have left. The key then named a version the row was never at - a log recording
-        // a transition from a position that does not exist - and it is also the key a pass at the
-        // row's real version would need, so one of the two is dropped as a duplicate.
-        discriminator: "pending-to-unverified",
-        position: "rowVersion",
-        at: new Date(now),
-        data: { amountMinor: owedMinor },
-      },
-      {
-        where: { id: order.id, AND: [refundableFrom('pending')] },
-        data: { refundStatus: 'unverified', refundNote: UNVERIFIED_REFUND_NOTE },
-      },
-    );
+  const markUnverified = async () => {
+    const { event, data } = refundUnverifiedTransition(order.id, "pending-to-unverified", owedMinor, new Date(now));
+    return recordOrderEventIn(db, event, {
+      where: { id: order.id, AND: [refundableFrom('pending')] },
+      data,
+    });
+  };
 
   // 3. The provider could not be asked. That is not a fact about the refund, and
   // treating it as one is what this answer exists to stop: an outage used to

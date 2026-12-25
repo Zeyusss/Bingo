@@ -17,7 +17,7 @@ const ViewProductModal: React.FC<ViewProductModalProps> = ({
   if (!isOpen || !product) return null;
 
   const handleGoToProductPage = () => {
-    const productUrl = `${process.env.NEXT_PUBLIC_USER_UI_LINK}/product/${product.id}`;
+    const productUrl = `${process.env.NEXT_PUBLIC_USER_UI_LINK}/product/${product.slug}`;
     window.open(productUrl, '_blank');
   };
 

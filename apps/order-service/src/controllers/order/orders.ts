@@ -23,6 +23,7 @@ import { refundOnRecordRefusal } from "../../utils/order-cancel-refund-on-record
 import { refundPromiseKey } from "@packages/utils/refund-promise-key";
 import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../utils/case-decision";
 import { orderReferenceOf } from "@packages/utils/order-number";
+import { appendCloseRefundUnverifiedIn, hasProviderRefundRefusal, refundUnverifiedTransition } from "../../utils/order-refund-record";
 import { closeReleasesStock, noteProviderRefundOwnedElsewhere, providerCloseNeedsNoRefundRecord, rowCarriesSomeoneElsesRecord, rowTheClaimMet } from "../../utils/provider-refund-owned-elsewhere";
 import { standingDecisionRefusal } from "../../utils/order-cancel-decision";
 import {
@@ -1388,6 +1389,7 @@ export const createOrder = async (
           // The Paymob arm and a row with no paymentIntentId answer with manual: no
           // machine will send that refund, and a person has to move the money.
           let refundManual = false;
+          let refundUnverified = false;
           // The provider's own id for the refund this arm issued, when it named one. It goes
           // into each order's settled record so a refund the provider later fails can take
           // its money back off the marker; see the note where it is passed.
@@ -1413,6 +1415,7 @@ export const createOrder = async (
             refundManual = result?.manual === true;
             refundId = typeof result?.refundId === "string" ? result.refundId : undefined;
           } catch (refundError: any) {
+            refundUnverified = !hasProviderRefundRefusal(refundError);
             logger.error(
               `Replaced-session refund failed for session ${sessionId} (payment ${paymentIntent.id}): ${refundError?.message}`
             );
@@ -1496,6 +1499,9 @@ export const createOrder = async (
             const settledForClose = refunded
               ? settledRefundRecord(order, new Date(), refundIdsForRecord)
               : null;
+            const unverified = refundUnverified
+              ? refundUnverifiedTransition(order.id, "replaced-session-close-unverified", null)
+              : null;
             const claimed = await withOrderEvent(
               prisma,
               {
@@ -1525,13 +1531,14 @@ export const createOrder = async (
                   // with the status it settles: without it the row says the refund
                   // settled and cannot say how much moved, and a hand payout on it is
                   // refused as unprovable rather than priced.
-                  ...(settledForClose ?? refundRecord(refunded, order.total)),
+                  ...(settledForClose ?? unverified?.data ?? refundRecord(refunded, order.total)),
                   paymentIntentId: paymentIntent.id,
                 },
               },
               async (tx) => {
                 // A close that settled nothing moved nothing, so there is no movement for the log to
                 // record; the close itself still stands.
+                if (unverified) return appendCloseRefundUnverifiedIn(tx, unverified);
                 if (!settledForClose) return;
                 await appendRefundSettledIn(tx, {
                   orderId: order.id,
@@ -1603,6 +1610,9 @@ export const createOrder = async (
             const settledForClose = refunded
               ? settledRefundRecord(order, new Date(), refundIdsForRecord)
               : null;
+            const unverified = refundUnverified
+              ? refundUnverifiedTransition(order.id, "replaced-session-reclaim-unverified", null)
+              : null;
             const reclaimed = await withOrderEvent(
               prisma,
               {
@@ -1637,13 +1647,14 @@ export const createOrder = async (
                 status: "Cancelled",
                 // Same pair as the claim above, for the order the cron abandoned
                 // between the read and that claim.
-                ...(settledForClose ?? refundRecord(refunded, order.total)),
+                ...(settledForClose ?? unverified?.data ?? refundRecord(refunded, order.total)),
                 paymentIntentId: paymentIntent.id,
               },
             },
               async (tx) => {
                 // A close that settled nothing moved nothing, so there is no movement for the log to
                 // record; the close itself still stands.
+                if (unverified) return appendCloseRefundUnverifiedIn(tx, unverified);
                 if (!settledForClose) return;
                 await appendRefundSettledIn(tx, {
                   orderId: order.id,
@@ -1735,6 +1746,7 @@ export const createOrder = async (
         // Same as the replaced-session arm: manual means a person moves the money,
         // and the email must not promise a retry.
         let refundManual = false;
+        let refundUnverified = false;
         // The provider's own id for the refund this arm issued, when it named one. Same use
         // as the replaced-session arm above.
         let refundId: string | undefined;
@@ -1772,6 +1784,7 @@ export const createOrder = async (
           refundManual = result?.manual === true;
           refundId = typeof result?.refundId === "string" ? result.refundId : undefined;
         } catch (refundError: any) {
+          refundUnverified = !hasProviderRefundRefusal(refundError);
           logger.error(
             `Seller-unavailable refund failed for session ${sessionId} (payment ${paymentIntent.id}): ${refundError?.message}`
           );
@@ -1802,6 +1815,9 @@ export const createOrder = async (
           const settledForClose = refunded
             ? settledRefundRecord(order, new Date(), refundIdsForRecord)
             : null;
+          const unverified = refundUnverified
+            ? refundUnverifiedTransition(order.id, "seller-unavailable-close-unverified", null)
+            : null;
           const claimedOrder = await withOrderEvent(
             prisma,
             {
@@ -1829,13 +1845,14 @@ export const createOrder = async (
                 // The seller cannot fulfil and the provider has taken the money back:
                 // the marker rides the status, for the reason the replaced-session
                 // claim states above.
-                ...(settledForClose ?? refundRecord(refunded, order.total)),
+                ...(settledForClose ?? unverified?.data ?? refundRecord(refunded, order.total)),
                 paymentIntentId: paymentIntent.id,
               },
             },
             async (tx) => {
               // A close that settled nothing moved nothing, so there is no movement for the log to
               // record; the close itself still stands.
+              if (unverified) return appendCloseRefundUnverifiedIn(tx, unverified);
               if (!settledForClose) return;
               await appendRefundSettledIn(tx, {
                 orderId: order.id,
