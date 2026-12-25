@@ -494,8 +494,21 @@ const Page = () => {
   // whose status OR delivery status says Cancelled ("This order was cancelled."), so both
   // answers take the control away (row 1439) - including the closed, delivered order above,
   // whose parcel column alone would have offered a select the route refuses on every use.
+  // The log's ending as well as the column's. #2739 moved the ship and reverse-step routes onto the
+  // fold's `wasCancelled`, and a row whose log recorded a cancel and whose column was rewritten
+  // after it - `dispute_resolved` with resolution `delivered` writes exactly that - still drew this
+  // control, which the route then refused on every use. The parcel POSITION below stays the
+  // column's: the fold declines the parcel question on a row its log ended, so reading the position
+  // from the fold would lose the step this screen exists to show.
   const orderCannotMove =
-    order.status === "Cancelled" || deliveryProgress.kind === "cancelled";
+    order.status === "Cancelled" ||
+    deliveryProgress.kind === "cancelled" ||
+    order.state?.wasCancelled === true;
+  // The two facts disagreeing on one screen: the order ended and the parcel had already moved. The
+  // stepper still draws where the parcel got to, so the sentence says which of the two the reader
+  // is looking at rather than leaving them to work it out from a red word over a live ladder.
+  const endedWithParcelMoved =
+    order.state?.wasCancelled === true && deliveryProgress.kind === "step";
   // Only an order that cannot move draws it, so an order in flight cannot pick up a sentence
   // about a cancellation that did not happen.
   const cancelledByLine = orderCannotMove
@@ -572,6 +585,15 @@ const Page = () => {
         {/* Stepper */}
         <section className="mb-10">
           <div className="bg-white rounded-2xl shadow-lg p-6 border border-orange-100">
+            {endedWithParcelMoved ? (
+              <p
+                data-testid="ended-parcel-position"
+                className="mb-4 text-center text-sm text-gray-700 font-[Work Sans]"
+              >
+                This order ended, and the parcel had already moved. The position below is where the
+                parcel got to.
+              </p>
+            ) : null}
             <div className="mb-6">
               <DeliveryProgress progress={deliveryProgress} audience="seller" />
             </div>

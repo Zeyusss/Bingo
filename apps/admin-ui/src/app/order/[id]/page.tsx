@@ -19,6 +19,7 @@ import RefundRecordRefusals from "./RefundRecordRefusals";
 import { orderCouponUsedLabel, orderDiscountLine, orderDiscountParts } from "../../../utils/order-discount-line";
 import { adminRefundStateWord, caseRefundWord } from "../../../utils/order-refund-state";
 import { DELIVERY_STEPS, deliveryProgressOf, isCancellableDeliveryStatusByOperator } from "@packages/utils/delivery-status";
+import type { DerivedOrderState } from "@packages/utils/order-state";
 import { netRevenueOf } from "@packages/utils/order-status";
 import { refundUnattributedOf } from "@packages/utils/order-state";
 import DeliveryProgressCard from "packages/ui/components/delivery-progress";
@@ -71,7 +72,13 @@ interface Order {
   // here - the page read the column alone, so a mark the log carried never reached this screen.
   // Both fields are declared because the payload carries both and a type narrower than the response
   // is how a fold field becomes invisible without anyone deciding it should.
-  state?: { status?: string | null; unattributedAt?: string | null } | null;
+  // Typed as the fold's own answer, not as a copy of it - the same declaration the seller's page
+  // makes, and the reason is the one the paragraph above gives: a hand-written copy drifts the
+  // moment the fold grows a field the copy does not know, and this page then compiles against a
+  // shape nothing produces. The copy that was here is exactly how `wasCancelled` became invisible
+  // to this page's compiler while the page read it, which the admin build caught and a `tsc` over
+  // the wrong config did not.
+  state?: DerivedOrderState | null;
   stateKnown?: boolean;
   /**
    * The word every other screen prints for this order: the buyer's list, the buyer's page, the
@@ -626,8 +633,19 @@ const Page = () => {
   const headlineLabel = order.orderHeadline?.label ? String(order.orderHeadline.label) : null;
   const foldedStatus =
     headlineLabel && headlineLabel !== ORDER_HEADLINE_UNAVAILABLE.label ? headlineLabel : "Unknown";
+  // The fold's ending beside the column's, the same read the seller's page makes: #2739 moved the
+  // routes onto `wasCancelled`, so a row whose log ended it and whose column was rewritten after
+  // (dispute_resolved with resolution delivered) greyed "Reverse one step" from one source while
+  // "Update Delivery Status" stayed live from the other, on one page and one fact. The parcel
+  // POSITION stays the column's - the fold declines that question on a row its log ended.
   const isCancelled =
-    order.status === "Cancelled" || deliveryProgress.kind === "cancelled";
+    order.status === "Cancelled" ||
+    deliveryProgress.kind === "cancelled" ||
+    order.state?.wasCancelled === true;
+  // The ending and the parcel's position disagreeing: the stepper draws where the parcel got to,
+  // and the sentence says which fact the reader is looking at.
+  const endedWithParcelMoved =
+    order.state?.wasCancelled === true && deliveryProgress.kind === "step";
   // A stored value outside the vocabulary. The route can still take such an
   // order to the first step - its own comment says it is "recovered, not
   // stranded" - so the control names the value it read and offers that one step.
@@ -671,6 +689,12 @@ const Page = () => {
                 stepper is orange, smaller circles, a thinner connector - three of the
                 five colours on the row wrong, and nothing drew the two side by side to
                 notice (row 216, row 1443). */}
+            {endedWithParcelMoved ? (
+              <p className="mb-4 text-sm text-gray-300" data-testid="ended-parcel-position">
+                This order ended, and the parcel had already moved. The position below is where the
+                parcel got to.
+              </p>
+            ) : null}
             <div className="mb-6">
               <DeliveryProgressCard progress={deliveryProgress} audience="admin" />
             </div>
