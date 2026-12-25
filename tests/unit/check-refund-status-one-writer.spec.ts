@@ -206,6 +206,12 @@ describe("the refund-status check", () => {
     // is the point rather than a cost: a guard whose objection arrives after the signature is a
     // guard whose objection gets waived.
     const result = scan({ rootDir: REPO_ROOT, roots: DEFAULT_ROOTS, allow: ALLOW, realTree: true });
+    // The flag is what makes the spread arm run, and until this line existed nothing could tell
+    // whether it had: dropping `realTree: true` here, or from the CLI's own scan call, left every
+    // case green and the command line at exit 0 under --strict. So the assertion is on the flag
+    // itself - a scan of the repository that says it is a scan of the repository - and the two
+    // results below are only worth reading when it is true.
+    expect(result.realTree).toBe(true);
     expect(result.problems).toEqual([]);
     expect(report(result, { strict: true })).toBe(0);
   });
