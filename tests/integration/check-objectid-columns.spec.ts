@@ -14,8 +14,6 @@
 // that already holds offenders the baseline is 1, so the well-formed case narrows to "does not
 // name this id" - still true and still specific, just less than it looks on a clean one.
 import { spawnSync } from "child_process";
-import fs from "fs";
-import path from "path";
 
 // Required inside beforeAll, after DATABASE_URL is pointed at the test database. A module-level
 // import binds the client at import time, and in CI DATABASE_URL is the application's database
@@ -80,42 +78,17 @@ const removeCases = () =>
     ],
   });
 
-// The guard walks a table, and nothing else pins the table's membership: an edit that renamed a
-// column or dropped one would leave every other case green while the guard silently stopped
-// looking at it. So the membership is asserted here, by name and by count - a tenth column
-// appearing is a change somebody should have to notice, not a widening nobody reads.
+// The guard's table membership is not asserted here any more. It moved to the unit suite when the
+// table grew past the order and case references: `tests/unit/objectid-id-column-acceptance.spec.ts`
+// compares the whole table to a named list and holds the header's own number against `--columns`,
+// so a column leaving the table reds there, and `objectid-guard-and-repair-agree.spec.ts` holds the
+// repair's exemption to its reasons. The copy of the list in this file was a third place for the
+// same number, and it red on a widening that had been reviewed and approved - which is a case
+// reporting that the table moved rather than that it broke.
 //
-// The four it started with were the columns the code's own sentence named. The five added on
-// 20 Dec are the case's other references and the two collections' own `_id`, because a string in
-// any of them is the same clean-but-wrong read one level down, and because the sentence that said
-// "the only mixed column is orderId" rested on a table that never looked at them.
-const GUARD_SOURCE = path.join(__dirname, "../../scripts/check-objectid-columns.mjs");
-
-it("the guard's table names exactly the nine columns it covers", () => {
-  // Resolved from this file's own directory, so it does not depend on the working directory jest
-  // happens to run from - and if it is not there, the failure says so rather than reporting an
-  // empty table, which would read like a broken guard instead of a moved file.
-  if (!fs.existsSync(GUARD_SOURCE)) {
-    throw new Error(
-      `could not read the guard's source at ${GUARD_SOURCE}. This case resolves it from its own directory; a moved or renamed script is the likely cause.`,
-    );
-  }
-  const source = fs.readFileSync(GUARD_SOURCE, "utf8");
-  const pairs = Array.from(source.matchAll(/collection:\s*"([^"]+)",\s*column:\s*"([^"]+)"/g)).map(
-    ([, collection, column]) => `${collection}.${column}`,
-  );
-  expect(pairs.sort()).toEqual([
-    "order_cases._id",
-    "order_cases.helpRequestId",
-    "order_cases.orderId",
-    "order_cases.shopId",
-    "order_cases.userId",
-    "order_events.orderId",
-    "orders._id",
-    "orders.shopId",
-    "orders.userId",
-  ]);
-});
+// What is left here is what needs a database: the guard's answer to a row, by collection, column
+// and value. A column this file drives has to be in the table for those cases to mean anything,
+// which is why the two it inserts into are named in the assertions below.
 
 describe("the ObjectId guard", () => {
   let baseline: number | null;
