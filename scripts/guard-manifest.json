@@ -527,6 +527,7 @@
     },
     "preview-coupon-redemption-collapse.ts": {
       "kind": "manual",
+      "documentedAs": "step",
       "why": "What a boot would collapse, before a deploy runs one. The boot's coupon_redemptions collapse is the only thing in this repo that removes redemption rows, and a deploy is a bad place to find out what it would remove. It asks the same function the boot asks and writes nothing, so it is safe against a database that matters - and it needs that database, so it is a person's step rather than a ci.yml one.",
       "documented": "DEPLOY.md"
     },

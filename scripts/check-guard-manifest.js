@@ -347,14 +347,52 @@ function audit({ rootDir = ROOT, manifest, ciText } = {}) {
           // promised "the document that says when to run it" and held only that the string occurs.
           // One line has to both name it and show a runtime before the name, which is what a step
           // looks like; the prose that names it without one is what this now refuses to count.
-          const shown = text
-            .split("\n")
-            .some((line) => {
-              const at = line.indexOf(script);
-              return at !== -1 && RUNNER.test(line.slice(0, at));
-            });
-          if (!shown) {
+          const lines = text.split("\n");
+          const carriesCommand = (line) => {
+            const at = line.indexOf(script);
+            return at !== -1 && RUNNER.test(line.slice(0, at));
+          };
+          // A command anywhere in the document is not the moment either. The check above refuses a
+          // name with no command; a command in a prose aside - a note in the introduction, a
+          // paragraph in a troubleshooting section - still passed, and a reader following the
+          // checklist met a sentence about the script rather than a step that runs it. So the line
+          // has to sit inside a numbered step: a numbered heading (`## 2d. ...`) or a numbered list
+          // item (`8. ...`), whichever is nearer above it. A plain heading between the step and the
+          // line means the line is prose under a section, not part of a step.
+          const inNumberedStep = (index) => {
+            if (/^\s*\d+[a-z]?\.\s/.test(lines[index])) return true;
+            for (let at = index - 1; at >= 0; at -= 1) {
+              const line = lines[at];
+              if (/^\s*\d+[a-z]?\.\s/.test(line)) return true;
+              if (/^#{1,6}\s/.test(line)) return /^#{1,6}\s+\d/.test(line);
+            }
+            return false;
+          };
+          const commandLine = lines.findIndex(carriesCommand);
+          // Whether the moment has to be a STEP is a claim about the document, and the entry makes
+          // it: `documentedAs: "step"` says this document is a checklist a person follows in order,
+          // so the command must sit in one of its numbered steps rather than in an aside. Without
+          // it the rule is what it always was - a line that names the script and shows a runtime -
+          // because a reference note states its moment in prose and has no steps to sit in, and
+          // demanding one there would force an edit nobody needs to satisfy a rule written for a
+          // checklist. Guessing the document's kind from its shape was tried and was wrong in both
+          // directions: it passed a checklist whose command sat in the introduction, and it red two
+          // reference documents that number steps for other reasons.
+          // A value this does not know falls back to the line rule, which is fail-open: a typo
+          // would quietly buy the weaker check. So the declaration is validated rather than read
+          // for equality alone.
+          if (entry.documentedAs !== undefined && entry.documentedAs !== "step") {
+            add("UNKNOWN_DOCUMENTED_AS", script, `documentedAs "${entry.documentedAs}" is not "step"`);
+          }
+          const wantsStep = entry.documentedAs === "step";
+          if (commandLine === -1) {
             add("UNDOCUMENTED_INVOCATION", script, `${entry.documented} names it but no line shows how to run it`);
+          } else if (wantsStep && !lines.some((line, index) => carriesCommand(line) && inNumberedStep(index))) {
+            add(
+              "UNDOCUMENTED_STEP",
+              script,
+              `${entry.documented} is declared a step document, but the command sits outside every numbered step`,
+            );
           }
         }
       }

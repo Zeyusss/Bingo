@@ -238,6 +238,92 @@ describe("the script register", () => {
     expect(result.findings).toEqual([]);
   });
 
+  it("fails when a step document shows the command outside its numbered steps", () => {
+    // The half UNDOCUMENTED_INVOCATION could not hold. A document that numbers its steps is a
+    // checklist a person follows in order, and a command in an aside is a sentence about the script
+    // rather than a step that runs it - measured on DEPLOY.md, where moving the preview's invocation
+    // into the introduction left the old checker saying "ok". This asserts a refusal, so it is red
+    // on the old checker and green on this one.
+    const manifest = {
+      ...base(),
+      "preview-coupon-redemption-collapse.ts": {
+        kind: "manual",
+        documentedAs: "step",
+        documented: "DEPLOY.md",
+        why: "Read-only preview of what a boot would collapse, against a database that matters.",
+      },
+    };
+    const doc = [
+      "# Deploy checklist",
+      "",
+      "## Upgrading an existing deployment",
+      "",
+      "A note kept here for reference: `npx ts-node scripts/preview-coupon-redemption-collapse.ts` was useful once.",
+      "",
+      "## 2. Database",
+      "",
+      "1. Push the schema.",
+      "2. Start the service and read what it logs.",
+      "",
+    ].join("\n");
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF, "preview-coupon-redemption-collapse.ts"],
+      manifest,
+      steps: baseSteps,
+      docs: { "DEPLOY.md": doc },
+    });
+    expect(codes(result)).toEqual(["UNDOCUMENTED_STEP"]);
+    expect(result.findings[0].detail).toContain("outside every numbered step");
+  });
+
+  it("refuses a documentedAs value it does not know, rather than falling back to the weaker rule", () => {
+    // A typo must not buy less coverage. "stepz" is the shape a hand-written manifest actually
+    // produces, and if it fell through to the line rule the entry would silently be held to the
+    // check this cut exists to strengthen - a comment pretending to be a rule.
+    const manifest = {
+      ...base(),
+      "preview-coupon-redemption-collapse.ts": {
+        kind: "manual",
+        documentedAs: "stepz",
+        documented: "DEPLOY.md",
+        why: "Read-only preview of what a boot would collapse, against a database that matters.",
+      },
+    };
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF, "preview-coupon-redemption-collapse.ts"],
+      manifest,
+      steps: baseSteps,
+      docs: { "DEPLOY.md": "# Deploy checklist\n\n8. Run `npx ts-node scripts/preview-coupon-redemption-collapse.ts`.\n" },
+    });
+    expect(codes(result)).toEqual(["UNKNOWN_DOCUMENTED_AS"]);
+    expect(result.findings[0].detail).toContain('documentedAs "stepz" is not "step"');
+  });
+
+  it("accepts a step document whose command is inside a numbered step, and a reference that is not one", () => {
+    // Two arms, because the rule has two: the declaration decides, not the document's shape. The
+    // same prose document is refused as a step and accepted as a reference - which is the point,
+    // since docs/WORKFLOW.md states its moment in prose and has no steps to sit in.
+    const entry = (documentedAs?: string) => ({
+      kind: "manual",
+      ...(documentedAs ? { documentedAs } : {}),
+      documented: "DEPLOY.md",
+      why: "Read-only preview of what a boot would collapse, against a database that matters.",
+    });
+    const inStep = ["# Deploy checklist", "", "## 2. Database", "", "8. Before a deploy, run `npx ts-node scripts/preview-coupon-redemption-collapse.ts`.", ""].join("\n");
+    const prose = ["# Deploy checklist", "", "## Notes", "", "Run `npx ts-node scripts/preview-coupon-redemption-collapse.ts` when curious.", ""].join("\n");
+    const audit = (documentedAs: string | undefined, doc: string) =>
+      tree({
+        scripts: ["count-guard-check.js", SELF, "preview-coupon-redemption-collapse.ts"],
+        manifest: { ...base(), "preview-coupon-redemption-collapse.ts": entry(documentedAs) },
+        steps: baseSteps,
+        docs: { "DEPLOY.md": doc },
+      });
+    expect(codes(audit("step", inStep))).toEqual([]);
+    expect(codes(audit(undefined, prose))).toEqual([]);
+    // And the same prose document, declared a step, is the finding above rather than a pass.
+    expect(codes(audit("step", prose))).toEqual(["UNDOCUMENTED_STEP"]);
+  });
+
   it("fails when a manual gate has no reason a reviewer can argue with", () => {
     const manifest = { ...base(), "check-open-cases-per-order.mjs": { kind: "manual", documented: "DEPLOY.md", why: "manual" } };
     const result = tree({
