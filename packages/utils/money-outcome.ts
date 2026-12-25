@@ -87,7 +87,7 @@ export const moneyOutcomeOf = (input: {
   //
   // The mark above blocks it: an unattributed row carries figures nobody can price, and reading
   // them would answer "given back" for money that may never have moved.
-  if (String(input.moneyState ?? "") === "unpaid" && !input.refundUnattributedAt) {
+  if (columnsSpeakForMoney({ moneyState: input.moneyState, refundUnattributedAt: input.refundUnattributedAt })) {
     const settled = Math.max(0, Math.round(Number(input.refundSettledMinor ?? 0)));
     const committed = Math.max(0, Math.round(Number(input.refundedMinor ?? 0)));
     // The house comparison, not a second one beside it: it is the only place that knows the
@@ -159,6 +159,24 @@ export const moneyOutcomeOf = (input: {
  * unpaid row would make this badge read "paid" over cash never collected, and the place to stop
  * that is the write: this is a dependency on it, not a second copy of the rule.
  */
+export const columnsSpeakForMoney = (row: {
+  moneyState?: string | null;
+  refundUnattributedAt?: Date | string | null;
+}): boolean => {
+  // The narrow trigger, written once. The fold answers what this order's WRITERS did; a refund that
+  // moved with no event behind it leaves it saying `unpaid` on a row whose columns record money that
+  // went back. Only that silence is overridable - a fold naming anything else knows things the
+  // columns do not - and the mark forbids even this: `refundUnattributedAt` means nobody knows
+  // whether the money moved, so the columns cannot be priced.
+  //
+  // The two readers below ask DIFFERENT questions of the columns once this answers yes - "did money
+  // arrive" for the seller's badge, "what happened to it" for the money line - which is why they
+  // keep their own arms. What they must not do is decide separately WHEN the columns may speak:
+  // that decision is the one this row was about, and it now exists here.
+  if (String(row.moneyState ?? "") !== "unpaid") return false;
+  return !row.refundUnattributedAt;
+};
+
 export const paidForSeller = (row: {
   moneyState: string | null | undefined;
   refundedMinor: number | null | undefined;
@@ -168,6 +186,6 @@ export const paidForSeller = (row: {
   const state = String(row.moneyState ?? "");
   if (state === "paid") return true;
   if (state !== "unpaid") return false;
-  if (row.refundUnattributedAt) return false;
+  if (!columnsSpeakForMoney({ moneyState: row.moneyState, refundUnattributedAt: row.refundUnattributedAt })) return false;
   return Math.round(Number(row.refundedMinor ?? 0)) > 0 || Math.round(Number(row.refundSettledMinor ?? 0)) > 0;
 };
