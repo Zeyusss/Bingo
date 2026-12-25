@@ -5,11 +5,12 @@ import {
   NET_MONEY_SELECT,
   atRiskOf,
   connectedAccountLossOf,
-  netRevenueOf,
   reportedRevenueOf,
   netSaleOrderWhere,
   saleOrderWhere,
+  revenueOf,
 } from "@packages/utils/order-status";
+import { moneyStateOfStoredRow } from "@packages/utils/order-state";
 import { readPaymentDrifts, withPaymentDrift } from "@packages/utils/payment-drift";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { earningsTotalsOf } from "@packages/utils/order-money";
@@ -174,6 +175,9 @@ export async function fetchShopRevenueData(
       refundSettledMinor: true,
       refundStatus: true,
       refundUnattributedAt: true,
+      // The fold's snapshot, for the same reason as the money columns: the chart prices from it too.
+      stateProjection: true,
+      stateVersion: true,
       // The payment a drift is about, read so the chart can ask the payment rather than the copy
       // of the fact that the fan-out leaves on this row.
       paymentIntentId: true,
@@ -190,7 +194,7 @@ export async function fetchShopRevenueData(
     if (point) {
       revenueByLabel.set(
         point.label,
-        (revenueByLabel.get(point.label) || 0) + netRevenueOf(order),
+        (revenueByLabel.get(point.label) || 0) + revenueOf(order, moneyStateOfStoredRow(order)),
       );
     }
   }
@@ -493,7 +497,7 @@ export async function fetchShopStats(sellerId: string) {
   // something. Counting every Paid row made the numerator disagree with the
   // revenue next to it, and with the clamp gone that disagreement prints as an
   // overstated rate rather than hiding in a capped score.
-  const totalOrders = revenueRows.filter((order) => netRevenueOf(order) > 0).length;
+  const totalOrders = revenueRows.filter((order) => revenueOf(order, moneyStateOfStoredRow(order)) > 0).length;
 
   // Paid orders over unique signed-in visitors, and no clamp.
   //
@@ -514,7 +518,7 @@ export async function fetchShopStats(sellerId: string) {
     select: { ratings: true },
   });
 
-  const totalRevenue = revenueRows.reduce((sum, order) => sum + reportedRevenueOf(order), 0);
+  const totalRevenue = revenueRows.reduce((sum, order) => sum + reportedRevenueOf(order, moneyStateOfStoredRow(order)), 0);
   // The refunds behind the gap between what the shop took and what it kept. The
   // card leads with the net figure, which is what the seller is paid on; this is
   // the cause of it being lower than the money that passed through, and the card
@@ -527,7 +531,7 @@ export async function fetchShopStats(sellerId: string) {
   // the other way. A lost chargeback printed as a refund tells a seller they paid
   // out money the bank took.
   const grossTotal = revenueRows.reduce((sum, order) => sum + Number(order.total ?? 0), 0);
-  const netTotal = revenueRows.reduce((sum, order) => sum + netRevenueOf(order), 0);
+  const netTotal = revenueRows.reduce((sum, order) => sum + revenueOf(order, moneyStateOfStoredRow(order)), 0);
   const refundsTotal = grossTotal - netTotal;
   const lossesTotal = netTotal - totalRevenue;
   // The money in open chargebacks, reported beside the revenue rather than
@@ -1133,7 +1137,7 @@ export async function fetchShopTopSellingProducts(
     // such an order revenue at all, so total minus it would read as a refund of
     // the whole order, which is a worse claim than leaving it out of the figure.
     if (order.refundUnattributedAt && order.refundedMinor == null) return sum;
-    return sum + (Number(order.total ?? 0) - netRevenueOf(order));
+    return sum + (Number(order.total ?? 0) - revenueOf(order, moneyStateOfStoredRow(order)));
   }, 0);
   const refundsUnattributed = [...ordersOfTheLines.values()].some(
     (order) => Boolean(order?.refundUnattributedAt) && order?.refundedMinor == null,
@@ -1172,7 +1176,7 @@ export async function fetchShopTopSellingProducts(
     }, 0);
     const revenue = items.reduce((sum, item) => {
       const line = (item.price || 0) * (item.quantity || 0);
-      return sum + line * shareOfOrder(item, (order) => netRevenueOf(order));
+      return sum + line * shareOfOrder(item, (order) => revenueOf(order, moneyStateOfStoredRow(order)));
     }, 0);
 
     return {

@@ -163,6 +163,12 @@ export const netSaleOrderWhere = ({
 /** The columns a money figure needs, in one place so no caller forgets one. */
 export const NET_MONEY_SELECT = {
   total: true,
+  // The fold's snapshot, because the figure is priced from it as well as from the columns: a row
+  // whose log says the refund happened while no column carries it would otherwise be priced at the
+  // whole total. Required here for the same reason every other field is - a reader that narrowed
+  // this projection would read "no snapshot" as "no fold" and price the row at full value.
+  stateProjection: true,
+  stateVersion: true,
   // `isDeleted` is here because `countsAsSale` reads it, and it reads it
   // strictly: a row whose column was not selected answers `undefined`, which is
   // not `false`, so every row of the list came back as "no sale" - the whole
@@ -223,6 +229,20 @@ export const NET_MONEY_SELECT = {
   // than a missing one. That select says so where it lives (seller-ledger-write.ts).
   fundsHeldBy: true,
 } as const;
+
+/**
+ * The money columns, without the fold snapshot.
+ *
+ * The snapshot is in `NET_MONEY_SELECT` because a reader that prices from the fold needs it. Two
+ * readers do not: a sum over every matching order never prices a fold, and a response boundary must
+ * not put the snapshot on the wire. Both take their columns from here, and they are derived from
+ * the select rather than written out, so a column added above is a column both of them ask for and
+ * the snapshot stays the only thing left behind.
+ */
+export const NET_MONEY_COLUMNS = (() => {
+  const { stateProjection, stateVersion, ...columns } = NET_MONEY_SELECT;
+  return columns;
+})();
 
 /**
  * What an order kept, in EGP.
@@ -327,6 +347,57 @@ export const netRevenueOf = (order: {
  * Not below zero: a loss larger than what the row still prices is a data shape, not a
  * debt the seller owes on this line, and a negative revenue figure would read as one.
  */
+/**
+ * What an order kept, priced from the one source that can see both halves.
+ *
+ * `netRevenueOf` prices the columns, and it is right to: they are what record a movement. What it
+ * cannot see is the other direction - a row whose log says the refund happened while no column
+ * carries a figure, because the status-only writers move the status and the log and never write the
+ * money columns. On that row the fold knows and the columns are silent, and pricing it at the whole
+ * total is a revenue figure for money that went back.
+ *
+ * So the two are read together, once, here:
+ *   - no fold (no log, or a snapshot this build cannot read): the columns are all there is, and the
+ *     figure is `netRevenueOf`'s.
+ *   - the fold says the money came back (`refunded`, `partly_refunded`) and no column prices a
+ *     refund: the order is not revenue. `refunded` means the whole of it went back; a partly
+ *     refunded row with no figure is money out that this row cannot price, and the conservative
+ *     direction for a revenue figure is not to count it.
+ *   - every other fold state leaves `netRevenueOf`'s answer alone, including `unpaid` - a fold that
+ *     is silent is exactly where the columns are allowed to speak, and `columnsSpeakForMoney`
+ *     already owns that decision for the readers that ask "did money arrive".
+ *
+ * The direction is down, toward 0, and only ever down: this can lower an overstated column figure,
+ * never raise one. A figure that reads high is the one that misleads a seller about what they kept.
+ */
+export const revenueOf = (
+  order: {
+    total: number | null;
+    refundedMinor: number | null;
+    refundStatus: string | null;
+    refundUnattributedAt: Date | string | null;
+    refundSettledMinor: number | null;
+  },
+  moneyState: string | null | undefined,
+): number => {
+  // The fields by name, for the same reason as the call below: a callee handed the row it inspects
+  // cannot be seen to read any of it.
+  const priced = netRevenueOf({
+    total: order.total,
+    refundedMinor: order.refundedMinor,
+    refundStatus: order.refundStatus,
+    refundUnattributedAt: order.refundUnattributedAt,
+    refundSettledMinor: order.refundSettledMinor,
+  });
+  const fold = String(moneyState ?? "");
+  if (fold !== "refunded" && fold !== "partly_refunded") return priced;
+  const columnPricesARefund =
+    Math.round(Number(order.refundedMinor ?? 0)) > 0 ||
+    Math.round(Number(order.refundSettledMinor ?? 0)) > 0 ||
+    order.refundStatus === "refunded";
+  return columnPricesARefund ? priced : 0;
+};
+
 export const reportedRevenueOf = (order: {
   // Required for the same reason as netRevenueOf's: this passes the whole object to a function
   // that reads every one of these fields, so an optional field here would let a select that
@@ -338,8 +409,26 @@ export const reportedRevenueOf = (order: {
   refundUnattributedAt: Date | string | null;
   refundSettledMinor: number | null;
   chargebackLostMinor?: number | null;
-}): number => {
-  const priced = netRevenueOf(order);
+}, moneyState: string | null): number => {
+  // Required, not optional. While it was optional every remaining caller compiled and ran
+  // unchanged, so the compiler never enumerated the readers that had not been converted - and one
+  // of them was a seller money screen, which went on reporting the whole total for an order the
+  // dashboard beside it priced at zero. A required parameter turns the next one into a type error.
+  //
+  // The figure below is the same one `revenueOf` prices, less the bank's loss, so a row the log
+  // says was refunded with nothing on its columns must not report the whole total here either.
+  // The fields passed by name rather than the row itself: a callee handed the object it inspects
+  // cannot be seen to read any of it, which is what check-unread-input-fields refuses.
+  const priced = revenueOf(
+    {
+      total: order.total,
+      refundedMinor: order.refundedMinor,
+      refundStatus: order.refundStatus,
+      refundUnattributedAt: order.refundUnattributedAt,
+      refundSettledMinor: order.refundSettledMinor,
+    },
+    moneyState,
+  );
   if (priced <= 0) return priced;
   const lost = Math.max(0, Math.round(Number(order.chargebackLostMinor ?? 0))) / 100;
   return Math.max(0, priced - lost);

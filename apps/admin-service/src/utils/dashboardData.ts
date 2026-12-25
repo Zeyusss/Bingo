@@ -2,7 +2,12 @@ import prisma from "@packages/libs/prisma";
 import os from "os";
 import { statfsSync } from "fs";
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
-import { netRevenueOf, netSaleOrderWhere, saleOrderWhere } from "@packages/utils/order-status";
+import {
+  netSaleOrderWhere,
+  saleOrderWhere,
+  revenueOf,
+} from "@packages/utils/order-status";
+import { moneyStateOfStoredRow } from "@packages/utils/order-state";
 import { readPaymentDrifts, withPaymentDrift } from "@packages/utils/payment-drift";
 import { businessDayWhere, businessMonthsIn } from "@packages/utils/day-window";
 import { visibleShopIds } from "@packages/libs/mongo/shop-visibility";
@@ -38,6 +43,11 @@ export async function fetchRevenueData() {
         },
         select: {
           total: true,
+          // The fold's snapshot: the figure below is priced from it as well as from the columns,
+          // and a reader that did not select it would read "no snapshot" and price the row at full
+          // value - the direction this change exists to stop.
+          stateProjection: true,
+          stateVersion: true,
           refundedMinor: true,
           refundSettledMinor: true,
           refundStatus: true,
@@ -50,7 +60,7 @@ export async function fetchRevenueData() {
       // Ask the payment as well as the order row, so a drift that exists only on the payment still
       // takes this order's revenue to zero instead of being counted as a sale.
       const drifts = await readPaymentDrifts(prisma);
-      const total = withPaymentDrift(orders, drifts).reduce((sum, o) => sum + netRevenueOf(o), 0);
+      const total = withPaymentDrift(orders, drifts).reduce((sum, o) => sum + revenueOf(o, moneyStateOfStoredRow(o)), 0);
       return { x: m.label, y: total };
     })
   );

@@ -88,7 +88,10 @@ const fullUser = (over: Record<string, any> = {}) => ({
   deletedAt: null,
   blockedAt: null,
   orders: [
-    { id: "o1", total: 100, status: "Paid", createdAt: new Date("2026-02-02T00:00:00Z"), paymentIntentId: "pi_secret", shippingAddressSnapshot: { street: "1 Main St" } },
+    // The snapshot is on the fixture so the absence assertions in getUserDetails can fail: a row
+    // that never carried the snapshot satisfies `toBeUndefined()` whether or not the picker strips
+    // anything, which is a green for the wrong reason.
+    { id: "o1", total: 100, status: "Paid", createdAt: new Date("2026-02-02T00:00:00Z"), paymentIntentId: "pi_secret", shippingAddressSnapshot: { street: "1 Main St" }, stateProjection: { version: 3, moneyState: "refunded" }, stateVersion: 3 },
   ],
   ...over,
 });
@@ -240,6 +243,11 @@ describe("users", () => {
     const user = res.body.user;
     // `ordersSummary` is computed from the picked rows rather than read from
     // one, so it is the single key the response may carry beyond the view.
+    // The absence assertions come first, and on a fixture that carries the snapshot, so the
+    // failure names the field that leaked rather than a key list: a pass-through picker reds here
+    // on `stateProjection` before it reds on the view shape.
+    expect(user.orders?.[0]?.stateProjection).toBeUndefined();
+    expect(user.orders?.[0]?.stateVersion).toBeUndefined();
     const { ordersSummary, ...columns } = user;
     expectOnlyView(columns, userDetailSelect());
     expect(ordersSummary).toEqual({ paidOrders: 1, paidTotal: 100 });
@@ -249,8 +257,22 @@ describe("users", () => {
     ]);
     expect(JSON.stringify(user)).not.toContain("pi_secret");
     expect(JSON.stringify(user)).not.toContain("1 Main St");
-    // The query asks for the same shape it answers with.
-    expect(db.users.findUnique.mock.calls[0][0].select).toEqual(userDetailSelect());
+    // The query and the answer are deliberately no longer the same shape, and this records which
+    // way: the query is the view plus the fold snapshot, because the money figure is priced from
+    // it, and the answer is the view without it, because the snapshot must not go on the wire.
+    // Narrowing the answer back to the query's shape is the defect; widening the query is the fix.
+    const querySelect = db.users.findUnique.mock.calls[0][0].select as Record<string, any>;
+    expect(querySelect).toEqual({
+      ...userDetailSelect(),
+      orders: {
+        select: {
+          ...userDetailSelect().orders.select,
+          stateProjection: true,
+          stateVersion: true,
+        },
+      },
+    });
+
     expect(db.users.findUnique.mock.calls[0][0].omit).toBeUndefined();
   });
 

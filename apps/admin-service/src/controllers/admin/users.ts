@@ -12,7 +12,11 @@ import {
 } from "@packages/libs/user-view";
 import { pathParam } from "@packages/middleware/params";
 import { notDeletedRequired } from "@packages/libs/mongo/unset";
-import { SALE_ORDER_STATUS, netRevenueOf } from "@packages/utils/order-status";
+import {
+  SALE_ORDER_STATUS,
+  revenueOf,
+} from "@packages/utils/order-status";
+import { moneyStateOfStoredRow } from "@packages/utils/order-state";
 
 // get all users
 export const getAllUsers = async (
@@ -334,7 +338,16 @@ export const getUserDetails = async (
     const user = await prisma.users.findUnique({
       // The detail panel's columns, plus the four order fields it prints. A
       // column added to `users` later must not arrive here by default.
-      select: userDetailSelect(),
+      // The orders' view, plus the fold's snapshot. The snapshot is NOT added to
+      // `userDetailSelect()`, because that function is also the view `pickUserDetail` projects the
+      // response through: adding it there would put it on the wire. Widened here and dropped by the
+      // picker, which is the boundary - and a case drives this route and asserts the absence.
+      select: {
+        ...userDetailSelect(),
+        orders: {
+          select: { ...userDetailSelect().orders.select, stateProjection: true, stateVersion: true },
+        },
+      },
       where: { id: userId },
     });
     if (!user)
@@ -362,7 +375,7 @@ export const getUserDetails = async (
         ordersSummary: {
           paidOrders: paidOrders.length,
           paidTotal: paidOrders.reduce(
-            (sum: number, order: any) => sum + netRevenueOf(order),
+            (sum: number, order: any) => sum + revenueOf(order, moneyStateOfStoredRow(order)),
             0,
           ),
         },

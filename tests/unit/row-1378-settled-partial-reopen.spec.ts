@@ -134,6 +134,7 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 const prisma = require("@packages/libs/prisma").default;
 const { reopenCase } = require("../../apps/order-service/src/controllers/order/cases");
 const { netRevenueOf, reportedRevenueOf } = require("@packages/utils/order-status");
+const { moneyStateOfStoredRow } = require("@packages/utils/order-state");
 
 const makeRes = () => {
   const res: any = {};
@@ -227,7 +228,7 @@ describe("row 1378: a hand payout that has a settled partial inside it", () => {
     // The money that went back is in the marker, and the pricing figure reads the marker,
     // so the settled partial comes off and the part the case is still holding does not.
     expect(netRevenueOf(order)).toBe(50);
-    expect(reportedRevenueOf(order)).toBe(50);
+    expect(reportedRevenueOf(order, moneyStateOfStoredRow(order))).toBe(50);
   });
 
   // The guard line the register wants on this row's tail: a row that reads "refunded"

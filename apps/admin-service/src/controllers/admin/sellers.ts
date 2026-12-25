@@ -13,7 +13,11 @@ import {
   sellerView,
   userView,
 } from "@packages/libs/user-view";
-import { countsAsSale, netRevenueOf } from "@packages/utils/order-status";
+import {
+  countsAsSale,
+  revenueOf,
+} from "@packages/utils/order-status";
+import { moneyStateOfStoredRow } from "@packages/utils/order-state";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 
 const logger = createLogger("admin-service");
@@ -527,7 +531,7 @@ export const getSellerDetails = async (
         // The shared predicate, not a second spelling of it: this loop used to
         // decide "is this a sale" on its own, which is how the two drifted.
         if (!countsAsSale(order)) continue;
-        totalShopSales += netRevenueOf(order);
+        totalShopSales += revenueOf(order, moneyStateOfStoredRow(order));
         if (order.userId) buyerIds.add(String(order.userId));
       }
     }

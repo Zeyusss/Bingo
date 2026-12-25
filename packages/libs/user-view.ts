@@ -166,6 +166,12 @@ export const sellerDetailSelect = () => ({
           refundSettledMinor: true,
           refundStatus: true,
           refundUnattributedAt: true,
+          // The fold's snapshot. The handler's net total is priced from the columns AND from this,
+          // because a row whose log says the refund happened while no column carries a figure was
+          // being summed at its whole total. It is read here and dropped the same way the money
+          // columns above are: the orders are not in the response view at all.
+          stateProjection: true,
+          stateVersion: true,
         },
       },
     },

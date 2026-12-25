@@ -154,6 +154,6 @@ it("serves the sales basis by default, which is a different figure from the basi
   const sales = await callEndpoint({ period: "90d" });
 
   expect(sum(sales)).toBe(500);
-  expect(reportedRevenueOf(sold)).toBe(400);
-  expect(sum(sales)).not.toBe(reportedRevenueOf(sold));
+  expect(reportedRevenueOf(sold, null)).toBe(400);
+  expect(sum(sales)).not.toBe(reportedRevenueOf(sold, null));
 });

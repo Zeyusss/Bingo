@@ -27,7 +27,7 @@
 // The words are the payments page's words ("Refunded", "Net after refund",
 // "Refunds still to send", "At risk"), because a seller who reads 150.00 EGP owed on
 // the payments page should not meet a different name for it on the order.
-import { netRevenueOf, orderStatusLabel, refundOwedReading } from "@packages/utils/order-status";
+import { orderStatusLabel, refundOwedReading, revenueOf } from "@packages/utils/order-status";
 import { orderTotalLabel } from "@packages/utils/order-total-label";
 import { ORDER_HEADLINE_LABEL, refundUnattributedOf, type DerivedOrderState } from "@packages/utils/order-state";
 import { CASE_REFUND_CLOSE_REASON, type CaseRefundCloseReason } from "@packages/utils/case-refund-close-reason";
@@ -260,7 +260,11 @@ export const orderPaymentSummary = (
     };
   }
 
-  const net = toEgp(netRevenueOf(order));
+  // From the fold this function already holds, as well as from the columns: `state` answers the
+  // headline a few lines up, so a row the log says was refunded and whose columns never caught up
+  // is priced here the same way the seller's dashboard prices it. A row with no state prices from
+  // the columns, which is the same fallback `orderStateForScreen` makes for the word.
+  const net = toEgp(revenueOf(order, state?.moneyState ?? null));
   const refunded = toEgp(total - net);
 
   // A refund larger than the sale is the one figure that must stay visible (netRevenueOf has no
