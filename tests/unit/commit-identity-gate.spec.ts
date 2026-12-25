@@ -490,6 +490,143 @@ describe("a number that names a pull is not a commit that belongs to it", () => 
     expect(run.stderr).toContain("is not one of its commits");
   });
 
+  // The shape #2756 landed in, and the reason the patch-id comparison was replaced: a landing whose
+  // changed lines are the pull's, in a file whose neighbours moved on master first. `git patch-id`
+  // hashes the context lines too, so the landed commit's id differs from the pull's even though
+  // every changed line is identical - and the gate read that as "the pull has never contained it".
+  it("passes a landing whose neighbours moved on master, which a patch-id cannot recognise", () => {
+    const dir = repo();
+    fs.writeFileSync(path.join(dir, "cut.txt"), "1\n2\n3\n4\n5\n6\n");
+    git(dir, "add", "cut.txt");
+    commit(dir, "The base (#1)");
+    git(dir, "checkout", "--quiet", "-b", "cut");
+    fs.writeFileSync(path.join(dir, "cut.txt"), "1\n2\n3\nCUT\n5\n6\n");
+    git(dir, "add", "cut.txt");
+    const cut = commit(dir, "A cut that moves one line (#7)");
+    git(dir, "push", "--quiet", "--force", "origin", `${cut}:refs/pull/7/head`);
+    // Master edits a line inside the cut's hunk context - line 2, three lines above the change, so
+    // the two edits merge cleanly while the hunk's context differs. That is the shape a rebase-merge
+    // produces after someone else has touched the same file.
+    git(dir, "checkout", "--quiet", "main");
+    fs.writeFileSync(path.join(dir, "cut.txt"), "1\nMINE\n3\n4\n5\n6\n");
+    git(dir, "add", "cut.txt");
+    const landingBase = commit(dir, "Someone else's line, first (#8)");
+    execFileSync("git", ["cherry-pick", cut], { cwd: dir, encoding: "utf8", env: env() });
+    const landed = git(dir, "rev-parse", "HEAD");
+
+    const patchId = (args: string[]) =>
+      execFileSync("sh", ["-c", `git ${args.join(" ")} | git patch-id --stable | cut -d' ' -f1`], {
+        cwd: dir,
+        encoding: "utf8",
+        env: env(),
+      }).trim();
+    // Stated rather than assumed: the instrument this case exists for disagrees here.
+    expect(patchId(["show", "--no-color", "--format=", cut])).not.toBe(patchId(["show", "--no-color", "--format=", landed]));
+
+    const run = check(dir, [`${landingBase}..${landed}`], {}, undefined, { publish: false });
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+  });
+
+  // The other half, made sharper than the different-file case above: the same file, a different
+  // line. If the new comparison ever loosened to "the pull touches this file", this is what would
+  // catch it.
+  it("still refuses a commit whose changed lines differ from the pull's in the same file", () => {
+    const dir = repo();
+    fs.writeFileSync(path.join(dir, "cut.txt"), "a\nb\nc\n");
+    git(dir, "add", "cut.txt");
+    const base = commit(dir, "The base (#1)");
+    git(dir, "checkout", "--quiet", "-b", "pull");
+    fs.writeFileSync(path.join(dir, "cut.txt"), "a\nb\nPULL\n");
+    git(dir, "add", "cut.txt");
+    const pullHead = commit(dir, "The pull's own change (#7)");
+    git(dir, "push", "--quiet", "--force", "origin", `${pullHead}:refs/pull/7/head`);
+    git(dir, "checkout", "--quiet", "main");
+    fs.writeFileSync(path.join(dir, "cut.txt"), "LANDED\nb\nc\n");
+    git(dir, "add", "cut.txt");
+    commit(dir, "A cut that borrowed a number (#7)");
+
+    const run = check(dir, [`${base}..HEAD`], {}, undefined, { publish: false });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("subject names pull #7");
+    expect(run.stderr).toContain("is not one of its commits");
+  });
+
+  // The parser itself, because the defect it had was invisible through the check: the header skip
+  // was by prefix, so a content line beginning `++` rendered as `+++...` and was dropped. A diff
+  // adding that line and a diff adding nothing parsed to the same thing, so two different patches
+  // compared equal - the false accept a membership test must never make.
+  it("keeps a content line that begins with the header's own prefix", () => {
+    const source = fs.readFileSync(SCRIPT, "utf8");
+    const body = /function changedLinesOfPatch\([\s\S]*?\n}\n/.exec(source);
+    expect(body).not.toBeNull();
+    const changedLinesOfPatch = new Function(`${body![0]}; return changedLinesOfPatch;`)() as (
+      text: string,
+    ) => Map<string, string[]>;
+
+    const addsAPlusLine =
+      "diff --git a/f.txt b/f.txt\nindex 1111111..2222222 100644\n--- a/f.txt\n+++ b/f.txt\n@@ -1 +1,2 @@\n a\n+++extra\n";
+    const addsNothing = "diff --git a/f.txt b/f.txt\nindex 1111111..1111111 100644\n";
+
+    expect([...changedLinesOfPatch(addsAPlusLine).get("f.txt")!]).toEqual(["+++extra"]);
+    // The header of a file with no hunks contributes nothing, which is the other half: the parser
+    // must not invent a changed line, and must not swallow the one above.
+    expect([...(changedLinesOfPatch(addsNothing).get("f.txt") ?? [])]).toEqual([]);
+  });
+
+  // A pull with two commits, landed as one of them. This is the shape that makes the per-commit
+  // loop load-bearing: the landed commit is the pull's second commit, and the pull's whole diff is
+  // both commits together, so only the loop can recognise it.
+  it("recognises a landing that is one commit of a pull with several", () => {
+    const dir = repo();
+    fs.writeFileSync(path.join(dir, "cut.txt"), "one\ntwo\n");
+    git(dir, "add", "cut.txt");
+    const base = commit(dir, "The base (#1)");
+    git(dir, "checkout", "--quiet", "-b", "pull");
+    fs.writeFileSync(path.join(dir, "cut.txt"), "ONE\ntwo\n");
+    git(dir, "add", "cut.txt");
+    commit(dir, "The pull's first part (#7)");
+    fs.writeFileSync(path.join(dir, "cut.txt"), "ONE\nTWO\n");
+    git(dir, "add", "cut.txt");
+    const pullHead = commit(dir, "The pull's second part (#7)");
+    git(dir, "push", "--quiet", "--force", "origin", `${pullHead}:refs/pull/7/head`);
+    // The landing carries the pull's second commit only, rewritten onto the base.
+    git(dir, "checkout", "--quiet", "main");
+    fs.writeFileSync(path.join(dir, "cut.txt"), "one\nTWO\n");
+    git(dir, "add", "cut.txt");
+    const landed = commit(dir, "The pull's second part (#7)");
+
+    const run = check(dir, [`${base}..${landed}`], {}, undefined, { publish: false });
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+  });
+
+  // A squash landing: one commit carrying every commit the pull had, so no single commit of the
+  // pull matches it and only the whole-diff comparison can recognise it. Without this case the
+  // fallback can be deleted and the suite stays green.
+  it("recognises a squash landing, where no single commit of the pull matches", () => {
+    const dir = repo();
+    fs.writeFileSync(path.join(dir, "cut.txt"), "one\ntwo\n");
+    git(dir, "add", "cut.txt");
+    const base = commit(dir, "The base (#1)");
+    git(dir, "checkout", "--quiet", "-b", "pull");
+    fs.writeFileSync(path.join(dir, "cut.txt"), "ONE\ntwo\n");
+    git(dir, "add", "cut.txt");
+    commit(dir, "The pull's first part (#7)");
+    fs.writeFileSync(path.join(dir, "cut.txt"), "ONE\nTWO\n");
+    git(dir, "add", "cut.txt");
+    const pullHead = commit(dir, "The pull's second part (#7)");
+    git(dir, "push", "--quiet", "--force", "origin", `${pullHead}:refs/pull/7/head`);
+    git(dir, "checkout", "--quiet", "main");
+    fs.writeFileSync(path.join(dir, "cut.txt"), "ONE\nTWO\n");
+    git(dir, "add", "cut.txt");
+    const landed = commit(dir, "The whole pull, squashed (#7)");
+
+    const run = check(dir, [`${base}..${landed}`], {}, undefined, { publish: false });
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+  });
+
   it("passes the same commit when the pull's head contains it", () => {
     // The other half, so the case above cannot pass on a gate that refuses every commit: same
     // subject, same commit, and the only thing that changed is where pull #7's head points.

@@ -251,27 +251,78 @@ function pullsThatExist(numbers) {
 // namespace of this gate's own so a lane's own refs are never touched.
 //
 // Ancestry alone was wrong, and #2139's own landing is the measurement: 4bd5ae36 on master and
-// 50a48da0 at refs/pull/2139/head are one patch-id (6ce78740) and neither is an ancestor of the
-// other, because a rebase-merge does not land the pull's commits - it lands rewrites of them, with
-// the same patch and a different sha. The gate was written for a merge commit, which does contain
-// its pull's head, and this repository rebase-merges, so from the moment this check existed every
+// 50a48da0 at refs/pull/2139/head carry one change and neither is an ancestor of the other,
+// because a rebase-merge does not land the pull's commits - it lands rewrites of them, with the
+// same patch and a different sha. The gate was written for a merge commit, which does contain its
+// pull's head, and this repository rebase-merges, so from the moment this check existed every
 // landing was refused for belonging to a pull it belonged to exactly. So the question is asked a
-// second way, by content: the landed commit's patch-id against the pull's own commits, and against
-// the pull's whole diff for a squash landing.
+// second way, by content: the landed commit's changed lines against the pull's own commits, and
+// against the pull's whole diff for a squash landing.
+//
+// That second way was a patch-id comparison until #2756 landed, and a patch-id turned out to be
+// the wrong instrument for it - see the note beside `changedLinesOfPatch` for the measurement.
 //
 // It is asked where the range is NOT one pull: on a pull request the range is the pull's own
 // commits and the number has already been held against it, so there is nothing left for membership
 // to add. Everywhere else - a landing, a push whose event named no pull - the range can carry any
 // number at all, and this is the only thing that ties it to the pull it claims.
-// The patch a commit carries, as `git patch-id` answers it. A commit with an empty diff has no
-// patch-id, and a rewrite of one cannot be recognised by content - stated here because it is the
-// one shape this second question cannot answer.
-function patchIdOfCommit(sha) {
-  return gitWithInput(["patch-id", "--stable"], git(["show", "--no-color", "--format=", sha])).split(/\s+/)[0] || "";
+// The changed lines a patch carries, per file, in order: the `+` and `-` lines themselves and
+// nothing else. This replaces the patch-id comparison that used to answer the same question, and
+// the reason is a measurement rather than a preference.
+//
+// `git patch-id` hashes the change IN ITS SURROUNDINGS: the context lines of each hunk are part of
+// what it hashes, so the same inserted line, in a file whose neighbouring lines moved, produces a
+// different id. Measured on #2756's landing: `12b863d5` carries `#2756`'s change with every changed
+// line identical to the pull's, and its patch-id is `1c56bc83` where the pull's is `e1d77a28`,
+// because #2757 had edited the same two files on master first. The gate read that as "the pull has
+// never contained this commit" and red master's own tip on a landing that was correct.
+//
+// So membership is answered by the thing that identifies a change and is insensitive to its
+// surroundings: the changed lines, per file, in order. It is the comparison the verdict gate's
+// `sameChange` already uses for the same reason.
+function changedLinesOfPatch(text) {
+  const files = new Map();
+  let path = null;
+  // The header of the current file, from its `diff --git` line to its first `@@`. Skipped by
+  // position rather than by prefix: a line of content beginning `++` renders as `+++...` in a diff,
+  // and a prefix test drops it. Measured before this was positional: a diff adding the line
+  // `++extra` and a diff adding nothing parsed to the same thing, so two different patches compared
+  // equal and a membership test said yes to a commit the pull never contained.
+  let inHeader = false;
+  for (const line of String(text).split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      const match = / b\/(.+)$/.exec(line);
+      path = match ? match[1] : null;
+      if (path && !files.has(path)) files.set(path, []);
+      inHeader = true;
+      continue;
+    }
+    if (!path) continue;
+    if (inHeader) {
+      if (line.startsWith("@@")) inHeader = false;
+      else continue;
+    }
+    if (line.startsWith("@@")) continue;
+    if (line.startsWith("+") || line.startsWith("-")) files.get(path).push(line);
+  }
+  return files;
 }
 
-function patchIdOfDiff(from, to) {
-  return gitWithInput(["patch-id", "--stable"], git(["diff", "--no-color", from, to])).split(/\s+/)[0] || "";
+const changedLinesOfCommit = (sha) => changedLinesOfPatch(git(["show", "--no-color", "--format=", sha]));
+const changedLinesOfDiff = (from, to) => changedLinesOfPatch(git(["diff", "--no-color", from, to]));
+
+// Same files, and the same changed lines in the same order. A commit with an empty diff has no
+// changed lines, and a rewrite of one cannot be recognised by content - stated here because it is
+// the one shape this question cannot answer, and it was true of the patch-id comparison too.
+function sameChangedLines(one, two) {
+  const left = [...one.keys()].sort();
+  const right = [...two.keys()].sort();
+  if (left.length !== right.length || left.some((path, index) => path !== right[index])) return false;
+  return left.every((path) => {
+    const a = one.get(path);
+    const b = two.get(path);
+    return a.length === b.length && a.every((line, index) => line === b[index]);
+  });
 }
 
 // Whether `sha` is the pull's change under another name.
@@ -280,16 +331,16 @@ function patchIdOfDiff(from, to) {
 // head, NOT `git diff <landed parent> <pull head>`. Measured on #2139: the wrong base answers
 // c7d6418d where the pull's own diff is 6ce78740, so it would have refused a correct landing for
 // carrying the base branch's newer commits in the comparison.
-function containsByPatchId(sha, head) {
+function containsByContent(sha, head) {
   try {
-    const landed = patchIdOfCommit(sha);
-    if (!landed) return { contains: false };
+    const landed = changedLinesOfCommit(sha);
+    if (landed.size === 0) return { contains: false };
     const parent = git(["rev-parse", "--verify", `${sha}^{commit}^`]);
     const base = git(["merge-base", parent, head]);
     for (const commit of git(["rev-list", head, "--not", base]).split("\n").filter(Boolean)) {
-      if (patchIdOfCommit(commit) === landed) return { contains: true };
+      if (sameChangedLines(changedLinesOfCommit(commit), landed)) return { contains: true };
     }
-    return { contains: patchIdOfDiff(base, head) === landed };
+    return { contains: sameChangedLines(changedLinesOfDiff(base, head), landed) };
   } catch (error) {
     return { error: "the gate could not compare this commit with the pull's own diff", failure: gitFailure(error) };
   }
@@ -372,7 +423,7 @@ function pullsThatContain(numbers, commits) {
         if (error && error.status === 1) {
           // Not an ancestor. A rewrite is not an ancestor of the pull's head and is still that
           // pull's change, so the question is asked again by content before the commit is refused.
-          const rewritten = containsByPatchId(commit.sha, head);
+          const rewritten = containsByContent(commit.sha, head);
           if (rewritten.error) {
             return {
               error: `the gate could not compare ${commit.sha.slice(0, 8)} with pull #${number}'s own diff`,
