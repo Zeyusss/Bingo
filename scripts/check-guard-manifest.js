@@ -96,6 +96,50 @@ function ciSteps(text) {
   return steps.map((step) => ({ name: step.name, body: step.body.join("\n") }));
 }
 
+// The same steps, grouped by the job that owns them. `ciSteps` answers "does this workflow have a
+// step with this name", which is the right question for a step a workflow runs and the wrong one for
+// a manifest entry that also names a job: the entry's claim is containment, and a flat list cannot
+// tell a step in the named job from a step in any other. Every step here keeps the job it was found
+// under, so a lookup can be scoped and a miss can say where the step actually lives.
+function ciStepsByJob(text) {
+  const jobs = new Map();
+  let job = null;
+  let current = null;
+  const push = () => {
+    if (!current) return;
+    // A step before the first job has no owner: `ciSteps` still sees it, and this does not, because
+    // an unowned step cannot satisfy an entry that names a job.
+    if (job) jobs.get(job).push(current);
+    current = null;
+  };
+  for (const line of text.split("\n")) {
+    const jobLine = /^ {2}([A-Za-z][\w-]*):\s*$/.exec(line);
+    if (jobLine) {
+      push();
+      job = jobLine[1];
+      if (!jobs.has(job)) jobs.set(job, []);
+      continue;
+    }
+    const named = /^ {6}- name:\s*(.+?)\s*$/.exec(line);
+    if (named) {
+      push();
+      current = { name: named[1], body: [] };
+      continue;
+    }
+    if (/^ {6}- /.test(line)) {
+      push();
+      continue;
+    }
+    if (current) current.body.push(line);
+  }
+  push();
+  const grouped = new Map();
+  for (const [name, steps] of jobs) {
+    grouped.set(name, steps.map((step) => ({ name: step.name, body: step.body.join("\n") })));
+  }
+  return grouped;
+}
+
 function ciJobs(text) {
   const jobs = new Set();
   for (const line of text.split("\n")) {
@@ -171,6 +215,7 @@ function audit({ rootDir = ROOT, manifest, ciText } = {}) {
 
   const onDisk = scriptFiles(scriptsDir);
   const steps = ciSteps(ci);
+  const stepsByJob = ciStepsByJob(ci);
   const jobs = ciJobs(ci);
   const findings = [];
 
@@ -235,12 +280,25 @@ function audit({ rootDir = ROOT, manifest, ciText } = {}) {
         add("UNWIRED_GUARD", script, "a guard needs the ci.yml step (or job and step) that runs it");
       } else {
         if (entry.job && !jobs.has(entry.job)) add("UNWIRED_GUARD", script, `no ci.yml job is named "${entry.job}"`);
-        const step = steps.find((candidate) => candidate.name === entry.step);
+        // Scoped to the named job when there is one. The flat list is what the job claim was
+        // checked against for a year: an entry naming `typecheck` and a step living in `unit` was
+        // found, and passed, because the lookup never asked which job the step belonged to.
+        const jobSteps = entry.job ? stepsByJob.get(entry.job) ?? [] : null;
+        const step = jobSteps ? jobSteps.find((candidate) => candidate.name === entry.step) : steps.find((candidate) => candidate.name === entry.step);
+        // Where the step actually lives, so a refusal says "found in the wrong job" rather than
+        // "not found" - the same sentence being wrong one level out.
+        const otherJobs = entry.job
+          ? [...stepsByJob.entries()].filter(([name, list]) => name !== entry.job && list.some((candidate) => candidate.name === entry.step)).map(([name]) => name)
+          : [];
         if (!step) {
           add(
             "UNWIRED_GUARD",
             script,
-            entry.job ? `the job "${entry.job}" names no ci.yml step "${entry.step}"` : `no ci.yml step is named "${entry.step}"`,
+            entry.job
+              ? otherJobs.length
+                ? `the job "${entry.job}" names no ci.yml step "${entry.step}"; that step lives in job "${otherJobs[0]}"`
+                : `the job "${entry.job}" names no ci.yml step "${entry.step}"`
+              : `no ci.yml step is named "${entry.step}"`,
           );
         } else if (!step.body.includes(`scripts/${script}`)) {
           add("UNWIRED_GUARD", script, `the step "${entry.step}" does not run scripts/${script}`);
@@ -375,4 +433,4 @@ function report(result, { json = false } = {}) {
 
 if (require.main === module) process.exit(report(audit(), { json: process.argv.includes("--json") }));
 
-module.exports = { audit, report, ciSteps, ciJobs, ciScriptRuns, scriptFiles, e2ePinnedUsages };
+module.exports = { audit, report, ciSteps, ciStepsByJob, ciJobs, ciScriptRuns, scriptFiles, e2ePinnedUsages };

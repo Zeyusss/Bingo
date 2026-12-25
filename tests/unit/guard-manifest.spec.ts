@@ -23,6 +23,10 @@ function tree({
   lib = [],
   manifest,
   steps,
+  // A workflow with more than one job. `steps` writes the single-job tree every other case uses;
+  // this one exists for the cases about a step being in the job an entry names, which a one-job
+  // fixture cannot ask.
+  jobs,
   workflows = {},
   docs = {},
 }: {
@@ -30,6 +34,7 @@ function tree({
   lib?: string[];
   manifest: any;
   steps: string;
+  jobs?: Record<string, string>;
   // Workflows other than ci.yml, which a `smoke` entry names and the checker reads.
   workflows?: Record<string, string>;
   docs?: Record<string, string>;
@@ -42,7 +47,10 @@ function tree({
     fs.mkdirSync(path.join(dir, "scripts/lib"), { recursive: true });
     for (const name of lib) fs.writeFileSync(path.join(dir, "scripts/lib", name), "// planted\n");
   }
-  fs.writeFileSync(path.join(dir, ".github/workflows/ci.yml"), `jobs:\n  unit:\n    steps:\n${steps}`);
+  const ciText = jobs
+    ? `jobs:\n${Object.entries(jobs).map(([name, body]) => `  ${name}:\n    steps:\n${body}`).join("")}`
+    : `jobs:\n  unit:\n    steps:\n${steps}`;
+  fs.writeFileSync(path.join(dir, ".github/workflows/ci.yml"), ciText);
   for (const [name, text] of Object.entries(workflows)) {
     fs.writeFileSync(path.join(dir, ".github/workflows", name), `jobs:\n  flows:\n    steps:\n${text}`);
   }
@@ -183,6 +191,51 @@ describe("the script register", () => {
     const result = tree({ scripts: ["count-guard-check.js", SELF, "typecheck.js"], manifest, steps: baseSteps });
     expect(codes(result)).toEqual(["UNWIRED_GUARD"]);
     expect(result.findings[0].detail).toContain("does not run scripts/typecheck.js");
+  });
+
+  it("fails when a gate names a job and a step that lives in a different job", () => {
+    // The half #2714 did not reach. The body test now runs, and it ran against a list of every step
+    // in the workflow: the entry below names the `typecheck` job and a step that lives in `unit`,
+    // and the old checker found that step and passed it, because a flat list cannot tell which job
+    // a step belongs to. What this asserts is a refusal, so it is red on the old checker - the same
+    // direction as the case above, and the only honest one for a hole in a gate.
+    const manifest = {
+      ...base(),
+      "typecheck.js": { kind: "guard", job: "typecheck", step: "Guarded writes read their count", covers: COVERS, doesNotCover: NOT_COVERED },
+    };
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF, "typecheck.js"],
+      manifest,
+      steps: "",
+      jobs: {
+        unit: baseSteps,
+        typecheck: step("Type-check the services", "node scripts/typecheck.js"),
+      },
+    });
+    expect(codes(result)).toEqual(["UNWIRED_GUARD"]);
+    // Not "not found": the step was found, in another job, and the message has to say so or it is
+    // the same wrong sentence one level out.
+    expect(result.findings[0].detail).toContain('the job "typecheck" names no ci.yml step "Guarded writes read their count"');
+    expect(result.findings[0].detail).toContain('that step lives in job "unit"');
+  });
+
+  it("accepts a gate whose step is in the job it names, so the refusal above is about the job", () => {
+    // The positive control. Without it a checker that refused every entry naming a job would pass
+    // the case above, and every inline gate in the manifest would be refused with it.
+    const manifest = {
+      ...base(),
+      "typecheck.js": { kind: "guard", job: "typecheck", step: "Type-check the services", covers: COVERS, doesNotCover: NOT_COVERED },
+    };
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF, "typecheck.js"],
+      manifest,
+      steps: "",
+      jobs: {
+        unit: baseSteps,
+        typecheck: step("Type-check the services", "node scripts/typecheck.js"),
+      },
+    });
+    expect(result.findings).toEqual([]);
   });
 
   it("fails when a manual gate has no reason a reviewer can argue with", () => {
