@@ -360,6 +360,14 @@ jobs:
       # it; it is compiled once here instead of fifteen times through fifteen services.
       # packages/ui had six errors nobody had seen before this ran, in the package every
       # UI imports.
+      #
+      # The coverage this leaves behind, stated once because it is not visible from either step:
+      # every .ts file under packages/ is compiled by all eleven services through that include,
+      # except packages/ui/** and packages/utils/convertToWebP.ts, and those two plus packages/libs
+      # are compiled by their own projects here. Measured, not read: an error appended to
+      # packages/error-handler, packages/middleware and packages/mail reds the order-service step
+      # with exactly three errors, one per package. So a new package needs no step of its own -
+      # only a changed path that has no project to map to does.
       - name: Type-check the packages no service compiles
         run: |
           set -e

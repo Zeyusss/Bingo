@@ -3,34 +3,13 @@ name: E2E flows
 # Starts the real services against throwaway MongoDB, Redis and a mail catcher,
 # then runs tests/e2e/flows.mjs. Test data only, no payment provider is called.
 on:
+  # No `paths:` on the pull request, on purpose. A path filter decides whether this workflow
+  # exists at all, so a pull that touched a service and a markdown file produced no run - and a
+  # check that is absent reads as a check that passed. The decision that a docs-only pull has
+  # nothing for these flows now lives in the `e2e-scope` job below, which always runs, prints its
+  # reason on the run summary, and skips `flows` only when it says `false`. Same shape as
+  # ui-e2e.yml, for the same reason.
   pull_request:
-    # This suite starts the real backend services, so it has to run when any of
-    # them, a shared package or the schema changes. Until now it only ran on
-    # edits to its own files, so a green CI on an app PR did not mean it ran.
-    # The three UIs do not take part, so they are left out.
-    paths:
-      - ".github/workflows/e2e.yml"
-      - "tests/e2e/**"
-      - "tests/integration/**"
-      - "apps/**"
-      - "!apps/admin-ui/**"
-      - "!apps/seller-ui/**"
-      - "!apps/user-ui/**"
-      - "packages/**"
-      - "!packages/ui/**"
-      - "prisma/**"
-      - "package.json"
-      - "package-lock.json"
-      - "Dockerfile.service"
-      - "nx.json"
-      - "tsconfig*.json"
-      - "migrations.json"
-      - ".nvmrc"
-      - "prisma.config.js"
-      - "jest.preset.js"
-      - "jest.config.cts"
-      - "jest.unit.config.js"
-      - ".github/workflows/ci.yml"
   push:
     branches: [master]
   workflow_dispatch:
@@ -58,7 +37,49 @@ permissions:
   contents: read
 
 jobs:
+  # The scope job for the flows suite, the sibling of ui-e2e.yml's `ui-scope`. It is here because
+  # a path filter cannot be: a filtered-out workflow creates no run, and a check that does not
+  # exist cannot be read as either a pass or a skip. This job always runs and always answers.
+  #
+  # What it costs: one checkout at full depth, one node, and one script that reads a diff - about a
+  # minute, the same as `ui-scope`. A docs-only pull pays that and nothing else; it does not pay the
+  # forty-minute flows job.
+  #
+  # What a skipped `flows` means: the scope job said every changed file is a jest spec the services
+  # never load or a markdown file, and it prints which on the run summary. `flows` is then skipped
+  # rather than absent, and a skipped job is not a green one - see the note in the pull request for
+  # why this cannot be a required check.
+  e2e-scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      needed: ${{ steps.scope.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The decision is a diff against the base branch, so the merge base has to be here.
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: Decide whether the flows suite is needed
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        # The reason goes on the step summary as well as into the log: a skipped `flows` shows
+        # nothing on the pull request page, so without this a reader sees a grey row and has to
+        # open another job's log to learn why. `pipefail` keeps a crashed script a failed step
+        # rather than a successful `tee`.
+        run: |
+          set -o pipefail
+          node scripts/flows-scope.mjs --base "origin/${{ github.base_ref || 'master' }}" --event "$EVENT_NAME" --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+
   flows:
+    needs: e2e-scope
+    # `always()` on purpose: a scope job that failed for its own reasons - a checkout that did not
+    # happen, a base branch that could not be fetched - must not take the flows down with it. Only
+    # an explicit `false` skips them, and the only thing that writes `false` is the decision above.
+    if: always() && needs.e2e-scope.outputs.needed != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:

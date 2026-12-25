@@ -5,9 +5,11 @@
 //
 // It covers all three of CI's type-check steps, as scripts/typecheck-lib.js plans
 // them: every backend service from its own tsconfig.app.json, every *-ui app from
-// its own tsconfig.json (the project `next build` uses), and the two browser
-// packages no service project compiles, packages/ui and packages/utils. That is
-// sixteen steps today - eleven services, three UI apps, two browser packages - and
+// its own tsconfig.json (the project `next build` uses), and the three package
+// projects CI compiles of their own - packages/ui and packages/utils because no
+// service project compiles them, packages/libs because a changed path there needs
+// a project to map to. That is seventeen steps today - eleven services, three UI
+// apps, three package projects - and
 // the run prints how many it checked, so compare that number against planFor in
 // typecheck-lib.js rather than against this sentence. This paragraph said "both
 // CI type-check steps" for months after the UI apps became a third one, and a
