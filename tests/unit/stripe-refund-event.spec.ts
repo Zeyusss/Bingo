@@ -1162,6 +1162,20 @@ describe("charge.refunded", () => {
       where: { paymentIntentId: "pi_1", isDeleted: false },
       data: { refundUnattributedAt: expect.any(Date), updatedAt: expect.any(Date) },
     });
+
+    // And the catch said so. This is the half nothing read: the try/catch is right, the sentence
+    // names the order, the fact and the consequence, and no case asserted that it was emitted -
+    // so deleting the report left every suite green while a failed append became invisible again.
+    // `logger.error` is the channel the code chose, so it is the channel the case reads.
+    const reported = (logger.error as jest.Mock).mock.calls.map((call: any[]) => String(call[0])).join("\n");
+    expect(reported).toContain("order o1 carries the unattributed mark but its refund_unattributed event could not be appended");
+    expect(reported).toContain("the column holds and the order log is short of it");
+    // The cause is carried through, not replaced by a sentence about it: an operator needs the
+    // error the append actually threw, not only that it threw.
+    expect(reported).toContain("the log is down for this order");
+    // And not for the order that worked. A report naming every order on the payment would say the
+    // log is short where it is not, which is the same defect with its sign flipped.
+    expect(reported).not.toContain("order o2 carries the unattributed mark");
   });
 
   it("does not mark a payment unattributed when its money is already recorded", async () => {
