@@ -271,3 +271,53 @@ describe("a lost chargeback is not a dispute still in flight", () => {
     expect(refundRow()!.word.textContent).toBe("Chargeback lost");
   });
 });
+
+/* ------------------------------------------------------------------------------------------- *
+ * The refused record and the money row tell one story.
+ *
+ * An order the provider refunded whose settled column was never filled printed the refusal line
+ * "it already records a settled refund" one line above the card's own money row, "Refunded: None
+ * recorded on the order" - the same block asserting a figure and denying it. The refusal line knows
+ * the state that refused the write and nothing about the amount, so it states the state now and
+ * leaves the figure to the row that carries it.
+ *
+ * Both lines are asserted in the same case on purpose: a case that only pinned the new sentence
+ * would stay green while the row above it drifted back into a figure, or into none.
+ * ------------------------------------------------------------------------------------------- */
+describe("the refused record and the money row tell one story", () => {
+  const refusedSettledRefund = {
+    at: "2026-12-24T12:05:00.936Z",
+    amountMinor: 50_000,
+    refundOutcome: "refunded",
+    reason: "settled_elsewhere",
+    refusedStatus: "refunded",
+  };
+
+  const refusalLine = () =>
+    screen.getByTestId("refund-record-refusals").querySelector("p")?.textContent ?? "";
+  const moneyRow = () => screen.getByText("Refunded:").parentElement?.textContent ?? "";
+
+  it("on a refunded order with no settled figure, the sentence claims no figure the row denies", async () => {
+    await mountWith({ refundStatus: "refunded", refundRecordRefusals: [refusedSettledRefund] });
+
+    // The state the case exists for: refunded, and the settled column was never filled.
+    expect(moneyRow()).toContain("None recorded on the order");
+    // So the line above it may not say the order records a settled refund.
+    expect(refusalLine()).toContain("it is already marked refunded");
+    expect(refusalLine()).not.toContain("settled refund");
+  });
+
+  it("says the same thing on a refunded order that does carry the figure", async () => {
+    await mountWith({
+      refundStatus: "refunded",
+      refundedMinor: 50_000,
+      refundSettledMinor: 50_000,
+      refundRecordRefusals: [refusedSettledRefund],
+    });
+
+    // One sentence for both shapes, because the line cannot tell them apart: the figure is the
+    // money row's to say, and here it says one.
+    expect(moneyRow()).toContain("500.00");
+    expect(refusalLine()).toContain("it is already marked refunded");
+  });
+});

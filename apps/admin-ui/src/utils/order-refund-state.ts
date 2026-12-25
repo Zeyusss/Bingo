@@ -244,16 +244,21 @@ export const refundNotRecordedLine = (fact: {
             // reads.
             `The payment provider's answer for ${money} is not on this order`;
   // `settled_elsewhere` is the answer for three states, so the sentence names the one that refused:
-  // "it already records a settled refund" is true of `refunded`, false of a hand payout queued and
-  // not sent, and false of a dispute the bank is still deciding. A fallback stays for a state this
-  // build does not know, so a fourth cannot borrow one of these.
+  // "it is already marked refunded" is true of `refunded` whether or not a settled figure was
+  // recorded beside it, and false of a hand payout queued and not sent, and false of a dispute the
+  // bank is still deciding. This arm used to say "it already records a settled refund", which asserts
+  // a figure - and on a row the provider refunded whose settled column was never filled it printed
+  // one line above the card's own "Refunded: None recorded on the order", so the block contradicted
+  // itself. The status is a mark; the money row beside this block is what says how much, if any, the
+  // order carries, and this line must not answer that question for it. A fallback stays for a state
+  // this build does not know, so a fourth cannot borrow one of these.
   const settledElsewhereWhy =
     fact.refusedStatus === "disputed"
       ? "a dispute on this order is already open, and the bank decides whether that money moves"
       : fact.refusedStatus === "manual_pending"
         ? "a hand payout for this order is already queued and has not been sent"
         : fact.refusedStatus === "refunded"
-          ? "it already records a settled refund"
+          ? "it is already marked refunded"
           : "it already records a refund this write would have overwritten";
   const why =
     fact.reason === "settled_elsewhere"
