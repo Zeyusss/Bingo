@@ -29,11 +29,23 @@ import FloatingCartButton from "../../apps/user-ui/src/shared/components/cart/Fl
 
 const button = (container: HTMLElement) => container.querySelector('[aria-label="Open shopping cart"]');
 
+// The marker is only trusted while the session's own CSRF cookie is there, so a case that expects a
+// count back has to hold a session. jsdom keeps cookies across cases in a file, so each case starts
+// from a cleared one.
+const endSession = () => {
+  document.cookie = "csrf_token=; Max-Age=0; path=/";
+};
+const startSession = (token = "token-a") => {
+  document.cookie = `csrf_token=${token}; path=/`;
+};
+
 beforeEach(() => {
   items.length = 0;
   cartOwnerId = "buyer-1";
   session = { user: null, isLoading: false, isError: true };
   window.sessionStorage.clear();
+  endSession();
+  startSession();
 });
 afterEach(cleanup);
 
@@ -41,6 +53,28 @@ describe("the floating cart when the session read failed", () => {
   it("renders with the last known count when this tab loaded that buyer's cart", () => {
     window.sessionStorage.setItem("cart-owner-this-tab", "buyer-1");
     items.push({ quantity: 2 });
+    const { container } = render(<FloatingCartButton onClick={() => {}} />);
+
+    expect(button(container)).not.toBeNull();
+    expect((container.textContent || "").trim()).toBe("2");
+  });
+
+  it("renders nothing once the session is over, with the marker and the count still in place", () => {
+    // The expiry path, which no case covered: the session ends without an auth success handler,
+    // the session read fails, and the marker is still in this tab. The badge must not paint -
+    // guest adds are gated, so any count on an unsigned page is stale by construction.
+    window.sessionStorage.setItem("cart-owner-this-tab", "buyer-1");
+    items.push({ quantity: 3 });
+    endSession();
+    const { container } = render(<FloatingCartButton onClick={() => {}} />);
+
+    expect(button(container)).toBeNull();
+  });
+
+  it("still renders the count after a refresh rotated the token under a valid session", () => {
+    window.sessionStorage.setItem("cart-owner-this-tab", "buyer-1");
+    items.push({ quantity: 2 });
+    startSession("token-b-after-refresh");
     const { container } = render(<FloatingCartButton onClick={() => {}} />);
 
     expect(button(container)).not.toBeNull();
