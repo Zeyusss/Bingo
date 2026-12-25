@@ -105,9 +105,12 @@ export const refundStateAllowsCancelWhere = () => ({
  * with it: the row that taught this carries `status: "Paid"` over a log whose third event is
  * `cancelled`. A cancel that trusts the column on that row appends a second cancellation, puts
  * the units back on the shelf twice, and - on a cash order - queues a refund obligation for
- * cash nobody ever collected. The log is the authority on whether the order is over, so both
- * readers ask it: the buyer's card from the state its payload already carries, and the route
- * from the same fold every screen uses.
+ * cash nobody ever collected. The log is the authority on whether the order is over, so every
+ * reader asks it through this function: the buyer's card from the state its payload already
+ * carries, the buyer-cancel route from the same fold every screen uses, and the two delivery
+ * routes - the ship gate and the reverse step - from the head they already read. It is a
+ * function rather than an expression at each site for that reason: a second condition added
+ * here has to reach all four, and an inlined copy would keep answering the old question.
  *
  * It answers from the fold rather than from a scan for one event kind because a cancellation
  * is not one kind: `isCancellationEvent` covers the refusal and the close as well, and the

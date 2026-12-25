@@ -5693,7 +5693,7 @@ export const updateDeliveryStatus = async (
       existingOrder.status === "Cancelled" ||
       existingOrder.deliveryStatus === "Cancelled" ||
       headStatus === "Cancelled" ||
-      headState?.wasCancelled
+      cancelledInLogRefusesCancel(headState)
     ) {
       return next(new ValidationError("This order was cancelled."));
     }
@@ -5981,7 +5981,7 @@ export const reverseDeliveryStep = async (
     if (
       order.status === "Cancelled" ||
       order.deliveryStatus === "Cancelled" ||
-      reverseHead?.wasCancelled
+      cancelledInLogRefusesCancel(reverseHead)
     ) {
       return next(
         new ValidationError("This order was cancelled, so there is no delivery step to reverse.")

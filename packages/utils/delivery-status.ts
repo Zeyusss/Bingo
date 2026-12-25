@@ -11,7 +11,16 @@
 // Shipped    handed to the carrier
 // Out for Delivery  with the courier
 // Delivered  received, or auto-confirmed after the cash-on-delivery window
-// Cancelled  the delivery will not happen; the cancel paths write it
+// Cancelled  legacy, and no writer sets it any more: the cancel paths write `status: "Cancelled"`
+//            and leave this column at the parcel's last real step, because the ending is the
+//            log's own fact (`wasCancelled`). It stays for rows written before that change and
+//            for nothing else, and no such row can hold it beside a live status: every writer
+//            that ever set it set `status: "Cancelled"` in the same write (d0f2cc787,
+//            50baccdec, 890c19d01), the writer that removed it did so on rows already carrying
+//            that status (0d29251be), and the receipt confirmation - the only writer that can
+//            move a status off cancelled - refuses a cancelled row. Deleting this member would
+//            turn those rows into `{ kind: "unrecognised" }` and print "Status not recognised"
+//            on a buyer's page, which is why it is a display arm rather than a value.
 //
 // An order created before this field existed reads as absent, which every
 // consumer already treats as "Ordered".
