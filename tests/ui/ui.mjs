@@ -9,7 +9,12 @@ const { chromium } = require("playwright");
 const { PrismaClient } = require("@prisma/client");
 const bcrypt = require("bcryptjs");
 
-const GATEWAY = "http://localhost:8080";
+// The gateway's address, so the harness can run somewhere 8080 is not free. It could not be run
+// outside CI before this: the sandbox it was first tried on has the runtime's own service on 8080,
+// so the gateway exited EADDRINUSE, `/gateway-health` answered 404 from the wrong server, and
+// seeding died with a 403 no file in this tree produces. The default is the address CI has always
+// used, so a run that sets nothing is the run it was.
+const GATEWAY = process.env.UI_GATEWAY ?? "http://localhost:8080";
 const MAIL = "http://localhost:8025";
 const USER_UI = "http://localhost:3000";
 const SELLER_UI = "http://localhost:3001";
