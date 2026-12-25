@@ -287,7 +287,10 @@ export const orderPaymentSummary = (
   // owed. Read here rather than beside the arms that first needed it, because the loss arm below
   // asks it too: whether a figure is recorded decides whether a case's close can explain the row
   // at all.
-  const owedReading = refundOwedReading(order);
+  // The order's own log, already on this call as `state`: `committedMinor` there is what the log
+  // says is committed rather than moved, and `refundOwedReading` reads it in the one arm that
+  // has no cap column to price.
+  const owedReading = refundOwedReading(order, state);
   const owed = owedReading.kind === "priced" ? toEgp(owedReading.owedMinor / 100) : 0;
   const anotherRefundWaiting = owed > 0;
   const owedUnpriced = owedReading.kind === "unpriced";

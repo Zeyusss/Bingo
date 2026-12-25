@@ -621,13 +621,49 @@ export type RefundOwedReading =
   | { kind: "unpriced" }
   | { kind: "none" };
 
-export const refundOwedReading = (order: {
-  total?: number | null;
-  refundStatus?: string | null;
-  refundOwedMinor?: number | null;
-  refundSettledMinor?: number | null;
-  refundSettledBaseMinor?: number | null;
-}): RefundOwedReading => {
+/**
+ * The obligation the order's own log carries, or null when the log priced none.
+ *
+ * The fold's two figures answer the same question as the cap column and its settled marker, and
+ * they are written from one expression in one write by every writer that prices both - the cancel
+ * route (`orders.ts:10504-10514`), the case decision's queue-park arm, the reinstated arm, and
+ * everything through `recordRefundMovementIn`. Where a writer priced the log and not the column,
+ * the column is not a competing account of the same quantity: it is empty.
+ *
+ * So this answers only for the arm that has no column to price, and it answers null rather than
+ * zero when the log priced nothing - `committedMinor` is null on a log whose commitments carried
+ * no figure, which is a fact and not a nought.
+ */
+export const owedFromLogMinor = (
+  log?: { committedMinor?: number | null; refundedMinor?: number | null } | null,
+): number | null => {
+  const committed = log?.committedMinor;
+  if (committed === null || committed === undefined) return null;
+  const priced = Math.round(Number(committed));
+  if (!Number.isFinite(priced)) return null;
+  const moved = Math.round(Number(log?.refundedMinor ?? 0));
+  return Math.max(0, priced - (Number.isFinite(moved) ? moved : 0));
+};
+
+export const refundOwedReading = (
+  order: {
+    total?: number | null;
+    refundStatus?: string | null;
+    refundOwedMinor?: number | null;
+    refundSettledMinor?: number | null;
+    refundSettledBaseMinor?: number | null;
+  },
+  /**
+   * The order's own log, when the caller has it: `state` carries the fold's `committedMinor` and
+   * `refundedMinor` on every order payload the screens already receive.
+   *
+   * Read in ONE arm - the one that has no cap to price - so no row that prints a figure today can
+   * print a different one. Where the column is priced it stays the figure, because where both are
+   * priced they were written from one expression in one write and a preference between them would
+   * only ever choose between two equal numbers.
+   */
+  log?: { committedMinor?: number | null; refundedMinor?: number | null } | null,
+): RefundOwedReading => {
   // The column read through the same accessor the page's other reader uses. `stateOf` trims, and
   // the two lines below are membership tests against literals: a value stored with a trailing space
   // was no state at all here, so an `unverified` row missed `:546`, fell through to the cap arm and
@@ -647,7 +683,25 @@ export const refundOwedReading = (order: {
     const owedMinor = owedAgainstRecordedCapMinor(order);
     return owedMinor > 0 ? { kind: "priced", owedMinor } : { kind: "none" };
   }
-  if (isRefundState(status, REFUND_UNPRICED_STATES)) return { kind: "unpriced" };
+  if (isRefundState(status, REFUND_UNPRICED_STATES)) {
+    // No cap on the row, but the log may carry the commitment. The rows that reach here are the
+    // two case-decision arms that price the log and leave the column empty:
+    // `case-decision.ts:3114`, which appends on `pending || manual_pending` while the cap is
+    // written only on `manual_pending` (`:3067`), and `:3456`, which appends with an empty `data`
+    // and no cap in its block. Before this, both told a seller "a refund is outstanding" with no
+    // figure while the order's own log held the figure.
+    //
+    // Deliberately NOT the clear that records a person's figure: that one writes the cap
+    // (`cases.ts:3050`, `refundOwedMinor: owedMinor`) in the same write that gates its append, so
+    // it has a column to price and never arrives here. The route that nulls the cap is
+    // `clearRefundOwed` (`cases.ts:3541`), a different function, and it appends no commitment.
+    const fromLog = owedFromLogMinor(log);
+    if (fromLog === null) return { kind: "unpriced" };
+    // Zero is `none`, the same answer the cap arm gives a covered cap: a commitment the log priced
+    // and the money that closed it are the same quantity, and "priced at nothing" is not a figure
+    // a screen should print beside a refund.
+    return fromLog > 0 ? { kind: "priced", owedMinor: fromLog } : { kind: "none" };
+  }
   return { kind: "none" };
 };
 
