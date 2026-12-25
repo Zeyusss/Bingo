@@ -604,8 +604,16 @@ describe("what the replaced-session close writes about the money", () => {
   // the log - the note is what says the provider sent the money back - and the close's own append
   // must not, because nothing was written.
   //
-  // The double answers by the row rather than by a constant, which is the whole point: a constant
-  // `{ count: 1 }` is what let a case claim an append the real `where` could never reach.
+  // The double answers by the write's data rather than by the constant `{ count: 1 }` this file's
+  // hook installs - and for the close writes that means it answers 0. The old case answered 1 where
+  // the truth was 0; this one answers 0 where the truth is 0. What it proves: given the close loses,
+  // no append lands and exactly one note does. What it cannot prove: that the close loses in
+  // production - that comes from reading `providerCloseNeedsNoRefundRecord` and
+  // `noRefundRecordClause()` against this fixture, which the comment above does and no test does.
+  //
+  // And "no append landed" is not "no close landed": a double records the write it was asked for, so
+  // the row not being closed is not assertable at this level at all. The trade is deliberate - the
+  // fold sums `refund_settled` amounts, and the append is what the log reads.
   it("notes a row that already carries a marker instead of closing it, and appends nothing", async () => {
     (processRefund as jest.Mock).mockResolvedValue({ refunded: true, message: "refunded" });
     db.orders.findMany.mockResolvedValue([{ ...pending, refundSettledMinor: 120_00 }]);
@@ -626,6 +634,50 @@ describe("what the replaced-session close writes about the money", () => {
     const notes = settled.filter((e: any) => String(e.discriminator ?? "").endsWith("-owned-elsewhere"));
     expect(notes).toHaveLength(1);
     expect(notes[0].data.amountMinor).toBe(200_00);
+  });
+
+  // The predicate driven through an arm, because the predicate's own case cannot show that the arm
+  // asks it: a close that lost its claim re-reads the row, and if that row carries the identity this
+  // run minted then this run wrote the record - the close that wrote it put the movement on the log,
+  // and a note here would be the second copy. Measured: replacing the predicate's body with
+  // `orderCarriesARefundRecord(order)` leaves every arm case green unless the arm asks it, which is
+  // why this one exists.
+  it("says nothing when the row it lost carries the record this run wrote", async () => {
+    (processRefund as jest.Mock).mockResolvedValue({ refunded: true, message: "refunded" });
+    db.orders.findMany.mockResolvedValue([pending, abandoned]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    let minted: string | null = null;
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      if (args?.data?.refundWriterId) minted = String(args.data.refundWriterId);
+      // Every close loses, which is the window the note exists for.
+      return { count: args?.data?.status === "Cancelled" ? 0 : 1 };
+    });
+    // The re-read answers a row carrying this run's own identity, and a record to go with it.
+    db.orders.findUnique.mockImplementation(async (args: any) => ({
+      id: args?.where?.id,
+      status: "pending_payment",
+      total: 200,
+      refundStatus: "refunded",
+      refundedMinor: 200_00,
+      refundSettledMinor: 200_00,
+      refundWriterId: minted,
+      stateVersion: 1,
+      stateProjection: null,
+      lastEventAt: null,
+    }));
+
+    await run();
+
+    expect(minted).not.toBeNull();
+    expect(
+      settledAppends().filter((e: any) => String(e.discriminator ?? "").endsWith("-owned-elsewhere")),
+    ).toEqual([]);
+    // This file's hook clears calls and keeps implementations, so the two doubles set here would
+    // answer every case after this one. Put them back the way the file found them.
+    db.orders.updateMany.mockReset().mockResolvedValue({ count: 1 });
+    db.orders.findUnique.mockReset();
   });
 
   it("appends nothing when the claim was refused, because nothing moved", async () => {

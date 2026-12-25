@@ -65,7 +65,13 @@ const logger = createLogger('order-service');
 // the brand has no exported symbol, so a string read from a row, an event or another function's
 // argument does not compile here. Until row 3813 that rule was this paragraph and nothing else.
 export const providerCloseNeedsNoRefundRecord = (
-  writtenBy?: RefundWriterIdentity | null,
+  /**
+   * The identity this run minted for the obligation it wrote before the send. Required, so a fifth
+   * close that follows the pattern cannot forget to pass its own: with no identity the claim accepts
+   * only rows that carry no record at all, and a close that had just written its own pending record
+   * would refuse the row it wrote - the session then refunds and never closes.
+   */
+  writtenBy: RefundWriterIdentity,
   /**
    * The row this run read, when the caller has it. The own-obligation arm is pinned to the figures
    * that read saw: the obligation prices a row only where the read found no figure, so a row that
@@ -75,6 +81,10 @@ export const providerCloseNeedsNoRefundRecord = (
   figuresAsRead?: Record<string, any> | null,
 ): Record<string, any> => {
   const noRecord = noRefundRecordClause();
+  // A runtime guard, kept although the type now requires the argument. It fails in the safe
+  // direction - a missing identity refuses the close rather than permitting it - and the type is not
+  // a wall: a cast, a JavaScript caller or an argument built by spread can still arrive without one.
+  // One line, on a money path, in exchange for no fallback at all.
   if (!writtenBy) return noRecord;
   // The own-obligation arm applies only where this run's read found no figure on the row. The
   // obligation prices such a row (it writes `refundedMinor` as the order's total), so its own record
@@ -112,13 +122,35 @@ export const orderCarriesARefundRecord = (order: any): boolean => {
  * the question the note needs is the one the claim already asks: is this record mine? A record this
  * run wrote is not "owned elsewhere" - the close that wrote it is the thing that puts the movement
  * on the log - and a record a case, a person or an earlier run wrote still is.
+ *
+ * What that universal stands on, so the next writer can check it rather than trust it: a record
+ * carrying a DIFFERENT identity than this run's reaches a close only if another writer priced a
+ * pending row, and four other modules refuse to. `DISPUTE_SETTLED_OR_OWED_STATES` includes `pending`
+ * (`chargeback-order-writes.ts:47-53`), the case decision's manual write is guarded on
+ * `statusAsRead: null` (`case-decision.ts:2568-2573`), and the cancel's manual arm pins the status it
+ * read behind a claim that requires no `refundStatus`. If a fifth writer ever prices a pending row,
+ * this predicate answers "mine" for it and its close notes its own movement - which is why the
+ * identity is a required argument rather than an optional one.
  */
 export const rowCarriesSomeoneElsesRecord = (
   order: any,
-  writtenBy?: RefundWriterIdentity | null,
+  /**
+   * The identity this run minted. Required rather than optional, because an optional one is a
+   * parameter a fifth arm can forget: with no identity the predicate answers "someone else's" for
+   * every row, so an arm that closed a row without minting one would note its own close and the
+   * double count would come back from a direction no set of `claimedIds` covers. The compiler asks
+   * for it at every call site, which is the only place the question can be answered before the
+   * money moves.
+   */
+  writtenBy: RefundWriterIdentity,
 ): boolean => {
   if (!orderCarriesARefundRecord(order)) return false;
   const writer = order?.refundWriterId;
+  // A record with no identity is not this run's: nothing minted it, so nothing here can claim it.
+  // The `!writtenBy` arm is a runtime guard kept for the same reason the claim keeps its own: the
+  // type requires the argument, a cast or a JavaScript caller can still arrive without one, and a
+  // missing identity must mean "someone else's" - the safe direction, since it notes rather than
+  // stays silent.
   if (!writtenBy || writer === null || writer === undefined) return true;
   return String(writer) !== String(writtenBy);
 };
