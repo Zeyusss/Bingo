@@ -280,4 +280,20 @@ describe("what the seller-unavailable close writes about the money", () => {
     });
     expect(write.data.refundSettledAt).toBeInstanceOf(Date);
   });
+
+  // The column moved and the log did not hear about it. What this case would see without the
+  // append: nothing, which is the state this close was in before it.
+  it("appends the settled movement to the order's log", async () => {
+    db.orders.findMany.mockResolvedValue([orderWith({ isBlocked: true, isDeleted: false })]);
+
+    await run();
+
+    const settled = db.order_events.create.mock.calls
+      .map((call: any) => call[0]?.data)
+      .filter((data: any) => data?.kind === "refund_settled");
+    expect(settled.map((data: any) => [data.data.amountMinor, data.data.full])).toEqual([[300_00, true]]);
+    // This fixture's provider answer names no refund id, so the event is keyed by the figures the
+    // write moved rather than by an id - the same fallback the row's own record takes.
+    expect(settled[0].data.refundKey).toBeNull();
+  });
 });

@@ -133,6 +133,7 @@ import {
   promiseDateRefusal,
 } from "../../utils/case-rules";
 import {
+  appendRefundSettledIn,
   isDuplicateKey,
   lowerSettledMarkerForFailedRefund,
   orderTotalMinor,
@@ -1489,6 +1490,12 @@ export const createOrder = async (
           // identical notes is the other way of getting it wrong.
           const notedIds = new Set<string>();
           for (const order of orders) {
+            // The settled record this close writes, built once so the row and the log's append carry the
+            // same figure. It is null when the provider has settled nothing, which is the one case where
+            // there is no movement for the log to hear about.
+            const settledForClose = refunded
+              ? settledRefundRecord(order, new Date(), refundIdsForRecord)
+              : null;
             const claimed = await withOrderEvent(
               prisma,
               {
@@ -1518,11 +1525,24 @@ export const createOrder = async (
                   // with the status it settles: without it the row says the refund
                   // settled and cannot say how much moved, and a hand payout on it is
                   // refused as unprovable rather than priced.
-                  ...(refunded
-                    ? settledRefundRecord(order, new Date(), refundIdsForRecord)
-                    : refundRecord(refunded, order.total)),
+                  ...(settledForClose ?? refundRecord(refunded, order.total)),
                   paymentIntentId: paymentIntent.id,
                 },
+              },
+              async (tx) => {
+                // A close that settled nothing moved nothing, so there is no movement for the log to
+                // record; the close itself still stands.
+                if (!settledForClose) return;
+                await appendRefundSettledIn(tx, {
+                  orderId: order.id,
+                  markerBeforeMinor: Number(order.refundSettledMinor ?? 0),
+                  // Off the record this write spreads into the row, not off the row after the write:
+                  // the two have to be the same figure, and the increment the append records is this
+                  // one's.
+                  markerAfterMinor: settledForClose.refundSettledMinor,
+                  totalMinor: orderTotalMinor(order.total),
+                  refundIds: refundIdsForRecord,
+                });
               },
             );
             if (claimed.count !== 1) {
@@ -1571,6 +1591,12 @@ export const createOrder = async (
           // One order at a time, because what the order records about its own
           // refund is per order: refundedMinor is that order's amount.
           for (const order of orders) {
+            // The settled record this close writes, built once so the row and the log's append carry the
+            // same figure. It is null when the provider has settled nothing, which is the one case where
+            // there is no movement for the log to hear about.
+            const settledForClose = refunded
+              ? settledRefundRecord(order, new Date(), refundIdsForRecord)
+              : null;
             const reclaimed = await withOrderEvent(
               prisma,
               {
@@ -1605,12 +1631,26 @@ export const createOrder = async (
                 status: "Cancelled",
                 // Same pair as the claim above, for the order the cron abandoned
                 // between the read and that claim.
-                ...(refunded
-                  ? settledRefundRecord(order, new Date(), refundIdsForRecord)
-                  : refundRecord(refunded, order.total)),
+                ...(settledForClose ?? refundRecord(refunded, order.total)),
                 paymentIntentId: paymentIntent.id,
               },
-            });
+            },
+              async (tx) => {
+                // A close that settled nothing moved nothing, so there is no movement for the log to
+                // record; the close itself still stands.
+                if (!settledForClose) return;
+                await appendRefundSettledIn(tx, {
+                  orderId: order.id,
+                  markerBeforeMinor: Number(order.refundSettledMinor ?? 0),
+                  // Off the record this write spreads into the row, not off the row after the write:
+                  // the two have to be the same figure, and the increment the append records is this
+                  // one's.
+                  markerAfterMinor: settledForClose.refundSettledMinor,
+                  totalMinor: orderTotalMinor(order.total),
+                  refundIds: refundIdsForRecord,
+                });
+              },
+            );
             if (reclaimed.count === 1) claimedIds.push(order.id);
             else if (reclaimed.count === 0) {
               // The same window as the claim above, and the same answer: ask the row the refusal
@@ -1750,6 +1790,12 @@ export const createOrder = async (
           orders.length === 1 && refundId ? [refundId] : undefined;
         const claimedIds: string[] = [];
         for (const order of orders) {
+          // The settled record this close writes, built once so the row and the log's append carry the
+          // same figure. It is null when the provider has settled nothing, which is the one case where
+          // there is no movement for the log to hear about.
+          const settledForClose = refunded
+            ? settledRefundRecord(order, new Date(), refundIdsForRecord)
+            : null;
           const claimedOrder = await withOrderEvent(
             prisma,
             {
@@ -1777,11 +1823,24 @@ export const createOrder = async (
                 // The seller cannot fulfil and the provider has taken the money back:
                 // the marker rides the status, for the reason the replaced-session
                 // claim states above.
-                ...(refunded
-                  ? settledRefundRecord(order, new Date(), refundIdsForRecord)
-                  : refundRecord(refunded, order.total)),
+                ...(settledForClose ?? refundRecord(refunded, order.total)),
                 paymentIntentId: paymentIntent.id,
               },
+            },
+            async (tx) => {
+              // A close that settled nothing moved nothing, so there is no movement for the log to
+              // record; the close itself still stands.
+              if (!settledForClose) return;
+              await appendRefundSettledIn(tx, {
+                orderId: order.id,
+                markerBeforeMinor: Number(order.refundSettledMinor ?? 0),
+                // Off the record this write spreads into the row, not off the row after the write:
+                // the two have to be the same figure, and the increment the append records is this
+                // one's.
+                markerAfterMinor: settledForClose.refundSettledMinor,
+                totalMinor: orderTotalMinor(order.total),
+                refundIds: refundIdsForRecord,
+              });
             },
           );
           if (claimedOrder.count !== 1) {
