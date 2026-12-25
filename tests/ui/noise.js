@@ -53,4 +53,24 @@ const NOISE = [
 const NOISE_HAYSTACK = 320;
 const isNoise = (issue) => NOISE.some((re) => re.test(issue.slice(0, NOISE_HAYSTACK)));
 
-module.exports = { NOISE, NOISE_HAYSTACK, isNoise };
+/**
+ * The line a run prints above its report, and the one a person reads to learn whether
+ * anything blocking happened.
+ *
+ * It counts what the gate counts: a step blocks when it raised an error or carried an
+ * issue that is not on the list above. The line it replaces counted `error || issues.length`
+ * - any issue at all, noise included - and printed it as "44 of 77 with errors or issues"
+ * on a green run. That number reads exactly like a failure count, it moved 45 to 44 across
+ * heads without anything changing, and a reader had no way to tell from it that the job had
+ * passed. The step total stays, because the one thing the old line did well was say the run
+ * reached the end.
+ */
+const summaryLine = (findings) => {
+  const blocking = findings.filter((f) => f.error || f.issues.some((i) => !isNoise(i))).length;
+  const noiseOnly = findings.filter(
+    (f) => !f.error && f.issues.length > 0 && f.issues.every((i) => isNoise(i)),
+  ).length;
+  return `${findings.length} steps, ${blocking} blocking, ${noiseOnly} with known noise only.`;
+};
+
+module.exports = { NOISE, NOISE_HAYSTACK, isNoise, summaryLine };

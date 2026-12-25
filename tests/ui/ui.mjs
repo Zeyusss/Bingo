@@ -32,7 +32,7 @@ const freshIp = () => `10.30.${(ipCounter >> 8) & 255}.${ipCounter++ & 255}`;
 // The noise list lives in ./noise.js, which has no imports so a unit test can
 // read it: a mask written against one of the two strings an event produces is a
 // job that looks fixed while it is not.
-const { isNoise } = require("./noise.js");
+const { isNoise, summaryLine } = require("./noise.js");
 
 const api = async (path, body) => {
   const res = await fetch(GATEWAY + path, {
@@ -819,8 +819,11 @@ async function main() {
   await browser.close();
   await prisma.$disconnect();
 
-  const bad = findings.filter((f) => f.error || f.issues.length);
-  let md = `# UI run\n\n${findings.length} steps, ${bad.length} with errors or issues.\n\n`;
+  // The summary says what the gate below decides, not how many steps spoke: see summaryLine,
+  // where the old count and what it cost are written down. The blocking list itself is the
+  // gate's own filter, computed here so the sentence and the exit code cannot disagree.
+  const blocking = findings.filter((f) => f.error || f.issues.some((i) => !isNoise(i)));
+  let md = `# UI run\n\n${summaryLine(findings)}\n\n`;
   for (const f of findings) {
     md += `## ${f.error ? "FAIL" : f.issues.length ? "ISSUES" : "ok"}: ${f.name}\n- screenshot: ${f.file}\n- url: ${f.url}\n`;
     if (f.error) md += `- error: ${f.error}\n`;
@@ -831,7 +834,6 @@ async function main() {
   fs.writeFileSync(`${OUT}/ui-results.json`, JSON.stringify(findings, null, 2));
   console.log(md.split("\n")[2]);
 
-  const blocking = findings.filter((f) => f.error || f.issues.some((i) => !isNoise(i)));
   for (const f of blocking) {
     console.log(`BLOCKING: ${f.name}${f.error ? ": " + f.error : ""}`);
     for (const i of f.issues.filter((x) => !isNoise(x))) console.log(`  ${i}`);
