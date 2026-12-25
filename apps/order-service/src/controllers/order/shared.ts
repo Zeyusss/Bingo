@@ -16,7 +16,7 @@ import { countHeldCouponUses, couponLimitRefusal, releaseCouponClaim, retakeCoup
 import { redemptionAlreadyRecorded, redemptionDedupeKey } from "../../utils/coupon-redemption";
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { drainRefundObligationBySession } from "../../utils/refund-obligations";
-import { recordRefundObligation, refundRecord, sameNumberAsRead, settledRefundRecord } from "../../utils/order-refund-record";
+import { appendRefundSettledIn, orderTotalMinor, recordRefundObligation, refundRecord, sameNumberAsRead, settledRefundRecord } from "../../utils/order-refund-record";
 import { closeReleasesStock, noteProviderRefundOwnedElsewhere, orderCarriesARefundRecord, providerCloseNeedsNoRefundRecord, rowTheClaimMet } from "../../utils/provider-refund-owned-elsewhere";
 import { syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
 import { claimableOrderWhere } from "../../utils/order-claim-filters";
@@ -495,6 +495,12 @@ export const handlePaidOrderCannotComplete = async (details: {
     // whatever status the row has by then - the race the per-order claim exists
     // to close. Skipping it leaves the row for the reconciliation job.
     if (!order.status) continue;
+    // The settled record this close writes, built once so the row and the log's append carry the
+    // same figure. It is null when the provider has settled nothing, which is the one case where
+    // there is no movement for the log to hear about.
+    const settledForClose = refunded
+      ? settledRefundRecord(order, new Date(), refundIdsForRecord)
+      : null;
     const closed = await withOrderEvent(
       prisma,
       {
@@ -524,12 +530,26 @@ export const handlePaidOrderCannotComplete = async (details: {
         // marker goes with the status: a row that says the refund settled and cannot
         // say how much moved is refused as unprovable by a hand payout rather than
         // priced. See settledRefundRecord.
-        ...(refunded
-          ? settledRefundRecord(order, new Date(), refundIdsForRecord)
-          : refundRecord(refunded, order.total)),
+        ...(settledForClose ?? refundRecord(refunded, order.total)),
         paymentIntentId: details.paymentReference,
       },
-    });
+    },
+      async (tx) => {
+        // A close that settled nothing moved nothing, so there is no movement for the log to
+        // record; the close itself still stands.
+        if (!settledForClose) return;
+        await appendRefundSettledIn(tx, {
+          orderId: order.id,
+          markerBeforeMinor: Number(order.refundSettledMinor ?? 0),
+          // Off the record this write spreads into the row, not off the row after the write:
+          // the two have to be the same figure, and the increment the append records is this
+          // one's.
+          markerAfterMinor: settledForClose.refundSettledMinor,
+          totalMinor: orderTotalMinor(order.total),
+          refundIds: refundIdsForRecord,
+        });
+      },
+    );
     if (closed.count !== 1) {
       // The order moved, or its refund record is one this run did not write and the claim above
       // refused it. Nothing is written over that figure, and the provider's refund goes on the log.

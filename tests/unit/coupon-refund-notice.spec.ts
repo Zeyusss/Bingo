@@ -7,7 +7,11 @@ jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
+    // Versionless on purpose: this suite's row read answers `null`, so the writer computes 1 on
+    // every append and a climbing store would answer a number the read never reached. The close now
+    // appends twice - the event and the settled movement - and a store that climbs past a read that
+    // does not is what the writer refuses as a duplicate seq.
+    $runCommandRaw: require("../helpers/raw-command").versionlessRawCommandDouble(),
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
         // is behind its log heals rather than reusing a number); an empty log answers 0.
