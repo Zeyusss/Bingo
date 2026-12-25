@@ -7457,8 +7457,18 @@ export const getAdminOrders = async (
           // The sweep's stop is computed here because it is not a field of the row: the three
           // guards are columns, and the reader takes the one token they add up to. Without it a
           // row nobody is asking about any more keeps the promise the retry sentence makes.
+          // The word reads the fold the money beside it reads. `refundViewOf` answers from
+          // `state.moneyState` when it is there, and the row carries the snapshot from
+          // NET_MONEY_SELECT - but nothing handed it over, so a row whose columns are silent and
+          // whose fold says refunded fell through to `order.status` and printed "Paid" above money
+          // the same screen priced at zero. No events are passed, because the money readers do not
+          // read them either: both take the snapshot or fall back to the columns together.
           paymentWord: refundWordInsteadOfPaid(
-            { ...order, refundSweepStopped: refundSweepStoppedBy(order) },
+            {
+              ...order,
+              refundSweepStopped: refundSweepStoppedBy(order),
+              state: orderStateForScreen(order.stateProjection, order.stateVersion, []),
+            },
             order.status,
           ) ?? order.status,
           // The operator's second line, from the same payload and the module that holds the

@@ -6,7 +6,7 @@ import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
 import { stringKeyedOrderIds, withShopScope } from "@packages/utils/shop-scoped-orders";
 import { NET_MONEY_COLUMNS, NET_MONEY_SELECT, atRiskOf, refundOwedReading, reportedRevenueOf, revenueOf } from "@packages/utils/order-status";
-import { moneyStateOfStoredRow } from "@packages/utils/order-state";
+import { moneyStateOfStoredRow, orderStateForScreen } from "@packages/utils/order-state";
 import { pickFields } from "@packages/libs/user-view";
 import { earningsTotalsOf } from "@packages/utils/order-money";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
@@ -336,7 +336,13 @@ export const getSellerPayments = async (
           // one whose refund the provider has not confirmed and one holding a refund nobody
           // priced each say so in their own row instead of reading a green "Paid" under a pill
           // that counts them.
-          paymentWord: sellerPaymentWordOf(order),
+          // Same fold as the figures above: the snapshot the money is priced from is the one the
+          // word is read from, so a row the fold says was refunded in full cannot print a green
+          // "Paid" beside an earning of 0.
+          paymentWord: sellerPaymentWordOf({
+            ...order,
+            state: orderStateForScreen(order.stateProjection, order.stateVersion, []),
+          }),
         };
       }),
       pagination: {

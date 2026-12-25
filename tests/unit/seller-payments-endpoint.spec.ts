@@ -722,6 +722,45 @@ describe("the release delay the page names", () => {
   });
 });
 
+describe("the payment word, from the fold", () => {
+  it("does not print Paid on a row the fold says was refunded in full", async () => {
+    db.orders.findMany.mockResolvedValue([
+      {
+        ...pageOrder("order-fold-refunded", 500),
+        refundedMinor: 0,
+        refundSettledMinor: 0,
+        refundStatus: "Paid",
+        refundUnattributedAt: null,
+        stateProjection: {
+          version: 4,
+          status: "Paid",
+          deliveryStatus: null,
+          moneyState: "refunded",
+          paymentTerms: null,
+          refundedMinor: 0,
+          committedMinor: 0,
+          problemOpen: false,
+          problemResolved: false,
+          caseOpen: false,
+          wasDelivered: true,
+          wasCancelled: false,
+          unattributedAt: null,
+          unknownKinds: [],
+        },
+        stateVersion: 4,
+      },
+      pageOrder("order-no-fold", 500),
+    ]);
+
+    const { res } = await call();
+    const [foldRefunded, noFold] = res.body.payments;
+
+    expect(foldRefunded.paymentWord).toBe("Refund issued");
+    expect(foldRefunded.sellerEarning).toBe(0);
+    expect(noFold.paymentWord).toBe("Paid");
+  });
+});
+
 describe("the fold snapshot, which the query reads and the response does not carry", () => {
   // The money figures on this page are priced from the fold as well as from the columns, so the row
   // query asks for `stateProjection` and `stateVersion`. The response is the boundary: this handler

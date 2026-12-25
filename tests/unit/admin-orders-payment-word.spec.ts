@@ -88,6 +88,42 @@ beforeEach(() => {
   jest.clearAllMocks();
 });
 
+const FOLD_REFUNDED = {
+  version: 4,
+  status: "Paid",
+  deliveryStatus: null,
+  moneyState: "refunded",
+  paymentTerms: null,
+  refundedMinor: 0,
+  committedMinor: 0,
+  problemOpen: false,
+  problemResolved: false,
+  caseOpen: false,
+  wasDelivered: true,
+  wasCancelled: false,
+  unattributedAt: null,
+  unknownKinds: [],
+};
+
+describe("getAdminOrders payment word, from the fold", () => {
+  it("stops a row reading Paid when the fold says the money went back and no column does", async () => {
+    // The row this was filed on: 500.00, no column pricing a refund, a current snapshot whose fold
+    // says `refunded`. The money readers price it at zero because they read that snapshot; the word
+    // read only the columns, so it printed a green "Paid" above a figure of 0.
+    const { byId } = await run([
+      order("fold-refunded", { total: 500, stateProjection: FOLD_REFUNDED, stateVersion: 4 }),
+      // The control: same shape, no snapshot. The word keeps the column's own answer, which is the
+      // fallback both readers take when there is no fold to read.
+      order("no-fold", { total: 500 }),
+    ]);
+
+    expect(byId("fold-refunded").paymentWord).not.toBe("Paid");
+    // The label the shared vocabulary gives this state on the orders surface.
+    expect(byId("fold-refunded").paymentWord).toBe("Refund issued");
+    expect(byId("no-fold").paymentWord).toBe("Paid");
+  });
+});
+
 describe("getAdminOrders payment word (row 1076)", () => {
   it("stops a fully refunded order reading as Paid", async () => {
     const { byId } = await run([
