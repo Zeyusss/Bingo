@@ -417,6 +417,36 @@ describe("cancelOrder", () => {
     });
   });
 
+  it("names the log write when the undo's own event could not be appended", async () => {
+    // The append is the first write in the undo's transaction, so its failure is what rolls the undo
+    // back - and the catch reports the undo. That sentence is true and says nothing about the order's
+    // log being short, so the failure is named where it happened. Without that, an operator reading
+    // "the undo was blocked" cannot tell a log write that failed from a row that moved.
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue("not-issued");
+    const creating = tx.order_events.create.getMockImplementation();
+    tx.order_events.create.mockImplementation(async (args: any) => {
+      const kind = args?.data?.kind ?? args?.kind;
+      if (kind === "cancellation_reverted") throw new Error("the log is down");
+      return creating ? creating(args) : (args?.data ?? {});
+    });
+    try {
+      const { res } = await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card" });
+      const said = (globalThis as any).__logger.error.mock.calls.map((call: any[]) => String(call[0])).join("\n");
+      // The fact, the cause, and the enclosing operation it belongs to - all three, because the
+      // third is what a reader needs to find the rest of the story.
+      expect(said).toContain("the cancellation_reverted event could not be appended");
+      expect(said).toContain("the log is down");
+      expect(said).toContain("Could not undo the cancellation");
+      // And the undo did not happen: the transaction rolled back, so the order is still Cancelled
+      // with its refund pending rather than reading Paid with no refund owed.
+      const first = res.status.mock.calls[0][0];
+      expect(first).toBeGreaterThanOrEqual(500);
+    } finally {
+      tx.order_events.create.mockImplementation(creating);
+    }
+  });
+
   it("takes back the cap, the base and the note it queued when the provider says no refund was issued", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
     refundAlreadyIssued.mockResolvedValue("not-issued");

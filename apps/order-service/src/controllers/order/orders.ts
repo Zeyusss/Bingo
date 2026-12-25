@@ -10158,6 +10158,17 @@ export const cancelOrder = async (
                 ...cancelClaimReleaseData(order),
                 updatedAt: new Date(),
               },
+            }).catch((logError: unknown) => {
+              // The event is the first write in this transaction, so its failure is what rolls the
+              // undo back - and the catch below reports the undo. That sentence is true and does not
+              // say which write failed: an operator reads "the undo was blocked" and never learns that
+              // the order's log is short of a fact the columns no longer carry. So the failure is
+              // named where it happened, and rethrown so the transaction still rolls back.
+              throw new Error(
+                `the cancellation_reverted event could not be appended, so the undo was rolled back: ${
+                  (logError as Error)?.message ?? String(logError)
+                }`,
+              );
             });
             if (reverted.count !== 1) {
               claim.lost = true;
