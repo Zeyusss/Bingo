@@ -10,6 +10,7 @@
 // This is that owner. One value, derived from the signals the buyer's payload actually
 // carries, and every reader on the card takes it rather than deciding for itself.
 import { stateOf } from "./refund-in-flight";
+import { settledReachesTotal } from "./refund-copy";
 
 export type MoneyOutcome =
   | { kind: "not_charged" }
@@ -60,9 +61,42 @@ export const moneyOutcomeOf = (input: {
   chargebackLostAt?: Date | string | null;
   chargebackLostMinor?: number | null;
   cashOnDelivery?: boolean;
+  /**
+   * What the order's own columns record about the money, when the caller has them.
+   *
+   * The fold answers what this order's WRITERS did, and a refund that moved with no event behind
+   * it - a replaced session, an out-of-band settlement - leaves it saying `unpaid` on a row whose
+   * column records money that went back. The columns answer the other question, and this is the
+   * one place they are read for it.
+   */
+  refundedMinor: number | null | undefined;
+  refundSettledMinor: number | null | undefined;
+  /** The order's total, in MAJOR units, which is what every payload carries and what the house helper expects. */
+  totalMajor: number | null | undefined;
+  /**
+   * The mark that says the column cannot be priced. It means nobody knows whether this money
+   * moved, so a reader that treats the column as clean revenue is wrong by definition.
+   */
+  refundUnattributedAt: Date | string | null | undefined;
 }): MoneyOutcome => {
   // Nothing went through the platform, so nothing is owed back through it.
   if (input.cashOnDelivery) return { kind: "not_charged" };
+
+  // Money the columns record, when the fold has not caught up - and only when it has not: this
+  // fires on `unpaid` alone, so a row the fold already answered is never re-read from a column.
+  //
+  // The mark above blocks it: an unattributed row carries figures nobody can price, and reading
+  // them would answer "given back" for money that may never have moved.
+  if (String(input.moneyState ?? "") === "unpaid" && !input.refundUnattributedAt) {
+    const settled = Math.max(0, Math.round(Number(input.refundSettledMinor ?? 0)));
+    const committed = Math.max(0, Math.round(Number(input.refundedMinor ?? 0)));
+    // The house comparison, not a second one beside it: it is the only place that knows the
+    // settled figure is minor and the total is major, and a comparison written here from the two
+    // raw numbers read 1.00 EGP of an 80.00 EGP order as refunded in full.
+    if (settled > 0) return { kind: "given_back", inFull: settledReachesTotal(settled, input.totalMajor) };
+    // Committed and not sent: the money is still the platform's to send, which is `owed`.
+    if (committed > 0) return { kind: "owed" };
+  }
 
   // The bank's clawback outranks every other reading. A loss row keeps whatever status it
   // had (reconciliation.ts writes the loss columns and never touches status), so the state
@@ -102,4 +136,38 @@ export const moneyOutcomeOf = (input: {
       // The log says money arrived and nothing has gone back: the shop has it.
       return { kind: "with_the_shop" };
   }
+};
+
+/**
+ * Whether the money that should have come in did, for a reader that shows a seller "paid".
+ *
+ * The fold answers what this order's writers did, and it is right about that: a refund that moved
+ * with no event behind it - a replaced session, a settlement out of band - leaves the log silent and
+ * the fold saying `unpaid`. The columns are what record a movement, so where the fold is silent and
+ * the row does not say its figures are unpriceable, they decide. `refundUnattributedAt` is that
+ * mark: it means nobody knows whether this money moved, so it blocks the columns and the fold's
+ * answer stands.
+ *
+ * A fold that names a state other than `unpaid` is never overridden: the log knows things the
+ * columns do not - a cancellation, a dispute, a refund the provider answered unverified.
+ *
+ * No cash-on-delivery guard of its own, and the reason belongs to the caller. `moneyOutcomeOf`
+ * answers `not_charged` for a COD row before it reads a column; this predicate has no such term. It
+ * is sound only because the reservation it reads is written solely on a paid row - `pricesARefund`
+ * (`order-cancel.ts`) requires `status === "Paid"` and no recorded chargeback loss - so a cash order
+ * has nothing in `refundedMinor` for this to call paid. A writer that set that reservation on an
+ * unpaid row would make this badge read "paid" over cash never collected, and the place to stop
+ * that is the write: this is a dependency on it, not a second copy of the rule.
+ */
+export const paidForSeller = (row: {
+  moneyState: string | null | undefined;
+  refundedMinor: number | null | undefined;
+  refundSettledMinor: number | null | undefined;
+  refundUnattributedAt: Date | string | null | undefined;
+}): boolean => {
+  const state = String(row.moneyState ?? "");
+  if (state === "paid") return true;
+  if (state !== "unpaid") return false;
+  if (row.refundUnattributedAt) return false;
+  return Math.round(Number(row.refundedMinor ?? 0)) > 0 || Math.round(Number(row.refundSettledMinor ?? 0)) > 0;
 };

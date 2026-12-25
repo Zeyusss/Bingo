@@ -284,11 +284,18 @@ const page = () => {
   // chargeback-lost row two of the three were false: the log says the order was placed and
   // paid, the loss columns say the bank took it back, and the refund status still reads
   // unverified. Nothing owned the question; this does, and the three readers take it.
+  // The row's own money columns travel with the state, for the same reason the headline reads them:
+  // the fold answers what this order's writers did, and money that moved with no event behind it
+  // leaves it silent. The mark blocks them - an unattributed row carries figures nobody can price.
   const moneyOutcome = moneyOutcomeOf({
     moneyState: order?.state?.moneyState ?? null,
     refundStatus: order?.refundStatus ?? null,
     refundSweepStopped: order?.refundSweepStopped ?? null,
     cashOnDelivery: cashOrder,
+    refundedMinor: (order as any)?.refundedMinor ?? null,
+    refundSettledMinor: (order as any)?.refundSettledMinor ?? null,
+    totalMajor: (order as any)?.total ?? null,
+    refundUnattributedAt: (order as any)?.refundUnattributedAt ?? null,
   });
   useEffect(() => {
     // Nothing here may outlive the order it describes. The App Router reuses this

@@ -11,6 +11,7 @@ import { RECORD_UNREADABLE_MESSAGE } from "@packages/error-handler/unreadable-re
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 import { orderPaymentSummary, type OrderPaymentRow } from "apps/seller-ui/src/shared/utils/order-payment-summary";
 import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-status";
+import { paidForSeller } from "@packages/utils/money-outcome";
 import { sellerCancelledByLine, type DerivedOrderState, type OrderCancellationCause } from "@packages/utils/order-state";
 import DeliveryProgress from "packages/ui/components/delivery-progress";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
@@ -260,8 +261,23 @@ const Page = () => {
   // refund status while leaving the status Paid - so it answered "paid" on an order the
   // bank had taken the money from. A row with no log keeps the column answer, because
   // there is nothing to fold.
+  // The fold answers what this order's writers did, and a refund that moved with no event behind it
+  // leaves it saying `unpaid` on a row whose own column records money that went back - so an order
+  // the buyer paid, with part of it returned, read here as never paid. The columns answer the other
+  // question, and they are read only where the fold is silent and the mark does not forbid it:
+  // `refundUnattributedAt` means nobody knows whether that money moved, so it blocks the column.
+  // The three money columns are stated rather than left to the spread, the same way the money
+  // summary below states them: `paidForSeller` requires them, so a select that missed a column is a
+  // compile error instead of a zero, and `?? null` is the value the reader read from an absent
+  // field before. Spreading the row satisfied the call with optional keys and hid exactly that.
   const paid = order?.stateKnown && order.state
-    ? order.state.moneyState === "paid"
+    ? paidForSeller({
+        ...order.state,
+        ...order,
+        refundedMinor: order.refundedMinor ?? null,
+        refundSettledMinor: order.refundSettledMinor ?? null,
+        refundUnattributedAt: order.refundUnattributedAt ?? null,
+      })
     : order?.status === "Paid" && !order?.refundStatus;
   const [loading, setLoading] = useState(true);
   const [updating, setUpdating] = useState(false);

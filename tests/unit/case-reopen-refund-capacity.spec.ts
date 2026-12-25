@@ -696,14 +696,14 @@ describe("the commitment reaches the money axis", () => {
     // window rather than the `refund_pending` it used to answer for every commitment.
     expect(state?.moneyState).toBe("manual_pending");
 
-    const moneyOutcome = moneyOutcomeOf({ moneyState: state?.moneyState, refundStatus: "manual_pending" });
+    const moneyOutcome = moneyOutcomeOf({ moneyState: state?.moneyState, refundStatus: "manual_pending", refundedMinor: null, refundSettledMinor: null, totalMajor: null, refundUnattributedAt: null });
     expect(moneyOutcome.kind).toBe("owed");
   });
 
   it("still gives with_the_shop to a state that is not in the window", () => {
     // The mapping has to be a mapping and not a constant: without this, "manual_pending gives owed"
     // would pass just as well on an arm that answered owed to everything.
-    expect(moneyOutcomeOf({ moneyState: "paid", refundStatus: null }).kind).toBe("with_the_shop");
+    expect(moneyOutcomeOf({ moneyState: "paid", refundStatus: null, refundedMinor: null, refundSettledMinor: null, totalMajor: null, refundUnattributedAt: null }).kind).toBe("with_the_shop");
   });
 });
 
@@ -732,7 +732,7 @@ describe("the screen's money state comes from the log, not the row's status colu
     const state = orderStateForScreen(null, null, events);
 
     expect(state?.moneyState).toBe("manual_pending");
-    expect(moneyOutcomeOf({ moneyState: state?.moneyState, refundStatus: null }).kind).toBe("owed");
+    expect(moneyOutcomeOf({ moneyState: state?.moneyState, refundStatus: null, refundedMinor: null, refundSettledMinor: null, totalMajor: null, refundUnattributedAt: null }).kind).toBe("owed");
   });
 });
 

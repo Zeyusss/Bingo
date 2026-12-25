@@ -292,7 +292,12 @@ const BUYER_KEYS = [
 // committed and 3000 settled, and the block printed no owed figure. It is a separate list
 // rather than a member of BUYER_KEYS because STAFF_KEYS is derived from BUYER_KEYS and the
 // admin's detail deliberately does not carry the settled one through that path.
-const BUYER_REFUND_KEYS = ["refundSettledMinor", "refundedMinor"];
+const BUYER_REFUND_KEYS = ["refundSettledMinor", "refundedMinor", "refundUnattributedAt"];
+// The mark rides with the figure it qualifies, and the buyer's detail carries it for the same
+// reason the settled figure is there: the page prints that figure as money that came back, and on
+// a row where money moved and nobody recorded how much, the mark is the only thing that can stop
+// the page stating it plainly. It is not a figure and it is not the shop's arithmetic - it is the
+// qualification the buyer's own money line needs.
 // The buyer's own receipt confirmation. Their page reads it as a boolean gate - whether the
 // cash on a delivered cash-on-delivery order is still owed - and never renders the timestamp,
 // so it is the buyer's field and not a staff one. It is sent rather than derived because on a
@@ -887,7 +892,12 @@ describe("the order a seller gets", () => {
     // the live stack measured. The figures below it - the owed cap and the settled base the
     // seller's own arithmetic uses - stay the seller's.
     expect(buyer).toHaveProperty("refundedMinor");
-    for (const key of SELLER_REFUND_KEYS.filter((key) => key !== "refundSettledMinor" && key !== "refundedMinor")) {
+    // The mark travels with the settled figure for the same reason: it says that figure cannot be
+    // priced, and a page printing the figure without it prints a number nothing can qualify.
+    expect(buyer).toHaveProperty("refundUnattributedAt");
+    for (const key of SELLER_REFUND_KEYS.filter(
+      (key) => key !== "refundSettledMinor" && key !== "refundedMinor" && key !== "refundUnattributedAt",
+    )) {
       expect(buyer).not.toHaveProperty(key);
     }
 

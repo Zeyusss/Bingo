@@ -155,11 +155,22 @@ export function orderHeadlineForScreen(
   audience: "buyer" | "staff" = "staff",
 ): OrderHeadlineView {
   const cashOnDelivery = isCashOnDelivery(facts.paymentMethod);
+  // The row's own money columns, where the caller's facts carry them: the fold answers what this
+  // order's writers did, and a refund that moved with no event behind it leaves it saying `unpaid`.
+  // Read here rather than re-derived, so the headline and the money line under it take one answer.
+  // No cast: the fields are on the facts type, so a caller that drops one is a compile error at the
+  // caller rather than an `undefined` that reads as "no refund" at the reader.
   const moneyOutcome = moneyOutcomeOf({
     cashOnDelivery,
     moneyState: state?.moneyState,
     refundStatus: facts.refundStatus,
     refundSweepStopped: facts.refundSweepStopped,
+    refundedMinor: facts.refundedMinor,
+    refundSettledMinor: facts.refundSettledMinor,
+    // The house helper prices this against the settled figure, and it expects the payload's own
+    // major units - the same units `total` is already in.
+    totalMajor: facts.total ?? null,
+    refundUnattributedAt: facts.refundUnattributedAt,
   });
   // These two tokens belong to a case. Keep their old compatibility paths untouched,
   // but don't turn a token in the order column into the common headline.

@@ -4861,7 +4861,7 @@ type ItemFor<A extends OrderAudience> = ByAudience<
 >[A];
 
 type RefundFor<A extends OrderAudience> = ByAudience<
-  typeof ORDER_BUYER_REFUND_VIEW & typeof ORDER_BUYER_REFUND_COMMITMENT_VIEW,
+  typeof ORDER_BUYER_REFUND_VIEW & typeof ORDER_BUYER_REFUND_COMMITMENT_VIEW & typeof ORDER_BUYER_REFUND_UNATTRIBUTED_VIEW,
   typeof ORDER_SELLER_REFUND_VIEW,
   typeof ORDER_ADMIN_CHARGEBACK_LOSS_VIEW & typeof ORDER_ADMIN_REFUND_VIEW & typeof ORDER_ADMIN_RECEIPT_VIEW
 >[A];
@@ -5068,6 +5068,24 @@ const ORDER_BUYER_REFUND_VIEW = { refundSettledMinor: true } as const;
 const ORDER_BUYER_REFUND_COMMITMENT_VIEW = { refundedMinor: true } as const;
 
 /**
+ * The mark that says the buyer's refund figures cannot be priced, on their own detail.
+ *
+ * `refundSettledMinor` is printed by the buyer's money block as money that came back, and on an
+ * unattributed row that figure is one nobody can vouch for: `refundUnattributedAt` is written when
+ * money moved and the row cannot say how much. The seller's and the admin's views have carried it
+ * since the money block was written; the buyer's did not, so the one surface that prints the figure
+ * to the person whose money it is had no way to apply the blocking rule and printed it plain.
+ *
+ * With the mark present the block falls back to the fold's answer, which does not say a refund is
+ * complete. Without it the block can only print the number, and a number we do not trust is worse
+ * than the sentence that says what the log knows.
+ *
+ * Detail only: the list row prints no figure, so the mark would ride on a response that reads it
+ * for nothing.
+ */
+const ORDER_BUYER_REFUND_UNATTRIBUTED_VIEW = { refundUnattributedAt: true } as const;
+
+/**
  * The refund sweep's three guards, for the buyer's own detail and list rows.
  *
  * Select-only, and it exists because both of those screens print a sentence the guards
@@ -5116,7 +5134,12 @@ const ORDER_BUYER_REFUND_REFUSAL_VIEW = { refundProviderRefusedAt: true } as con
 export const orderDetailLineView = <A extends OrderAudience>(audience: A): DetailLineFor<A> => ({
   ...orderLineView(audience),
   ...(audience === "buyer"
-    ? { ...ORDER_BUYER_REFUND_VIEW, ...ORDER_BUYER_REFUND_COMMITMENT_VIEW, ...ORDER_BUYER_REFUND_REFUSAL_VIEW }
+    ? {
+        ...ORDER_BUYER_REFUND_VIEW,
+        ...ORDER_BUYER_REFUND_COMMITMENT_VIEW,
+        ...ORDER_BUYER_REFUND_UNATTRIBUTED_VIEW,
+        ...ORDER_BUYER_REFUND_REFUSAL_VIEW,
+      }
     : {}),
   // The buyer's own receipt confirmation, and the reason it is sent: their page has to tell a
   // delivered cash order whose cash is still owed from one whose cash is already accounted for,
