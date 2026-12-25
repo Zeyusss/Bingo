@@ -107,6 +107,38 @@ describe("typecheck-changed-tests", () => {
     expect(result.stderr).toContain("measured 0 of them");
   });
 
+  it("names the debt it refuses, and says the baseline it names is not one it reads", () => {
+    // The sentence #2736 needed and did not get. A file is compiled here only because the diff
+    // touched it, so an error in it may be older than the branch and unchanged by it. The record the
+    // specs step keeps is named so a reader is not left hunting for a baseline this step never reads
+    // - and the same sentence says it is not an option here, so the next reader does not reach for
+    // it at 2am to unblock one pull request.
+    const file = "tests/unit/zz-typecheck-changed-tests-debt.spec.ts";
+    const absolute = path.join(ROOT, file);
+    fs.writeFileSync(absolute, 'const broken: number = "still not a number";\nexport default broken;\n', "utf8");
+    try {
+      const result = run("--base", "HEAD", "--files", file);
+
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain("compiled and failed (exit 2)");
+      expect(result.stderr).toContain("this step has no baseline");
+      expect(result.stderr).toContain("tests/typecheck/spec-errors.baseline.json");
+      expect(result.stderr).toContain("this step does not excuse it");
+    } finally {
+      fs.rmSync(absolute, { force: true });
+    }
+  });
+
+  it("says a run that measured nothing is no result, not a compile that failed", () => {
+    // The two codes are different first moves, and the words now say which one this is: an error to
+    // read in the diff, or a program that measured none of it.
+    const result = run("--base", "HEAD", "--files", "tests/helpers/does-not-exist.ts");
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("no result");
+    expect(result.stderr).toContain("not a compile that failed with errors (exit 2)");
+  });
+
   it("fails on a type error in a file it measured, and names the client it measured against", () => {
     // A real file on disk with a real error, so the compile has something to report. Written under
     // tests/unit because that is the tree this step claims, and removed however the run ends.
