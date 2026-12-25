@@ -98,6 +98,8 @@ sounds verified.
 
 `node scripts/check-body-file-list.mjs --pull <n>` compares the files a pull request's body names with the files its commits actually carry, and exits 1 on either direction. Run it immediately before the push that opens or updates a pull request - a body whose file list is shorter than its commit is a commit that reverts something, and #2567 was one: its tree had captured a spec from before another cut landed, and the range's own diff could not show it, because one commit added the file and the next deleted it.
 
+`GITHUB_TOKEN=... node scripts/check-body-shas.mjs --pull <n>` reads every sha in a pull request's body and exits 1 unless each one is the head, the base, the tree, the patch-id, or sits on a reviewer's `Reviewed-by:` line - which names the head it signed, and is not always the head being merged - and unless every `git diff --name-status <base>..<head>` line in the body ends at the current head. The exemption is the verdict lines and nothing else: `### Signed` sits near the end of a body, so exempting everything after it would exempt the tail, which is where an edit lands when it appends rather than replaces. Run it beside the file-list check, before the same push. On 25 December two stale shas reached a body that way: the header still said `2e4ce511..610b38c` and the provenance line still carried head `610b38c0...` and patch-id `3df2fac3...` from a cut the branch had left behind, both left by edits applied to a copy of the body older than the last PATCH. Neither broke a gate, and both sent a reader to a head that no longer existed.
+
 ## What "green" means
 
 - lint, build and typecheck always run.
