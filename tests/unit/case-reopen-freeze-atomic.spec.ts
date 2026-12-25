@@ -36,11 +36,21 @@ jest.mock("@packages/libs/prisma", () => {
       }),
     },
     orders: {
-      findUnique: jest.fn(async () => ({ ...state().order })),
+      findUnique: jest.fn(async () => {
+        if ((global as any).__claimMissed) throw new Error("mongo down");
+        return { ...state().order };
+      }),
       updateMany: jest.fn(async ({ data }: any) => {
         // The freeze claims the order's mark through a guarded updateMany; the
         // reopen's own refundStatus clear matches nothing in this scenario.
         if (!data.fundsFrozenAt) return { count: 0 };
+        // A claim that misses, for the case about what the refusal says when the read that would
+        // name the cause cannot answer. The flag is set here rather than by the case, so the
+        // diagnostic read below throws only after a claim has actually missed.
+        if ((global as any).__missFreeze) {
+          (global as any).__claimMissed = true;
+          return { count: 0 };
+        }
         if ((global as any).__failFreeze) throw new Error("mongo down");
         Object.assign(state().order, data);
         return { count: 1 };
@@ -82,6 +92,8 @@ beforeEach(() => {
     order: { id: "order-1", fundsFrozenAt: null, openCaseId: null, refundStatus: null, refundedMinor: 0 },
   };
   (global as any).__failFreeze = false;
+  (global as any).__missFreeze = false;
+  (global as any).__claimMissed = false;
 });
 
 const reopen = async () => {
@@ -102,6 +114,26 @@ describe("a reopen and its funds mark are one unit", () => {
     expect(next).toHaveBeenCalled();
     expect(state.case.status === "open" && !state.order.fundsFrozenAt).toBe(false);
     // The case is still the decided case the admin read.
+    expect(state.case.status).toBe("decided");
+  });
+
+  it("still refuses with one of the true sentences when the read that names the cause throws", async () => {
+    // The freeze claim misses and the read that would say which arm missed throws. The catch answers
+    // null, and null is the fallback that names the three possible states rather than picking one -
+    // so what this asserts is the SENTENCE, not that nothing escaped. A catch that answered anything
+    // at all would pass a "no exception" assertion while telling an admin something false.
+    (global as any).__missFreeze = true;
+    const { r, state } = await reopen();
+
+    // The refusal reaches the admin as a 409 with that sentence, which is the thing to assert:
+    // the route maps the held error, so the sentence is what a person reads.
+    expect(r.status).toHaveBeenCalledWith(409);
+    const message = String(r.json.mock.calls[0]?.[0]?.message);
+    expect(message).toContain("is not open for a case");
+    expect(message).toContain("another case may hold it");
+    // and not the read's own failure, which names nothing an admin can act on
+    expect(message).not.toContain("mongo down");
+    // the invariant the row exists for still holds
     expect(state.case.status).toBe("decided");
   });
 
