@@ -236,6 +236,41 @@ describe("repairing the value", () => {
     expect(audit).not.toHaveBeenCalled();
   });
 
+  it("refuses a stored value that is not a string, and names the type it read", async () => {
+    // `!storedValue` is true for a non-string, and the sentence used to say the value reads - the
+    // opposite of the fact, on the one screen where the admin cannot check it. The message now
+    // names what it saw, so a reader is told there is a number in an enum column rather than told
+    // the row is fine.
+    db.sellers.findUnique.mockResolvedValueOnce({ id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") });
+    db.sellers.aggregateRaw.mockResolvedValue([{ verificationStatus: 5 }]);
+
+    const { res, next } = await repair({ verificationStatus: "Pending" });
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    const said = String(res.json.mock.calls[0][0].message);
+    expect(said).toContain("number 5");
+    expect(said).not.toContain("a value this build reads");
+    expect(db.sellers.updateMany).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+  });
+
+  it("refuses the empty string, and does not call it a value this build reads", async () => {
+    // The shape the row was widened for: "" is a string, so it takes the `storedValue` arm as a
+    // string and is still not a member of the enum. One sentence covers it and the non-string
+    // above, which is why neither of them needed a fourth branch.
+    db.sellers.findUnique.mockResolvedValueOnce({ id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") });
+    db.sellers.aggregateRaw.mockResolvedValue([{ verificationStatus: "" }]);
+
+    const { res } = await repair({ verificationStatus: "Pending" });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    const said = String(res.json.mock.calls[0][0].message);
+    expect(said).toContain('string ""');
+    expect(said).not.toContain("a value this build reads");
+    expect(db.sellers.updateMany).not.toHaveBeenCalled();
+  });
+
   it("refuses when the stored value cannot be read, rather than writing blind", async () => {
     db.sellers.findUnique.mockResolvedValueOnce({ id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") });
     db.sellers.aggregateRaw.mockRejectedValue(new Error("connection reset"));

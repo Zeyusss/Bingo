@@ -678,6 +678,30 @@ export const storedVerificationStatus = async (
 };
 
 /**
+ * What the repair tells the admin when the stored status is one it will not overwrite.
+ *
+ * Four shapes reach this refusal and they are not one fact, so the sentence names the one it read
+ * instead of asserting that the value reads. A member of the enum is a review decision; a column
+ * never written reads as its default; the empty string and a value of any other type are neither -
+ * they are a row nothing here can classify. The sentence used to say "a value this build reads" for
+ * all four, which is false for the empty string and for every non-string, on the one screen where
+ * the admin cannot check it against the database.
+ */
+export const unrepairableVerificationStatusSentence = (stored: {
+  value?: unknown;
+  absent?: boolean;
+}): string => {
+  const shown = stored.absent
+    ? "absent, which reads as its default"
+    : `${typeof stored.value} ${JSON.stringify(stored.value ?? null).slice(0, 60)}`;
+  return (
+    `This seller's verification status is stored as ${shown}, and this repair only replaces a status this build cannot read. ` +
+    "A status that reads is a review decision rather than a repair: use the verifications screen, which records the reviewer, the time and the notes, and sets the flags an approved seller needs. " +
+    "A value of any other shape is a row for a person, because a write over something nothing here can classify would be a guess about the row."
+  );
+};
+
+/**
  * What a count-0 repair tells the admin, from the state that made it match no row.
  *
  * The refusal is right in every arm - a blocked or deleted seller's verification is not something
@@ -764,11 +788,14 @@ export const repairVerificationStatus = async (
           "The stored verification status could not be read, so nothing was written.",
       });
     }
+    // The sentence names which of the states above it read rather than asserting that the value
+    // reads, because `!storedValue` is also true for the empty string - which is not a member of the
+    // enum - and for a value of any other type. One message, true for all of them, and no fourth arm
+    // that would have to decide what a number in an enum column means.
     if (!storedValue || (VERIFICATION_STATUSES as readonly string[]).includes(storedValue)) {
       return res.status(409).json({
         success: false,
-        message:
-          "This seller's verification status is a value this build reads, so it is a review decision rather than a repair. Use the verifications screen: it records the reviewer, the time and the notes, and it sets the flags an approved seller needs.",
+        message: unrepairableVerificationStatusSentence(stored),
       });
     }
 
