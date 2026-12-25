@@ -291,8 +291,11 @@ const main = () => {
   }
 
   if (compilerDidNotFinish(result.status)) {
+    // Named as a no-result run rather than left to the code, because a reader who takes this for a
+    // failed compile goes looking for an error in their diff and there is none to find. The exit is
+    // 1, which is this step's no-result code; 2 is a compile that finished and found errors.
     console.error(
-      `typecheck-changed-tests: the compiler did not finish (exit ${result.status}), so 0 file(s) were measured and this is not a clean run. Run it alone with --max-old-space-size=6144.`,
+      `typecheck-changed-tests: no result - the compiler did not finish (exit ${result.status}), so 0 file(s) were measured and this is not a clean run. Run it alone with --max-old-space-size=6144.`,
     );
     return 1;
   }
@@ -305,7 +308,7 @@ const main = () => {
     // diff changed files this step claims, and the program included none of them - a config that
     // listed nothing, a path the compiler skipped, a pattern that stopped matching.
     console.error(
-      `typecheck-changed-tests: the diff changed ${changed.length} file(s) under tests/ and this run measured 0 of them. Nothing was type-checked, and a clean line here would say otherwise.`,
+      `typecheck-changed-tests: no result - the diff changed ${changed.length} file(s) under tests/ and this run measured 0 of them. Nothing was type-checked, and a clean line here would say otherwise. This is a no-result run (exit 1), not a compile that failed with errors (exit 2): there is no error to read in the diff, and the first move is the program, not the change.`,
     );
     return 1;
   }
@@ -324,7 +327,16 @@ const main = () => {
   if (added.length > 0) {
     for (const entry of added) console.error(`  NEW_ERROR  ${entry.file}  ${entry.code} ${entry.message}`);
     console.error(
-      `typecheck-changed-tests: ${added.length} error(s) in ${new Set(added.map((entry) => entry.file)).size} changed file(s) under tests/`,
+      `typecheck-changed-tests: compiled and failed (exit 2) - ${added.length} error(s) in ${new Set(added.map((entry) => entry.file)).size} changed file(s) under tests/`,
+    );
+    // The sentence a reader needs and the output did not carry. This step has no baseline: a file is
+    // compiled here only because the diff touched it, so an error in it may be older than the branch
+    // and unchanged by it. The record of what the tree already carries is
+    // tests/typecheck/spec-errors.baseline.json, which the specs step reads and this one does not -
+    // and naming it is not an offer to use it. A gate that tolerated debt is a decision about what
+    // CI accepts, and it is not one this step makes.
+    console.error(
+      "typecheck-changed-tests: this step has no baseline. An error above may predate the branch - the file is compiled only because this diff touched it - and the record of errors the tree already carries is tests/typecheck/spec-errors.baseline.json, which the specs step reads and this one does not. Fix the error or the file; this step does not excuse it.",
     );
     return 2;
   }
