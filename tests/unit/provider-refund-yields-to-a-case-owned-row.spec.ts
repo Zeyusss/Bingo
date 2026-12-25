@@ -136,7 +136,11 @@ describe("the provider-side close yields a refund a case or a person owns", () =
     // `unset` is the tree's one filter for an optional column: Prisma does not match
     // `{ refundStatus: null }` against a field that was never written, so a bare null test would
     // match no checkout row and the close would silently stop claiming anything.
-    expect(providerCloseNeedsNoRefundRecord()).toEqual({
+    // Called without an identity on purpose: this is the runtime guard, which no TypeScript call
+    // site can reach any more because the argument is required. The cast is the point of the case -
+    // a value that arrives without one gets the plain no-record clause rather than a claim that
+    // accepts a row it cannot vouch for.
+    expect(providerCloseNeedsNoRefundRecord(undefined as unknown as RefundWriterIdentity)).toEqual({
       AND: [
         { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] },
         // The positive test in three arms, not the negation of `gt: 0`: that negation matches
@@ -365,13 +369,15 @@ function matchesClause(clause: any, row: Record<string, any>): boolean {
   });
 }
 
+const ANY_IDENTITY = "identity-for-a-claim-shape" as unknown as RefundWriterIdentity;
+
 function claimMatches(row: Record<string, any>): boolean {
-  return matchesClause(providerCloseNeedsNoRefundRecord(), row);
+  return matchesClause(providerCloseNeedsNoRefundRecord(ANY_IDENTITY), row);
 }
 
 function claimAccepts(
   row: Record<string, any>,
-  writtenBy?: RefundWriterIdentity,
+  writtenBy: RefundWriterIdentity = ANY_IDENTITY,
   figuresAsRead?: Record<string, any> | null,
 ): boolean {
   return matchesClause(providerCloseNeedsNoRefundRecord(writtenBy, figuresAsRead), row);
