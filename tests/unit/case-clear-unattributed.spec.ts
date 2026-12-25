@@ -1060,6 +1060,50 @@ describe("clearing an unattributed refund", () => {
     });
   });
 
+  it("says the money is already recorded when the log already holds it", async () => {
+    // The repeat an admin actually hits: the first clear recorded the money, and the second finds
+    // the log's own dedupe answering with the seq of the event that did. The count is 0 in this
+    // state and in the row-moved state alike, which is why the old arm told them the order had
+    // changed - a reload that shows them the same true thing.
+    tx.orders.findUnique.mockResolvedValue({ refundedMinor: 20_00, refundUnattributedAt: new Date() });
+    // The writer's courtesy read: the event is already in the log.
+    tx.order_events.findUnique.mockResolvedValue({ seq: 4 });
+
+    const res = await run({ amountMinor: 10_00 });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message:
+        "This refund is already counted in this order's settled refunds, so clearing it again would count the same money twice. Nothing was cleared.",
+    });
+    // The sentence for a row that moved must not be the one this state gets.
+    expect(JSON.stringify(res.json.mock.calls[0][0])).not.toContain("This order changed while the refund was being recorded");
+  });
+
+  it("still says the order changed when the log refused the record and nothing was recorded", async () => {
+    // The other half of the same count: no seq means no event holds this money, so the row moved
+    // between this request's read and its write and reloading is the only thing that can succeed.
+    tx.orders.findUnique.mockResolvedValue({ refundedMinor: 20_00, refundUnattributedAt: new Date() });
+    tx.order_events.findUnique.mockResolvedValue(null);
+    tx.orders.updateMany
+      .mockResolvedValue({ count: 1 })
+      .mockResolvedValueOnce({ count: 1 }) // the amount add
+      .mockResolvedValueOnce({ count: 1 }) // the mark clear
+      .mockResolvedValueOnce({ count: 1 }) // the marker the clear writes beside them
+      .mockResolvedValueOnce({ count: 1 }) // the settled marker
+      .mockResolvedValueOnce({ count: 0 }); // the claim the order-event append makes
+
+    const res = await run({ amountMinor: 10_00 });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message: "This order changed while the refund was being recorded. Nothing was written; reload and read it again.",
+    });
+    expect(JSON.stringify(res.json.mock.calls[0][0])).not.toContain("already counted in this order's settled refunds");
+  });
+
   it("answers the clear as a conflict when the order row is gone before the mark can be cleared", async () => {
     // The clear's where is a bare id, so its count is the only thing that says the
     // mark actually came off. Here the amount add matches and the clear does not:
