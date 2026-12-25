@@ -1894,6 +1894,68 @@ describe("a provider answer and a provider call that threw are recorded differen
     expect(committed[0].data).toMatchObject({ amountMinor: 8000, window: "manual" });
   });
 
+  // The failure arm, and the one this row was opened for. The writer answers `count: 0` without
+  // raising when its claim matches no row, so a caller that only awaits it commits the cap and
+  // drops the log entry: the order carries money the shop owes and the fold never hears of it.
+  it("rolls back rather than committing a cap whose log entry matched no row", async () => {
+    const actualProvider = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+    resolveProvider.mockImplementation(actualProvider.resolveProvider);
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      paymentMethod: "paymob",
+      paymentIntentId: null,
+      refundSettledMinor: 5000,
+    });
+    // The cap write lands and the append's own claim does not. The two are told apart by the data:
+    // the claim is the write that carries the projection, and nothing else in this path does.
+    prisma.__tx.orders.updateMany.mockImplementation(async (args: any) =>
+      args?.data?.stateProjection ? { count: 0 } : { count: 1 },
+    );
+
+    await expect(
+      decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" }),
+    ).rejects.toThrow(/log entry matched no row/);
+    const committed = prisma.__tx.order_events.create.mock.calls
+      .map(([arg]: any) => arg.data)
+      .filter((data: any) => data?.kind === "refund_committed");
+    expect(committed).toHaveLength(0);
+  });
+
+  // The other zero, which must NOT be refused: a redelivery is a key the log already holds, and a
+  // caller that read every zero as a fault would turn a retried decision into a failure. The two
+  // are one return value, which is why the guard reads `seq` and not `count` alone.
+  it("does not refuse a redelivery: a key the log already holds appends nothing", async () => {
+    const actualProvider = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+    resolveProvider.mockImplementation(actualProvider.resolveProvider);
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      paymentMethod: "paymob",
+      paymentIntentId: null,
+      refundSettledMinor: 5000,
+    });
+    // `position: "rowVersion"` puts the row's version in the discriminator, so the same fact
+    // delivered twice is the same key. The row this fixture models carries no version, which the
+    // writer keys as v0.
+    await prisma.__tx.order_events.create({
+      data: { idempotencyKey: `refund_committed:${ORDER_ID}:case-not-sent-queued:v0` },
+    });
+    const before = prisma.__tx.order_events.create.mock.calls.length;
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    // The not-sent arm answers 502 by design - a person has to send this refund - so what this
+    // pins is that the decision resolved at all: a dedupe is not a fault, and a caller that read
+    // every zero as one would refuse a retried decision.
+    expect(result).toMatchObject({ ok: false, reason: "refund_failed" });
+    const committed = prisma.__tx.order_events.create.mock.calls
+      .slice(before)
+      .map(([arg]: any) => arg.data)
+      .filter((data: any) => data?.kind === "refund_committed");
+    expect(committed).toHaveLength(0);
+  });
+
   // And the other direction: a cap that prices nothing appends nothing. A commitment of zero would
   // tell the fold the shop owes money it never priced.
   it("appends no commitment when the total prices no cap", async () => {

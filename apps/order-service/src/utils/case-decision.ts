@@ -2607,7 +2607,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             // `committedMinor` never hears about a commitment this door recorded, and a surface
             // reading the fold reports nothing owed on a row that carries one.
             if (queuedOrderWrite?.count === 1 && queued.owedMinor !== null) {
-              await recordOrderEventOnly(tx, {
+              const committedInLog = await recordOrderEventOnly(tx, {
                 orderId: existing.orderId,
                 kind: "refund_committed",
                 actorType,
@@ -2616,6 +2616,19 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                 position: "rowVersion",
                 data: { amountMinor: queued.owedMinor, window: "manual", caseId: input.caseId },
               });
+              // The result is read, not only awaited. `recordOrderEventOnly` answers `count: 0`
+              // for two states, and `seq` is what separates them: a key the log already holds is a
+              // redelivery, which appends nothing on purpose, and `seq: null` is a claim that
+              // matched no row, which is the row moving under this transaction. Only the second is
+              // a fault, and it is the one nothing downstream can see: the cap above is money the
+              // shop owes, and a surface that reads the fold reports nothing owed on a row that
+              // carries a figure. So the transaction is rolled back and the cap write goes with
+              // it, rather than committing an obligation whose record does not exist.
+              if (committedInLog.count !== 1 && committedInLog.seq === null) {
+                throw new Error(
+                  `order ${existing.orderId}: the commitment was priced and written, but its log entry matched no row, so nothing is committed - a cap the fold cannot see is money nobody is told the shop owes`,
+                );
+              }
             }
           }
           const claimedNotice = await tx.order_cases.updateMany({
