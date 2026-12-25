@@ -17,6 +17,7 @@ import { redemptionAlreadyRecorded, redemptionDedupeKey } from "../../utils/coup
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { drainRefundObligationBySession } from "../../utils/refund-obligations";
 import { appendRefundSettledIn, orderTotalMinor, recordRefundObligation, refundRecord, sameNumberAsRead, settledRefundRecord } from "../../utils/order-refund-record";
+import { appendCloseRefundUnverifiedIn, hasProviderRefundRefusal, refundUnverifiedTransition } from "../../utils/order-refund-record";
 import { closeReleasesStock, noteProviderRefundOwnedElsewhere, providerCloseNeedsNoRefundRecord, rowCarriesSomeoneElsesRecord, rowTheClaimMet } from "../../utils/provider-refund-owned-elsewhere";
 import { syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
 import { claimableOrderWhere } from "../../utils/order-claim-filters";
@@ -419,6 +420,7 @@ export const handlePaidOrderCannotComplete = async (details: {
   // retry is running. Where nothing was sent the sweep does retry it on a backoff; where
   // the call threw after creating the refund the sweep finds it at the provider and stops.
   let refundManual = false;
+  let refundUnverified = false;
   // The provider's own id for the refund this arm issued, when it named one. It goes into each
   // order's settled record so a refund the provider later fails can take its money back off the
   // marker; see the note where it is passed.
@@ -464,8 +466,9 @@ export const handlePaidOrderCannotComplete = async (details: {
       `Payment captured but the order cannot complete (${refundKey}), refund issued: ${what}, session ${details.sessionId}, payment ${details.paymentReference}, user ${details.userId}. ${result.message}`,
     );
   } catch (error: any) {
+    refundUnverified = !hasProviderRefundRefusal(error);
     logger.error(
-      `Payment captured but the order cannot complete (${refundKey}) and the refund failed: ${what}, session ${details.sessionId}, payment ${details.paymentReference}, user ${details.userId}. Settle by hand. ${error?.message}`,
+      `Payment captured but the order cannot complete (${refundKey}) and the refund failed: ${what}, session ${details.sessionId}, payment ${details.paymentReference}, user ${details.userId}. ${error?.message}`,
     );
   }
 
@@ -501,6 +504,9 @@ export const handlePaidOrderCannotComplete = async (details: {
     const settledForClose = refunded
       ? settledRefundRecord(order, new Date(), refundIdsForRecord)
       : null;
+    const unverified = refundUnverified
+      ? refundUnverifiedTransition(order.id, "completion-refused-close-unverified", null)
+      : null;
     const closed = await withOrderEvent(
       prisma,
       {
@@ -530,13 +536,14 @@ export const handlePaidOrderCannotComplete = async (details: {
         // marker goes with the status: a row that says the refund settled and cannot
         // say how much moved is refused as unprovable by a hand payout rather than
         // priced. See settledRefundRecord.
-        ...(settledForClose ?? refundRecord(refunded, order.total)),
+        ...(settledForClose ?? unverified?.data ?? refundRecord(refunded, order.total)),
         paymentIntentId: details.paymentReference,
       },
     },
       async (tx) => {
         // A close that settled nothing moved nothing, so there is no movement for the log to
         // record; the close itself still stands.
+        if (unverified) return appendCloseRefundUnverifiedIn(tx, unverified);
         if (!settledForClose) return;
         await appendRefundSettledIn(tx, {
           orderId: order.id,

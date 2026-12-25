@@ -530,6 +530,60 @@ describe("what the replaced-session close writes about the money", () => {
       .map((c: any) => c[0])
       .filter((call: any) => call?.data?.status === "Cancelled");
 
+  it.each([
+    ["lost reply", new Error("connection reset"), "unverified"],
+    ["failed answer", Object.assign(new Error("provider failed"), { providerRefusal: "failed" }), "pending"],
+    ["cancelled answer", Object.assign(new Error("provider cancelled"), { providerRefusal: "cancelled" }), "pending"],
+  ])("closes a replaced session after a %s on the right refund rail", async (_, error, status) => {
+    (processRefund as jest.Mock).mockRejectedValueOnce(error);
+    db.orders.findMany.mockResolvedValue([pending]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+
+    await run();
+
+    expect(processRefund).toHaveBeenCalledTimes(1);
+    const writes = db.orders.updateMany.mock.calls.map(([write]: any) => write);
+    const obligations = writes.filter((write: any) => write.data.refundWriterId);
+    expect(obligations).toHaveLength(1);
+    expect(obligations[0].data).toMatchObject({ refundStatus: "pending", refundedMinor: 200_00 });
+    expect(closedWrites()).toHaveLength(1);
+    expect(closedWrites()[0].data.refundStatus).toBe(status);
+    const refundFacts = (recordOrderEventOnly as unknown as jest.Mock).mock.calls.map(([, event]) => event);
+    if (status === "unverified") {
+      expect(closedWrites()[0].data).not.toHaveProperty("refundedMinor");
+      expect(closedWrites()[0].data.refundNote).toContain("Ask the provider again before settling anything by hand");
+      expect(refundFacts).toEqual([expect.objectContaining({
+        kind: "refund_unverified",
+        orderId: pending.id,
+        discriminator: "replaced-session-close-unverified",
+        position: "rowVersion",
+        at: expect.any(Date),
+      })]);
+      const notice = (sendEmail as jest.Mock).mock.calls.find((call) => call[2] === "order-out-of-stock-refund");
+      expect(notice?.[1]).toBe("Your Bingo order was cancelled, refund being confirmed");
+      expect(notice?.[3]).toMatchObject({ refunded: false, refundManual: false, refundLine: "Not confirmed yet" });
+    } else {
+      expect(refundFacts).toEqual([]);
+      expect(closedWrites()[0].data.refundedMinor).toBe(200_00);
+    }
+  });
+
+  it("does not acknowledge a close if its unverified refund fact was not appended", async () => {
+    (processRefund as jest.Mock).mockRejectedValueOnce(new Error("connection reset"));
+    (recordOrderEventOnly as unknown as jest.Mock).mockResolvedValueOnce({ count: 0, seq: null });
+    db.orders.findMany.mockResolvedValue([pending]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+
+    const { res, next } = await run();
+
+    expect(recordOrderEventOnly).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ kind: "refund_unverified" }));
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("could not record unverified refund") }));
+    expect(res.status).not.toHaveBeenCalledWith(200);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
   it("writes the settled figure with the status, once per order the claim closed", async () => {
     // Stated here rather than inherited: a case above leaves the provider answering
     // "pending", and this one is about the arm where it answered that the money moved.

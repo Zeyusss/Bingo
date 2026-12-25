@@ -191,7 +191,10 @@ describe("the refund-status check", () => {
     // is a literal the census can walk where the single spread it replaces was one of the unresolved
     // patch-builders. So the tree writes one more `refundStatus` statement, and the entry beside it
     // says why the figure is not written on a row that already carries one.
-    expect(declared).toBe(31);
+    // The thirty-second is the status-only descriptor for an unread provider answer.
+    // Its entry records the shared sweep transition and paid-order close without adding
+    // an unresolved spread or treating the absence of an answer as a settlement.
+    expect(declared).toBe(32);
     const doubled = ALLOW.filter((entry: any) => entry.count);
     expect(doubled).toHaveLength(1);
     expect(doubled[0].fn).toBe("closeLostChargeback");
@@ -207,6 +210,14 @@ describe("the refund-status check", () => {
     // guard whose objection gets waived.
     const result = scan({ rootDir: REPO_ROOT, roots: DEFAULT_ROOTS, allow: ALLOW });
     expect(result.problems).toEqual([]);
+    expect(result.findings.filter((finding: any) => finding.fn === "refundUnverifiedTransition")).toEqual([
+      expect.objectContaining({
+        rule: "RS1",
+        how: "returned write descriptor",
+        words: ["unverified"],
+        allow: expect.objectContaining({ fn: "refundUnverifiedTransition" }),
+      }),
+    ]);
     expect(report(result, { strict: true })).toBe(0);
   });
 });

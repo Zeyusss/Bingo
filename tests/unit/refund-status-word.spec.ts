@@ -286,7 +286,8 @@ describe("on the tree it runs against", () => {
     // carrying no figure, and `refundStatus: "pending"` alone on a row that already carries one, so
     // the write no longer prices a row whose figure is a case's. One more statement writing the
     // column, counted rather than exempted.
-    expect(rs1.findings.length).toBe(31);
+    // refundUnverifiedTransition adds one allow-listed writer of unverified.
+    expect(rs1.findings.length).toBe(32);
   });
 
   it("would catch the word if a writer put it there", () => {

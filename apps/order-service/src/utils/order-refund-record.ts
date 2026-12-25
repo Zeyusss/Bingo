@@ -142,6 +142,45 @@ export const logMovementClaim = (input: {
   );
 };
 
+export const UNVERIFIED_REFUND_NOTE =
+  "The provider could not be read, so we do not know whether this refund went through. Ask the provider again before settling anything by hand.";
+
+// The sweep and paid-order closes enter the same state on different claims. Share the
+// column write and dated fact, not the claim: the close appends after its own claim lands.
+export const refundUnverifiedTransition = (
+  orderId: string,
+  discriminator: string,
+  amountMinor: number | null,
+  at = new Date(),
+) => ({
+  data: { refundStatus: "unverified", refundNote: UNVERIFIED_REFUND_NOTE },
+  event: {
+    orderId,
+    kind: "refund_unverified",
+    actorType: "system",
+    discriminator,
+    position: "rowVersion",
+    at,
+    data: { amountMinor },
+  } as const,
+});
+
+export const hasProviderRefundRefusal = (error: unknown): boolean => {
+  const refusal = (error as { providerRefusal?: unknown } | null)?.providerRefusal;
+  return refusal === "failed" || refusal === "cancelled";
+};
+
+export const appendCloseRefundUnverifiedIn = async (
+  tx: Prisma.TransactionClient,
+  transition: ReturnType<typeof refundUnverifiedTransition>,
+): Promise<void> => {
+  const appended = await recordOrderEventOnly(tx, transition.event);
+  if (appended.count !== 1) {
+    // Roll back the close rather than enter a state whose escalation has no start time.
+    throw new Error(`Order ${transition.event.orderId}: could not record unverified refund on close`);
+  }
+};
+
 /**
  * The order-log side of a refund write: the event that says the money moved.
  *
