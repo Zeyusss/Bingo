@@ -74,6 +74,26 @@ it("takes the closed panel out of the tab order and out of the accessibility tre
   expect(screen.queryByRole("textbox")).toBeNull();
 });
 
+it("keeps visibility through the close slide, and flips it immediately on open", () => {
+  // The panel slides on the transform, and visibility is the half that takes it out of the tab
+  // order. Flipping both in the same commit runs the 300ms slide on an element that is already
+  // invisible - a panel that slides in and vanishes out - so the delay belongs to visibility and
+  // to nothing else: the transform has to start at once in both directions.
+  mount(false);
+  const closed = panel().style;
+  expect(closed.transitionProperty).toBe("transform, visibility");
+  expect(closed.transitionDuration).toBe("300ms");
+  expect(closed.transitionDelay).toBe("0s, 300ms");
+
+  cleanup();
+  mount(true);
+
+  const open = panel().style;
+  expect(open.transitionProperty).toBe("transform, visibility");
+  // Immediate, because a panel that waited 300ms to become visible would start its slide unseen.
+  expect(open.transitionDelay).toBe("0s, 0s");
+});
+
 it("puts the panel and its close control back when it is open", () => {
   mount(true);
 

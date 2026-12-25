@@ -93,8 +93,17 @@ const SidebarMobile = ({
         aria-hidden={!isOpen}
         data-testid="mobile-drawer-panel"
         data-layer="drawer"
-        style={{ zIndex: LAYER.drawer }}
-        className={`fixed top-0 left-0 h-full w-[280px] bg-white shadow transition-transform duration-300 ${
+        style={{
+          zIndex: LAYER.drawer,
+          // The same pair the shop filter panel carries, for the same reason: the drawer slides on
+          // the transform, and visibility has to flip after the slide rather than with it, or the
+          // 300ms runs on an element nobody can see. Delayed on close, immediate on open.
+          transitionProperty: "transform, visibility",
+          transitionDuration: "300ms",
+          transitionTimingFunction: "ease-in-out",
+          transitionDelay: isOpen ? "0s, 0s" : "0s, 300ms",
+        }}
+        className={`fixed top-0 left-0 h-full w-[280px] bg-white shadow ${
           isOpen ? "translate-x-0 visible" : "-translate-x-full invisible"
         }`}
       >
