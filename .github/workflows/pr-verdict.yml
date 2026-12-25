@@ -31,10 +31,10 @@
 # recompute, and it compares the id whole. A replayed cut is then a zero-signature move, and the
 # re-review is kept for the case that deserves it: a diff that actually changed.
 #
-# Until this job is a required status check on the branch, it reports rather than blocks.
-# It is the mechanical half; the other half is marking it required - and that happens only
-# after this has been seen to pass on a good body and fail on a bad one on real pull
-# requests. A required check that has never run is a way to block every merge with a bug.
+# This job is a required status check on the branch (`verdict` in the `Branches` ruleset), so it
+# blocks a merge until it passes. It was marked required only after it had been seen to pass on a
+# good body and fail on a bad one on real pull requests; a required check that has never run is a
+# way to block every merge with a bug.
 #
 # Fork pull requests are out of scope deliberately: this repository takes none, and a fork
 # path that has never run is more likely to block a legitimate contributor than to let a

@@ -75,18 +75,50 @@ character for character. Copy the line above; do not retype it.
 - One change per PR, and master gains one commit per change: the reviewed commit itself. No merge
   commit, so a change never appears twice on master.
 - One PR merges at a time, in order.
-- Nothing merges without an APPROVE verdict and green checks on the exact sha that lands.
-- The reviewed head lands unchanged:
+- Nothing merges without an APPROVE verdict and green checks on the head being merged.
+- The reviewed head lands unchanged, through the merges API:
 
   1. the branch head is the commit to land, unamended;
-  2. push that same sha to `merge/pr-<n>` as well. That is a push event, which `ci.yml` runs on, so
-     CI runs on the exact sha that will land - not on a pull-request merge ref, and not on a
-     rebuilt commit;
-  3. when the push run on that sha is green, fast-forward `master` to the same sha;
-  4. delete `merge/pr-<n>`.
+  2. read the newest `verdict` run at that head, by start time, and the gate's other required checks,
+     and require them completed success - the newest run, because a stale failure from before the
+     line sits beside it in the same list;
+  3. run `node scripts/pr-verdict-gate.mjs --body-file <body> --head <head> --head-tree <tree>
+     --base <merge base> --commits-file <file> --require-signatures` and require OK. It compares the
+     diff the reviewer signed with the diff about to be merged, file for file and line for line, which
+     the merge call itself does not do;
+  4. `PUT /repos/Zeyusss/Bingo/pulls/<n>/merge` with `{"sha": "<head>", "merge_method": "rebase"}`.
+     The sha pins what merges: a head that moved after the line was posted is refused rather than
+     landing something nobody read;
+  5. read the committer back - author and committer both `Zeyad  Ali <dght839@gmail.com>` - prove the
+     landing, and report the new master sha with the row it closes: a landing that is not reported is
+     a row that stays open, and the row is how the next lane knows the work is done (the register is
+     a hint, not a source of truth - see the register note below).
 
-  If master moved under the branch, rebase the branch, which makes a new sha, and run steps 2-4 on
-  that one. A sha that did not itself pass never lands.
+  A rebase merge rewrites the commit onto the current tip, so `master` carries a new sha for the same
+  tree: same tree, the same parent when `master` has not moved since the cut was cut, a later
+  committer timestamp, and the reviewed head is not an ancestor of `master` at all. That is why the verdict gate accepts a tree as well as a sha, and why a
+  signature survives the rewrite - it names content, not the commit. Prove a landing by comparing the
+  changed lines per file against the reviewed diff, then `git patch-id --stable` as corroboration.
+- If `master` moved under the branch, rebase the branch and let the replay rule below decide whether
+  the line survives; it names the test and what the test cannot answer. A rebase before a line is
+  free, a rebase after one is a reissue.
+- A merge call can be refused with `Required status check "verdict" is queued` when the body was
+  edited after the line was posted, because editing the body re-queues the verdict run. The
+  repository requires four checks on `master` - `main`, `typecheck`, `CodeQL` and `verdict` - so a
+  queued one blocks the merge. From the outside it reads as a pull with a posted line that will not
+  merge for a reason that looks like a missing review, so read the check runs before looking for a
+  reviewer. Two instructions, not one:
+  1. wait for the newest `verdict` run on that head to complete green - newest by start time, because
+     a stale `completed/failure` from before the line sits beside the new run in the same list;
+  2. then retry the merge pinned to the same sha.
+  Do not retry into a queued check: a merge call against a check that has not finished cannot tell
+  you the head is green. Do not move the head to make the refusal go away - moving it invalidates the
+  line, which is a worse outcome than waiting, and the line has to be re-issued at the new head.
+- The push route - pushing the sha to `merge/pr-<n>`, waiting for that push run, fast-forwarding
+  `master` - is not a route any more: a direct push is taken only from a commit whose four required
+  checks are already green, so the merges API is the way a change lands. What survives of it is the
+  run: `ci.yml` still runs on `master` and on `merge/**`, and the push run on the new master head is
+  the record after a landing.
 - A replay keeps the reviewer's patch-id only if no landing since has edited a file the cut edits.
   The id is hashed over the diff with its hunk context, so a landing in the same file moves it and the
   verdict has to be re-signed. `git log --oneline <old base>..<new base> -- <the cut's files>` answers
@@ -111,20 +143,21 @@ character for character. Copy the line above; do not retype it.
 - After the merge, read the push run on the new master head. Green or red, it is the record, and a
   red master is reported at once, not left for the next agent to find.
 
-Check: the sha on `master` is the branch's reviewed head, unchanged, and that sha has a green push
-run on `merge/pr-<n>`. Both are on the commit page, and `git log --format=%p` shows one parent, so
-the commit that landed is not a merge.
+Check: the tree `master` carries equals the reviewed head's tree, the landing commit's changed lines
+match the reviewed diff file for file, and the push run on the new master head is green or reported
+red. `git log --format=%p` shows one parent, so the commit that landed is not a merge commit.
 
 Two things this rule rests on:
 
-- `master` accepts a direct fast-forward push. If branch protection ever requires a pull request,
-  that push is refused, and it becomes a decision for Zeyad: do not route around it by merging
-  through the API, which stamps `GitHub <noreply@github.com>` as the committer and creates the merge
-  commit this rule removes.
+- `master` takes a direct push only from a commit whose four required checks are already green: the
+  `Branches` ruleset requires `main`, `typecheck`, `CodeQL` and `verdict` and forbids deletion and
+  non-fast-forward. A cut lands through the merges API, which is a merge and not a push. The API route does not create a merge commit when `merge_method` is `rebase`, and under
+  this account's token the rewritten commit carries `Zeyad  Ali <dght839@gmail.com>` on both halves.
 - `e2e.yml` and `ui-e2e.yml` run on a pull request and on a push to `master`, not on `merge/**`, so
   the e2e coverage of the landing tree before it lands is the pull-request run. That run tests the
-  merge ref, and its tree equals the head's only because this protocol requires a fast-forward.
-  After `master` moves, the push run on `master` tests the landing sha itself.
+  merge ref, and its tree equals the head's because the rebase merge refuses a conflict rather than
+  resolving one - so the landing tree is the reviewed tree or the landing does not happen. After
+  `master` moves, the push run on `master` tests the landing sha itself.
 
 ## Review
 

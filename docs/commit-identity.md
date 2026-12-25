@@ -46,8 +46,8 @@ that each event's range reads the commits it claims, including the empty one.
 generate, a Redis install, the unit suite and lint, so a head that failed any of those would leave
 its identity status unknown rather than clean - the argument that moved `typecheck` out into its own
 job. Not inside the `verdict` job either: `pr-verdict.yml` runs on a pull request only, and never on
-a push, so the landing would carry no identity check at all; it also says of itself that it reports
-rather than blocks until it is a required status check. The cost is one checkout and a few seconds,
+a push, so the landing would carry no identity check at all. `verdict` is one of the repository's
+required checks, so it blocks a merge until it passes. The cost is one checkout and a few seconds,
 with no `npm ci`, because the check is git and node builtins.
 
 **Why the landed range is re-checked.** A fast-forward landing is a push to `master`, and that push
@@ -59,11 +59,15 @@ exact commits that landed, so the hole is a red master run rather than a silence
 stay where they are - the rule on history is forward-only.
 
 **What it does not do.** It does not make itself a required status check. The repository's required
-checks are `main`, `typecheck` and `CodeQL` (as `ui-e2e.yml` records), and adding a fourth is a
-repository setting, not a file. It would not be what blocks a bad landing in any case: master takes
-a direct fast-forward push, and a required check does not refuse a push. What blocks is the merge
-protocol below, which requires green on the sha that lands - so the job is named `identity` there.
-If `identity` is ever added to the required list, the comment in `ui-e2e.yml` that names the three
+checks are `main`, `typecheck`, `CodeQL` and `verdict` (the `Branches` ruleset is the record, and
+`ui-e2e.yml` names them), and adding `identity` to that list is a repository setting, not a file. It would not be what blocks a bad landing in any case. `master` takes a direct push only from a
+commit whose four required checks are already green: the `Branches` ruleset requires `main`,
+`typecheck`, `CodeQL` and `verdict`, and forbids deletion and non-fast-forward. A cut lands through
+the merges API, which is a merge rather than a push - the required checks are evaluated against the
+head being merged, which is why a queued `verdict` refuses the merge call. What blocks a
+bad landing is that protocol, which requires green on the sha that lands - so the job is named
+`identity` there.
+If `identity` is ever added to the required list, the comment in `ui-e2e.yml` that names the four
 has to move with it. The one push it cannot measure is the one that creates `master` itself: `before`
 is all zeros, the merge base with master is the tip, and the range between them is empty - so it exits
 2 and goes red rather than reporting a range it never read. And it is not a hook:
@@ -182,16 +186,21 @@ appears twice on `master`.
 4. Establish that the green run belongs to the sha being merged, which is the invariant every
    landing owes and the only thing steps 4 and 5 are for. Two ways to establish it:
    - **Read it.** Immediately before the landing, read the head at origin and require it to equal
-     the sha being merged, then read the check runs on that sha and require `main`, `typecheck`,
-     `identity`, `CodeQL` and `verdict` each to be completed success on it. The read must establish
+     the sha being merged, then read the check runs on that sha and require the repository's four
+     required checks - `main`, `typecheck`, `CodeQL` and `verdict` - and this lane's own `identity`
+     read to be completed success on it. The read must establish
      both halves: that the sha merged is the sha at origin, and that the green run is that sha's own.
-   - **Push it.** Push that same sha to `merge/pr-<number>` and wait for the push run on that branch
-     to be green. A push event runs on the exact sha, where a pull-request run can test the merge
-     ref instead of the head, so this is the stronger form when the commit's own runs are not
-     plainly on the sha. It is redundant when they are, and forty-seven landings on 2026-12-12 were
-     made by the read alone.
-5. Fast-forward `master` to that sha and delete the branch. `master` only ever moves to a commit
-   that was green as itself.
+   - **The push form, which is history rather than a route.** Pushing the same sha to
+     `merge/pr-<number>` and waiting for that push run was how the stronger form was taken until
+     2026-12-25; a cut now lands through the merges API, and the read above is the form. A push
+event runs on the exact sha, where a pull-request run can test the merge ref instead of the head,
+     so the push form was the stronger one when the commit's own runs were not plainly on the sha -
+     forty-seven landings on 2026-12-12 were made by the read alone.
+5. Land it: `PUT /repos/Zeyusss/Bingo/pulls/<number>/merge` with `{"sha": "<head>", "merge_method":
+   "rebase"}`, then delete the branch. `master` moves to a rewritten commit whose tree is the tree
+   that was green - the same tree and the same parent, a later committer timestamp, and the reviewed
+   head not an ancestor at all. The landed commit's own run is the push run on the new `master` head,
+   which is the record after the fact rather than a gate before it.
 
 Until 2026-12-09 the protocol cut a merge commit and pushed that instead, because a push run was
 the only way to get the landing commit tested as itself. It put every change on `master` twice.

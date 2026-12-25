@@ -248,8 +248,8 @@ describe("the alert keys on workflow names, and each check name means one suite"
 
   it("gives each suite its own check name, so evidence citing one names one suite", () => {
     // Both workflows named their only job `flows` until 2026-12-09. The rename waited until the
-    // required status checks could be read: they are `main`, `typecheck` and `CodeQL`, so renaming
-    // this job changes no required check.
+    // required status checks could be read: they are `main`, `typecheck`, `CodeQL` and `verdict`,
+    // so renaming this job changes no required check.
     //
     // The invariant is that no two gating workflows answer to the same check name, so a reviewer
     // citing one is naming one suite - not that a workflow carries exactly one job. The browser

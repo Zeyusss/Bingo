@@ -52,8 +52,8 @@ jobs:
   # `ui-flows`, not `flows`. E2E flows names its only job `flows` too, so until
   # this rename both check runs at one head were called `flows` and evidence that
   # cited "the flows check" was ambiguous. The rename waited for the repository's
-  # required status checks to be read: they are `main`, `typecheck` and `CodeQL`,
-  # none of them a job id from either suite, so renaming this one changes no
+  # required status checks to be read: they are `main`, `typecheck`, `CodeQL`
+  # and `verdict`, none of them a job id from either suite, so renaming this one changes no
   # required check and drops this suite out of nothing.
   # The decision the job below depends on, in its own cheap job. A pull request
   # that touches only jest specs under apps/ or packages/ cannot change what the
