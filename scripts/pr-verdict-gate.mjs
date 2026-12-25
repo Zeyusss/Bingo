@@ -579,7 +579,13 @@ for (const line of body.split("\n")) {
   // A refusal is a line about a review, so it counts here too: counting only "Reviewed-by" made a
   // body whose only review line was a refusal report zero mentions and print "nothing in the body
   // says who reviewed which head", which is the opposite of what the body said.
-  if (/reviewed-by|refused-by/i.test(line)) mentions += 1;
+  // Only a line that STARTS with the label is an attempt at a signature. A sentence or a path that
+  // merely contains the words is not one, and counting it made a body naming
+  // `refused-by-two-writers.spec.ts` report a signature it never wrote - a false malformed-signature
+  // report on a required check, which sends a reader looking for a line that is not missing. The
+  // anchor is the one `parseReviewLine` uses, so the count and the parse cannot disagree about what
+  // an attempt is.
+  if (/^\s*(reviewed-by|refused-by)\s*:/i.test(line)) mentions += 1;
   const parsed = parseReviewLine(line);
   if (!parsed) continue;
   if (indentColumns(line) >= 4) {
@@ -646,6 +652,16 @@ if (verdicts.length === 0) {
       "the verdict line is indented, so it reads as a quotation",
       indented.map((line) => `Line: ${line}`).join("\n") +
         "\nA verdict line must not be indented: it starts at the left margin. Four spaces or more is a code block, a list continuation or a nested quote, and this gate cannot tell that from a quoted example - so it does not count as a signature. Move the line to column zero and this check will read it."
+    );
+  }
+  if (unreadable.length > 0) {
+    // A line that starts with the label and carries nothing this gate can read. It is not silence,
+    // and the line is printed so a reader can find it: the generic sentence below would tell someone
+    // their signature is missing while it is sitting in the body, unreadable, one field away.
+    fail(
+      "a verdict line starts with the label and carries nothing this gate can read",
+      unreadable.map((line) => `Line: ${line}`).join("\n") +
+        "\nA verdict line reads `Reviewed-by: <name>, head <sha>` - the label, the reviewer, then at least one of head, tree or patch-id with a sha after it. The line above starts with the label and names no field this gate can parse, so it is not a signature; fix it or remove it."
     );
   }
   fail(
@@ -846,6 +862,23 @@ if (matching.length >= requiredSignatures) {
         ? `, and this cut requires ${requiredSignatures} signatures: ${names.length} distinct reviewer(s) signed.`
         : ".")
   );
+  // The other half of the same question. The count above is about lines this gate read; a body can
+  // carry more review lines than the ones it read, and until this printed, a line that started with
+  // the label and carried something the parser does not accept - a scope clause after the fields, a
+  // misspelled field, a sha of the wrong shape - vanished on a green run: not in the OK line, not on
+  // stderr, nowhere. A person counting names in that line against the lines in the body was the only
+  // thing that noticed, which is a procedure standing in for an instrument. It is a warning and not
+  // a refusal: the signatures that did parse are the signatures, and this says how many lines did
+  // not become one, by name, so a reviewer can fix the trailer rather than wonder where it went.
+  if (unreadable.length > 0) {
+    console.error(
+      `pr verdict: ${unreadable.length} line(s) start with a review label and did not parse, so they are not counted as signatures:`
+    );
+    for (const line of unreadable) console.error(`  ${line}`);
+    console.error(
+      "A trailer is bare - the label, the reviewer, then head, tree, patch-id or range with a sha after it, and nothing else. A note or a scope belongs in the body above it."
+    );
+  }
   process.exit(0);
 }
 

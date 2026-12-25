@@ -211,7 +211,18 @@ try {
   );
 
   const unreadable = run({ body: "Reviewed-by: reviewer-a, looks fine to me\n" });
-  check("a line that mentions Reviewed-by but does not parse is refused", unreadable.status === 1 && /none reads/.test(unreadable.output), `exit ${unreadable.status}: ${unreadable.output.trim().slice(0, 300)}`);
+  // The line starts with the label and carries nothing the parser accepts, which is now its own
+  // refusal rather than the generic "none reads" sentence: a body with no signature at all says
+  // nothing in the body claims a review, and a body whose only review line is unreadable says which
+  // line that is. Both halves are asserted, because a check that only proved exit 1 would pass on
+  // any refusal, including one that names nothing.
+  check(
+    "a line that starts with the label and does not parse is refused, and the line is named",
+    unreadable.status === 1 &&
+      /starts with the label and carries nothing this gate can read/.test(unreadable.output) &&
+      /Line: Reviewed-by: reviewer-a, looks fine to me/.test(unreadable.output),
+    `exit ${unreadable.status}: ${unreadable.output.trim().slice(0, 300)}`,
+  );
 
   const foreign = run({ body: "Reviewed-by: reviewer-a, tree 4444444444444444444444444444444444444444\n" });
   check("a verdict naming a sha outside the pull request is refused", foreign.status === 1 && /neither the head/.test(foreign.output), `exit ${foreign.status}: ${foreign.output.trim().slice(0, 300)}`);

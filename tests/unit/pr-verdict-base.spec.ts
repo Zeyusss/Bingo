@@ -127,3 +127,127 @@ describe("the body the gate reads", () => {
     }
   });
 });
+
+// A mention is not a signature, and a line that did not parse is not silence. The gate counted the
+// words `reviewed-by` and `refused-by` over every line of the body, so a body naming
+// `tests/unit/refused-by-two-writers.spec.ts` reported a signature it never wrote; and it collected
+// the lines it could not parse into an array nothing ever read, so a real review line carrying a
+// scope clause after its fields vanished on a green run. The four cases below are both directions of
+// each question, and they are each other's control: a fix that stopped counting a path AND stopped
+// reporting a broken line would pass its own case and leave the other shape live.
+describe("what counts as a mention of a signature", () => {
+  const sha = "0".repeat(40);
+
+  // A body that needs no repository: the gate fails before it reaches the diff.
+  const runOn = (body: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "verdict-mentions-"));
+    try {
+      fs.writeFileSync(path.join(dir, "body.txt"), body);
+      fs.writeFileSync(path.join(dir, "commits.txt"), `${sha}\n`);
+      return spawnSync(
+        process.execPath,
+        [
+          path.join(ROOT, "scripts/pr-verdict-gate.mjs"),
+          "--body-file",
+          path.join(dir, "body.txt"),
+          "--head",
+          sha,
+          "--base",
+          sha,
+          "--commits-file",
+          path.join(dir, "commits.txt"),
+        ],
+        { encoding: "utf8" },
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  // A body with a real signature needs a real diff, because the gate recomputes the one it is given.
+  const withSignature = (body: (repo: { head: string; tree: string }) => string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "verdict-mentions-repo-"));
+    const git = (args: string[]) =>
+      spawnSync("git", args, { cwd: dir, encoding: "utf8" }).stdout.trim();
+    git(["init", "-q"]);
+    git(["config", "user.email", "gate@example.test"]);
+    git(["config", "user.name", "gate"]);
+    fs.writeFileSync(path.join(dir, "f.txt"), "one\n");
+    git(["add", "."]);
+    git(["commit", "-qm", "base"]);
+    const base = git(["rev-parse", "HEAD"]);
+    fs.appendFileSync(path.join(dir, "f.txt"), "two\n");
+    git(["add", "."]);
+    git(["commit", "-qm", "head"]);
+    const head = git(["rev-parse", "HEAD"]);
+    const tree = git(["rev-parse", "HEAD^{tree}"]);
+    fs.writeFileSync(path.join(dir, "commits.txt"), `${head}\n`);
+    fs.writeFileSync(path.join(dir, "body.txt"), body({ head, tree }));
+    const run = spawnSync(
+      process.execPath,
+      [
+        path.join(ROOT, "scripts/pr-verdict-gate.mjs"),
+        "--body-file",
+        path.join(dir, "body.txt"),
+        "--head",
+        head,
+        "--head-tree",
+        tree,
+        "--base",
+        base,
+        "--commits-file",
+        path.join(dir, "commits.txt"),
+      ],
+      { encoding: "utf8" },
+    );
+    fs.rmSync(dir, { recursive: true, force: true });
+    return { run, said: `${run.stdout}${run.stderr}` };
+  };
+
+  it("does not read a file path that contains the word as a signature line", () => {
+    const run = runOn("The refusal lives in tests/unit/refused-by-two-writers.spec.ts.\n");
+    expect(run.status).toBe(1);
+    const said = `${run.stdout}${run.stderr}`;
+    expect(said).toContain("Nothing in the body says who reviewed which head");
+    // the false report, named: the old message told a reader their signature was unreadable
+    expect(said).not.toContain('mentions "Reviewed-by"');
+  });
+
+  it("still reports a line that starts with the label and cannot be read, and names it", () => {
+    const run = runOn("Reviewed-by: tester, head zzz\n");
+    expect(run.status).toBe(1);
+    const said = `${run.stdout}${run.stderr}`;
+    expect(said).toContain("carries nothing this gate can read");
+    expect(said).toContain("Line: Reviewed-by: tester, head zzz");
+  });
+
+  it("admits a real signature in a body that also names such a path, and says nothing about it", () => {
+    // The direction that matters most: tightening what counts must not refuse a body whose signature
+    // is real - and the path must not come back as an unreadable line either.
+    const { run, said } = withSignature(
+      ({ head, tree }) =>
+        `Reviewed-by: tester, head ${head}, tree ${tree}\n\nThe refusal lives in tests/unit/refused-by-two-writers.spec.ts.\n`,
+    );
+    expect(run.status).toBe(0);
+    expect(said).toContain("pr verdict: OK");
+    expect(said).not.toContain("did not parse");
+  });
+
+  it("names a review line that did not parse, on a green run where its signature landed", () => {
+    // The other half, measured on #2752: the body carries a real signature and a second review line
+    // with a scope clause after its fields. The gate is right to admit the cut - the signature it
+    // read is a signature - and wrong to lose the second line, which is a reviewer's attempt that
+    // never counted. Before this, only a person comparing names in the OK line against the body
+    // noticed it.
+    const { run, said } = withSignature(
+      ({ head, tree }) =>
+        `Reviewed-by: first reviewer, head ${head}, tree ${tree}\n` +
+        `Reviewed-by: second reviewer, head ${head}, patch-id ${"a".repeat(40)} scope apps/order-service\n`,
+    );
+    expect(run.status).toBe(0);
+    expect(said).toContain("pr verdict: OK - first reviewer");
+    expect(said).toContain("did not parse");
+    // named, so a reviewer can fix the trailer rather than hunt for the line
+    expect(said).toContain("Reviewed-by: second reviewer");
+  });
+});
