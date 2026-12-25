@@ -91,7 +91,7 @@ describe("the admin's words for a refused refund record", () => {
     );
     const lines = screen.getByTestId("refund-record-refusals").querySelectorAll("p");
     expect(lines).toHaveLength(2);
-    expect(lines[0].textContent).toContain("it already records a settled refund");
+    expect(lines[0].textContent).toContain("it is already marked refunded");
     expect(lines[1].textContent).toContain("Nothing at the payment provider sent");
 
     rerender(<RefundRecordRefusals refusals={[]} />);
@@ -109,9 +109,14 @@ describe("the admin's words for a refused refund record", () => {
  * wrong for it, so a copy edit that keeps the fact reds nothing.
  * ------------------------------------------------------------------------------------------- */
 describe("the reason for a refusal names the state that refused it", () => {
-  it("says a settled refund only when the order records one", () => {
+  it("says the order is marked refunded, and claims no figure for it", () => {
+    // The status is what this line knows: the function is given the state that refused the write and
+    // nothing about the settled column, so a sentence asserting a settled refund asserted a figure it
+    // could not see. On a row the provider refunded with that column empty it printed one line above
+    // the card's own "Refunded: None recorded on the order".
     const line = refundNotRecordedLine(refused({ refusedStatus: "refunded" }));
-    expect(line).toContain("already records a settled refund");
+    expect(line).toContain("already marked refunded");
+    expect(line).not.toContain("settled refund");
   });
 
   it("says a dispute is open, and does not claim anything was settled", () => {
@@ -200,5 +205,5 @@ describe("the next step does not restate the reason", () => {
 
   it("does not say the bank decides twice", () => repeats("disputed", /bank/));
   it("does not say the hand payout twice", () => repeats("manual_pending", /hand payout/));
-  it("does not say the settled refund twice", () => repeats("refunded", /settled refund/));
+  it("does not say the order is marked refunded twice", () => repeats("refunded", /marked refunded/));
 });
