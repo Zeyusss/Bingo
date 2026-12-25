@@ -597,6 +597,37 @@ describe("what the replaced-session close writes about the money", () => {
     );
   });
 
+  // The other direction, and the one no arm case covered: a row that already carries a marker is
+  // refused by the claim rather than closed. `providerCloseNeedsNoRefundRecord` drops the
+  // own-obligation arm on any of the three figures, leaving only `noRefundRecordClause()`, so a row
+  // holding `refundSettledMinor` matches neither the claim nor the sweep. The movement still reaches
+  // the log - the note is what says the provider sent the money back - and the close's own append
+  // must not, because nothing was written.
+  //
+  // The double answers by the row rather than by a constant, which is the whole point: a constant
+  // `{ count: 1 }` is what let a case claim an append the real `where` could never reach.
+  it("notes a row that already carries a marker instead of closing it, and appends nothing", async () => {
+    (processRefund as jest.Mock).mockResolvedValue({ refunded: true, message: "refunded" });
+    db.orders.findMany.mockResolvedValue([{ ...pending, refundSettledMinor: 120_00 }]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    db.orders.updateMany.mockImplementation(async (args: any) =>
+      args?.data?.status === "Cancelled" ? { count: 0 } : { count: 1 },
+    );
+
+    await run();
+
+    // The append is the assertion, not the write count: the claim and the sweep both *ask*, and a
+    // double records the question even when it matched nothing. What landed is what the appends say,
+    // which is why the close's own event is what this case looks for.
+    const settled = settledAppends();
+    expect(settled.filter((e: any) => String(e.discriminator ?? "").startsWith("provider-refund:"))).toEqual([]);
+    const notes = settled.filter((e: any) => String(e.discriminator ?? "").endsWith("-owned-elsewhere"));
+    expect(notes).toHaveLength(1);
+    expect(notes[0].data.amountMinor).toBe(200_00);
+  });
+
   it("appends nothing when the claim was refused, because nothing moved", async () => {
     (processRefund as jest.Mock).mockResolvedValue({ refunded: true, message: "refunded" });
     db.orders.findMany.mockResolvedValue([pending, abandoned]);
