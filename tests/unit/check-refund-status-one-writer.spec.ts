@@ -15,6 +15,7 @@
 // the entries the real tree carries are held to the statements they name, so an edit to any
 // of the twenty writes shows up as a dead entry instead of as silence.
 import fs from "fs";
+import { spawnSync } from "child_process";
 import os from "os";
 import path from "path";
 
@@ -214,5 +215,20 @@ describe("the refund-status check", () => {
     expect(result.realTree).toBe(true);
     expect(result.problems).toEqual([]);
     expect(report(result, { strict: true })).toBe(0);
+  });
+
+  it("runs the way the command line does: it says which tree it scanned, and --strict passes on this one", () => {
+    // Nothing in this file drove the CLI, so the flag, the --strict exit code and the scope line were
+    // all unobserved: a rootDir that was not "." would have made realTree false, kept the strict
+    // spread gate at :1142 silent, and left every case green. The scope now says which tree it
+    // walked, and this asserts the printed scope rather than the inferred flag, because the
+    // inference is the part a reader cannot see.
+    const run = spawnSync(
+      process.execPath,
+      [path.join(REPO_ROOT, "scripts/check-refund-status-one-writer.js"), "--strict"],
+      { cwd: REPO_ROOT, encoding: "utf8" },
+    );
+    expect(run.status).toBe(0);
+    expect(run.stdout).toContain("scope: real tree,");
   });
 });

@@ -1005,7 +1005,7 @@ function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW, realTree = 
   // Whether this walk covered the tree itself or a fixture of it. The spread count is a statement
   // about the real tree - the number recorded beside SPREAD_PATCH_BUILDERS names its sites - so a
   // scan of a fixture reports its own count without being held to that baseline.
-  return { findings, allow, problems, ignored, spreads, stampFindings, realTree };
+  return { findings, allow, problems, ignored, spreads, stampFindings, realTree, files: files.length };
 }
 
 // Resolve an imported binding to the file that declares it, one hop, by the specifier the
@@ -1124,7 +1124,13 @@ function report(result, { strict = false, json = false } = {}) {
     // population is the defect this file exists to find. So the unwalked population is a number
     // here too, and the strict run fails when it moves.
     console.log(
-      `scope: ${result.findings.length} statement(s) walked, ${spreads.length} spread patch(es) unresolved` +
+      // Whether this was the repository or a fixture, and how many files it read. The spread arm
+      // below is gated on `realTree`, and a reader - or a case - could not see that fact anywhere:
+      // a run whose rootDir was not "." scanned a tree that is not this one, kept the strict gate
+      // silent, and printed the same shape of line. The scope says which tree it walked, so the
+      // absence of the gate is visible rather than inferred from an argument nobody printed.
+      `scope: ${result.realTree ? "real tree" : "not the real tree"}, ${result.files} file(s) read, ` +
+        `${result.findings.length} statement(s) walked, ${spreads.length} spread patch(es) unresolved` +
         (spreads.length
           ? ` - a data object carrying a patch-builder spread, which this census does not walk inside`
           : "")
