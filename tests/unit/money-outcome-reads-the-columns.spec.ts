@@ -8,7 +8,7 @@
 //
 // Three boundaries, each a case below: the columns only speak where the fold is silent; the
 // unattributed mark silences them; and a row the fold already answered is never re-read.
-import { moneyOutcomeOf, paidForSeller } from "../../packages/utils/money-outcome";
+import { columnsSpeakForMoney, moneyOutcomeOf, paidForSeller } from "../../packages/utils/money-outcome";
 import { readHeadlineForOrder } from "../../packages/utils/order-headline-for-order";
 
 // The measured fixture, at the figures the verifier used.
@@ -133,5 +133,42 @@ describe("the headline funnel hands the money reader the columns it needs", () =
     const view = buyer({ refundUnattributedAt: "2026-12-20T00:00:00Z" });
     expect(view.sentence).not.toContain("refund is complete");
     expect(view.buyerUpdate).toBe(false);
+  });
+});
+
+// The decision the two readers used to make separately: WHEN the columns may speak. Each wrote the
+// same trigger in its own file - `moneyState === "unpaid"` and the mark - so the rule existed twice
+// and a third reader would have written it a third time. The divergent row below is the only state
+// that can prove the choice: on a row where both sources agree, either implementation passes.
+describe("one decision about which source speaks, and two questions asked of it", () => {
+  it("lets the columns speak on the divergent row, and both readers answer from them", () => {
+    // Fold `unpaid`, 120.00 settled back, no mark: the state the verifier measured on the stack.
+    expect(columnsSpeakForMoney(paid)).toBe(true);
+    // The seller's question: did money arrive? Yes, the columns record it.
+    expect(paidForSeller(paid)).toBe(true);
+    // The buyer's question: what happened to it? It came in and part went back.
+    expect(moneyOutcomeOf(paid)).toEqual({ kind: "given_back", inFull: false });
+  });
+
+  it("does not let the mark be overridden by either reader", () => {
+    const marked = { ...paid, refundUnattributedAt: "2026-12-25T00:00:00Z" };
+    expect(columnsSpeakForMoney(marked)).toBe(false);
+    expect(paidForSeller(marked)).toBe(false);
+    expect(moneyOutcomeOf(marked)).toEqual({ kind: "not_charged" });
+  });
+
+  it("does not let a fold that answered be re-read by either reader", () => {
+    for (const moneyState of ["paid", "partly_refunded", "refund_pending", "refunded"] as const) {
+      expect(columnsSpeakForMoney({ ...paid, moneyState })).toBe(false);
+    }
+  });
+
+  it("speaks for neither reader when the columns record nothing", () => {
+    const empty = { ...paid, refundedMinor: 0, refundSettledMinor: 0 };
+    expect(columnsSpeakForMoney(empty)).toBe(true);
+    // The trigger says the columns may speak; they then say nothing arrived, which is the fold's
+    // answer too - so a reader cannot use this predicate as "money moved".
+    expect(paidForSeller(empty)).toBe(false);
+    expect(moneyOutcomeOf(empty)).toEqual({ kind: "not_charged" });
   });
 });
