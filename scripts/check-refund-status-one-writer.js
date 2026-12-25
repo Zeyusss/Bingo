@@ -940,7 +940,12 @@ function scanFile(file, text, options = {}) {
 // Scanning and reporting
 // ---------------------------------------------------------------------------
 
-function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW } = {}) {
+// `realTree` is the caller's statement that this scan is the repository itself, not a fixture. It
+// used to be inferred as `rootDir === "."`, which is a fact about a path string: a spec that scanned
+// the real repository by its absolute path got `realTree: false`, so the spread arm below never ran
+// and the case stayed green while the command line red. The flag is passed now, and the CLI passes
+// true because that is what it scans.
+function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW, realTree = false } = {}) {
   const files = [];
   for (const root of roots) {
     const full = path.join(rootDir, root);
@@ -1000,7 +1005,7 @@ function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW } = {}) {
   // Whether this walk covered the tree itself or a fixture of it. The spread count is a statement
   // about the real tree - the number recorded beside SPREAD_PATCH_BUILDERS names its sites - so a
   // scan of a fixture reports its own count without being held to that baseline.
-  return { findings, allow, problems, ignored, spreads, stampFindings, realTree: rootDir === "." };
+  return { findings, allow, problems, ignored, spreads, stampFindings, realTree };
 }
 
 // Resolve an imported binding to the file that declares it, one hop, by the specifier the
@@ -1172,6 +1177,6 @@ module.exports = {
 
 if (require.main === module) {
   const argv = process.argv.slice(2);
-  const result = scan();
+  const result = scan({ realTree: true });
   process.exit(report(result, { strict: argv.includes("--strict"), json: argv.includes("--json") }));
 }

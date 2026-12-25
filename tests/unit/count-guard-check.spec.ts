@@ -660,6 +660,32 @@ describe("the guarded-write check", () => {
     expect(holdsAHigherBar("A miss means there were none.")).toBe(false);
   });
 
+  it("holds the real tree to the statements its entries name, and reds when one names a statement that is not there", () => {
+    // The gap this case fills, in the words of the title above it: two cases in this file call
+    // `scan()` and then count `allow`, which reads the list and never looks at what the list points
+    // at. A cut that changed a pinned statement and left its entry behind passed all of them and met
+    // the red in CI (#2733). So this scans the real tree with the script's own roots - not a copy of
+    // them in the spec, which would drift - and asserts the two things the command line decides on.
+    const real = scan();
+    expect(real.problems).toEqual([]);
+    const quiet = jest.spyOn(console, "log").mockImplementation(() => {});
+    let code: number;
+    try {
+      code = report(real, { strict: true });
+    } finally {
+      quiet.mockRestore();
+    }
+    expect(code).toBe(0);
+
+    // And the control, because a case that only passes on a clean tree cannot tell a scan from a
+    // count: an entry naming a statement that exists nowhere must be reported as dead. Without this
+    // half, `problems` empty would also be true of a scan that found nothing at all.
+    const dead = { ...real.allow[0], stmt: "a statement that exists nowhere in this tree" };
+    const probed = scan({ allow: [...real.allow, dead] });
+    expect(probed.problems.join("\n")).toContain(dead.file);
+    expect(probed.problems.join("\n")).toMatch(/dead entry: .* matches no finding/);
+  });
+
   it("has no dead or ambiguous entry in the repo's own allow-list", () => {
     // The self-check the check runs on itself: every entry must match exactly one
     // write in the tree it ships with.
