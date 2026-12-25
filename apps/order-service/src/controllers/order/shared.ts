@@ -17,7 +17,7 @@ import { redemptionAlreadyRecorded, redemptionDedupeKey } from "../../utils/coup
 import { caseHoldsTheMoney } from "../../utils/case-rules";
 import { drainRefundObligationBySession } from "../../utils/refund-obligations";
 import { appendRefundSettledIn, orderTotalMinor, recordRefundObligation, refundRecord, sameNumberAsRead, settledRefundRecord } from "../../utils/order-refund-record";
-import { closeReleasesStock, noteProviderRefundOwnedElsewhere, orderCarriesARefundRecord, providerCloseNeedsNoRefundRecord, rowTheClaimMet } from "../../utils/provider-refund-owned-elsewhere";
+import { closeReleasesStock, noteProviderRefundOwnedElsewhere, providerCloseNeedsNoRefundRecord, rowCarriesSomeoneElsesRecord, rowTheClaimMet } from "../../utils/provider-refund-owned-elsewhere";
 import { syncSellerLedgerQuietly } from "../../utils/seller-ledger-write";
 import { claimableOrderWhere } from "../../utils/order-claim-filters";
 import { mergeUserAnalyticsAction } from "@packages/utils/user-analytics-actions";
@@ -559,7 +559,7 @@ export const handlePaidOrderCannotComplete = async (details: {
       // marker and no status passes it, is refused here, and would be refused in silence: the note
       // is the only thing that says the money went back and the row was left alone.
       const carrying = closed.count === 0 ? await rowTheClaimMet(order) : null;
-      if (carrying && orderCarriesARefundRecord(carrying)) {
+      if (carrying && rowCarriesSomeoneElsesRecord(carrying, completionObligation.identity)) {
         await noteProviderRefundOwnedElsewhere({
           order: carrying,
           refunded,

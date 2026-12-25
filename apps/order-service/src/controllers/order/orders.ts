@@ -23,7 +23,7 @@ import { refundOnRecordRefusal } from "../../utils/order-cancel-refund-on-record
 import { refundPromiseKey } from "@packages/utils/refund-promise-key";
 import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../utils/case-decision";
 import { orderReferenceOf } from "@packages/utils/order-number";
-import { closeReleasesStock, noteProviderRefundOwnedElsewhere, orderCarriesARefundRecord, providerCloseNeedsNoRefundRecord, rowTheClaimMet } from "../../utils/provider-refund-owned-elsewhere";
+import { closeReleasesStock, noteProviderRefundOwnedElsewhere, providerCloseNeedsNoRefundRecord, rowCarriesSomeoneElsesRecord, rowTheClaimMet } from "../../utils/provider-refund-owned-elsewhere";
 import { standingDecisionRefusal } from "../../utils/order-cancel-decision";
 import {
   cancelClaimReleaseArms,
@@ -1558,7 +1558,7 @@ export const createOrder = async (
               // window into a noisy one. Nothing is retried here: the money does not move on this
               // run either way, and the note is what tells a person it did not.
               const carrying = claimed.count === 0 ? await rowTheClaimMet(order) : null;
-              if (carrying && orderCarriesARefundRecord(carrying) && !notedIds.has(carrying.id)) {
+              if (carrying && rowCarriesSomeoneElsesRecord(carrying, replacedObligation.identity) && !notedIds.has(carrying.id)) {
                 notedIds.add(carrying.id);
                 await noteProviderRefundOwnedElsewhere({
                   order: carrying,
@@ -1591,6 +1591,12 @@ export const createOrder = async (
           // One order at a time, because what the order records about its own
           // refund is per order: refundedMinor is that order's amount.
           for (const order of orders) {
+            // The claim above already closed this order, so the reclaim has nothing to do with it:
+            // its where can only match an `abandoned` row, and this run has just written `Cancelled`
+            // on the row it closed. Asking anyway is how this loop came to lose by construction and
+            // then read its own close back through `rowTheClaimMet` as a record someone else owns -
+            // which put the delivery's refund on the log twice.
+            if (claimedIds.includes(order.id)) continue;
             // The settled record this close writes, built once so the row and the log's append carry the
             // same figure. It is null when the provider has settled nothing, which is the one case where
             // there is no movement for the log to hear about.
@@ -1658,7 +1664,7 @@ export const createOrder = async (
               // often than the claim does, and every one of those losses is silent without this.
               const carrying = await rowTheClaimMet(order);
               // Unless the claim above already said it for this order: one refund, one line.
-              if (carrying && orderCarriesARefundRecord(carrying) && !notedIds.has(carrying.id)) {
+              if (carrying && rowCarriesSomeoneElsesRecord(carrying, replacedObligation.identity) && !notedIds.has(carrying.id)) {
                 notedIds.add(carrying.id);
                 await noteProviderRefundOwnedElsewhere({
                   order: carrying,
@@ -1854,7 +1860,7 @@ export const createOrder = async (
             // passes that gate, is refused here, and would be refused in silence: the note is the
             // only thing that says the money went back and the row was left alone.
             const carrying = claimedOrder.count === 0 ? await rowTheClaimMet(order) : null;
-            if (carrying && orderCarriesARefundRecord(carrying)) {
+            if (carrying && rowCarriesSomeoneElsesRecord(carrying, sellerUnavailableObligation.identity)) {
               await noteProviderRefundOwnedElsewhere({
                 order: carrying,
                 refunded,
