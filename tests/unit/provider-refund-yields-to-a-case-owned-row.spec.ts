@@ -21,6 +21,9 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: { $transaction: jest.fn(), orders: { updateMany: jest.fn(), findUnique: jest.fn() } },
 }));
+// The order detail's reader lives in `orders.ts`, which pulls the mailer in; the module is not
+// installed in this sandbox and nothing here sends mail.
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn().mockResolvedValue(true) }));
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
   default: { get: jest.fn(), set: jest.fn(), del: jest.fn() },
@@ -31,6 +34,7 @@ jest.mock("../../apps/order-service/src/utils/order-events", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
+import { EMPTY_ORDER_STATE, applyOrderEvent } from "@packages/utils/order-state";
 import { recordOrderEventOnly } from "../../apps/order-service/src/utils/order-events";
 import {
   providerCloseNeedsNoRefundRecord,
@@ -166,13 +170,52 @@ describe("the provider-side close yields a refund a case or a person owns", () =
     expect(db.orders.updateMany).not.toHaveBeenCalled();
     expect(append).toHaveBeenCalledTimes(1);
     const event = append.mock.calls[0][1];
-    expect(event.kind).toBe("refund_settled");
+    expect(event.kind).toBe("refund_record_refused");
     expect(event.actorType).toBe("provider");
     expect(event.data.amountMinor).toBe(25000);
     expect(event.data.refundId).toBe("re_123");
     expect(event.data.note).toContain("manual_pending");
     expect(event.data.note).toContain("250.00");
     expect(event.discriminator).toContain("evt_1");
+    // The payload the order's refusal block reads (`refundRecordRefusalsOf`, `orders.ts:9440`): the
+    // four fields, in the vocabulary the sentence is composed from. Before this the note was a
+    // settlement, so it never reached that block and its own sentence was never rendered anywhere.
+    expect(event.data.refundOutcome).toBe("refunded");
+    expect(event.data.reason).toBe("settled_elsewhere");
+    expect(event.data.refusedStatus).toBe("manual_pending");
+  });
+
+  it("puts no money in the fold, because this order did not record the refund", async () => {
+    // The defect this kind change closes, driven from the event rather than from a comment: the
+    // note carried `refund_settled`, and the fold sums that kind into `refundedMinor`. A row whose
+    // column said 120.00 read as 300.00 in the log on the verifier's scratch row. A refusal is a
+    // fact about the record, so the fold must answer the same before and after it.
+    await noteProviderRefundOwnedElsewhere({
+      order: { id: "order-3", total: 250, status: "abandoned", refundStatus: "manual_pending" },
+      refunded: true,
+      refundId: "re_789",
+      eventId: "evt_3",
+      arm: "seller-unavailable",
+    });
+    const event = append.mock.calls[0][1];
+    // A state with money already in it, not the empty one: from `EMPTY_ORDER_STATE` a reset and a
+    // no-op are the same answer, so the case would pass on an arm that zeroed everything. These are
+    // the figures the verifier's scratch row carried - 120.00 back, 300.00 committed - and the arm
+    // has to leave all three where they are.
+    const before = {
+      ...EMPTY_ORDER_STATE,
+      refundedMinor: 12_000,
+      committedMinor: 30_000,
+      moneyState: "partly_refunded" as const,
+    };
+    const folded = applyOrderEvent(before, {
+      kind: event.kind,
+      at: new Date("2026-12-25T00:00:00Z"),
+      data: event.data,
+    } as any);
+    expect(folded.refundedMinor).toBe(12_000);
+    expect(folded.committedMinor).toBe(30_000);
+    expect(folded.moneyState).toBe("partly_refunded");
   });
 
   it("says a refund that has not settled is committed, not settled", async () => {
