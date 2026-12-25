@@ -220,24 +220,13 @@ describe("payment succeeded on a replaced session", () => {
       { id: "order-p", status: "pending_payment", AND: [claimGuard(writer), unset("refundSettledMinor")] },
       { id: "order-a", status: "abandoned", AND: [claimGuard(writer), unset("refundSettledMinor")] },
     ]);
-    // Then a sweep for an order the cron abandoned between the read and the claim.
-    // One update per order, because each order records its own refundedMinor and
-    // a session-wide write cannot carry a per-order amount.
-    // The sweep carries the reconciliation marker and the same refund guard the close uses, in
-    // that order: it clears the marker on the row it paid, and it must not touch a row that
-    // already holds a refund record.
-    expect(writes.slice(4).map((c: any) => c.where)).toEqual([
-      {
-        id: "order-p",
-        status: "abandoned",
-        AND: [unset("needsReconciliationAt"), claimGuard(writer), unset("refundSettledMinor")],
-      },
-      {
-        id: "order-a",
-        status: "abandoned",
-        AND: [unset("needsReconciliationAt"), claimGuard(writer), unset("refundSettledMinor")],
-      },
-    ]);
+    // And no sweep: the claim closed both orders, so there is nothing left for the reclaim to do
+    // with them. It used to ask anyway - its where can only match an `abandoned` row and the claim
+    // has just written `Cancelled` - so it lost by construction, re-read the row, and read the
+    // record this same run had written back as someone else's, noting the refund a second time on
+    // the log. The sweep still runs for an order the cron moves between the read and the claim;
+    // that order is not in `claimedIds`, and the case below drives it.
+    expect(writes.slice(4)).toEqual([]);
     writes.slice(2).forEach((c: any) => expect(c.data.status).toBe("Cancelled"));
     expect(res.status).toHaveBeenCalledWith(200);
     // Only the order still holding stock releases it.
@@ -498,7 +487,7 @@ describe("a refund record that lands between the gate read and the claim", () =>
     // that throws for everything would be testing a broken transaction rather than this catch.
     db.orders.findUnique.mockImplementation(async (args: any) => {
       const keys = Object.keys(args?.select ?? {}).sort().join(",");
-      if (keys === "id,refundOwedMinor,refundSettledMinor,refundStatus,refundedMinor,status,total") {
+      if (keys === "id,refundOwedMinor,refundSettledMinor,refundStatus,refundWriterId,refundedMinor,status,total") {
         throw new Error("connection reset");
       }
       return {
@@ -541,7 +530,7 @@ describe("what the replaced-session close writes about the money", () => {
       .map((c: any) => c[0])
       .filter((call: any) => call?.data?.status === "Cancelled");
 
-  it("writes the settled figure with the status, on the claim and on the reclaim", async () => {
+  it("writes the settled figure with the status, once per order the claim closed", async () => {
     // Stated here rather than inherited: a case above leaves the provider answering
     // "pending", and this one is about the arm where it answered that the money moved.
     (processRefund as jest.Mock).mockResolvedValue({ refunded: true, message: "refunded" });
@@ -564,8 +553,6 @@ describe("what the replaced-session close writes about the money", () => {
     ).toEqual([
       ["order-p", "refunded", 200_00, 200_00, 0],
       ["order-a", "refunded", 50_00, 50_00, 0],
-      ["order-p", "refunded", 200_00, 200_00, 0],
-      ["order-a", "refunded", 50_00, 50_00, 0],
     ]);
     closedWrites().forEach((w: any) => expect(w.data.refundSettledAt).toBeInstanceOf(Date));
   });
@@ -583,7 +570,7 @@ describe("what the replaced-session close writes about the money", () => {
       .map((call: any) => call[1])
       .filter((event: any) => event?.kind === "refund_settled");
 
-  it("appends the settled movement to the log, on the claim and on the reclaim", async () => {
+  it("appends the settled movement once per order, and leaves no owned-elsewhere note", async () => {
     (processRefund as jest.Mock).mockResolvedValue({ refunded: true, message: "refunded" });
     db.orders.findMany.mockResolvedValue([pending, abandoned]);
     activeSession("session-2");
@@ -597,9 +584,12 @@ describe("what the replaced-session close writes about the money", () => {
     expect(settled.map((e: any) => [e.data.amountMinor, e.data.full, e.data.refundKey])).toEqual([
       [200_00, true, null],
       [50_00, true, null],
-      [200_00, true, null],
-      [50_00, true, null],
     ]);
+    // One movement, one event: the reclaim used to append the same money again through the
+    // owned-elsewhere note, and the fold sums `refund_settled` amounts, so the delivery's refund
+    // landed on the log twice. The note is asserted absent rather than the count alone, because a
+    // count of two would also pass if both events were the note.
+    expect(settled.filter((e: any) => String(e.discriminator ?? "").endsWith("-owned-elsewhere"))).toEqual([]);
     // One fact, one event: a second run writes the same discriminator, which is what makes the log's
     // own unique key refuse it rather than the caller's care.
     expect(new Set(settled.map((e: any) => e.discriminator))).toEqual(
@@ -619,6 +609,42 @@ describe("what the replaced-session close writes about the money", () => {
     await run();
 
     expect(settledAppends()).toEqual([]);
+  });
+
+  // The window the reclaim exists for, and the reason the skip above is a skip and not a deletion:
+  // the cron moves the order between the handler's read and the claim, so the claim's `status` term
+  // no longer matches and the reclaim's does. That order is not in `claimedIds`, so the sweep runs,
+  // closes it, and appends its movement - once.
+  it("closes the order the cron moved between the read and the claim, and appends its movement once", async () => {
+    (processRefund as jest.Mock).mockResolvedValue({ refunded: true, message: "refunded" });
+    db.orders.findMany.mockResolvedValue([pending, abandoned]);
+    activeSession("session-2");
+    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
+    // The claim loses its close for every order and the sweep wins it: one Cancelled write per
+    // order answered 0, the next answered 1.
+    const seen = new Map<string, number>();
+    db.orders.updateMany.mockImplementation(async (args: any) => {
+      if (args?.data?.status !== "Cancelled") return { count: 1 };
+      const id = String(args?.where?.id);
+      const n = (seen.get(id) ?? 0) + 1;
+      seen.set(id, n);
+      return { count: n === 1 ? 0 : 1 };
+    });
+
+    await run();
+
+    // Four close attempts and two closes: the claim asks first and loses both, then the sweep asks
+    // with the abandoned status and wins both.
+    const closes = closedWrites();
+    expect(closes.map((c: any) => [c.where.id, c.where.status])).toEqual([
+      ["order-p", "pending_payment"],
+      ["order-a", "abandoned"],
+      ["order-p", "abandoned"],
+      ["order-a", "abandoned"],
+    ]);
+    const settled = settledAppends();
+    expect(settled.map((e: any) => e.data.amountMinor)).toEqual([200_00, 50_00]);
+    expect(settled.filter((e: any) => String(e.discriminator ?? "").endsWith("-owned-elsewhere"))).toEqual([]);
   });
 
   it("writes no settled figure when the provider has not settled the refund", async () => {

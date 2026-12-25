@@ -100,6 +100,30 @@ export const orderCarriesARefundRecord = (order: any): boolean => {
 };
 
 /**
+ * Does this order carry a refund record **someone else** wrote?
+ *
+ * `orderCarriesARefundRecord` answers "carries one", and on the replaced-session delivery that
+ * answer became true of the row this same run had just closed - so the reclaim loop, which can only
+ * claim an `abandoned` row and therefore always loses to the claim's `Cancelled`, read its own write
+ * back as another writer's and noted the money a second time. The fold sums `refund_settled` amounts
+ * (`order-state.ts:1003`), so the note doubled the delivery's refund on the log.
+ *
+ * The row carries the identity of the writer that minted its record, and this run knows its own, so
+ * the question the note needs is the one the claim already asks: is this record mine? A record this
+ * run wrote is not "owned elsewhere" - the close that wrote it is the thing that puts the movement
+ * on the log - and a record a case, a person or an earlier run wrote still is.
+ */
+export const rowCarriesSomeoneElsesRecord = (
+  order: any,
+  writtenBy?: RefundWriterIdentity | null,
+): boolean => {
+  if (!orderCarriesARefundRecord(order)) return false;
+  const writer = order?.refundWriterId;
+  if (!writtenBy || writer === null || writer === undefined) return true;
+  return String(writer) !== String(writtenBy);
+};
+
+/**
  * Which close releases an order's stock: the run that claimed the row, and only for a row that is
  * still holding units.
  *
@@ -231,6 +255,9 @@ export const rowTheClaimMet = async (order: any): Promise<any | null> => {
         refundedMinor: true,
         refundSettledMinor: true,
         refundOwedMinor: true,
+        // Who wrote the record this row carries, so a caller can tell this run's own close from a
+        // case's or a person's - the difference the note turns on.
+        refundWriterId: true,
       },
     });
   } catch (error) {
