@@ -1793,7 +1793,22 @@ export const createPaymentSession = async (
       // never swept, and a late success on it completes a checkout next to the new one - the double
       // charge this sweep exists to prevent. The arm goes into `AND`, so the window `OR` below
       // still decides which of this buyer's orders count as stale.
-      const staleStringKeyedIds = await stringKeyedOrderIdsFor(prisma, "userId", userId);
+      // Its own failure handling, because this read is the one thing in the sweep that can fail
+      // without the sweep being wrong to run. A raw-read failure used to reach the block's outer
+      // catch and skip the sweep entirely - where before this arm existed the sweep ran typed-only
+      // and did part of its work. A sweep that does some of its work beats one that silently does
+      // none, so a failure here falls back to the typed-only where the block had before the arm.
+      //
+      // Both facts belong in one sentence for a reader at 3am: the read failed, and the sweep then
+      // covered less - rows whose owner id is a string, which a typed filter cannot match.
+      let staleStringKeyedIds: string[] = [];
+      try {
+        staleStringKeyedIds = await stringKeyedOrderIdsFor(prisma, "userId", userId);
+      } catch (readError) {
+        logger.error(
+          `payment session ${sessionId}: the string-keyed order read failed, so this buyer's stale sweep ran typed-only and left the string-keyed arm out of it (${String((readError as any)?.message ?? readError)})`,
+        );
+      }
       // The where is held in a local and the scope is applied to it, the way the seller surfaces
       // call the shopId scope - and not only for style. `optional-field-equality-scan` walks where
       // clauses, and a where passed straight into a helper is an argument to it rather than a where:
