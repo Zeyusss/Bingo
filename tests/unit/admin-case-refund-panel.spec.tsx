@@ -11,7 +11,7 @@
 // admin's click reads as someone else getting there first rather than as a
 // failure, and an order that needs no hand refund gets no panel.
 import React from "react";
-import { render, screen, waitFor, cleanup, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, cleanup, fireEvent, act } from "@testing-library/react";
 
 jest.mock(
   "@/utils/format-currency",
@@ -1219,4 +1219,51 @@ it("keeps the paid-by-hand word when the decision is covered, not partly paid", 
 
   expect(cellUnder("Refund state")).toBe("Refund paid by hand");
   expect(screen.queryByText(/part of it has been paid/)).toBeNull();
+});
+
+// The read is on every order-page view, and its failures are not one thing. The catch
+// used to draw nothing for all three: a starved or broken read looked exactly like an
+// order with no case, so an admin saw an empty panel and was told, by the emptiness,
+// that there was nothing to decide. These three cases are that arm - each one reds if
+// the catch goes back to `setRow(null)` and nothing else.
+it("says the read was refused when the case read is throttled", async () => {
+  getMock.mockRejectedValue({ response: { status: 429 } });
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+
+  await waitFor(() => expect(screen.getByText(/too many case reads from this account/)).toBeTruthy());
+  // The sentence has to say what the state is not, because "empty" and "refused" are the
+  // two states this arm exists to tell apart.
+  expect(screen.getByText(/not the same as there being no case on this order/)).toBeTruthy();
+  // And it is not the case screen: nothing here claims a refund state or an amount.
+  expect(screen.queryByRole("heading", { name: "Refund by hand" })).toBeNull();
+  expect(screen.queryByText("Amount to pay the buyer")).toBeNull();
+});
+
+it("says the read failed rather than that the order has no case", async () => {
+  getMock.mockRejectedValue({ response: { status: 500 } });
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+
+  await waitFor(() =>
+    expect(screen.getByText(/This order's case could not be read\. That is not the same as there being no case/)).toBeTruthy(),
+  );
+  expect(screen.getByText(/nothing here says whether one exists/)).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Refund by hand" })).toBeNull();
+  expect(screen.queryByText("Amount to pay the buyer")).toBeNull();
+});
+
+it("stays silent on a 404, which is the one failure that does mean no case", async () => {
+  getMock.mockRejectedValue({ response: { status: 404 } });
+  render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+  // Every assertion below is a negative, and a negative inside `waitFor` resolves on its
+  // first check - while the panel is still loading and returns null, before the rejected
+  // read has been handled at all. So this case passed against a panel that printed the
+  // failure sentence on a 404, which the reviewer measured. `act` flushes the promise and
+  // the state updates it causes, so the negatives are asked of a panel that has settled.
+  await act(async () => {});
+
+  // 404 is the route saying this order has no case, so the panel is correctly empty -
+  // and it must not print either of the two sentences above over it.
+  expect(screen.queryByText(/could not be read/)).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Refund by hand" })).toBeNull();
+  expect(screen.queryByText(/too many case reads from this account/)).toBeNull();
 });
