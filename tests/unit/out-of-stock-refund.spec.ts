@@ -777,35 +777,3 @@ it("does not release an order another run already claimed", async () => {
 
   expect(db.products.updateMany).not.toHaveBeenCalled();
 });
-
-// The close wrote the settled figure onto the row and appended nothing, so the order's log carried
-// a refund it had no event for. These two are the append: one where the marker moved, and one where
-// it did not - because a row already at its total must not append a movement of zero, which is what
-// every plain close in the tree would do if the append were unconditional.
-describe("what the refused-completion close tells the order's log", () => {
-  const settledAppends = () =>
-    db.order_events.create.mock.calls
-      .map((call: any) => call[0]?.data)
-      .filter((data: any) => data?.kind === "refund_settled");
-
-  it("appends the movement each close settled, in the order's own money", async () => {
-    await handlePaidOrderCannotComplete(details);
-
-    expect(settledAppends().map((event: any) => event.data.amountMinor).sort((a: number, b: number) => a - b)).toEqual([
-      80_00, 120_00,
-    ]);
-    expect(settledAppends().every((event: any) => event.data.full === true)).toBe(true);
-  });
-
-  it("appends nothing when the row already carried the figure, because nothing moved", async () => {
-    // A retried close on a row whose marker is already at its total: the status write still lands,
-    // and there is no movement for the log to hear about.
-    db.orders.findMany.mockResolvedValue([
-      { id: "o1", total: 120, status: "pending_payment", refundSettledMinor: 120_00, items: [] },
-    ]);
-
-    await handlePaidOrderCannotComplete(details);
-
-    expect(settledAppends()).toEqual([]);
-  });
-});

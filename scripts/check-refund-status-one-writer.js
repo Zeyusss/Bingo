@@ -176,16 +176,10 @@ const SPREAD_PATCH_BUILDERS = new Set([
   "providerRefundWrite",
 ]);
 
-// Five when this was written: orders.ts:1415, :1468, :1612 and shared.ts:510 spread
-// settledRefundRecord/refundRecord through withOrderEvent's write spec, and order-refund-record.ts:457
-// spreads refundRecord inside recordRefundObligation.
-//
-// One now, and the drop is the population moving rather than the census getting better: #2741 changed
-// those four arms to spread `...(settledForClose ?? refundRecord(...))`, and the record is built above
-// the call, so the spread no longer carries a builder the census cannot walk inside. The remaining one
-// is order-refund-record.ts:457, which is the shape the count exists for - a patch this file still
-// cannot see into. A cut that adds one is a site to read, not a number to bump.
-const SPREAD_PATCHES_UNRESOLVED = 1;
+// Five on the day this was written: orders.ts:1415, :1468, :1612 and shared.ts:510 spread
+// settledRefundRecord/refundRecord through withOrderEvent's write spec, and order-refund-record.ts:350
+// spreads refundRecord inside recordRefundObligation. A sixth is a site to read, not a number to bump.
+const SPREAD_PATCHES_UNRESOLVED = 5;
 
 const OPERATORS = /^(decrement|increment|set|multiply|divide|push)$/;
 

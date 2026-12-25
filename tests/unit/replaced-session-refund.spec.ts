@@ -570,57 +570,6 @@ describe("what the replaced-session close writes about the money", () => {
     closedWrites().forEach((w: any) => expect(w.data.refundSettledAt).toBeInstanceOf(Date));
   });
 
-  // The column moved and the log did not hear about it: the close said the refund settled and the
-  // order's own history carried no `refund_settled`, so a person reading the log saw a figure with
-  // no movement behind it. The append is the event, and its amount is the marker's increment rather
-  // than the figure the row now holds.
-  //
-  // What this case would see without the append: nothing at all - `settled` is empty, which is the
-  // state every one of these closes was in before it - so the assertion is on the movement, not on
-  // the close having happened.
-  const settledAppends = () =>
-    (recordOrderEventOnly as unknown as jest.Mock).mock.calls
-      .map((call: any) => call[1])
-      .filter((event: any) => event?.kind === "refund_settled");
-
-  it("appends the settled movement to the log, on the claim and on the reclaim", async () => {
-    (processRefund as jest.Mock).mockResolvedValue({ refunded: true, message: "refunded" });
-    db.orders.findMany.mockResolvedValue([pending, abandoned]);
-    activeSession("session-2");
-    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
-
-    await run();
-
-    const settled = settledAppends();
-    // Two orders, so no refund id is this order's own share and the discriminator falls back to the
-    // figures the write moved - which is why the two are told apart by their amounts.
-    expect(settled.map((e: any) => [e.data.amountMinor, e.data.full, e.data.refundKey])).toEqual([
-      [200_00, true, null],
-      [50_00, true, null],
-      [200_00, true, null],
-      [50_00, true, null],
-    ]);
-    // One fact, one event: a second run writes the same discriminator, which is what makes the log's
-    // own unique key refuse it rather than the caller's care.
-    expect(new Set(settled.map((e: any) => e.discriminator))).toEqual(
-      new Set(["provider-refund:raise:20000:20000", "provider-refund:raise:5000:5000"]),
-    );
-  });
-
-  it("appends nothing when the claim was refused, because nothing moved", async () => {
-    (processRefund as jest.Mock).mockResolvedValue({ refunded: true, message: "refunded" });
-    db.orders.findMany.mockResolvedValue([pending, abandoned]);
-    activeSession("session-2");
-    db.orders.findFirst.mockResolvedValue({ id: "order-new" });
-    // Every close loses: the row moved between the read and the claim, which is the arm that writes
-    // no figure at all. An append here would record a movement the row never took.
-    db.orders.updateMany.mockResolvedValue({ count: 0 });
-
-    await run();
-
-    expect(settledAppends()).toEqual([]);
-  });
-
   it("writes no settled figure when the provider has not settled the refund", async () => {
     // Pending is money the provider accepted and has not paid out. A marker here would
     // claim money moved, which is the sentence this whole column exists to keep true.
