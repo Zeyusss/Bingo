@@ -44,10 +44,17 @@ import { DEFAULT_BASELINE, isAddressableId, readBaseline, rowsFrom, verdict, ver
 const prisma = new PrismaClient();
 
 /** The columns that carry an ObjectId, and the field a person recognises the row by. */
-// The same nine columns check-objectid-columns.mjs reports, because a report a person cannot act on
-// is half a tool: the guard was widened to the case's other references and the two collections' own
-// `_id` on 20 December, and a string in any of them is the same invisible-row problem one level
-// down. The two `_id` entries carry no owner on purpose - a row whose own id is a string cannot be
+// The same nine columns check-objectid-columns.mjs reported when this was written, because a report a
+// person cannot act on is half a tool: the guard was widened to the case's other references and the
+// two collections' own `_id` on 20 December, and a string in any of them is the same invisible-row
+// problem one level down. The guard now also reports five columns that are not order or case
+// references - reviewReports.reviewId, BlogComment.blogId, BlogLike.blogId, BlogCommentReport.commentId
+// and notifications.receiverId - and they are deliberately not here: none of them is on a refusal
+// path, so a string there costs a comment list, a like or a notification list rather than a guard, and
+// a conversion on live data of that kind is a person's call rather than a step to run before a
+// deploy. The set this script converts stays the order and case references and the two `_id`.
+//
+// The two `_id` entries carry no owner on purpose - a row whose own id is a string cannot be
 // addressed as an ObjectId, so it is reported as unaddressable and left to a person, which is what
 // the guard's own header says about that column.
 //

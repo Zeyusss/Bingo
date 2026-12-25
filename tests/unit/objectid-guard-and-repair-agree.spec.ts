@@ -48,6 +48,21 @@ const entries = (text: string) =>
 // else without an owner is a crash waiting for the first row it finds.
 const OWNERLESS = ["orders._id", "order_cases._id"];
 
+// The five the guard reports and the repair deliberately does not convert, named rather than left as
+// the difference between two lists. "The report names a row the repair will not fix" is a situation
+// somebody meets at three in the morning, and it should be a declared set with its reason beside it
+// rather than a gap a reader has to reconstruct. None of them is on a refusal path - a string there
+// costs a comment list, a like, a report that is already filed or one user's notification list - so
+// converting one on live data is a person's call rather than a step before a deploy. The register
+// says the same thing in both entries, and the case below holds it to that.
+const NOT_REPAIRED = [
+  "BlogComment.blogId",
+  "BlogCommentReport.commentId",
+  "BlogLike.blogId",
+  "notifications.receiverId",
+  "reviewReports.reviewId",
+];
+
 describe("the string-ObjectId guard and the repair cover one table", () => {
   const guard = pairs(source("scripts/check-objectid-columns.mjs"));
   const repair = pairs(source("scripts/migrate-string-objectids.mjs"));
@@ -59,8 +74,31 @@ describe("the string-ObjectId guard and the repair cover one table", () => {
     expect(repair.length).toBeGreaterThanOrEqual(9);
   });
 
-  it("covers the same columns, so the report never names a row the repair has not been told about", () => {
-    expect(repair).toEqual(guard);
+  it("names every column the guard reports and the repair does not convert, rather than differing quietly", () => {
+    // The report is allowed to name a row the repair will not fix. What it is not allowed to do is
+    // leave that to a reader diffing two lists: the exemption is declared above, so a column that
+    // leaves the repair has to be added there and a column that joins the guard without joining
+    // either side reds here.
+    const exempt = [...guard].filter((key) => !repair.includes(key)).sort();
+    expect(exempt).toEqual([...NOT_REPAIRED].sort());
+    // Nothing may sit in the exemption that the guard does not report, or the set becomes a place to
+    // park a column nobody checks.
+    expect(NOT_REPAIRED.filter((key) => !guard.includes(key))).toEqual([]);
+    expect([...repair, ...NOT_REPAIRED].sort()).toEqual([...guard].sort());
+  });
+
+  it("gives every exempt column a reason in the register, so it cannot join the set silently", () => {
+    // A declared set is only declared if the declaration is written down where a person looks. Both
+    // entries name every exempt column and say the repair does not convert it; a sixth column added
+    // to NOT_REPAIRED without that sentence reds here rather than becoming a hole with a name.
+    const manifest = JSON.parse(source("scripts/guard-manifest.json"));
+    const checkCovers = String(manifest.scripts?.["check-objectid-columns.mjs"]?.covers ?? "");
+    const repairCovers = String(manifest.scripts?.["migrate-string-objectids.mjs"]?.covers ?? "");
+    for (const key of NOT_REPAIRED) {
+      expect(repairCovers).toContain(key);
+      expect(checkCovers).toContain(key);
+    }
+    expect(repairCovers).toMatch(/does not touch them/);
   });
 
   it("gives every repair entry the owner it needs, and only the two _id columns none", () => {

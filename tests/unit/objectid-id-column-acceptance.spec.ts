@@ -1,4 +1,4 @@
-// The two `_id` columns of check-objectid-columns.mjs are acceptance-bearing, and the other seven
+// The two `_id` columns of check-objectid-columns.mjs are acceptance-bearing, and the other twelve
 // are not. This file pins the mechanism rather than the database: the guard hands the rows whose
 // own `_id` is not an ObjectId to the same baseline the migration uses, keyed by row id, one
 // directionally - so an accepted row stays green and a second, unrecorded one reds by name.
@@ -34,7 +34,7 @@ const compare = (rows: Array<{ rowId: string; label?: string; collection?: strin
 
 const row = (rowId: string) => ({ rowId, label: "ORD-0000", collection: "orders" });
 
-const NINE = [
+const FOURTEEN = [
   "order_events.orderId",
   "order_cases.orderId",
   "orders.userId",
@@ -42,6 +42,11 @@ const NINE = [
   "order_cases.userId",
   "order_cases.shopId",
   "order_cases.helpRequestId",
+  "reviewReports.reviewId",
+  "BlogComment.blogId",
+  "BlogLike.blogId",
+  "BlogCommentReport.commentId",
+  "notifications.receiverId",
   "orders._id",
   "order_cases._id",
 ];
@@ -82,23 +87,64 @@ describe("the two _id columns and the acceptance baseline", () => {
   });
 
   it("names the acceptance-bearing columns from the table itself, not from the shape of a test", () => {
-    // The decision is a fact about the table, so this compares the whole of it: which nine columns
-    // are there, and which two of them are accepted by row id. A predicate widened to
+    // The decision is a fact about the table, so this compares the whole of it: which fourteen
+    // columns are there, and which two of them are accepted by row id. A predicate widened to
     // `column === "_id" || column.endsWith("Id")` keeps every substring the source case looks for
-    // and softens all seven reference columns - their rows are not returned by `idRows`, whose match
+    // and softens all twelve reference columns - their rows are not returned by `idRows`, whose match
     // is on the row's own `_id`, so `verdict` answers 0 for nothing and the plain failure is skipped.
     // Here that widening turns seven entries true and this case reds on the list.
     const columns = table();
 
-    expect(columns.map((entry) => `${entry.collection}.${entry.column}`)).toEqual(NINE);
+    expect(columns.map((entry) => `${entry.collection}.${entry.column}`)).toEqual(FOURTEEN);
     expect(columns.filter((entry) => entry.acceptanceBearing).map((entry) => `${entry.collection}.${entry.column}`)).toEqual([
       "orders._id",
       "order_cases._id",
     ]);
   });
 
-  it("routes the two _id columns through that comparison, and the other seven around it", () => {
-    // Read from the guard itself rather than restated: the seven reference columns must stay hard,
+  it("states the table's size in its header, and the number it states is the table's", () => {
+    // The header is prose, and prose drifts: the count in it was unheld, so changing "Fourteen" to
+    // "Nine" left every other case in this file green. This reads the word out of the guard's own
+    // header and compares it to the table. It is not a restatement of the table - it is the one
+    // claim the prose makes that a reader would check against `--columns`.
+    const guard = readFileSync(join(root, "scripts/check-objectid-columns.mjs"), "utf8");
+    const stated = /^\/\/ (\w+) of the schema's 159/m.exec(guard)?.[1];
+    const WORDS = [
+      "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+      "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
+      "nineteen", "twenty",
+    ];
+    const claimed = WORDS.indexOf(String(stated ?? "").toLowerCase());
+    // A number this cannot read is not a number this can hold, so it fails rather than passing on a
+    // word it did not recognise.
+    expect(claimed).toBeGreaterThan(0);
+    expect(claimed).toBe(table().length);
+  });
+
+  it("reds on an entry the schema no longer declares, before measuring anything", () => {
+    // The one check the table can make about itself. A listed column the schema stopped declaring is
+    // a row nobody maintains, and a query cannot tell it from an empty collection - both answer with
+    // nothing, and "no rows" is the pass this whole arm exists to withhold. So the schema is read
+    // rather than inferred, and the run stops before the database.
+    const dir = mkdtempSync(join(tmpdir(), "objectid-schema-"));
+    const schema = join(dir, "schema.prisma");
+    const real = readFileSync(join(root, "prisma/schema.prisma"), "utf8");
+    const withoutHelpRequestId = real.replace(/^[ \t]*helpRequestId[ \t]+String[ \t]+@db\.ObjectId.*$/m, "");
+    expect(withoutHelpRequestId).not.toBe(real);
+    writeFileSync(schema, withoutHelpRequestId);
+
+    const result = spawnSync(process.execPath, [join(root, "scripts/check-objectid-columns.mjs")], {
+      encoding: "utf8",
+      env: { ...process.env, OBJECTID_SCHEMA: schema },
+    });
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("order_cases.helpRequestId");
+    expect(result.stderr).toContain("Nothing was measured");
+  });
+
+  it("routes the two _id columns through that comparison, and the other twelve around it", () => {
+    // Read from the guard itself rather than restated: the twelve reference columns must stay hard,
     // and the `_id` branch must be the one that consults the baseline. A guard whose `_id` handling
     // drifted back to a plain failure would leave the database cases green while the red window
     // returned.
