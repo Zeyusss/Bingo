@@ -564,6 +564,11 @@ const verdicts = [];
 const refusals = [];
 const indented = [];
 const unreadable = [];
+// Every review line the body carries, with what this gate read it as. `unreadable` was collected
+// and never read again, so a body with two `Reviewed-by:` lines where one did not parse printed OK,
+// named the one that parsed, and said nothing about the other - an answer about lines rather than
+// about verdicts. This list is what the success path reports.
+const carried = [];
 const badForLines = [];
 const rangeOnly = [];
 let inFence = false;
@@ -579,26 +584,37 @@ for (const line of body.split("\n")) {
   // A refusal is a line about a review, so it counts here too: counting only "Reviewed-by" made a
   // body whose only review line was a refusal report zero mentions and print "nothing in the body
   // says who reviewed which head", which is the opposite of what the body said.
-  if (/reviewed-by|refused-by/i.test(line)) mentions += 1;
+  // The field shape, not the bare word: a body naming `cancel-refused-by-refund-on-record.spec.ts`
+  // matched the substring and was reported as a malformed signature that did not exist. A line this
+  // check exists to warn about starts with the field name.
+  if (/^\s*(reviewed|refused)-by\s*:/i.test(line)) mentions += 1;
   const parsed = parseReviewLine(line);
   if (!parsed) continue;
   if (indentColumns(line) >= 4) {
     indented.push(line.trim());
+    carried.push({ raw: line.trim(), outcome: "indented" });
     continue;
   }
   if (parsed.bad) {
     if (parsed.badFor) badForLines.push({ value: parsed.badFor, raw: line.trim() });
     unreadable.push(line.trim());
+    carried.push({ raw: line.trim(), outcome: "unreadable" });
     continue;
   }
   if (!parsed.fields.some((field) => IDENTIFYING.has(field.field))) {
     // A line that names only a base, a merge-base or a range identifies a comparison, not the thing
     // that was read, so it is refused by name rather than silently counted as nothing.
     rangeOnly.push(parsed);
+    carried.push({ raw: line.trim(), outcome: "range-only", reviewer: parsed.reviewer });
     continue;
   }
-  if (parsed.kind === "refusal") refusals.push(parsed);
-  else verdicts.push(parsed);
+  if (parsed.kind === "refusal") {
+    refusals.push(parsed);
+    carried.push({ raw: line.trim(), outcome: "refusal", reviewer: parsed.reviewer });
+  } else {
+    verdicts.push(parsed);
+    carried.push({ raw: line.trim(), outcome: "verdict", reviewer: parsed.reviewer });
+  }
 }
 
 if (rangeOnly.length > 0) {
@@ -846,6 +862,30 @@ if (matching.length >= requiredSignatures) {
         ? `, and this cut requires ${requiredSignatures} signatures: ${names.length} distinct reviewer(s) signed.`
         : ".")
   );
+  // What every review line in the body was read as, not only the ones that counted. A gate whose
+  // answer is "there is a verdict" cannot tell a reader that the second signature was ignored, and
+  // that is the question a person has when they see two lines in a body. The unreadable ones are
+  // named here rather than swallowed: an OK that hides a line is the shape this gate is for.
+  if (carried.length > 0) {
+    console.log(`pr verdict: the body carries ${carried.length} review line(s):`);
+    for (const entry of carried) {
+      const counted = entry.reviewer
+        ? matching.some((seen) => seen.reviewer.toLowerCase() === String(entry.reviewer).toLowerCase())
+        : false;
+      const reading = entry.outcome === "verdict"
+        ? counted
+          ? `counted, as a verdict from ${entry.reviewer}`
+          : `a verdict from ${entry.reviewer}, which does not name the head being merged`
+        : entry.outcome === "refusal"
+          ? `a refusal from ${entry.reviewer}`
+          : entry.outcome === "unreadable"
+            ? "unreadable, so not a signature this gate can check"
+            : entry.outcome === "indented"
+              ? "indented, so it reads as a quotation"
+              : "names no head, tree or patch-id, so it is not a signature";
+      console.log(`pr verdict:   ${counted ? "COUNTED" : "NOT COUNTED"} - ${reading}: ${entry.raw}`);
+    }
+  }
   process.exit(0);
 }
 
