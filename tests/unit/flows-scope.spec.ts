@@ -105,12 +105,16 @@ describe("whether the end-to-end flows run", () => {
       const listFile = path.join(dir, "files.txt");
       fs.writeFileSync(listFile, "docs/setup.md");
       const skipOut = path.join(dir, "skip.txt");
-      execFileSync(process.execPath, [SCRIPT, "--files", listFile, "--github-output", skipOut], { encoding: "utf8" });
+      // The event is named, not inherited. The script falls back to GITHUB_EVENT_NAME, which is
+      // `push` in the job that runs this suite on master - and a push always runs the flows - so the
+      // same case passed on every pull request and red on master the moment it landed. A case whose
+      // answer depends on the runner it happens to be under is not a case about the script.
+      execFileSync(process.execPath, [SCRIPT, "--files", listFile, "--event", "pull_request", "--github-output", skipOut], { encoding: "utf8" });
       expect(fs.readFileSync(skipOut, "utf8").trim()).toBe("needed=false");
 
       fs.writeFileSync(listFile, "apps/order-service/src/main.ts");
       const runOut = path.join(dir, "run.txt");
-      execFileSync(process.execPath, [SCRIPT, "--files", listFile, "--github-output", runOut], { encoding: "utf8" });
+      execFileSync(process.execPath, [SCRIPT, "--files", listFile, "--event", "pull_request", "--github-output", runOut], { encoding: "utf8" });
       expect(fs.readFileSync(runOut, "utf8").trim()).toBe("needed=true");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -120,6 +124,33 @@ describe("whether the end-to-end flows run", () => {
 
 describe("the workflow that reads the decision", () => {
   const workflow = fs.readFileSync(WORKFLOW, "utf8");
+
+  it("takes the event from the flag, and falls back to the runner's environment without one", () => {
+    // The fallback is the trap this case exists to pin: with no --event the script reads
+    // GITHUB_EVENT_NAME, so a docs-only diff skips under a pull request and runs under a push. Both
+    // answers are right for the workflow, which passes --event explicitly - but a case that leaves
+    // the flag out is asking the runner a question, and the runner answers differently on master.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "flows-scope-event-"));
+    try {
+      const listFile = path.join(dir, "files.txt");
+      fs.writeFileSync(listFile, "docs/setup.md");
+      const named = path.join(dir, "named.txt");
+      execFileSync(process.execPath, [SCRIPT, "--files", listFile, "--event", "pull_request", "--github-output", named], {
+        encoding: "utf8",
+        env: { ...process.env, GITHUB_EVENT_NAME: "push" },
+      });
+      expect(fs.readFileSync(named, "utf8").trim()).toBe("needed=false");
+
+      const inherited = path.join(dir, "inherited.txt");
+      execFileSync(process.execPath, [SCRIPT, "--files", listFile, "--github-output", inherited], {
+        encoding: "utf8",
+        env: { ...process.env, GITHUB_EVENT_NAME: "push" },
+      });
+      expect(fs.readFileSync(inherited, "utf8").trim()).toBe("needed=true");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("does not filter the pull request, because a filtered-out workflow creates no run", () => {
     expect(triggerProblem(workflow)).toBeNull();
