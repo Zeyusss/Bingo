@@ -975,6 +975,40 @@ const matches = (where: any, row: Record<string, any>): boolean => {
     // And the figure the row already carried is the one it still carries.
     expect(row.refundStatus).toBe("refunded");
   });
+
+  // The catch around that append, which nothing read. The record is a fact the row cannot carry, so
+  // a failed append leaves the money real at the provider and absent from the order with no trace
+  // anywhere - unless the catch says so. It is reported rather than rethrown, because a log failure
+  // must not take the resolution down with it, so what this case holds is both halves: the sentence
+  // names the order, the reason and the thrown cause, and the resolution still completed.
+  it("reports a refused record whose append threw, and still resolves the dispute", async () => {
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    const row = holdRow(paidCard);
+    mockProcessRefund.mockImplementation(async () => {
+      row.refundStatus = "refunded";
+      row.refundedMinor = 25_000;
+      row.refundSettledMinor = 25_000;
+      return { refunded: true, message: "ok" };
+    });
+    const creating = db.order_events.create.getMockImplementation();
+    db.order_events.create.mockImplementation(async (args: any) => {
+      if (args?.data?.kind === "refund_record_refused") throw new Error("the log is down for this order");
+      return creating ? creating(args) : (args?.data ?? {});
+    });
+
+    const { res } = await decide();
+    db.order_events.create.mockImplementation(creating);
+
+    const { logger } = require("../../apps/order-service/src/controllers/order/shared");
+    const said = logger.error.mock.calls.map((call: any[]) => String(call[0])).join("\n");
+    expect(said).toContain("the refund record was refused (settled_elsewhere) and the order's log could not be told either");
+    // The cause, not only the fact: an operator reading this needs the error the append threw.
+    expect(said).toContain("the log is down for this order");
+    // And the resolution is not taken down by a log failure: the row still records what the provider
+    // did, and the route still answered.
+    expect(row.refundStatus).toBe("refunded");
+    expect(res.status).toHaveBeenCalledWith(200);
+  });
 });
 
 it("refuses the refund write when the order's total cannot be priced", async () => {
