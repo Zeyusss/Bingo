@@ -41,7 +41,10 @@ beforeEach(() => {
 it("priceRangeFilter covers products with and without a sale price", () => {
   const f = priceRangeFilter(10, 100);
   expect(f.OR).toContainEqual({ sale_price: { gte: 10, lte: 100 } });
-  expect(f.OR[1].AND[1]).toEqual({ regular_price: { gte: 10, lte: 100 } });
+  // Optional chaining rather than a non-null assertion: the expected value is the object, so a
+  // missing arm fails here instead of throwing - which is what the case is for. `noUncheckedIndexedAccess`
+  // makes every index possibly undefined, and the arms this reads are indexes.
+  expect(f.OR[1]?.AND?.[1]).toEqual({ regular_price: { gte: 10, lte: 100 } });
 });
 
 it("stockFilterFromQuery understands the UI labels and snake_case", () => {
@@ -84,4 +87,42 @@ it("getTrendingProducts maps availability to stock, not product status", async (
   const where = db.products.findMany.mock.calls[0][0].where;
   expect(where.status).toBe("Active");
   expect(where.stock).toEqual({ gt: 0 });
+});
+
+// The address's own availability parameter, which the search page has read since #2701 and this
+// endpoint ignored: a link that said ?inStock=false narrowed the search page and did nothing here.
+it("getFilteredProducts narrows to in stock on the address's inStock=true", async () => {
+  await getFilteredProducts({ query: { inStock: "true" } } as any, makeRes(), next);
+  expect(db.products.findMany.mock.calls[0][0].where.stock).toEqual({ gt: 0 });
+});
+
+it("getFilteredProducts leaves stock alone for inStock=false, the reading searchAdvanced has too", async () => {
+  // A false value means out-of-stock items are included, and that is no constraint at all - the
+  // search page's endpoint reads only "true" as well.
+  await getFilteredProducts({ query: { inStock: "false" } } as any, makeRes(), next);
+  expect(db.products.findMany.mock.calls[0][0].where.stock).toBeUndefined();
+});
+
+it("getFilteredProducts lets the sidebar's own status win over the page-level default", async () => {
+  // Without this precedence, a page whose address says inStock=true could not reach its own
+  // "Out of Stock" checkbox: the two name different stocks, and one of them would be dropped
+  // without saying so.
+  await getFilteredProducts(
+    { query: { inStock: "true", status: "Out of Stock" } } as any,
+    makeRes(),
+    next,
+  );
+  expect(db.products.findMany.mock.calls[0][0].where.stock).toEqual({ lte: 0 });
+});
+
+it("getFilteredProducts lets a status naming in stock win over inStock=false", async () => {
+  // The other direction of the same precedence. Without it the rule holds one way only: a buyer who
+  // checks "In Stock" in the sidebar while the address carries the untick would get the untick's
+  // answer, which is the option they just chose being ignored.
+  await getFilteredProducts(
+    { query: { inStock: "false", status: "In Stock" } } as any,
+    makeRes(),
+    next,
+  );
+  expect(db.products.findMany.mock.calls[0][0].where.stock).toEqual({ gt: 0 });
 });
