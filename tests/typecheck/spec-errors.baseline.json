@@ -53,13 +53,6 @@
       "count": 2
     },
     {
-      "file": "tests/unit/create-payment-session.spec.ts",
-      "line": 335,
-      "code": "TS2769",
-      "message": "No overload matches this call.",
-      "count": 2
-    },
-    {
       "file": "tests/unit/cron-jobs-record-failures.spec.ts",
       "line": 48,
       "code": "TS2554",
