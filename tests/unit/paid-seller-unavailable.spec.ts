@@ -296,4 +296,40 @@ describe("what the seller-unavailable close writes about the money", () => {
     // write moved rather than by an id - the same fallback the row's own record takes.
     expect(settled[0].data.refundKey).toBeNull();
   });
+
+  // The one case that can tell the two figures apart. Every other arm fixture starts at marker 0,
+  // where the record's settled figure and the order's total are the same number - so an arm that
+  // passed the total instead of the record's figure would pass them all, and a row that had already
+  // settled part of its money would fold two movements into one.
+  //
+  // What it pins, driven rather than assumed: forcing the arm's `markerBeforeMinor` to 0 reds this
+  // case and nothing else, because the append then carries the whole 300_00 instead of the 180_00
+  // that moved.
+  //
+  // What it cannot pin, and the honest limit: passing `orderTotalMinor(order.total)` as
+  // `markerAfterMinor` does NOT red it, here or in any other case. On these four arms the settled
+  // record's figure is always the order's total - they settle the whole remaining money - so the
+  // increment computed from either is the same number. That makes the choice of the record over the
+  // total correct by construction on these paths rather than something a case can distinguish; the
+  // place it would matter is an arm that settles part of a row, and none of the four does.
+  it("appends the movement, not the total, on a row that had already settled part of its money", async () => {
+    // `orderWith` takes the seller's flags, not the row's fields - the marker goes on the row.
+    db.orders.findMany.mockResolvedValue([
+      { ...orderWith({ isBlocked: true, isDeleted: false }), refundSettledMinor: 120_00 },
+    ]);
+
+    await run();
+
+    const settled = db.order_events.create.mock.calls
+      .map((call: any) => call[0]?.data)
+      .filter((data: any) => data?.kind === "refund_settled");
+    expect(settled).toHaveLength(1);
+    expect(settled[0].data.amountMinor).toBe(180_00);
+    expect(settled[0].data.full).toBe(true);
+    // And the row still lands on its total, so the two figures agree once the movement is added.
+    const write = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .find((call: any) => call?.data?.status === "Cancelled");
+    expect(write.data.refundSettledMinor).toEqual({ increment: 180_00 });
+  });
 });
