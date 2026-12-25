@@ -175,6 +175,26 @@ describe("updateDeliveryStatus", () => {
     expect(db.orders.updateMany).not.toHaveBeenCalled();
   });
 
+  it("refuses when the log cancelled the order and a later event rewrote the status column", async () => {
+    // The shape only the fold can answer: the log ended this order and then an event wrote the
+    // status column again, so `status` reads Paid and the projected delivery column reads the
+    // parcel's last step. Neither column says cancelled and `wasCancelled` does. Drive: drop
+    // `headState?.wasCancelled` from the gate and this is the only case that reds.
+    db.orders.findFirst.mockResolvedValue({ ...codOrder, status: "Paid", paymentMethod: "Credit Card" });
+    db.order_events.findMany.mockResolvedValue([
+      { orderId: oid, seq: 1, kind: "placed", actorType: "buyer", at: new Date("2026-12-01T10:00:00Z"), data: null },
+      { orderId: oid, seq: 2, kind: "cancelled", actorType: "seller", at: new Date("2026-12-01T11:00:00Z"), data: null },
+      { orderId: oid, seq: 3, kind: "receipt_confirmed", actorType: "system", at: new Date("2026-12-01T12:00:00Z"), data: null },
+    ]);
+
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq() as any, res as any, next);
+
+    expect(next).toHaveBeenCalled();
+    expect(String(next.mock.calls[0][0]?.message)).toBe("This order was cancelled.");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
   it("lets the step through when the log's head is active, so the refusal above is the log speaking", async () => {
     // The control for the case above: same row, same columns, a log that never cancelled. Without
     // it the refusal could be coming from something else in the fixture and still pass.

@@ -5682,14 +5682,18 @@ export const updateDeliveryStatus = async (
     const headStatus = headState?.status ?? existingOrder.status;
     const headDeliveryStatus = headState?.deliveryStatus ?? existingOrder.deliveryStatus ?? "Ordered";
 
-    // A cancelled order stays cancelled (it may already be refunded). Asked of the log's head as
-    // well as the column: either one saying Cancelled is the answer, because a cancellation the log
-    // recorded is a fact whether or not the column caught up.
+    // A cancelled order stays cancelled (it may already be refunded). Two arms, and they cover two
+    // different shapes on purpose. The columns are asked directly because a row written before the
+    // log carried the fact can hold `Cancelled` with no event that says so, and that row must still
+    // be refused. The head is asked through `wasCancelled` rather than through the projected
+    // `deliveryStatus`: that column is the parcel's last real step now - the cancel writer stopped
+    // writing it - so comparing it was asking the projection a question it no longer answers, while
+    // `wasCancelled` is the fact only the fold holds.
     if (
       existingOrder.status === "Cancelled" ||
       existingOrder.deliveryStatus === "Cancelled" ||
       headStatus === "Cancelled" ||
-      headDeliveryStatus === "Cancelled"
+      headState?.wasCancelled
     ) {
       return next(new ValidationError("This order was cancelled."));
     }
@@ -5965,7 +5969,20 @@ export const reverseDeliveryStep = async (
 
     const order = (await prisma.orders.findUnique({ where: { id: orderId } })) as any;
     if (!order) return next(new ValidationError("Order not found."));
-    if (order.status === "Cancelled" || order.deliveryStatus === "Cancelled") {
+    // The same two arms the ship route keeps, for the same two shapes. The columns answer for a row
+    // written before the log carried the cancellation; the fold answers for a row whose log ended it
+    // and whose columns never caught up, which is the row this route would otherwise walk a step
+    // back on - a correction to a delivery on an order the log says no longer has one.
+    const reverseHead = orderStateForScreen(
+      (order as any).stateProjection,
+      (order as any).stateVersion,
+      (await readOrderLog(prisma, orderId)).map(storedHeadlineEvent),
+    );
+    if (
+      order.status === "Cancelled" ||
+      order.deliveryStatus === "Cancelled" ||
+      reverseHead?.wasCancelled
+    ) {
       return next(
         new ValidationError("This order was cancelled, so there is no delivery step to reverse.")
       );
