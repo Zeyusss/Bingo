@@ -130,16 +130,16 @@ describe("netRevenueOf", () => {
         total: 500,
         refundedMinor: null,
         refundStatus: "disputed",
-        chargebackLostMinor: 50000, refundSettledMinor: null, refundUnattributedAt: null }),
+        chargebackLostMinor: 50000, refundSettledMinor: null, refundUnattributedAt: null }, null),
     ).toBe(0);
     expect(
       reportedRevenueOf({
         total: 500,
         refundedMinor: null,
         refundStatus: "disputed",
-        chargebackLostMinor: 20000, refundSettledMinor: null, refundUnattributedAt: null }),
+        chargebackLostMinor: 20000, refundSettledMinor: null, refundUnattributedAt: null }, null),
     ).toBe(300);
-    expect(reportedRevenueOf({ total: 500, refundedMinor: null, refundStatus: "disputed", refundSettledMinor: null, refundUnattributedAt: null })).toBe(500);
+    expect(reportedRevenueOf({ total: 500, refundedMinor: null, refundStatus: "disputed", refundSettledMinor: null, refundUnattributedAt: null }, null)).toBe(500);
     // The refund rules already took this row to nothing, and the loss must not take it
     // below: the same money is not counted twice.
     expect(
@@ -147,7 +147,7 @@ describe("netRevenueOf", () => {
         total: 500,
         refundedMinor: 50000,
         refundStatus: "refunded",
-        chargebackLostMinor: 50000, refundSettledMinor: null, refundUnattributedAt: null }),
+        chargebackLostMinor: 50000, refundSettledMinor: null, refundUnattributedAt: null }, null),
     ).toBe(0);
   });
 
@@ -167,7 +167,7 @@ describe("netRevenueOf", () => {
       refundUnattributedAt: null,
     };
     expect(netRevenueOf(settledThenLost)).toBe(200);
-    expect(reportedRevenueOf(settledThenLost)).toBe(100);
+    expect(reportedRevenueOf(settledThenLost, null)).toBe(100);
   });
 
   it("keeps the loss out of the pricing figure the ledger plans from", () => {

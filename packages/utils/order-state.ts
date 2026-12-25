@@ -1371,6 +1371,19 @@ export const projectionIsCurrent = (
  * `events` is the log the caller has already read - the route reads it for other reasons
  * too - and it is folded only when the snapshot is not usable.
  */
+/**
+ * The money state a stored row carries, for a reader that has the row and not its log.
+ *
+ * Lists price hundreds of rows at a time and cannot fold each one's events; the snapshot is what the
+ * writers left on the row, and it is the same fold the detail screens read when it is current. A row
+ * whose snapshot is stale, absent, or from a build that cannot read it answers `null` - the columns
+ * are then the only source, which is where every one of these readers was before this existed.
+ */
+export const moneyStateOfStoredRow = (row: {
+  stateProjection?: unknown;
+  stateVersion?: unknown;
+}): string | null => orderStateForScreen(row.stateProjection, row.stateVersion, [])?.moneyState ?? null;
+
 export const orderStateForScreen = (
   storedProjection: unknown,
   stateVersion: unknown,

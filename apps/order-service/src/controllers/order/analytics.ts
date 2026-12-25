@@ -4,9 +4,10 @@ import prisma from "@packages/libs/prisma";
 import { fetchProductLineTotals, fetchRefundedLineDeductions } from "../../utils/product-line-totals";
 import {
   NET_MONEY_SELECT,
-  netRevenueOf,
   netSaleOrderWhere,
+  revenueOf,
 } from "@packages/utils/order-status";
+import { moneyStateOfStoredRow } from "@packages/utils/order-state";
 import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 
 // ─── Seller abandonment analytics ────────────────────────────────────────────
@@ -240,7 +241,7 @@ export const getAdminAbandonmentAnalytics = async (
       }),
     ]);
 
-    const revenueEarned = earnedRows.reduce((sum, order) => sum + netRevenueOf(order), 0);
+    const revenueEarned = earnedRows.reduce((sum, order) => sum + revenueOf(order, moneyStateOfStoredRow(order)), 0);
     // Abandoned is money that never arrived, not money given back: unchanged.
     const revenueLost = lostResult._sum.total || 0;
 

@@ -54,7 +54,8 @@
 // earning, and a screen has to say "not recorded" rather than print a number.
 // The remedy for such a row is a backfill, not a second definition of the fee
 // computed at render time.
-import { netRevenueOf } from "./order-status";
+import { revenueOf } from "./order-status";
+import { moneyStateOfStoredRow } from "./order-state";
 import { isCashOnDelivery } from "./payment-method";
 
 export type OrderMoney = {
@@ -164,8 +165,15 @@ export const orderMoneyOf = (order: {
   paymentMethod?: string | null;
   platformFeeMinor?: number | null;
   platformFeeRecordedAt?: Date | string | null;
+  // The fold's snapshot, optional because the caller's select decides whether it is there. A row
+  // that carries one is priced from it as well as from the columns, so the earning this returns
+  // cannot disagree with the revenue line beside it - the seller's Payments screen printed 450
+  // against a dashboard that said the order kept nothing. A row whose select does not carry the
+  // snapshot (the ledger's do not) prices from the columns exactly as before.
+  stateProjection?: unknown;
+  stateVersion?: unknown;
 }): OrderMoney => {
-  const netRevenue = netRevenueOf(order);
+  const netRevenue = revenueOf(order, moneyStateOfStoredRow(order));
   const totalMinor = totalMinorOf(order.total);
   const feeMinor = recordedFeeMinor(order, Math.round(netRevenue * 100), totalMinor);
   const platformFee = feeMinor === null ? null : feeMinor / 100;

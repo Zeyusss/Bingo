@@ -171,6 +171,7 @@ if (set?.orderId !== undefined && typeof set.orderId?.$oid !== "string") {
 });
 
 import { NET_MONEY_SELECT, connectedAccountLossOf, reportedRevenueOf } from "@packages/utils/order-status";
+import { moneyStateOfStoredRow } from "@packages/utils/order-state";
 import { SELLER_ENTRY, legacyChargebackKeyOf } from "@packages/utils/seller-ledger";
 import { syncSellerLedgerForOrder } from "../../apps/order-service/src/utils/seller-ledger-write";
 import { fetchShopStats } from "../../apps/seller-service/src/utils/dashboardData";
@@ -243,7 +244,7 @@ it("records the figure the screen subtracts, not a second one", async () => {
   // And the revenue the seller sees really is lower by exactly that: 500 of orders, 100 of
   // it taken from their own account, no refunds in play.
   expect(stats.totalRevenue).toBe(400);
-  expect(stats.totalRevenue).toBe(reportedRevenueOf(state().dashboardOrders[0]));
+  expect(stats.totalRevenue).toBe(reportedRevenueOf(state().dashboardOrders[0], moneyStateOfStoredRow(state().dashboardOrders[0])));
 });
 
 it("writes one row when the same movement is delivered twice", async () => {

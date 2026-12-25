@@ -5,7 +5,9 @@ import { DELIVERY_STATUSES, isDeliveryStatus } from "@packages/utils/delivery-st
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import { orderIdSearchClause, sellerDeliveryWhere } from "../../utils/order-list-filters";
 import { stringKeyedOrderIds, withShopScope } from "@packages/utils/shop-scoped-orders";
-import { NET_MONEY_SELECT, atRiskOf, netRevenueOf, refundOwedReading, reportedRevenueOf } from "@packages/utils/order-status";
+import { NET_MONEY_COLUMNS, NET_MONEY_SELECT, atRiskOf, refundOwedReading, reportedRevenueOf, revenueOf } from "@packages/utils/order-status";
+import { moneyStateOfStoredRow } from "@packages/utils/order-state";
+import { pickFields } from "@packages/libs/user-view";
 import { earningsTotalsOf } from "@packages/utils/order-money";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { orderMoneyOf } from "@packages/utils/order-money";
@@ -29,6 +31,18 @@ import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 // record into a promise. The other filters narrow the list and the totals
 // together, because a total that ignores the date range beside it is the same
 // mistake in a smaller font.
+// What one row of this page answers with. The query is wider than this (the fold snapshot among
+// it) because the money figures are priced from both sources; the response carries the columns and
+// the buyer's name, and nothing the page does not print.
+const SELLER_PAYMENT_ROW_VIEW: Record<string, any> = {
+  id: true,
+  status: true,
+  deliveryStatus: true,
+  createdAt: true,
+  user: { select: { name: true } },
+  ...NET_MONEY_COLUMNS,
+};
+
 const COLLECTED_STATUS = "Paid";
 
 export type SellerPaymentsWhere = { where: Record<string, any> } | { error: string };
@@ -184,6 +198,12 @@ export const getSellerPayments = async (
       // the sum of the per-order answers is not the answer of the sum.
       prisma.orders.findMany({
         where,
+        // The whole money projection, snapshot included. Narrowing this to the columns looked like a
+        // saving and was a defect: the loop below prices every row from the fold as well, so a sum
+        // read without the snapshot prices the columns while the rows printed beside it price the
+        // fold - 900 above a list that adds to 450, and no refund reported on a row the fold says
+        // was refunded in full. The snapshot costs a JSON blob per matching row; that is the price
+        // of the total agreeing with the page under it.
         select: { ...NET_MONEY_SELECT },
       }),
     ]);
@@ -240,8 +260,13 @@ export const getSellerPayments = async (
       // decided loss. A lost chargeback printed under "Refunds" tells a seller they
       // refunded money they never refunded, while the same screen lists that chargeback
       // as a loss elsewhere.
-      const reported = reportedRevenueOf(order);
-      const refunded = netRevenueOf(order);
+      // Both halves from the same source. `reported` is the figure the dashboard prints and
+      // `refunded` is what the two lines under it are built from: pricing one from the fold and the
+      // other from the columns is how this screen came to say a shop kept 500 on an order its own
+      // dashboard priced at nothing.
+      const moneyState = moneyStateOfStoredRow(order);
+      const reported = reportedRevenueOf(order, moneyState);
+      const refunded = revenueOf(order, moneyState);
       grossRevenue += gross;
       refundsTotal += gross - refunded;
       lossesTotal += refunded - reported;
@@ -294,7 +319,11 @@ export const getSellerPayments = async (
       payments: pageOrders.map((order) => {
         const money = orderMoneyOf(order);
         return {
-          ...order,
+          // Through the view, not `...order`: the query asks for the fold snapshot because the
+          // figures below are priced from it, and this response is the boundary where it stops.
+          // The other three readers of NET_MONEY_SELECT answer through a view already; this was
+          // the one that spread the row.
+          ...pickFields(order, SELLER_PAYMENT_ROW_VIEW),
           platformFee: money.platformFee,
           sellerEarning: money.sellerEarning,
           // False says "the fee was never recorded", which the page prints as

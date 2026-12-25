@@ -721,3 +721,93 @@ describe("the release delay the page names", () => {
     expect(res.json.mock.calls[0][0].summary.releaseDelayDays).toBe(7);
   });
 });
+
+describe("the fold snapshot, which the query reads and the response does not carry", () => {
+  // The money figures on this page are priced from the fold as well as from the columns, so the row
+  // query asks for `stateProjection` and `stateVersion`. The response is the boundary: this handler
+  // spread the row into its answer, so every row of a seller's Payments page carried the snapshot on
+  // the wire, and nothing failed because no case drove this response at all. The other three readers
+  // of NET_MONEY_SELECT answer through a view; this case is what says this one does too.
+  it("answers through the view, so a row that carries the snapshot does not put it on the wire", async () => {
+    db.orders.findMany.mockResolvedValue([
+      {
+        ...pageOrder("order-1", 500),
+        stateProjection: { version: 4, state: { headline: "refunded" } },
+        stateVersion: 4,
+      },
+    ]);
+
+    const { res } = await call();
+    const row = res.body.payments[0];
+
+    expect(row.stateProjection).toBeUndefined();
+    expect(row.stateVersion).toBeUndefined();
+    // The projection kept the row: the columns and the buyer's name are still there, so the case
+    // cannot pass by answering with nothing.
+    expect(row.id).toBe("order-1");
+    expect(row.total).toBe(500);
+    expect(row.user).toEqual({ name: "Buyer" });
+    expect(row.platformFee).toBeDefined();
+    expect(row.paymentWord).toBeDefined();
+  });
+
+  it("asks the sum query for the snapshot too, because it prices the same rows the page prints", async () => {
+    // This case used to assert the opposite, and that was the bug: narrowing the second read to the
+    // columns saved a JSON blob per matching row and made the summary price the columns while the
+    // rows beside it priced the fold. A total is not a cheaper kind of row.
+    db.orders.findMany.mockResolvedValue([pageOrder("order-1", 500)]);
+
+    await call();
+
+    const sumSelect = db.orders.findMany.mock.calls[1][0].select;
+    expect(sumSelect.stateProjection).toBe(true);
+    expect(sumSelect.stateVersion).toBe(true);
+    // And still the money columns, so the snapshot did not displace what the sums read.
+    expect(sumSelect.total).toBe(true);
+    expect(sumSelect.platformFeeMinor).toBe(true);
+    expect(sumSelect.paymentMethod).toBe(true);
+    expect(sumSelect.refundStatus).toBe(true);
+  });
+
+  it("prices the summary from the same source as the rows, so the totals equal the rows under them", async () => {
+    // The claim this cut actually makes, tested as an equality rather than as a select: a case
+    // asserting what a query selects can be satisfied by a query selecting the right thing into a
+    // loop that does not use it, which is exactly what the narrowed read did.
+    const divergent = {
+      ...pageOrder("order-divergent", 500),
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+      refundStatus: "Paid",
+      refundUnattributedAt: null,
+      stateProjection: {
+        version: 4,
+        status: "Paid",
+        deliveryStatus: null,
+        moneyState: "refunded",
+        paymentTerms: null,
+        refundedMinor: 0,
+        committedMinor: 0,
+        problemOpen: false,
+        problemResolved: false,
+        caseOpen: false,
+        wasDelivered: true,
+        wasCancelled: false,
+        unattributedAt: null,
+        unknownKinds: [],
+      },
+      stateVersion: 4,
+    };
+    const plain = pageOrder("order-plain", 500);
+    db.orders.findMany.mockResolvedValue([divergent, plain]);
+
+    const { res } = await call();
+
+    // The row the fold says was refunded in full prices at nothing, on its row and in the total.
+    expect(res.body.payments[0].sellerEarning).toBe(0);
+    expect(res.body.payments[1].sellerEarning).toBe(450);
+    // The summary is the sum of the rows above it: 0 + 450, not 450 + 450.
+    expect(res.body.summary.sellerEarnings).toBe(450);
+    expect(res.body.summary.totalRevenue).toBe(500);
+    expect(res.body.summary.refundsTotal).toBe(500);
+  });
+});
