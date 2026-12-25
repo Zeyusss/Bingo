@@ -59,10 +59,11 @@ it("gives no staff list the buyer's figure, so the audience is not decoration", 
 
 it("keeps the seller's other refund figures away from the buyer", () => {
   const buyer = orderDetailLineView("buyer") as Record<string, unknown>;
-  // Every one of them but the commitment, which the buyer's detail carries for the reason
-  // the case below states. These four are the shop's own arithmetic and nothing on the
-  // buyer's page reads them.
-  for (const field of SELLER_ONLY.filter((key) => key !== "refundedMinor")) {
+  // Every one of them but the two the buyer's detail carries for the reasons its cases below
+  // state: the commitment, which the owed line subtracts from, and the unattributed mark, which
+  // qualifies the settled figure the page prints. These two are the shop's own arithmetic and
+  // nothing on the buyer's page reads them.
+  for (const field of SELLER_ONLY.filter((key) => key !== "refundedMinor" && key !== "refundUnattributedAt")) {
     expect(buyer[field]).toBeUndefined();
   }
 });
@@ -78,6 +79,20 @@ it("gives the buyer's detail the committed figure the owed line subtracts from, 
   expect(orderDetailSelect("buyer").refundedMinor).toBe(true);
   // The list row computes no remainder, so the figure does not ride there.
   expect(orderListSelect("buyer") as Record<string, unknown>).not.toHaveProperty("refundedMinor");
+});
+
+it("gives the buyer's detail the mark that says its refund figure cannot be priced", () => {
+  // The buyer's page prints the settled figure as money that came back. On a row where money
+  // moved and nobody recorded how much, that figure is one we cannot vouch for, and the page had
+  // no way to know: the mark was on the seller's and the admin's views only. The rule it carries
+  // is that the column is not trusted there, and a surface that prints the column without it
+  // prints a number nothing can qualify.
+  const detail = orderDetailLineView("buyer") as Record<string, unknown>;
+  expect(detail.refundUnattributedAt).toBe(true);
+  expect(orderDetailSelect("buyer").refundUnattributedAt).toBe(true);
+  // Detail only: the list row prints no figure, so the mark would ride on a response that reads
+  // nothing, which is the shape these views exist to prevent.
+  expect(orderListSelect("buyer") as Record<string, unknown>).not.toHaveProperty("refundUnattributedAt");
 });
 
 it("gives the admin the figure its verdict is priced from, and keeps the seller's private extras off it", () => {

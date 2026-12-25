@@ -84,6 +84,19 @@ type OrderRefund = {
   /** What the buyer paid for the order, in EGP. The sentence quotes it as the whole. */
   total?: number | null;
   /**
+   * The decision's commitment, in piastres, on the payloads that carry it. It is the other half of
+   * the money the columns record: `refundSettledMinor` is what moved, this is what was promised and
+   * may not have moved yet, and the money outcome reads them for different answers (`given_back`
+   * against `owed`). Declared here because the refund facts object is this type, and a reader that
+   * has to cast to see a field is a reader whose caller can drop the field with nothing red.
+   */
+  refundedMinor?: number | null;
+  /**
+   * The mark that says the columns cannot be priced: money moved and nobody knows how much. A
+   * reader that treats the figures as clean is wrong by definition, so the field travels with them.
+   */
+  refundUnattributedAt?: Date | string | null;
+  /**
    * The case's automatic refund failed. The order can still read Paid with no
    * refund status at all in that case, so this is the only thing on the payload
    * that can carry the line - it is not a fourth refund status.
@@ -510,7 +523,11 @@ const refundMethodOf = (order: OrderRefund): "card" | "cash" =>
  * to claim a whole nobody stated. This wrapper only names the order's two fields.
  */
 const settledInFull = (order: OrderRefund): boolean =>
-  settledReachesTotal(order.refundSettledMinor, order.total);
+  // The mark outranks the figure. `refundUnattributedAt` says money moved and the row cannot say
+  // how much, so a settled figure beside it is a number nobody can price: read as the whole it
+  // printed "The refund is complete" over a movement no one had confirmed. The mark exists to stop
+  // exactly that, and this is the comparison every completion sentence is built from.
+  order.refundUnattributedAt ? false : settledReachesTotal(order.refundSettledMinor, order.total);
 
 /** The statuses whose sentence says the money is back. */
 export const MONEY_BACK_STATES: readonly RefundStatus[] = ["refunded", "manual_settled"];

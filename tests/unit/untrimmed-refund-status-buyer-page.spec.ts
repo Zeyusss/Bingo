@@ -19,7 +19,7 @@ describe("the buyer's money block reads the status through the one normaliser", 
     // Raw, "disputed " is not "disputed": the arm is missed, the switch on the money state answers
     // instead, and a buyer whose bank is still deciding is told the money is owed to them.
     for (const refundStatus of ["disputed", "disputed ", " disputed", "disputed\t"]) {
-      expect({ refundStatus, outcome: moneyOutcomeOf({ refundStatus, moneyState: "refund_pending" }) }).toEqual({
+      expect({ refundStatus, outcome: moneyOutcomeOf({ refundStatus, moneyState: "refund_pending", refundedMinor: null, refundSettledMinor: null, totalMajor: null, refundUnattributedAt: null }) }).toEqual({
         refundStatus,
         outcome: { kind: "disputed_open" },
       });

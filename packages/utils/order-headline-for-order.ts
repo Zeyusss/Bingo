@@ -46,6 +46,18 @@ type HeadlineOrder = RefundSweepGuardRow & {
   paymentMethod?: string | null;
   refundStatus?: string | null;
   refundSettledMinor?: number | null;
+  /**
+   * The decision's commitment, in piastres. Declared here rather than reached for with a cast: the
+   * facts object below is what the money outcome reads, and a field read off the row through a cast
+   * is a field this type does not promise, so a caller could stop selecting it and the reader would
+   * quietly price the row from two columns instead of four.
+   */
+  refundedMinor?: number | null;
+  /**
+   * The mark that says the columns cannot be priced, for the same reason: money moved and nobody
+   * recorded how much, so a completion sentence built from the figures on this row is a guess.
+   */
+  refundUnattributedAt?: Date | string | null;
   // A provider refund this door attempted and the provider refused. Read for the failure
   // sentence the same way a case's own `failed` answer is, because the door that makes the
   // call with no case behind it is the shape that used to reach the buyer with nothing said.
@@ -73,7 +85,13 @@ export function readHeadlineForOrder(
   // ledger refs and cached snapshot do not belong in the returned display view.
   const refundFacts = {
     refundStatus: order.refundStatus,
+    // The two the money outcome now reads beside the status: the settled figure, and the mark that
+    // says nobody knows whether it moved. Without the mark a headline could say "the refund is
+    // complete" on a row where the money's movement is unconfirmed, which is the one thing the
+    // mark exists to prevent.
     refundSettledMinor: order.refundSettledMinor,
+    refundedMinor: order.refundedMinor,
+    refundUnattributedAt: order.refundUnattributedAt,
     paymentMethod: order.paymentMethod,
     total: order.total,
     refundSweepStopped: refundSweepStoppedBy(order),
