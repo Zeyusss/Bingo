@@ -3253,6 +3253,17 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             },
           );
           if (attributedInOrderLog.count !== 1) {
+            // The writer answers `count: 0` for two different states, and the count cannot tell them
+            // apart: a dedupe hit returns the seq of the event that already records this money, and a
+            // claim miss returns none. So the seq is the discriminator, and the two read differently
+            // because they are different facts - the earlier clear wrote the money and the row on
+            // screen is right, against the row having moved under this request.
+            if (attributedInOrderLog.seq !== null) {
+              throw Object.assign(
+                new Error(`order ${order.id} already records this refund in its log`),
+                { code: "CASE_REFUND_ALREADY_RECORDED" },
+              );
+            }
             throw Object.assign(
               new Error(`order ${order.id} could not take the record of the refund it was attributed`),
               { code: "CASE_ORDER_GONE" },
@@ -3368,6 +3379,16 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
     // answers the same code the same way. A 500 tells an admin this is a bug and to try again, which
     // retries the same figure against a row that has moved; a 409 tells them to reload, which is the
     // only thing that can succeed.
+    // The money is already in this order's own log, so nothing moved and there is nothing to
+    // reload for. The sentence is the payment arm's, in this route's words: same state, same one
+    // line, and the same reason - counting it again would count the same money twice.
+    if (error?.code === "CASE_REFUND_ALREADY_RECORDED") {
+      return sendApiError(
+        res,
+        409,
+        "This refund is already counted in this order's settled refunds, so clearing it again would count the same money twice. Nothing was cleared.",
+      );
+    }
     if (error?.code === "CASE_ORDER_GONE") {
       return sendApiError(
         res,
