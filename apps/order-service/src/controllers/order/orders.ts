@@ -8067,7 +8067,16 @@ export const getRefundsNeedingAttention = async (
             (stateOf(order.refundStatus) === "unverified" && Boolean(paymentIntentId)));
         const refundPriceMissing = canAct && refundPayoutPrice(order).kind === "unpriced";
         const canSettle = canAct && !refundPriceMissing;
-        const canConfirmProvider = canAct && hasRefundProviderToConfirm(order.paymentMethod, paymentIntentId);
+        // A row the provider has already refused does not offer the check again. `providerRefused`
+        // is the stamp #2660 writes, and it is the one thing `hasRefundProviderToConfirm` never
+        // reads: that predicate asks whether a provider exists, which is still true on a row the
+        // provider has answered for good. Asking again cannot change the answer, and the row's own
+        // `providerCheckNote` already tells the person to read the provider's dashboard before
+        // sending anything - so the sentence stays and the control goes. What the note says matters
+        // here: it is a check-first warning, not an instruction to send, and the button was what
+        // contradicted it.
+        const canConfirmProvider =
+          canAct && !providerRefused && hasRefundProviderToConfirm(order.paymentMethod, paymentIntentId);
         return {
         ...order,
         handPayoutBlocked: disputeBlock.blocked

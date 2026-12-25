@@ -211,6 +211,37 @@ it("keeps the provider-check sentence on a person-priced card row, where the rou
   expect(panel.queryByText(/No provider check is available on this row/)).toBeNull();
 });
 
+// Property: on a row the provider has already refused, the screen says why and offers no check.
+//
+// The server withholds `canConfirmProvider` on the refusal stamp (#2660's refundProviderRefusedAt)
+// and puts the refusal in `providerCheckNote`. This case mounts fixtures rather than driving the
+// server, so what reds it is the flag on the fixture: set `canConfirmProvider: true` here and the
+// row grows a button that can only be answered the way it was answered before, and the case fails
+// on the button assertion. The server-side drive belongs to the queue's own spec,
+// `admin-refund-queue.spec.ts`, which mutates the gate and carries its own case for it.
+it("says the provider refused, and offers no check on that row", async () => {
+  // The queue's row carries REFUND_PROVIDER_REFUSED_NOTE (processRefund.ts:170), not the refused-send
+  // note: this is the refund-state check the provider refused, and the sentence says what to do
+  // before sending anything. Asserting the other one passed on words the screen never renders.
+  const refusal =
+    "The payment provider refused the refund-state check (a permanent failure, not an outage), so nobody can say whether a refund already exists for this order. Check the provider's dashboard before sending anything: if a refund is already there, paying by hand pays the buyer twice.";
+  await mount([row({
+    id: "provider-refused-1",
+    orderNumber: "ORD-1044",
+    paymentMethod: "Credit Card",
+    refundStatus: "manual",
+    refundOwedMinor: 5000,
+    canSettle: true,
+    canConfirmProvider: false,
+    providerCheckNote: refusal,
+    needsProviderCheck: true,
+  })]);
+
+  expect(screen.queryByRole("button", { name: "Check provider refund" })).toBeNull();
+  // The reason is on the row rather than a control that vanished without saying why.
+  expect(screen.getAllByText(/refused the refund-state check/).length).toBeGreaterThan(0);
+});
+
 // Property: a flag the panel could not read gets its own sentence, and names no control.
 //
 // `canConfirmProvider` is `boolean | null` on the row, and the "Check provider refund" control

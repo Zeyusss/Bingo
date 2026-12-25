@@ -3673,4 +3673,28 @@ describe("a person-priced owed figure with no status", () => {
 
     expect(res.status).toHaveBeenCalledWith(409);
   });
+  it("does not offer the provider check again, and keeps the sentence that says why", async () => {
+    // #2660 writes refundStatus "manual" with refundProviderRefusedAt and a note. The check was
+    // gated on `hasRefundProviderToConfirm`, which asks whether a provider exists - still true on
+    // a row the provider has answered for good - so the button stayed on a row whose note says
+    // asking cannot change the answer.
+    const manualCard = { refundStatus: "manual", paymentMethod: "card", paymentIntentId: "pi_refused" };
+    db.orders.findMany.mockResolvedValue([
+      queueRow({ ...manualCard, refundProviderRefusedAt: new Date("2026-12-20T10:00:00Z") }),
+      queueRow({ ...manualCard }),
+    ]);
+
+    const res = await call();
+    const [refused, plain] = body(res).orders;
+
+    // The control is gone on the refused row, and the route is still reachable from the row that
+    // has not been refused - the gate is the stamp, not the payment method.
+    expect(refused.canConfirmProvider).toBe(false);
+    expect(plain.canConfirmProvider).toBe(true);
+    // The row can still be settled by hand: the refusal is about asking the provider, not about a
+    // person sending the money another way.
+    expect(refused.canSettle).toBe(true);
+    // And the reason is on the row, so a person reads why instead of a button that vanished.
+    expect(String(refused.providerCheckNote)).toMatch(/refus/i);
+  });
 });
