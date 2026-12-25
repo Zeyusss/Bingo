@@ -205,7 +205,7 @@ describe("the refund-status check", () => {
     // CI with the verdict already signed. Any unrelated statement change reds this too, and that
     // is the point rather than a cost: a guard whose objection arrives after the signature is a
     // guard whose objection gets waived.
-    const result = scan({ rootDir: REPO_ROOT, roots: DEFAULT_ROOTS, allow: ALLOW });
+    const result = scan({ rootDir: REPO_ROOT, roots: DEFAULT_ROOTS, allow: ALLOW, realTree: true });
     expect(result.problems).toEqual([]);
     expect(report(result, { strict: true })).toBe(0);
   });
