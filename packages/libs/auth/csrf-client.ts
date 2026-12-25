@@ -59,6 +59,19 @@ export const readCsrfToken = (role: CsrfClientRole): string | null => {
   return null;
 };
 
+/**
+ * Whether this app's own session carries its CSRF cookie.
+ *
+ * The presence, not the value: the token is re-derived on every refresh, so anything keyed to the
+ * value would see it change under a perfectly valid session. What the presence says is only that a
+ * session of this app exists in this browser, which is what a marker that must not outlive its
+ * session needs - the cookie is set with the session, shares the refresh cookie's lifetime and is
+ * cleared with it. This reads this role's own cookie rather than `readCsrfToken`'s fallback:
+ * another app's session in the same browser is not this app's session.
+ */
+export const hasCsrfCookie = (role: CsrfClientRole): boolean =>
+  readCookie(CSRF_COOKIE_BY_ROLE[role]) !== null;
+
 /** The header for a request, or an empty object for a read or a missing cookie. */
 export const csrfHeadersFor = (
   role: CsrfClientRole,
