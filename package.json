@@ -25,6 +25,7 @@
     "test:integration": "jest -c jest.integration.config.js",
     "test:integration:mongo": "node scripts/integration-with-mongo.js",
     "typecheck": "node scripts/typecheck.js",
+    "typecheck:scripts": "node scripts/typecheck-scripts.js",
     "postinstall": "node scripts/postinstall.js && node scripts/install-pre-push.mjs",
     "test:collected": "node scripts/check-collected-specs.mjs"
   },

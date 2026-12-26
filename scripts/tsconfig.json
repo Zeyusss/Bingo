@@ -1,0 +1,29 @@
+{
+  // The scripts in this folder are TypeScript and nothing compiles them.
+  //
+  // scripts/typecheck.js covers every service, every *-ui app and the three package projects;
+  // tests/tsconfig.specs.json covers tests/unit, tests/integration and tests/helpers. Neither reads
+  // this folder, so a script that does not compile is found by running it - which is how two files
+  // in #2203 were checked by hand, and how a script that had lost an import reached a green tree.
+  //
+  // Two settings here are not the base config's and are not guessable:
+  //   `types: ["node"]` - without it `process`, `console` and `Buffer` are undeclared in this folder
+  //     and every bare ts-node run of a script fails to compile;
+  //   `composite: false` - the base config is a project-references build, and tsc refuses a file
+  //     list outside a composite project. Both earlier attempts at this failed on exactly these.
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false,
+    "emitDeclarationOnly": false,
+    "noEmit": true,
+    "types": ["node"],
+    "rootDir": "..",
+    "allowJs": false
+  },
+  // Every TypeScript file in the folder, including the hand-written `.d.ts` files that sit beside
+  // the `.js` scripts: a declaration that drifts from the module it describes is exactly the kind of
+  // thing nobody runs.
+  "include": ["**/*.ts"]
+}

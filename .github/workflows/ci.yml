@@ -211,6 +211,19 @@ jobs:
       - name: The changed files under tests/ type-check, scoped to themselves
         run: node --max-old-space-size=6144 scripts/typecheck-changed-tests.js --base "$(git merge-base origin/master HEAD)"
 
+      # The TypeScript under scripts/, which nothing else in this workflow compiles. The spec
+      # type-check reads tests/, scripts/typecheck.js reads the services, the UI apps and the three
+      # package projects, and neither reads scripts/ - so a script with a lost import was found by
+      # running it, which is how two files in #2203 were checked by hand.
+      #
+      # The run prints every file it measured, and that list is the instrument rather than a log line:
+      # a green that names nothing is the shape this repository keeps paying for, where the check reads
+      # clean because it compiled nothing. It exits 1 on a type error and 1 when it measured no file
+      # from scripts/ at all - a config that stopped matching is a broken instrument, not a clean tree
+      # - and 2 when the compiler could not run.
+      - name: The TypeScript under scripts/ type-checks, and the run names the files it read
+        run: node scripts/typecheck-scripts.js
+
       # The apps and packages a pull request changes, each from its own project. The
       # spec gate above compiles spec files, and jest strips types, so neither can see
       # an interface: two cuts on 2026-12-13 reached a review green with a duplicate
