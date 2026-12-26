@@ -336,4 +336,23 @@ describe("the writes that are not cap figures are not findings", () => {
     expect(unprovencedCapWrites(`tx.orders.updateMany({ where, data: { refundOwedMinor: check.amountMinor, refundOwedSource: "person" } })`)).toEqual([]);
     expect(unprovencedCapWrites(`tx.orders.updateMany({ where, data: { refundOwedMinor: queuedCap.owedMinor, refundOwedSource: "cap" } })`)).toEqual([]);
   });
+
+  it("reports a figure whose source arrives through a spread, rather than passing it", () => {
+    // The blind spot this scan has, pinned where the next reader of the guard will find it: the
+    // source is looked for inside the same window as the figure, so a stamp a helper builds and
+    // spreads into the write is not seen - the helper returns `refundOwedSource: source`, which is
+    // not one of the two literals, and the spread carries no key of its own. The failure direction
+    // is the safe one: the figure is reported as unprovenced rather than accepted, so the shape
+    // cannot slip through green. What it costs is a false positive, and the way out of it is to
+    // write the literal beside the figure rather than to widen the scan.
+    const source = [
+      'const chosenSource = (source: "person" | "cap") => ({ refundOwedSource: source });',
+      'db.orders.updateMany({ where: { id }, data: { refundOwedMinor: owed, ...chosenSource("person") } });',
+    ].join("\n");
+
+    const findings = unprovencedCapWrites(source);
+
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toContain("no source");
+  });
 });
