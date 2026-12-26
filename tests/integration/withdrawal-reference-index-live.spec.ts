@@ -30,7 +30,11 @@ const isolatedUrl = (() => {
 })();
 
 const COLLECTION = "withdrawal_requests";
-const INDEX = "withdrawal_requests_one_reference_per_shop";
+// Read from the module under test rather than retyped: this spec's claim is that it drives the
+// index production creates, and a copy of the name keeps passing against a name nothing creates.
+// Assigned in `beforeAll` from the same require that loads the module, because that require has to
+// come after the test database URL is set.
+let INDEX: string;
 const PLAIN = "withdrawal_requests_shopId_payoutReference_key";
 const KEY = { shopId: 1, payoutReference: 1 };
 const FILTER = { payoutReference: { $gt: "" } };
@@ -80,7 +84,10 @@ beforeAll(async () => {
   }
   process.env.DATABASE_URL = isolatedUrl;
   prisma = require("@packages/libs/prisma").default;
-  ({ assertWithdrawalReferenceIndex } = require("../../apps/order-service/src/utils/withdrawal-reference-index"));
+  ({
+    assertWithdrawalReferenceIndex,
+    WITHDRAWAL_REFERENCE_INDEX: INDEX,
+  } = require("../../apps/order-service/src/utils/withdrawal-reference-index"));
 
   // A leftover index from an interrupted run would make the first case pass for the wrong
   // reason, so the collection starts empty.

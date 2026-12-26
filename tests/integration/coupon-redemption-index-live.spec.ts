@@ -29,8 +29,13 @@ const isolatedUrl = (() => {
 })();
 
 const COLLECTION = "coupon_redemptions";
-const ARCHIVE = "coupon_redemption_dedupe_records";
-const INDEX = "coupon_redemptions_one_use_per_key";
+// The index and archive names are read from the module under test rather than retyped here: the
+// claim this spec makes is that it drives the index production creates, and a copy of the name
+// would keep passing against a name nothing creates if production renamed one. Assigned in
+// `beforeAll` from the same require that loads the module, because that require has to come after
+// the test database URL is set.
+let ARCHIVE: string;
+let INDEX: string;
 
 let prisma: any;
 let ensureCouponRedemptionIndex: any;
@@ -87,7 +92,11 @@ beforeAll(async () => {
   }
   process.env.DATABASE_URL = isolatedUrl;
   prisma = require("@packages/libs/prisma").default;
-  ({ ensureCouponRedemptionIndex } = require("../../apps/order-service/src/utils/coupon-redemption-index"));
+  ({
+    ensureCouponRedemptionIndex,
+    COUPON_REDEMPTION_ARCHIVE: ARCHIVE,
+    COUPON_REDEMPTION_INDEX: INDEX,
+  } = require("../../apps/order-service/src/utils/coupon-redemption-index"));
 
   // A leftover index from an interrupted run would make the first case pass for the wrong
   // reason, so the collection starts empty.
