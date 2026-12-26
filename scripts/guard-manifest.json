@@ -139,6 +139,7 @@
     },
     "order-event-seq-duplicates.js": {
       "kind": "manual",
+      "documentedAs": "step",
       "documented": "DEPLOY.md",
       "why": "A pre-deploy gate, not a build check: it asks the database whether any order's log already holds two events at the same seq, and a unique index on (orderId, seq) cannot be built over a log that does. It needs a live database holding real rows, so it cannot run in CI - a scan against the CI container's empty collection answers 0 and means nothing. DEPLOY.md step 12 runs it by hand against the deployment's own database."
     },
@@ -421,6 +422,7 @@
     },
     "migrate-string-objectids.mjs": {
       "kind": "manual",
+      "documentedAs": "step",
       "documented": "DEPLOY.md",
       "why": "A pre-deploy repair, not a build check: it asks a live database whether any of its nine ObjectId columns holds a string and rewrites the ones it can address, and a build has no such database and no rows to repair. It is the write side of check-objectid-columns.mjs - that one reports, this one converts - and it is run by hand after reading the report, which is why the report is the default and --apply is a flag. DEPLOY.md:219 is the step that names it.",
       "covers": "The seven order and case reference columns and the two `_id` columns the check reports, and nothing else. The check also reports five columns that are not order or case references - reviewReports.reviewId, BlogComment.blogId, BlogLike.blogId, BlogCommentReport.commentId and notifications.receiverId - and this repair does not touch them: they are not on a refusal path, so a string there costs a list or a duplicate check rather than a guard, and converting one is a person's call rather than a step before a deploy. Without an argument it writes nothing: every offending row is printed with the value a person recognises it by and what the run would do with it. --apply converts each convertible row with the server-side update pipeline in the same write that matches it, after recording the original value in objectid_migration_backups under a deterministic _id; a re-run treats an existing backup as recorded and re-arms it rather than writing a second. --revert puts every recorded value back, but only where the column still holds what this migration wrote. A row whose referenced document does not exist is skipped and named; a row whose own _id is not an ObjectId is listed separately as unaddressable and left alone, and the run exits 2 when one of those rows is not recorded in scripts/objectid-unaddressable.baseline.json (0 when every one is, 1 for an apply failure or an unreadable baseline).",
@@ -434,6 +436,7 @@
     },
     "check-objectid-columns.mjs": {
       "kind": "manual",
+      "documentedAs": "step",
       "documented": "DEPLOY.md",
       "why": "A pre-deploy and pre-restore gate, not a build check: it asks a live database whether any row in a column declared @db.ObjectId holds something that is not one, and a build has no such database. It reads only and exits 0 when every row in the twelve reference columns is an ObjectId and every row whose own `_id` is not one is recorded in scripts/objectid-unaddressable.baseline.json. The two `_id` columns are acceptance-bearing and the twelve are hard, because they are not the same kind of fact: a string `userId`, `shopId`, `helpRequestId` or `orderId` is convertible and must be a plain red, while a string `_id` cannot be repaired by an update at all, so the one row kept on purpose is accepted by row id and any other reds.",
       "covers": "Every row of order_events.orderId, order_cases.orderId, orders.userId, orders.shopId, order_cases.userId, order_cases.shopId, order_cases.helpRequestId, reviewReports.reviewId, BlogComment.blogId, BlogLike.blogId, BlogCommentReport.commentId, notifications.receiverId, orders._id and order_cases._id, grouped by BSON type: a group that is not objectId is printed with its count, then up to ten offending rows with the id, the column's value and the field a person recognises the row by, and the run exits 1 naming how many of the fourteen columns are affected. The two `_id` entries print the row's own id twice on the detail line, which is cosmetic and not a second finding. For those two columns it then compares the rows' own ids against scripts/objectid-unaddressable.baseline.json, one directionally: a recorded row is printed as accepted and does not fail, an unrecorded row is printed by id and the run exits 1, and a recorded row this database has never seen is printed and not failed. The decision is one named predicate over the table, and --columns prints the fourteen entries with it applied and touches no database, so the routing is pinned as an answer over the whole table rather than as a string in the source.",
@@ -452,6 +455,7 @@
     },
     "check-email-case-duplicates.mjs": {
       "kind": "manual",
+      "documentedAs": "step",
       "documented": "DEPLOY.md",
       "why": "A pre-deploy gate, not a build check - though its own --self-check does run in `npm run test:unit`, because a check that decides whether a deploy is safe has to be shown to fail rather than assumed to work: it asks the database whether every stored email address is already its own normalised form, and whether two rows collapse to one key when they are. It cannot run in CI, where there is no such database. It reads only, writes nothing, and exits 0 only when all three counts are zero - a pre-check that cannot see the data reports 2 rather than clean. The third is the divergence between `emailNormalised` and the row's own `email`: the indexed lookup answers on the field, so a row in that state is one where a login for address A reaches the row holding address B. The app cannot write it; a hand edit or a broken backfill can, and this is the only place that reads every row and can see the two disagree. Both comparisons run in JavaScript against the product's own helper rather than in an aggregation: MongoDB's $toLower is ASCII-only, so an aggregation would call a non-ASCII row unnormalised that the product treats as clean, and would miss two non-ASCII addresses that collapse to one key - a false all-clear on the collision question, which is the dangerous one."
     },

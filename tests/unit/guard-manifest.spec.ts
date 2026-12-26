@@ -324,6 +324,39 @@ describe("the script register", () => {
     expect(codes(audit("step", prose))).toEqual(["UNDOCUMENTED_STEP"]);
   });
 
+  it("holds every manual script DEPLOY.md documents to a numbered step, because that document is a checklist", () => {
+    // The claim is about this repository's own document, so the real manifest and the real DEPLOY.md
+    // are read rather than a fixture. DEPLOY.md numbers its sections and its steps, so the stronger
+    // rule is available to every script it documents - and four of them did not declare it, which is
+    // what this case catches: with no declaration the weaker line rule accepts a command in an aside,
+    // and a reader following the checklist meets a sentence instead of a step.
+    const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "scripts/guard-manifest.json"), "utf8"));
+    const documented = Object.entries<any>(manifest.scripts).filter(
+      ([, entry]) => entry.kind === "manual" && entry.documented === "DEPLOY.md",
+    );
+    expect(documented.length).toBeGreaterThan(0);
+    expect(documented.filter(([, entry]) => entry.documentedAs !== "step").map(([name]) => name)).toEqual([]);
+
+    // And the declaration is true of the document as it stands rather than a claim about intent: move
+    // one of those commands out of its numbered step, keeping the name in prose, and the gate names it.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "guard-manifest-deploy-"));
+    for (const name of fs.readdirSync(ROOT)) {
+      if (name === "DEPLOY.md" || name === "node_modules" || name === ".git") continue;
+      fs.symlinkSync(path.join(ROOT, name), path.join(dir, name));
+    }
+    const deploy = fs.readFileSync(path.join(ROOT, "DEPLOY.md"), "utf8");
+    const command = /^.*node scripts\/check-objectid-columns\.mjs.*\n/m;
+    expect(deploy).toMatch(command);
+    const moved =
+      deploy.replace(command, "") +
+      "\n## Notes\n\nFor reference, `node scripts/check-objectid-columns.mjs` names each column and the rows in it.\n";
+    fs.writeFileSync(path.join(dir, "DEPLOY.md"), moved);
+
+    const result = audit({ rootDir: dir, manifest: manifest.scripts });
+    const named = result.findings.filter((finding: any) => finding.script === "check-objectid-columns.mjs");
+    expect(named.map((finding: any) => finding.code)).toEqual(["UNDOCUMENTED_STEP"]);
+  });
+
   it("fails when a manual gate has no reason a reviewer can argue with", () => {
     const manifest = { ...base(), "check-open-cases-per-order.mjs": { kind: "manual", documented: "DEPLOY.md", why: "manual" } };
     const result = tree({
