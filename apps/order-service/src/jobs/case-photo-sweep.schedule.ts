@@ -17,7 +17,13 @@ import { runCasePhotoSweep } from "./case-photo-sweep.job";
 const logger = createLogger("order-service");
 const LOCK_MS = 6 * 60 * 60 * 1000;
 
-// max-gap: 1d
+// max-gap: 25h
+//
+// 25 hours, not a day, and the extra hour is the Cairo fall-back night: this job runs at 03:00 in
+// `Africa/Cairo`, so on the night the clock goes back the gap between two runs is 25 hours. The
+// guard walks the schedule's own zone and measured it (2027-10-29 is the first), so the declaration
+// says what the job does rather than what a UTC walk would like it to do. It stays a tight number on
+// purpose: a run that is skipped gives 49 hours, which still fails here.
 export const casePhotoSweepJob = scheduleJob(
   "case-photo-sweep",
   "0 3 * * *",

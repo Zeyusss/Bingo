@@ -1,0 +1,9 @@
+// A daily job on a clock with a daylight-saving transition, declaring a day.
+//
+// The shape case-photo-sweep had: 03:00 every day in Africa/Cairo, declared at 1d. The Cairo
+// fall-back night makes one gap 25 hours, so the declaration is one hour short once a year - and a
+// walk in UTC cannot see it. This fixture is the red the zone-aware walk exists to produce.
+// max-gap: 1d
+export const dailyInCairo = scheduleJob("daily-in-cairo", "0 3 * * *", async () => {}, {
+  timezone: "Africa/Cairo",
+});

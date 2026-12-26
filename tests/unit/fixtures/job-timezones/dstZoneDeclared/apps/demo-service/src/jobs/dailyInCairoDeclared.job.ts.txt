@@ -1,0 +1,9 @@
+// The same job with the declaration its own clock justifies.
+//
+// 25 hours is the longest gap a 03:00 Africa/Cairo daily run actually has, and it is still tight
+// enough to catch a skipped day: a missed run gives 49 hours. This is the control that keeps the
+// zone-aware walk from being satisfied by a declaration nobody could fail.
+// max-gap: 25h
+export const dailyInCairoDeclared = scheduleJob("daily-in-cairo-declared", "0 3 * * *", async () => {}, {
+  timezone: "Africa/Cairo",
+});

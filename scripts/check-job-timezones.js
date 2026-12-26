@@ -361,11 +361,63 @@ const WALK_FROM = Date.UTC(2026, 10, 1);
 const WALK_TO = Date.UTC(2028, 3, 1);
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+// A wall-clock time in a zone, as the instant it names.
+//
+// Two passes: the offset at the naive instant is a guess, and the offset at the instant that guess
+// produces is the answer. One pass is wrong inside the hour a transition falls in, which is the only
+// hour this whole function exists for.
+const zoneOffsetMs = (t, zone) => {
+  const parts = {};
+  const formatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone: zone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  for (const part of formatter.formatToParts(new Date(t))) parts[part.type] = part.value;
+  // Intl renders midnight as 24 in some locales; "en-CA" does, and 24:00 is the next day.
+  const hour = parts.hour === "24" ? "00" : parts.hour;
+  return Date.UTC(+parts.year, +parts.month - 1, +parts.day, +hour, +parts.minute) - t;
+};
+
+const wallToUtc = (y, m, d, hour, minute, zone) => {
+  const naive = Date.UTC(y, m - 1, d, hour, minute);
+  return naive - zoneOffsetMs(naive - zoneOffsetMs(naive, zone), zone);
+};
+
+/** The local calendar date and weekday at an instant, in a zone. */
+const zoneDay = (t, zone) => {
+  const parts = {};
+  const formatter = new Intl.DateTimeFormat("en-CA", {
+    timeZone: zone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  for (const part of formatter.formatToParts(new Date(t))) parts[part.type] = part.value;
+  const y = +parts.year;
+  const m = +parts.month;
+  const d = +parts.day;
+  return { y, m, d, weekday: new Date(Date.UTC(y, m - 1, d)).getUTCDay() };
+};
+
 // The longest stretch between two consecutive fires, in minutes, over the window.
 // Fires are walked in order and the gap is taken as each one arrives, so nothing
 // proportional to the number of fires is kept: "*/2 * * * *" is a quarter of a
 // million fires in this span and it costs one loop.
-const gapWalk = (cron) => {
+//
+// The walk reads the schedule's own zone. A cron in a zone is a promise about that zone's clock, and
+// a clock with a daylight-saving transition has a day that is 23 or 25 hours long: a daily job on
+// `Africa/Cairo` fires 25 hours apart across the fall-back night and 23 hours apart across the
+// spring-forward one, and a walk in UTC reports 24 for both. That is the row this parameter closes -
+// the declaration is a claim a person's clock can check, so the walk measures the person's clock.
+//
+// A zone this cannot resolve is a finding, not a silent UTC: the caller reports it rather than
+// measuring a clock the job does not run on.
+const gapWalk = (cron, zone = null) => {
   const fields = String(cron).trim().split(/\s+/);
   if (fields.length !== 5) return null;
   const minutes = parseField(fields[0], 0, 59);
@@ -385,16 +437,43 @@ const gapWalk = (cron) => {
   let last = null;
   let worst = 0;
   let fires = 0;
-  for (let day = WALK_FROM; day < WALK_TO; day += DAY_MS) {
-    const at = new Date(day);
-    if (!months.has(at.getUTCMonth() + 1)) continue;
-    const domOk = days.has(at.getUTCDate());
-    const dowOk = weekdays.has(at.getUTCDay());
+  const zoned = typeof zone === "string" && zone.length > 0;
+  let zoneError = null;
+  if (zoned) {
+    try {
+      // A zone is resolvable or this throws; asking once here keeps the throw out of the loop.
+      zoneOffsetMs(WALK_FROM, zone);
+    } catch (error) {
+      zoneError = String(error && error.message ? error.message : error);
+    }
+  }
+  if (zoneError) return { worstMinutes: 0, fires: 0, zoneError };
+  // The local days the window touches, so a 25-hour day is walked once rather than twice or not at
+  // all: stepping by a fixed day in UTC lands on some local dates twice across a transition.
+  const seenDays = new Set();
+  for (let day = WALK_FROM - DAY_MS; day < WALK_TO + DAY_MS; day += DAY_MS) {
+    const utcAt = new Date(day);
+    const local = zoned
+      ? zoneDay(day, zone)
+      : {
+          y: utcAt.getUTCFullYear(),
+          m: utcAt.getUTCMonth() + 1,
+          d: utcAt.getUTCDate(),
+          weekday: utcAt.getUTCDay(),
+        };
+    const key = `${local.y}-${local.m}-${local.d}`;
+    if (seenDays.has(key)) continue;
+    seenDays.add(key);
+    if (!months.has(local.m)) continue;
+    const domOk = days.has(local.d);
+    const dowOk = weekdays.has(local.weekday);
     const dayOk = domStar && dowStar ? true : domStar ? dowOk : dowStar ? domOk : domOk || dowOk;
     if (!dayOk) continue;
     for (const h of hrs) {
       for (const m of mins) {
-        const t = day + h * 60 * 60 * 1000 + m * 60 * 1000;
+        const t = zoned
+          ? wallToUtc(local.y, local.m, local.d, h, m, zone)
+          : Date.UTC(local.y, local.m - 1, local.d, h, m);
         fires += 1;
         if (last !== null && t - last > worst) worst = t - last;
         last = t;
@@ -460,7 +539,11 @@ const scanJobTimezones = (root) => {
     // An unreadable cron is already a finding above, and a call whose timezone is
     // an expression has nothing to walk; both are reported where they are found.
     if (typeof cron !== "string") continue;
-    const walk = gapWalk(cron);
+    const walk = gapWalk(cron, zoneOf(call));
+    if (walk && walk.zoneError) {
+      unresolved.push(`${call.file}:${call.line} timezone could not be resolved, so its gap cannot be measured: ${walk.zoneError}`);
+      continue;
+    }
     if (!walk) {
       unresolved.push(`${call.file}:${call.line} cron "${cron}" is not a shape this walk can expand`);
       continue;

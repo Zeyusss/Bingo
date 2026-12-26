@@ -151,6 +151,51 @@ describe("the fixture trees", () => {
   });
 });
 
+describe("the clock the gap is measured on", () => {
+  // Row 650. The walk used to expand every cron in UTC, so a daily job on a daylight-saving clock
+  // measured a clean 24 hours while the clock it runs on had one 25-hour day a year. The zone is a
+  // real one and the transition is a real one: nothing here is mocked, and the number below is what
+  // `Africa/Cairo` actually does in this window rather than what a fixture was told to say.
+  it("measures a daily job in the zone it declares, not in UTC", () => {
+    expect(gapWalk("0 3 * * *").worstMinutes).toBe(24 * 60);
+    expect(gapWalk("0 3 * * *", "UTC").worstMinutes).toBe(24 * 60);
+    // Cairo falls back at the end of October, so one day between two 03:00 runs is 25 hours long.
+    expect(gapWalk("0 3 * * *", "Africa/Cairo").worstMinutes).toBe(25 * 60);
+    // The spring-forward day is the other direction, and it must not be reported as a longer gap.
+    expect(gapWalk("0 3 * * *", "Africa/Cairo").worstMinutes).toBeLessThan(26 * 60);
+  });
+
+  it("fails closed on a zone it cannot resolve, rather than measuring a UTC clock", () => {
+    const walk = gapWalk("0 3 * * *", "Mars/Olympus");
+    expect(walk.zoneError).toBeTruthy();
+    expect(walk.fires).toBe(0);
+  });
+
+  it("reports a daily job on a daylight-saving clock whose declaration a UTC walk would pass", () => {
+    const tree = materialise("dstZone");
+    try {
+      const result = scanJobTimezones(tree);
+      expect(result.overruns.map((entry: string) => entry.split(" ")[0])).toEqual([
+        "apps/demo-service/src/jobs/dailyInCairo.job.ts:7",
+      ]);
+      expect(result.overruns[0]).toContain("every 25h, and declares 1d");
+    } finally {
+      fs.rmSync(tree, { recursive: true, force: true });
+    }
+  });
+
+  it("passes the same job when it declares the gap its own clock has", () => {
+    const tree = materialise("dstZoneDeclared");
+    try {
+      const result = scanJobTimezones(tree);
+      expect(result.overruns).toEqual([]);
+      expect(result.offenders).toEqual([]);
+    } finally {
+      fs.rmSync(tree, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("this repository", () => {
   it("reads every app's job directory", () => {
     const { files } = scanJobTimezones(ROOT);

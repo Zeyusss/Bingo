@@ -43,6 +43,12 @@ export interface ScanResult {
 export interface GapWalk {
   worstMinutes: number;
   fires: number;
+  /**
+   * Set when the walk was given a zone and could not read it. The walk fails closed rather than
+   * measuring a gap on a clock it does not have: `worstMinutes` is 0 on this arm and the caller
+   * reports the zone as unresolved instead of reading the zero as a schedule that never fires.
+   */
+  zoneError?: string;
 }
 
 export const UNRESOLVED: symbol;
@@ -74,6 +80,7 @@ export function displayZoneOf(root: string): DisplayZone;
 export function jobFilesOnDisk(root: string): string[];
 export function unreadJobFiles(root: string, read: string[]): string[];
 export function declaredGap(text: string, callLine: number): number | null;
-export function gapWalk(cron: string): GapWalk;
+/** `zone` is the clock the schedule fires on; omitted, the walk reads the cron in UTC. */
+export function gapWalk(cron: string, zone?: string | symbol | null): GapWalk;
 export function parseField(raw: string, min: number, max: number): number[] | null;
 export function humanGap(minutes: number): string;
