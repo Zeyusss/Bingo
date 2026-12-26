@@ -468,6 +468,15 @@ const ALLOW = [
     reason:
       "The refund obligation written before the send, and the reason its record has two arms. It marks the row pending so a buyer's cancel cannot close the order as one nothing was paid on while the money is on its way back. What it must not do is price a row that already carries a figure: its record is `refundRecord(false, total)`, which assigns `refundedMinor` the order's whole total, and on a row carrying a part refund or a committed figure that restates a partial refund as a complete one - measured on a scratch row, which ended with `refundedMinor: 50000` beside `refundOwedMinor: 50000`. So the figure is written only where the read saw none, and a row that carries one gets the status and the identity alone. The status is still written because the window this record exists to close is the cancel door's, and that reads the status. This statement became walkable at the same time - the status-only arm is a literal, where the old single spread was one of the unresolved patch-builders - which is why the census found a site here it could not read before.",
   },
+  {
+    rule: "RS1",
+    file: "apps/order-service/src/utils/settle-pending-refund.ts",
+    fn: "settlePendingRefund",
+    stmt:
+      "const marked = await db.orders.updateMany({ where: { id: order.id, refundStatus: 'pending' }, data: { refundStatus: 'manual', refundProviderRefusedAt: new Date(now), refundNote: PROVIDER_REFUSED_REFUND_NOTE, }, });",
+    reason:
+      "The sweep's catch, answering a throw. A throw the provider marked as a refusal is an answer: nothing moved, a retry cannot change it, and the row is a hand refund, so it becomes `manual` with the stamp that says which answer it was and the refusal note - the same three fields the closes write for the same event (orders.ts:6699-6705, :9848-9862) and the same ones the day-old hand-off writes when it receives a refused row. It is pinned to `pending` alone, so a row another writer moved keeps its state and a miss reports a skip rather than claiming it. It does not write a cap: this pass has no new figure, and whatever cap the row carried stays. Written on 2026-12-26; the writer count for `refundStatus \"manual\"` goes from eight to nine with it, and the stamp census reads nine of nine deciding the stamp in the same write.",
+  },
 ];
 
 // ---------------------------------------------------------------------------

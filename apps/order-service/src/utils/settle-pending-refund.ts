@@ -4,7 +4,7 @@ import type { Prisma } from "@prisma/client";
 // provider-client imports that module carries: the job re-exports it.
 import { unset } from "@packages/libs/mongo/unset";
 import { chargebackLossAbsentWhere } from '@packages/utils/reconciliation-chargeback';
-import { orderTotalMinor, refundUnverifiedTransition, sameNumberAsRead, settledMarkerFor, UNVERIFIED_REFUND_NOTE } from './order-refund-record';
+import { hasProviderRefundRefusal, orderTotalMinor, refundUnverifiedTransition, sameNumberAsRead, settledMarkerFor, UNVERIFIED_REFUND_NOTE } from './order-refund-record';
 import { settledRefundMovement } from "@packages/utils/settled-refund-movement";
 import { formatEgp } from '@packages/utils/currency';
 import { refundPayoutPrice } from '@packages/utils/order-status';
@@ -1109,11 +1109,15 @@ export const settlePendingRefund = async (
   // together, so a row that says "unverified" has the event that dates it. The note is written here
   // once for the same reason: rewriting it would overwrite the escalated marker and make the
   // escalation fire on every pass after the band - one stuck refund, an admin told every half hour.
-  const markUnverified = async () => {
+  //
+  // The note is an argument because one caller has a truer sentence than the default: a refund the
+  // provider accepted whose recording failed is not a provider nobody could read, and telling a
+  // person the second when the first is true sends them to ask a question already answered.
+  const markUnverified = async (note?: string) => {
     const { event, data } = refundUnverifiedTransition(order.id, "pending-to-unverified", owedMinor, new Date(now));
     return recordOrderEventIn(db, event, {
       where: { id: order.id, AND: [refundableFrom('pending')] },
-      data,
+      data: note ? { ...data, refundNote: note } : data,
     });
   };
 
@@ -1620,32 +1624,91 @@ export const settlePendingRefund = async (
     return { state: 'manual' };
   } catch (error) {
     deps.logger.error(`[order-lifecycle] Retry of the refund for order ${order.id} failed: ${error}`);
-    // The provider's answer is kept on the order, not only in the log: if this
-    // order ends up with a person, the queue has to say what the provider said.
-    // The note is a nicety and the retry already counted, so neither outcome below
-    // changes what this returns. Both are said, because a note that was not written
-    // is what a person finds missing when they open the queue row.
-    try {
-      const noted = await db.orders.updateMany({
-        where: { id: order.id, refundStatus: 'pending' },
-        data: {
-          // What failed, named: an append that did not land leaves the refund accepted at the
-          // provider, so the note must not open by saying the attempt failed.
-          refundNote:
-            (error as any)?.name === 'RefundRecordingError'
-              ? `The refund was accepted, but recording it failed: ${String((error as any)?.message ?? error)}`
-              : `The last refund attempt failed: ${String((error as any)?.message ?? error)}`,
-        },
-      });
-      if (noted.count !== 1) {
-        deps.logger.warning?.(
-          `[order-lifecycle] Order ${order.id}: the failed-refund note was not written because the order is no longer refundStatus "pending"; another writer moved it first.`,
+    // A throw is not one fact, and this catch treated every throw as the same one: it wrote a note
+    // saying the attempt failed and returned "pending", so a refund the provider answered and
+    // refused sat in the retry queue for a question that cannot change, and a refund whose answer
+    // was lost - the money may have moved with it - sat there reading exactly the same. The closes
+    // have asked the marker since #2741 (`orders.ts:1418`, `:1787`, `shared.ts:469`); this is the
+    // same question on the arm that retries.
+    if (hasProviderRefundRefusal(error)) {
+      // The provider answered and said it will not send this refund. Nothing moved, a retry cannot
+      // change it, and the row is a hand refund a person sends another way - the state the closes
+      // write for the same event (`orders.ts:6699-6705`, `:9848-9862`), with the stamp that says
+      // which answer it was. Pinned to `pending`, so a row another writer moved keeps its state.
+      try {
+        const marked = await db.orders.updateMany({
+          where: { id: order.id, refundStatus: 'pending' },
+          data: {
+            refundStatus: 'manual',
+            refundProviderRefusedAt: new Date(now),
+            refundNote: PROVIDER_REFUSED_REFUND_NOTE,
+          },
+        });
+        if (marked.count !== 1) {
+          deps.logger.warning?.(
+            `[order-lifecycle] Order ${order.id}: the provider refused this refund, but the order is no longer refundStatus "pending"; another writer moved it first.`,
+          );
+        } else {
+          deps.logger.error(
+            `[order-lifecycle] Order ${order.id}: the payment provider refused the refund, so it is marked refundStatus "manual" and a person has to send it.`,
+          );
+          // The refusal is the fact the buyer has to read: the plain hand-over promise ("we will
+          // arrange the refund with you") is the sentence this arm must not send, because the
+          // provider has already said it will not send it.
+          await notifyBuyer('manual_refused');
+          return { state: 'manual' };
+        }
+      } catch (markError) {
+        deps.logger.error(
+          `[order-lifecycle] Order ${order.id}: the provider refused this refund and the manual hand-over could not be written (${markError}); the retry is still counted and the order stays pending.`,
         );
       }
-    } catch (noteError) {
+      return { state: 'pending' };
+    }
+    // No answer came back: a timeout, a dropped connection, a provider 500. The money may have moved
+    // with the reply, so the row must stop reading "pending" - the state that says a retry is what it
+    // is waiting for - and say instead that nobody can read the provider. It stays in the sweep
+    // (`pendingRefundSweepWhere` selects `unverified` too) and picks up the unverified clock, which
+    // escalates it to a person without letting anyone settle it by hand.
+    //
+    // One throw is not an unreadable provider: `RefundRecordingError` means the provider ACCEPTED the
+    // refund and recording it failed, so the money moved. The row still may not be settled by hand
+    // until somebody reads the provider, but the note has to say which of the two happened.
+    const recordingFailed = (error as any)?.name === 'RefundRecordingError';
+    const note = recordingFailed
+      ? `The refund was accepted, but recording it failed: ${String((error as any)?.message ?? error)}`
+      : undefined;
+    try {
+      const marked = await markUnverified(note);
+      if (!marked || marked.count !== 1) {
+        deps.logger.warning?.(
+          `[order-lifecycle] Order ${order.id}: the unverified mark was not written because the order is no longer refundStatus "pending"; another writer moved it first.`,
+        );
+      }
+    } catch (markError) {
+      // The transition commits through the log, so a log that is down leaves the row where it was.
+      // The note still lands, because a person opening the queue has to know what happened even when
+      // the state could not move - and it says which write failed rather than which answer came.
       deps.logger.error(
-        `[order-lifecycle] Order ${order.id}: the failed-refund note could not be written (${noteError}); the retry is still counted and the order stays pending.`,
+        `[order-lifecycle] Order ${order.id}: the refund could not be marked unverified (${markError}); the retry is still counted and the order stays pending.`,
       );
+      try {
+        const noted = await db.orders.updateMany({
+          where: { id: order.id, refundStatus: 'pending' },
+          data: {
+            refundNote: note ?? `The last refund attempt failed: ${String((error as any)?.message ?? error)}`,
+          },
+        });
+        if (noted.count !== 1) {
+          deps.logger.warning?.(
+            `[order-lifecycle] Order ${order.id}: the failed-refund note was not written because the order is no longer refundStatus "pending"; another writer moved it first.`,
+          );
+        }
+      } catch (noteError) {
+        deps.logger.error(
+          `[order-lifecycle] Order ${order.id}: the failed-refund note could not be written (${noteError}); the retry is still counted and the order stays pending.`,
+        );
+      }
     }
     if (attempts === 0) {
       await notifyBuyer('pending');

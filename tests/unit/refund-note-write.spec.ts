@@ -88,15 +88,23 @@ jest.mock("../../apps/order-service/src/utils/stock-reservation", () => ({
 
 import { settlePendingRefund } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 
-const isNoteWrite = (arg: any) =>
-  typeof arg?.data?.refundNote === "string" && arg.data.refundNote.startsWith("The last refund attempt failed");
+// The refusal's hand-over: the one write in this path that names a status. A throw with no marker no
+// longer writes a note at all - it marks the row unverified through the transition, whose own case is
+// in reconcile-refunds.spec.ts.
+const isNoteWrite = (arg: any) => arg?.data?.refundStatus === "manual";
 
 const run = async (noteWrite: () => Promise<any>) => {
   const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn() };
   const deps: any = {
     refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
     refundStateAtProvider: jest.fn().mockResolvedValue({ state: "none", refundIds: [] }),
-    processRefund: jest.fn().mockRejectedValue(new Error("provider timeout")),
+    // The provider answered and refused the send. That is the arm this file is about: an answer
+    // carries a hand-over, and the hand-over is the write whose failure used to vanish.
+    processRefund: jest.fn().mockRejectedValue(
+      Object.assign(new Error("Stripe answered refund failed for order order-1; the money was not returned."), {
+        providerRefusal: "failed",
+      }),
+    ),
     prisma: {
       orders: {
         updateMany: jest.fn(async (arg: any) => (isNoteWrite(arg) ? noteWrite() : { count: 1 })),
@@ -127,29 +135,36 @@ const run = async (noteWrite: () => Promise<any>) => {
   return { result, logger, deps };
 };
 
-describe("the failed-refund note write is not swallowed", () => {
+describe("the refused refund's hand-over write is not swallowed", () => {
   beforeEach(() => jest.clearAllMocks());
 
-  it("says so when the write throws, and the order still stays pending", async () => {
+  it("says so when the write throws, and the order stays where it was", async () => {
     const { result, logger } = await run(async () => {
       throw new Error("mongo down");
     });
+    // The row did not move, so nothing may claim it did: the next pass asks the same question and
+    // gets the same answer, and the log line is what tells a person the hand-over never landed.
     expect(result.state).toBe("pending");
     const lines = logger.error.mock.calls.map((c: any[]) => String(c[0]));
-    expect(lines.some((l: string) => l.includes("note could not be written") && l.includes("mongo down"))).toBe(true);
+    expect(
+      lines.some((l: string) => l.includes("manual hand-over could not be written") && l.includes("mongo down")),
+    ).toBe(true);
   });
 
   it("says so when the write matches nothing because the order left pending", async () => {
     const { result, logger } = await run(async () => ({ count: 0 }));
     expect(result.state).toBe("pending");
     const lines = logger.warning.mock.calls.map((c: any[]) => String(c[0]));
-    expect(lines.some((l: string) => l.includes("note was not written") && l.includes("order-1"))).toBe(true);
+    expect(lines.some((l: string) => l.includes("no longer refundStatus") && l.includes("order-1"))).toBe(true);
   });
 
-  it("stays quiet about the note when the write lands", async () => {
-    const { result, logger } = await run(async () => ({ count: 1 }));
-    expect(result.state).toBe("pending");
+  it("hands the row to a person when the write lands, and tells the buyer", async () => {
+    const { result, logger, deps } = await run(async () => ({ count: 1 }));
+    expect(result.state).toBe("manual");
     const all = [...logger.warning.mock.calls, ...logger.error.mock.calls].map((c: any[]) => String(c[0]));
-    expect(all.some((l: string) => l.includes("failed-refund note"))).toBe(false);
+    expect(
+      all.some((l: string) => l.includes("hand-over could not be written") || l.includes("no longer refundStatus")),
+    ).toBe(false);
+    expect(deps.prisma.notifications.create).toHaveBeenCalledTimes(1);
   });
 });

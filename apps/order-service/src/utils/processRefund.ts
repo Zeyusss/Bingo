@@ -496,11 +496,17 @@ export const processRefund = async (
   // provider refused, so nothing moved - while a timeout or a 500 is no answer at all and the money
   // may have moved with the reply lost. Callers that treat every throw as "no money moved" keep
   // working unchanged; a caller that has to record which of the two happened reads this marker.
+  //
+  // Only the two words the provider itself uses are a refusal. Any other status - a value this build
+  // does not know, or none at all - is not an answer: stamping it `"failed"` made a caller record a
+  // refusal for a refund the provider may have taken, and now that a refusal parks the row out of
+  // the sweep, that would park a row whose money may have moved.
+  const refusal = status === "canceled" ? "cancelled" : status === "failed" ? "failed" : null;
   throw Object.assign(
     new Error(
       `Stripe answered refund ${String(status ?? "(no status)")} for order ${order.id}; the money was not returned.`,
     ),
-    { providerRefusal: status === "canceled" ? "cancelled" : "failed" },
+    refusal ? { providerRefusal: refusal } : {},
   );
 };
 

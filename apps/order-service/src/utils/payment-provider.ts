@@ -199,13 +199,21 @@ export const stripeProvider: PaymentProvider = {
         message: String(error?.message || "The payment provider refused this refund."),
       };
     }
+    // A returned result that is none of the three answers nothing, and it used to read "refused":
+    // the same lie as a throw with no marker, one line below it. `processRefund` only returns the
+    // three arms today, so this is unreachable until a fourth is added - which is exactly when a
+    // caller would act on it. A throw leaves the caller recording "unknown", which is the truth.
+    if (!result.manual && !result.refunded && !result.pending) {
+      throw new Error(
+        `Stripe returned no refund answer for order ${order.id}: none of manual, refunded or pending, so whether the money moved is unknown.`,
+      );
+    }
     return {
       provider: "stripe",
-      answer: (result.manual ? "manual" : result.refunded ? "refunded" : result.pending ? "pending" : "refused") as
+      answer: (result.manual ? "manual" : result.refunded ? "refunded" : "pending") as
         | "manual"
         | "refunded"
-        | "pending"
-        | "refused",
+        | "pending",
       refunded: result.refunded,
       pending: result.pending,
       // Dropped here, a refund no machine will send reached the case decision as

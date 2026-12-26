@@ -161,6 +161,16 @@ describe("a provider answer carried out of the wrapper", () => {
     await expect(stripeProvider.refund(cardRequest)).rejects.toThrow("ETIMEDOUT");
   });
 
+  it("throws on a result that answers nothing, rather than calling it a refusal", async () => {
+    // The same lie as a throw with no marker, one line below it: a returned result that is none of
+    // manual, refunded or pending used to read "refused", so a caller recorded that the provider said
+    // no when the provider said nothing. Unreachable while `processRefund` returns three arms - and
+    // exactly what a fourth arm would hit on the day it is added.
+    processRefund.mockResolvedValueOnce({ refunded: false, pending: false, message: "no answer in here" });
+
+    await expect(stripeProvider.refund(cardRequest)).rejects.toThrow(/no refund answer/i);
+  });
+
   it("names the answers that moved the money or owe it", async () => {
     processRefund.mockResolvedValueOnce({ refunded: true, pending: false, message: "Stripe refund issued successfully." });
     await expect(stripeProvider.refund(cardRequest)).resolves.toMatchObject({ answer: "refunded", refunded: true });

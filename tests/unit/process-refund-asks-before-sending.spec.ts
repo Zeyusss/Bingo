@@ -226,3 +226,36 @@ it("asks the provider nothing for a paymob order, for the same reason", async ()
   expect(create).not.toHaveBeenCalled();
   expect(result.manual).toBe(true);
 });
+
+describe("the marker a thrown provider answer carries", () => {
+  beforeEach(() => {
+    // No live refund on the intent, so the send goes out and the answer is what this file is about.
+    list.mockResolvedValue({ data: [] });
+  });
+
+  it("marks failed and canceled as refusals, and nothing else", async () => {
+    create.mockResolvedValueOnce({ id: "re_f", status: "failed" });
+    await expect(processRefund(order)).rejects.toMatchObject({ providerRefusal: "failed" });
+
+    create.mockResolvedValueOnce({ id: "re_c", status: "canceled" });
+    await expect(processRefund(order)).rejects.toMatchObject({ providerRefusal: "cancelled" });
+  });
+
+  it("carries no marker for a status this build does not know, because that is not an answer", async () => {
+    // `"failed"` used to be stamped on every status that was not succeeded, pending, requires_action
+    // or canceled - including none at all. A caller reading that marker records a refusal for a
+    // refund the provider may have taken, and since a refusal parks the row out of the sweep, that
+    // would park a row whose money may have moved.
+    create.mockResolvedValueOnce({ id: "re_x", status: "weird_new_status" });
+    const unknown = await processRefund(order).catch((error) => error);
+    expect(unknown).toBeInstanceOf(Error);
+    expect(unknown.providerRefusal).toBeUndefined();
+    expect(String(unknown.message)).toContain("weird_new_status");
+
+    create.mockResolvedValueOnce({ id: "re_n" });
+    const absent = await processRefund(order).catch((error) => error);
+    expect(absent).toBeInstanceOf(Error);
+    expect(absent.providerRefusal).toBeUndefined();
+    expect(String(absent.message)).toContain("(no status)");
+  });
+});

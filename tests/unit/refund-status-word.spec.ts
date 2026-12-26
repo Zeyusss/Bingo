@@ -287,7 +287,11 @@ describe("on the tree it runs against", () => {
     // the write no longer prices a row whose figure is a case's. One more statement writing the
     // column, counted rather than exempted.
     // refundUnverifiedTransition adds one allow-listed writer of unverified.
-    expect(rs1.findings.length).toBe(32);
+    //
+    // 33 on 2026-12-26: the sweep's catch writes `manual` when the throw it caught was a provider
+    // refusal, so the tree writes one more statement of the column, and the entry beside it says
+    // why a refusal the provider named is an answer rather than a row nobody managed to ask about.
+    expect(rs1.findings.length).toBe(33);
   });
 
   it("would catch the word if a writer put it there", () => {

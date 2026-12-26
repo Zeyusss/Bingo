@@ -730,14 +730,17 @@ describe("settlePendingRefund", () => {
     expect(deps.processRefund).toHaveBeenCalledTimes(1);
   });
 
-  it("tells the buyer once when a retry fails, and keeps the order pending", async () => {
+  it("tells the buyer once when a retry fails, and marks the row unverified rather than pending", async () => {
     const deps = makeDeps({
       processRefund: jest.fn().mockRejectedValue(new Error("stripe down")),
     });
     const result = await settlePendingRefund(makeOrder(), deps);
 
     expect(result.state).toBe("pending");
-    expect(decisionWrites(deps)).toEqual([]);
+    // The row no longer keeps claiming that a retry is what it is waiting for: a call that never
+    // came back is an unreadable answer, and the unverified clock is what escalates it to a person.
+    // The buyer's notice is unchanged - it is sent on the first failed attempt either way.
+    expect(decisionWrites(deps).map((write: any) => write.data.refundStatus)).toEqual(["unverified"]);
     expect(titles(deps)).toEqual(["We are still confirming your refund"]);
 
     // The next attempt failing again does not send a second notice.
@@ -1367,6 +1370,78 @@ describe("an unverified refund", () => {
       }),
     );
     // The write must not be a "manual" one: that is the state a person settles from.
+    expect(statusWrites(deps).some((w: any) => w.data.refundStatus === "manual")).toBe(false);
+  });
+
+  it("hands a throw the provider refused to a person, in the state the closes write for the same answer", async () => {
+    // `processRefund` marks the thrown error with `providerRefusal` when the provider answered that it
+    // will not send this refund. That is an answer, not a lost one: nothing moved, a retry cannot change
+    // it, and the row is a hand refund - the state `orders.ts:6699-6705` and `:9848-9862` write for the
+    // same event, with the stamp that says which answer it was.
+    const refused = Object.assign(new Error("Stripe answered refund failed for order order-1; the money was not returned."), {
+      providerRefusal: "failed",
+    });
+    const deps = makeDeps({ processRefund: jest.fn().mockRejectedValue(refused) });
+    // Required here, not imported at the top: a top-level import of this module runs before the
+    // mocks above are initialised, which is the hoisting trap this file's imports already sit below.
+    const { PROVIDER_REFUSED_REFUND_NOTE } = require("../../apps/order-service/src/utils/settle-pending-refund");
+
+    const result = await settlePendingRefund(makeOrder(), deps);
+
+    expect(result.state).toBe("manual");
+    const handOver = statusWrites(deps).filter((write: any) => write.data.refundStatus === "manual");
+    expect(handOver).toHaveLength(1);
+    expect(handOver[0]).toEqual({
+      where: { id: "order-1", refundStatus: "pending" },
+      data: {
+        refundStatus: "manual",
+        refundProviderRefusedAt: expect.any(Date),
+        refundNote: PROVIDER_REFUSED_REFUND_NOTE,
+      },
+    });
+    // Not an unverified row: a refusal is a received answer, and the settle route's own guard is what
+    // stops anyone paying it before the provider has been read.
+    expect(statusWrites(deps).some((write: any) => write.data.refundStatus === "unverified")).toBe(false);
+    expect(deps.prisma.order_events.create).not.toHaveBeenCalled();
+    // And the buyer is told the sentence that says the provider refused, not the plain hand-over
+    // promise. The two arms share a title, so the title cannot tell them apart: `manual` and
+    // `manual_refused` differ in the message, and the plain promise is the one the provider has
+    // already said it will not keep.
+    expect(titles(deps)).toEqual(["We still owe you this refund"]);
+    const { HAND_REFUND_OWED_AFTER_PROVIDER_REFUSAL_SENTENCE, HAND_REFUND_OWED_SENTENCE } = require("../../packages/utils/refund-copy");
+    // The copy builder prefixes the order's own line, so the sentence is contained rather than equal.
+    expect(messages(deps)).toHaveLength(1);
+    expect(messages(deps)[0]).toContain(HAND_REFUND_OWED_AFTER_PROVIDER_REFUSAL_SENTENCE);
+    expect(messages(deps)[0]).not.toContain(HAND_REFUND_OWED_SENTENCE);
+  });
+
+  it("marks a throw that carries no answer as unverified, instead of leaving the row reading pending", async () => {
+    // A timeout, a dropped connection, a provider 500: the money may have moved with the reply that
+    // never came back. The row used to keep "pending" - the state that says a retry is what it is
+    // waiting for - with a note saying the attempt failed, which is the one thing nobody knows. The
+    // closes ask the marker (`hasProviderRefundRefusal`); this is the same question on the arm that
+    // retries, and a throw with no marker is an unreadable answer.
+    const deps = makeDeps({ processRefund: jest.fn().mockRejectedValue(new Error("provider timeout")) });
+
+    const result = await settlePendingRefund(makeOrder(), deps);
+
+    expect(result.state).toBe("pending");
+    expect(decisionWrites(deps)).toEqual([
+      {
+        where: { id: "order-1", AND: [{ OR: [{ refundStatus: { in: ["pending"] } }, { AND: [{ OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }] }] }] },
+        data: {
+          refundStatus: "unverified",
+          refundNote: UNVERIFIED_REFUND_NOTE,
+          stateProjection: expect.anything(),
+          lastEventAt: expect.any(Date),
+        },
+      },
+    ]);
+    // The fact is in the log, once, and the row did not become a hand settlement.
+    expect(deps.prisma.order_events.create).toHaveBeenCalledTimes(1);
+    expect(deps.prisma.order_events.create.mock.calls[0][0].data).toEqual(
+      expect.objectContaining({ orderId: "order-1", kind: "refund_unverified", actorType: "system" }),
+    );
     expect(statusWrites(deps).some((w: any) => w.data.refundStatus === "manual")).toBe(false);
   });
 

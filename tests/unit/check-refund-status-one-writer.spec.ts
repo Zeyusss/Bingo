@@ -195,7 +195,12 @@ describe("the refund-status check", () => {
     // The thirty-second is the status-only descriptor for an unread provider answer.
     // Its entry records the shared sweep transition and paid-order close without adding
     // an unresolved spread or treating the absence of an answer as a settlement.
-    expect(declared).toBe(32);
+    // The thirty-third is the sweep's catch, when the throw it caught was a provider refusal: the
+    // row becomes `manual` with the refusal stamp and the refusal note, pinned to `pending` so a row
+    // another writer moved keeps its state. It is a declared writer rather than a re-key, because
+    // the catch used to write a note and leave the row `pending` - a refusal the queue could not
+    // tell from a row nobody had managed to ask about.
+    expect(declared).toBe(33);
     const doubled = ALLOW.filter((entry: any) => entry.count);
     expect(doubled).toHaveLength(1);
     expect(doubled[0].fn).toBe("closeLostChargeback");
