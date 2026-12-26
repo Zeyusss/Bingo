@@ -24,13 +24,24 @@ const REQUIRED_PUBLIC_URL_VARS = [
   "NEXT_PUBLIC_SERVER_URI",
   "NEXT_PUBLIC_USER_UI_LINK",
 ];
+// What is missing, given an environment. A variable is missing when it is unset, empty, or set to
+// one of the two words JavaScript writes when a value is not there: Next inlines the text as
+// written, so `NEXT_PUBLIC_X=undefined` bakes the word into every URL that interpolates it and a
+// build that exported the string rather than the address shipped `/undefined/signup` in the user
+// UI. The empty check alone passed that build, which is why this asks about the words too.
+const missingPublicUrlVars = (env) =>
+  REQUIRED_PUBLIC_URL_VARS.filter((name) => {
+    const value = String(env[name] ?? "").trim();
+    return value === "" || value === "undefined" || value === "null";
+  });
 if (process.env.NODE_ENV === "production") {
-  const missing = REQUIRED_PUBLIC_URL_VARS.filter((name) => String(process.env[name] ?? "").trim() === "");
+  const missing = missingPublicUrlVars(process.env);
   if (missing.length > 0) {
     throw new Error(
-      `[build] ${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} unset or empty. Next ` +
-        "inlines NEXT_PUBLIC_ values at build time, so an unset one becomes the literal string " +
-        '"undefined" inside every URL that interpolates it. Set it before `next build`.',
+      `[build] ${missing.join(", ")} ${missing.length === 1 ? "is" : "are"} unset, empty, or set ` +
+        'to the literal string "undefined" or "null". Next inlines NEXT_PUBLIC_ values at build ' +
+        "time, so such a value becomes that word inside every URL that interpolates it. Set it " +
+        "before `next build`.",
     );
   }
 }
@@ -125,3 +136,6 @@ const plugins = [
 ];
 
 module.exports = composePlugins(...plugins)(nextConfig);
+// Exported for the unit case that pins the six inputs: the build throws before this line is
+// reached, so a caller has to be able to ask the predicate directly.
+module.exports.missingPublicUrlVars = missingPublicUrlVars;
