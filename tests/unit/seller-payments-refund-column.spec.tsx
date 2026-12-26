@@ -173,6 +173,26 @@ describe("the refund amount on the seller's payments table", () => {
     expect(cellsOf()[3]).toContain("30.00");
   });
 
+  it("prints the figure the summary was priced from when the row carries the server's reading", async () => {
+    // The row the endpoint priced from the fold: no cap column, and an `owedReading` the server
+    // built from the snapshot it does not put on the wire. The cell read the column alone, so it
+    // answered "No cap recorded" about a row the total above it had just added 90.00 for.
+    http.get.mockResolvedValue(
+      payload([
+        row("fold", {
+          refundedMinor: 0,
+          refundSettledMinor: 0,
+          refundOwedMinor: null,
+          refundStatus: "manual",
+          owedReading: { kind: "priced", owedMinor: 9000 },
+        }),
+      ]),
+    );
+    renderPage();
+    await waitFor(() => expect(text()).toContain("450.00"));
+    expect(cellsOf(0)[OWED]).toContain("90.00");
+  });
+
   it("names an unpriceable debt and one the provider has not confirmed, instead of a dash", async () => {
     // A dash reads as "nothing here". A row nobody could price is not nothing - the badge
     // above the table counts it - and a row the provider has not answered for is not a debt
@@ -218,6 +238,22 @@ describe("the refund amount on the seller's payments table", () => {
     // And the words that contradicted the figure are gone from the row entirely.
     expect(cells.join(" ")).not.toContain("not recorded");
     expect(cells.join(" ")).not.toContain("Not priced");
+  });
+
+  it("keeps the local read for a row from a payload that carries no reading", async () => {
+    // The fallback half of the cell: a row that arrives without `owedReading` is every row of an
+    // older payload, and it must still be priced from its own column - and still say so when the
+    // column cannot price it. Without this the fallback is a word in a comment.
+    http.get.mockResolvedValue(
+      payload([
+        row("old-priced", { refundedMinor: 0, refundSettledMinor: 0, refundOwedMinor: 5000, refundStatus: "manual" }),
+        row("old-unpriced", { refundedMinor: 0, refundSettledMinor: 0, refundOwedMinor: null, refundStatus: "manual" }),
+      ]),
+    );
+    renderPage();
+    await waitFor(() => expect(text()).toContain("450.00"));
+    expect(cellsOf(0)[OWED]).toContain("50.00");
+    expect(cellsOf(1)[OWED]).toBe("No cap recorded");
   });
 
   it("renders both columns on every table, so the table does not reflow between pages", async () => {

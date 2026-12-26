@@ -33,6 +33,7 @@ import {
 } from "../../apps/order-service/src/controllers/order";
 import { getSellerOrders } from "../../apps/order-service/src/controllers/order/orders";
 import { PLATFORM_FEE_RATE, platformFeeMinorUnits } from "@packages/utils/platform-fee";
+import { EMPTY_ORDER_STATE } from "@packages/utils/order-state";
 import { withShopScope } from "../../packages/utils/shop-scoped-orders";
 
 const db = prisma as any;
@@ -153,6 +154,44 @@ describe("getSellerPayments summary", () => {
     expect(res.body.summary.totalPayments).toBe(3);
     expect(res.body.summary.totalRevenue).toBe(2700);
     expect(res.body.summary.owedTotal).toBe(0);
+  });
+
+  it("prices a row the snapshot carries a commitment for, instead of counting it unknown", async () => {
+    // The row this cut is about: no cap column, and a fold that carries the commitment. The loop
+    // called `refundOwedReading(order)` with no log, so this row answered `unpriced` and landed in
+    // `owedUnknownCount` while the same endpoint built the fold sixty lines below and handed it to
+    // the payload - the seller's own summary saying "one refund nobody priced" about a row whose
+    // order card printed the figure.
+    //
+    // The second row is the control and it is the half that keeps the fix honest: no snapshot at
+    // all, so the fold is null and the row stays unknown. A fix that priced both would be reading
+    // a commitment out of nothing.
+    const snapshot = { ...EMPTY_ORDER_STATE, version: 1, committedMinor: 9000, refundedMinor: 0 };
+    const rows = [
+      {
+        ...pageOrder("priced-by-the-fold", 300),
+        refundStatus: "manual",
+        refundOwedMinor: null,
+        stateProjection: snapshot,
+        stateVersion: 1,
+      },
+      { ...pageOrder("no-snapshot", 300), refundStatus: "manual", refundOwedMinor: null },
+    ];
+    db.orders.findMany.mockImplementation(async (args: any) => (args?.take ? rows : rows));
+
+    const { res } = await call();
+
+    expect(res.body.summary.owedTotal).toBe(90);
+    expect(res.body.summary.owedUnknownCount).toBe(1);
+
+    // And the row itself carries the reading the total was priced from, so the Owed column under
+    // the total cannot print "No cap recorded" about a row the total just priced. Without this the
+    // summary and the row beside it disagree - the exact defect the comment above the total is
+    // about, moved one layer out.
+    const priced = res.body.payments.find((payment: any) => payment.id === "priced-by-the-fold");
+    const unpriced = res.body.payments.find((payment: any) => payment.id === "no-snapshot");
+    expect(priced.owedReading).toEqual({ kind: "priced", owedMinor: 9000 });
+    expect(unpriced.owedReading).toEqual({ kind: "unpriced" });
   });
 
   it("still reports a queued refund on the tile", async () => {

@@ -280,7 +280,16 @@ export const getSellerPayments = async (
       // order card named no figure at all. Two surfaces, opposite errors, one row. The
       // total now sums only what it can price, and the count beside it says how many rows
       // it could not. Same shape as `unrecordedFeePayments` below, for the same reason.
-      const owedReading = refundOwedReading(order);
+      // The fold, for the same reason the page below builds it: a row whose cap column is absent
+      // and whose snapshot carries the commitment is money owed, not a row nobody can price. The
+      // snapshot is already on this query (`NET_MONEY_SELECT`), so this reads it rather than
+      // asking for it. It narrows the gap rather than closing it - the fold is the snapshot
+      // replayed with an empty events array, so a row whose snapshot predates the commitment is
+      // still unpriced here.
+      const owedReading = refundOwedReading(
+        order,
+        orderStateForScreen(order.stateProjection, order.stateVersion, []),
+      );
       if (owedReading.kind === "priced") {
         owedTotal += owedReading.owedMinor / 100;
       } else if (owedReading.kind === "verifying") {
@@ -339,10 +348,21 @@ export const getSellerPayments = async (
           // Same fold as the figures above: the snapshot the money is priced from is the one the
           // word is read from, so a row the fold says was refunded in full cannot print a green
           // "Paid" beside an earning of 0.
-          paymentWord: sellerPaymentWordOf({
-            ...order,
-            state: orderStateForScreen(order.stateProjection, order.stateVersion, []),
-          }),
+          // The same fold, built once and used for both fields: the word and the reading are two
+          // readings of one state, and building it twice is how they come to disagree.
+          ...(() => {
+            const state = orderStateForScreen(order.stateProjection, order.stateVersion, []);
+            return {
+              paymentWord: sellerPaymentWordOf({ ...order, state }),
+              owedReading: refundOwedReading(order, state),
+              // The row's own reading, so the page's Owed column prints the figure the summary
+              // above it was priced from. Without this the endpoint priced a row from the fold and
+              // the cell beside it answered "No cap recorded" from the column alone - the total and
+              // the row under it disagreeing, which is the defect the comment above the total is
+              // about, one layer out.
+
+            };
+          })(),
         };
       }),
       pagination: {

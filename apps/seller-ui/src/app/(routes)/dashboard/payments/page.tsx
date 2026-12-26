@@ -313,7 +313,11 @@ const SellerPayments = () => {
         // and made the header row taller than the body.
         header: 'Owed back',
         cell: ({ row }: any) => {
-          const reading = refundOwedReading(row.original);
+          // The server's reading when the row carries one: it is the same reading the summary
+          // above was priced from, and it is the only one that can see the fold - the endpoint
+          // does not put the snapshot on the wire. The local read stays for a row that arrives
+          // without one, which is every row of an older payload.
+          const reading = row.original?.owedReading ?? refundOwedReading(row.original);
           if (reading.kind === "priced") {
             return <span className="text-gray-700 font-semibold">{formatEgp(reading.owedMinor / 100)}</span>;
           }
