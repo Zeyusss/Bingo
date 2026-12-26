@@ -175,4 +175,33 @@ describe("admin payments money columns", () => {
       expect(text).toContain("refund pending");
     });
   });
+
+  it("says a row could not be priced rather than that it was not paid", async () => {
+    // The unpriced row the handler now returns carries `tookMoney: null`, and the
+    // page's money cells test `!tookMoney` for "Not paid". Both cells check
+    // `unpriced` first, so the row reads "Could not be priced" - but nothing pinned
+    // that order, and swapping the two branches would print a claim about money
+    // nobody could read with every existing case still green.
+    getMock.mockResolvedValue(
+      payload([
+        row("a7", {
+          unpriced: true,
+          unpricedStep: "the money figures",
+          platformFee: null,
+          sellerEarning: null,
+          tookMoney: null,
+          feeRecorded: null,
+          paymentWord: null,
+        }),
+      ]),
+    );
+
+    renderPage();
+
+    await waitFor(() => {
+      const text = document.body.textContent || "";
+      expect(text).toContain("Could not be priced");
+      expect(text).not.toContain("Not paid");
+    });
+  });
 });
