@@ -68,6 +68,13 @@ const FilterSidebar: React.FC<FilterSidebarProps> = ({
   // the ceiling is now the most expensive thing actually on sale.
   const MAX = priceCeiling;
   const sidebarRef = useRef<HTMLDivElement>(null);
+  // The control the drawer was opened from, and the control inside it that takes focus on open.
+  // The panel sits BEFORE the button that opens it in the page (`products/page.tsx`: the sidebar at
+  // :508, the toolbar's Filters button at :542), so a forward Tab from that button never enters the
+  // panel - it walks the results behind the dimmed backdrop, which is what the keyboard run
+  // measured. No DOM order fixes that; focus has to be moved in and given back.
+  const openerRef = useRef<HTMLElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
 
 
 
@@ -101,6 +108,28 @@ const FilterSidebar: React.FC<FilterSidebarProps> = ({
     return () => release();
   }, [isOpen]);
 
+  // Focus in on open, back to the opener on close - one effect, so every close path is covered:
+  // the Close control, the backdrop, the click outside, and Escape (which calls the same
+  // `onClose`). The opener is read when the panel opens rather than passed in, because anything
+  // that flips `isOpen` can be the opener.
+  useEffect(() => {
+    if (!isOpen) return;
+    if (typeof document === 'undefined') return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    openerRef.current = opener;
+    // The Close control is the panel's first focusable element and the one a keyboard reader needs
+    // to leave by, so it is the target rather than the container: landing on a `div` announces
+    // nothing and leaves the next Tab to the browser's guess.
+    closeButtonRef.current?.focus();
+    return () => {
+      const back = openerRef.current;
+      openerRef.current = null;
+      // Only useful while the control is still on the page: a drawer whose opener the close itself
+      // re-rendered away would otherwise throw focus at `body`.
+      if (back && document.contains(back)) back.focus();
+    };
+  }, [isOpen]);
+
   // Escape closes the panel, from one hook shared with the shop filter and the mobile drawer.
   useEscapeToClose(isOpen, onClose);
 
@@ -120,9 +149,16 @@ const FilterSidebar: React.FC<FilterSidebarProps> = ({
           own Close button past the right edge and left no strip of the inset-0 backdrop to tap -
           a dead end with no exit on screen. The width stays 500px wherever there is room for it,
           and never takes more than 85% of the viewport, so both exits stay reachable. */}
+      {/* role and name, and deliberately no aria-modal: the attribute tells assistive technology
+          that everything outside the dialog is unavailable, and nothing in this panel traps Tab, so
+          the results behind the backdrop stay reachable. `SearchFiltersModal` is the shape that
+          does trap it - role, aria-modal, a keydown handler and a focusable set computed at the
+          keypress - and a trap belongs with its own cases rather than riding a focus fix. */}
       <div
         ref={sidebarRef}
         data-testid="catalogue-filter-panel"
+        role="dialog"
+        aria-label="Filters"
         className={`fixed top-0 left-0 h-full w-[500px] max-w-[85vw] bg-white shadow-2xl z-50 transform transition-transform duration-300 ease-in-out ${
           isOpen ? 'translate-x-0' : '-translate-x-full'
         } overflow-y-auto`}
@@ -130,6 +166,7 @@ const FilterSidebar: React.FC<FilterSidebarProps> = ({
         <div className="sticky top-0 bg-white border-b border-gray-200 p-4 flex items-center justify-between">
           <h2 className="text-xl font-semibold text-gray-900">Filters</h2>
           <button
+            ref={closeButtonRef}
             onClick={onClose}
             className="p-2 hover:bg-gray-100 rounded-full transition-colors"
             aria-label="Close filters"
@@ -312,6 +349,14 @@ const FilterSidebar: React.FC<FilterSidebarProps> = ({
               </div>
             </div>
           </div>
+          {/* Drawn only when there is a colour to draw. `colorsWithCount` is fed by
+              `/product/api/colors-with-count`, which counts `products.colors` - a column the schema
+              defaults to `[]` and no product-creating screen in either app ever writes, so on a
+              shop made through the seller UI the list is empty and this section offered a filter
+              with nothing behind it, reading "0 colors available". The search text keeps it drawn
+              while a search is typed, so clearing a search cannot make the box vanish under the
+              reader. */}
+          {(filteredColors.length > 0 || colorSearch.trim() !== '') && (
           <div>
             <h3 className="text-lg font-medium text-gray-800 border-b border-gray-200 pb-3 mb-4">
               Color
@@ -401,6 +446,7 @@ const FilterSidebar: React.FC<FilterSidebarProps> = ({
             </div>
           </div>
 
+          )}
           <div>
             <h3 className="text-lg font-medium text-gray-800 border-b border-gray-200 pb-3 mb-4">
               Size
