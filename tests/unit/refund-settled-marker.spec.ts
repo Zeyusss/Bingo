@@ -510,4 +510,30 @@ describe("a raise on a row whose record is ahead of the order's total", () => {
     expect(raised).toEqual({ ok: true, refundedTotal: 400_00 });
     expect(settled(double)).toHaveLength(0);
   });
+  it("states the movement when the marker stands partway and the record is ahead", async () => {
+    // The three figures on one row, all different: the record says 400.00, the order's total is
+    // 300.00, and the marker has already counted 200.00 of it. This raise moves the last 100.00, so
+    // the event names 100.00 - not the record, not the total, and not the zero the column's own
+    // increment is. It is the only case in this family where the movement differs from both other
+    // figures: with the marker at nothing the movement and the total coincide, and with the marker
+    // at the total nothing is written, so a change that states either of those instead of the
+    // movement passes there by coincidence and reds here.
+    const { tx, double } = install(
+      orderRow({ total: 300, refundedMinor: 400_00, refundSettledMinor: 200_00, refundStatus: "manual_pending" }),
+    );
+
+    const raised = await raiseRefundedMinorToTotal({ tx, orderId: "order-refund-1", totalMinor: TOTAL_MINOR, refundIds: ["re_4"] });
+
+    expect(raised).toEqual({ ok: true, refundedTotal: 400_00 });
+    expect(double.rows.orders[0].refundedMinor).toBe(400_00);
+    expect(double.rows.orders[0].refundSettledMinor).toBe(TOTAL_MINOR);
+    const events = settled(double);
+    expect(events).toHaveLength(1);
+    expect(events[0].data.amountMinor).toBe(100_00);
+    // Named as the two figures it must not be, so the three-way distinction is an assertion rather
+    // than a comment.
+    expect(events[0].data.amountMinor).not.toBe(400_00);
+    expect(events[0].data.amountMinor).not.toBe(TOTAL_MINOR);
+    expect(events[0].data.full).toBe(true);
+  });
 });
