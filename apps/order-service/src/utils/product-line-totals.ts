@@ -1,6 +1,7 @@
 import prisma from "@packages/libs/prisma";
 import { unclearedDriftWhere } from "@packages/utils/payment-drift";
 import { netRevenueOf } from "@packages/utils/order-status";
+import { readOrderCasesForOrders } from "@packages/utils/order-case-rows";
 // The recorded allocations a decision writes (row 804), and the reader that
 // refuses a row it cannot read rather than taking too little off a product.
 import { linePaidMinor, storedAllocations, type DecisionLineAllocation } from "./case-rules";
@@ -247,10 +248,20 @@ export const fetchRefundedLineDeductions = async (
   });
 
   // What each order's decisions gave back, and to which lines.
-  const cases = await prisma.order_cases.findMany({
-    where: { orderId: { in: orderIds } },
-    select: { id: true, orderId: true },
-  });
+  // Both types, through the shared accessor. `order_cases.orderId` holds an ObjectId on some rows
+  // and a plain string on others - six such rows on five buyer orders, measured - and a typed
+  // `{ orderId: { in: orderIds } }` filter drops the string-keyed ones. Their decision events then
+  // drop out of the read below with them and this figure under-deducts: the seller's per-product
+  // refunded revenue reads high on those orders, today rather than in principle.
+  //
+  // `readOrderCasesForOrders` matches `orderIdsEitherType`, which emits the `$oid` arm only for a
+  // 24-character hex id. That is the safe direction on a page-sized drain: a non-hex string cannot
+  // be an ObjectId, so the arm left out could never have matched a row, and dropping it removes a
+  // throw that would otherwise take the whole read with it.
+  const cases = (await readOrderCasesForOrders(prisma, orderIds, { _id: 1, orderId: 1 })) as Array<{
+    id: string;
+    orderId: string;
+  }>;
   const orderOfCase = new Map(cases.map((row) => [row.id, row.orderId]));
   const decisionEvents = cases.length
     ? await prisma.case_events.findMany({

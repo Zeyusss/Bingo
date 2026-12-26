@@ -230,8 +230,40 @@ export const fakePrisma = {
         .filter((item) => where.orderId.in.includes(item.orderId)),
   },
   order_cases: {
+    // Kept: three other suites share this fake and reach the case rows the typed way.
     findMany: async ({ where }: any) =>
       state.cases.filter((row) => where.orderId.in.includes(row.orderId)),
+    // Row 804 reads the same rows through the both-types accessor now, so the double answers the
+    // pipeline that accessor sends - `$match` on both arms of the order id - and returns rows in
+    // the shape the engine does: `_id` as Extended JSON, the order id as the plain string. Without
+    // this the abandonment controller fails on a member the schema has, which is the failure mode
+    // the header of this file exists to avoid.
+    aggregateRaw: async ({ pipeline }: any) => {
+      const stages = pipeline as any[];
+      const match = stages.find((stage) => stage.$match)?.$match;
+      if (!match || !match.orderId?.$in) {
+        throw new Error(`fake order_cases aggregate: unsupported pipeline ${JSON.stringify(pipeline)}`);
+      }
+      const arms = (match.orderId.$in as any[]).map((arm) =>
+        typeof arm === "string" ? arm : (arm?.$oid ?? arm?.toString?.() ?? String(arm)),
+      );
+      const project = stages.find((stage) => stage.$project)?.$project;
+      const unknown = stages.filter((stage) => !stage.$match && !stage.$project);
+      if (unknown.length) {
+        throw new Error(`fake order_cases aggregate: unsupported stage ${JSON.stringify(Object.keys(unknown[0]))}`);
+      }
+      return state.cases
+        .filter((row) => arms.includes(row.orderId))
+        .map((row) => {
+          const raw = { _id: { $oid: row.id }, orderId: row.orderId };
+          if (!project) return raw;
+          return Object.fromEntries(
+            Object.entries(project)
+              .filter(([, keep]) => keep)
+              .map(([field]) => [field, (raw as any)[field]]),
+          );
+        });
+    },
   },
   case_events: {
     findMany: async ({ where }: any) =>

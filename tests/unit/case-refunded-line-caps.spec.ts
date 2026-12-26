@@ -15,7 +15,10 @@ jest.mock("@packages/libs/prisma", () => {
     // says the fake lost a shape the schema has. An empty answer here means no payment is drifted.
     payment_drifts: { findMany: jest.fn(async () => []) },
     order_items: { findMany: jest.fn() },
-    order_cases: { findMany: jest.fn() },
+    // The read goes through the both-types accessor now (`readOrderCasesForOrders`), so the double
+    // answers on the raw path and on no other. A `findMany` here would answer a typed read as well,
+    // and these cases would then stay green against the read this cut replaced.
+    order_cases: { aggregateRaw: jest.fn() },
     case_events: { findMany: jest.fn() },
   };
   return { __esModule: true, default: prisma };
@@ -60,8 +63,10 @@ const read = async (fixture: Fixture) => {
     })),
   );
   const decisions = fixture.decisions ?? [];
-  db.order_cases.findMany.mockResolvedValue(
-    decisions.length ? [{ id: "case-1", orderId }] : [],
+  // The row on the raw path: `_id` in Extended JSON because that is what `aggregateRaw`
+  // returns, and the order id as the plain string, which is the shape this whole row is about.
+  db.order_cases.aggregateRaw.mockResolvedValue(
+    decisions.length ? [{ _id: { $oid: "case-1" }, orderId }] : [],
   );
   db.case_events.findMany.mockResolvedValue(
     decisions.map((decision) => ({
