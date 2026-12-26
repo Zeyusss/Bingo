@@ -13,7 +13,9 @@
 // "[LogViewer]" with no space or colon, the resolved socket text once in the overlay's
 // own message, and the same line running on into the source frame, where the
 // component's code is printed with its interpolation unresolved.
-import { NOISE_HAYSTACK, isNoise, summaryLine } from "../../tests/ui/noise";
+import fs from "fs";
+import path from "path";
+import { NOISE_HAYSTACK, isBlocking, isNoise, summaryLine } from "../../tests/ui/noise";
 
 const CONSOLE_FORM =
   "console: [LogViewer] WebSocket error: url=ws://localhost:4000 readyState=3";
@@ -44,6 +46,38 @@ it("says nothing is blocking when every issue is on the list, and still says how
   expect(summaryLine([{ error: null, issues: [CONSOLE_FORM] }, { error: null, issues: [] }])).toBe(
     "2 steps, 0 blocking, 1 with known noise only.",
   );
+});
+
+// The sentence and the exit code are two readers of one decision, and the cut that introduced
+// the sentence gave each reader its own copy of the predicate. This case pins the relationship
+// rather than either copy: the number printed is the length of the list the gate acts on.
+it("prints the number the gate acts on", () => {
+  const findings = [
+    { name: "quiet", error: null, issues: [] },
+    { name: "noise only", error: null, issues: [CONSOLE_FORM] },
+    { name: "one real issue among noise", error: null, issues: [CONSOLE_FORM, "a real defect"] },
+    { name: "failed", error: "the page did not load", issues: [] },
+    { name: "noise and a failure", error: "boom", issues: [CONSOLE_FORM] },
+  ];
+  const printed = /^(\d+) steps, (\d+) blocking, (\d+) with known noise only\.$/.exec(summaryLine(findings));
+  if (!printed) throw new Error(`the summary line did not parse: ${summaryLine(findings)}`);
+  expect(Number(printed[1])).toBe(findings.length);
+  expect(Number(printed[2])).toBe(findings.filter(isBlocking).length);
+  // The direction a sentence that counted noise would get wrong: five steps spoke, three block,
+  // and the noise-only step is counted in the third number rather than in the second.
+  expect(Number(printed[2])).toBe(3);
+  expect(Number(printed[3])).toBe(1);
+});
+
+// The gate itself is a script, not a module a spec can mount, so its half of the relationship is
+// read from its source: it must apply the shared predicate, and it must not carry a second copy
+// of the expression. Reverting it to `f.issues.length` was silent before this case existed -
+// every other case still passed while the exit code counted noise and the sentence did not.
+it("has one predicate, and the gate applies it", () => {
+  const gate = fs.readFileSync(path.join(__dirname, "..", "..", "tests", "ui", "ui.mjs"), "utf8");
+  expect(gate).toContain("findings.filter(isBlocking)");
+  expect(gate).not.toContain("issues.some((i) => !isNoise(i))");
+  expect(gate).toContain("isBlocking,");
 });
 
 it("masks nothing else about the log viewer", () => {

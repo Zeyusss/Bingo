@@ -65,12 +65,21 @@ const isNoise = (issue) => NOISE.some((re) => re.test(issue.slice(0, NOISE_HAYST
  * passed. The step total stays, because the one thing the old line did well was say the run
  * reached the end.
  */
+/**
+ * Whether one step blocks the run: it raised an error, or it carried an issue that is not on the
+ * list above. Exported because there are two readers of that decision - the exit code and the
+ * sentence - and while each carried its own copy of the expression they could disagree silently:
+ * reverting the gate's copy to `f.error || f.issues.length` left every case green, because the
+ * sentence was computing its own count and the cases only ever saw that one.
+ */
+const isBlocking = (f) => Boolean(f.error) || f.issues.some((i) => !isNoise(i));
+
 const summaryLine = (findings) => {
-  const blocking = findings.filter((f) => f.error || f.issues.some((i) => !isNoise(i))).length;
+  const blocking = findings.filter(isBlocking).length;
   const noiseOnly = findings.filter(
     (f) => !f.error && f.issues.length > 0 && f.issues.every((i) => isNoise(i)),
   ).length;
   return `${findings.length} steps, ${blocking} blocking, ${noiseOnly} with known noise only.`;
 };
 
-module.exports = { NOISE, NOISE_HAYSTACK, isNoise, summaryLine };
+module.exports = { NOISE, NOISE_HAYSTACK, isNoise, isBlocking, summaryLine };

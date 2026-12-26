@@ -32,7 +32,7 @@ const freshIp = () => `10.30.${(ipCounter >> 8) & 255}.${ipCounter++ & 255}`;
 // The noise list lives in ./noise.js, which has no imports so a unit test can
 // read it: a mask written against one of the two strings an event produces is a
 // job that looks fixed while it is not.
-const { isNoise, summaryLine } = require("./noise.js");
+const { isNoise, isBlocking, summaryLine } = require("./noise.js");
 
 const api = async (path, body) => {
   const res = await fetch(GATEWAY + path, {
@@ -820,9 +820,10 @@ async function main() {
   await prisma.$disconnect();
 
   // The summary says what the gate below decides, not how many steps spoke: see summaryLine,
-  // where the old count and what it cost are written down. The blocking list itself is the
-  // gate's own filter, computed here so the sentence and the exit code cannot disagree.
-  const blocking = findings.filter((f) => f.error || f.issues.some((i) => !isNoise(i)));
+  // where the old count and what it cost are written down. Both the sentence and the exit apply
+  // `isBlocking`, one predicate with two readers - the sentence used to carry its own copy of the
+  // expression, so this gate could be edited back to counting noise and no case would red.
+  const blocking = findings.filter(isBlocking);
   let md = `# UI run\n\n${summaryLine(findings)}\n\n`;
   for (const f of findings) {
     md += `## ${f.error ? "FAIL" : f.issues.length ? "ISSUES" : "ok"}: ${f.name}\n- screenshot: ${f.file}\n- url: ${f.url}\n`;
