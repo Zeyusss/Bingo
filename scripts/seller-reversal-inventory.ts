@@ -4,7 +4,8 @@
 //
 // The withdrawal gate needs zero unresolved missing seller reversals before WITHDRAWALS_OPEN
 // flips, read from the data rather than from the repair sweep's own report - the sweep is what
-// would have missed them. This script reads two collections and writes nothing.
+// would have missed them. This script reads two collections - `orders`, minus the rows marked
+// deleted, and `ledger_entries` in full - and writes nothing.
 //
 // The population, the missing test, the major/minor unit boundary and the named limitation are
 // all in `packages/utils/seller-reversal-inventory.ts`, beside the code they describe. Two

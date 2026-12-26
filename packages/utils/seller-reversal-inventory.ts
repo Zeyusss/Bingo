@@ -238,9 +238,9 @@ export const inventoryNotes = (result: InventoryResult): string[] => {
  * The code the CLI exits with: 1 when the count is non-zero, 0 otherwise.
  *
  * It lives here, beside the notes, so both arms of the CLI answer with one rule and a case can pin
- * it. The script used to set it inside the text arm only, so `--json` answered a defect database
- * with exit 0 - a machine-readable success over a count of one, which is the shape of gate this
- * whole cut exists to close.
+ * it. Set inside an arm instead, the exit code answers a defect database with exit 0 - a
+ * machine-readable success over a count of one, which is the shape of gate this whole cut exists to
+ * close.
  */
 export const inventoryExitCode = (result: InventoryResult): number =>
   result.missingReversalCount > 0 ? 1 : 0;
@@ -249,10 +249,12 @@ export const inventoryExitCode = (result: InventoryResult): number =>
  * The whole answer, built once per run and read by both arms of the CLI: the numbers, the database
  * they came from, and the notes that say why a zero is zero.
  *
- * It is one object rather than two renderings so the arms cannot drift: the text arm prints
- * `report.notes` and the `--json` arm prints the object, so there is one `inventoryNotes` call per
- * run and one copy of each sentence. The JSON arm used to print the bare result - no notes, and a
- * success exit code - which is the shape of gate this cut exists to close, one arm over.
+ * The notes and the values have one source: one `inventoryNotes` call per run, one copy of each
+ * sentence, and the object spread rather than rebuilt. The text arm's FIELD LIST is its own - it
+ * prints the fields it names, while `--json` prints the whole object - so a field added to
+ * `InventoryResult` reaches `--json` and does not reach the text output until someone adds it here.
+ * That is the one place the two arms can drift, and it is a field list to keep in step, not a
+ * rendering.
  */
 export const inventoryReport = (database: string, result: InventoryResult) => ({
   database,

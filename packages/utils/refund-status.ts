@@ -91,10 +91,12 @@ type OrderRefund = {
    * The same question the arm below asks, already answered by a caller that holds the whole row.
    *
    * `refundProviderRefusedAt` cannot travel into this object: the source pin in
-   * `provider-refused-refund-reader.spec.ts` keeps every file but `refund-refusal.ts` off the column,
-   * so a caller whose facts are a projection carries the ANSWER instead. The order headline is that
-   * caller - it asks `providerRefusedRefund(order)` on the full row and used to fold the answer into
-   * `refundFailed`, which says only that something failed; the refusal is a word of its own.
+   * `provider-refused-refund-reader.spec.ts` keeps every file but `refund-refusal.ts` off READING
+   * the column - the writers and the Prisma selects that send it to a page are allowed, each with
+   * its reason - so a caller whose facts are a projection carries the ANSWER instead. The order
+   * headline is that caller - it asks `providerRefusedRefund(order)` on the full row and used to
+   * fold the answer into `refundFailed`, which says only that something failed; the refusal is a
+   * word of its own.
    */
   refundProviderRefused?: boolean;
   paymentMethod?: string | null;

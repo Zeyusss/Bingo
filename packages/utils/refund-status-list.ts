@@ -1,5 +1,5 @@
 /**
- * The refund column's vocabulary, and nothing else.
+ * The refund column's vocabulary, and the two ledger entry names it is read beside - nothing else.
  *
  * This module has no imports on purpose. It is the one place the status list is written, and the
  * consumers that are *scripts* - the deploy and repair commands a person runs by hand at the moment
