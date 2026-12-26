@@ -1376,7 +1376,7 @@ describe("an unverified refund", () => {
   it("hands a throw the provider refused to a person, in the state the closes write for the same answer", async () => {
     // `processRefund` marks the thrown error with `providerRefusal` when the provider answered that it
     // will not send this refund. That is an answer, not a lost one: nothing moved, a retry cannot change
-    // it, and the row is a hand refund - the state `orders.ts:6699-6705` and `:9848-9862` write for the
+    // it, and the row is a hand refund - the state `orders.ts:6699-6708` and `:9891-9892` write for the
     // same event, with the stamp that says which answer it was.
     const refused = Object.assign(new Error("Stripe answered refund failed for order order-1; the money was not returned."), {
       providerRefusal: "failed",
