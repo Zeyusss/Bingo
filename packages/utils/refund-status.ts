@@ -87,6 +87,16 @@ type OrderRefund = {
    * stamp survives the money being paid back another way.
    */
   refundProviderRefusedAt?: unknown;
+  /**
+   * The same question the arm below asks, already answered by a caller that holds the whole row.
+   *
+   * `refundProviderRefusedAt` cannot travel into this object: the source pin in
+   * `provider-refused-refund-reader.spec.ts` keeps every file but `refund-refusal.ts` off the column,
+   * so a caller whose facts are a projection carries the ANSWER instead. The order headline is that
+   * caller - it asks `providerRefusedRefund(order)` on the full row and used to fold the answer into
+   * `refundFailed`, which says only that something failed; the refusal is a word of its own.
+   */
+  refundProviderRefused?: boolean;
   paymentMethod?: string | null;
   /**
    * How the money went back, when the server can say. A hand payout is cash
@@ -227,7 +237,7 @@ export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
   // arm at all. Deleting it leaves every other case green and sends exactly those rows back to the
   // `manual` sentence this cut exists to replace - `refund-refused-by-provider-says-so.spec.ts`
   // drives a row with both, so the deletion reds there.
-  if (folded === "manual" && providerRefusedRefund(order)) return "manual_refused";
+  if (folded === "manual" && (providerRefusedRefund(order) || order.refundProviderRefused === true)) return "manual_refused";
   if (folded) return folded;
   // Trimmed, because this is where the column is read and every guard downstream assumes the
   // value it is given is one this list can hold. A status with whitespace is not an unknown state -
@@ -238,7 +248,7 @@ export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
   // line this file's own comment worries about.
   const value = stateOf(order.refundStatus);
   if (!KNOWN_REFUND_STATES.includes(value)) return null;
-  if (value === "manual" && providerRefusedRefund(order)) return "manual_refused";
+  if (value === "manual" && (providerRefusedRefund(order) || order.refundProviderRefused === true)) return "manual_refused";
   // A refund can be recorded on an order that still reads Paid: a refund made
   // in the Stripe dashboard moves the money and only sets refundStatus, and the
   // buyer used to see "Paid" and a total they had already been given back. The

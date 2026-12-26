@@ -100,6 +100,11 @@ export function readHeadlineForOrder(
     // that pairs it with the status a refusal leaves behind (`refund-refusal.ts`). Read raw, it made
     // a refunded order's headline say the refund failed; what held that back was two arms' ordering,
     // not the field.
+    // The refusal, answered here on the whole row because the facts below are a projection and the
+    // column itself must not leave `refund-refusal.ts`. Without this the answer lived only inside
+    // `refundFailed`, which cannot tell a provider's no from a case's failed answer, so a refused
+    // row's card said "Refund by hand" over a list that said "Refund refused".
+    refundProviderRefused: providerRefusedRefund(order),
     refundFailed: refundCase?.refundStatus === "failed" || providerRefusedRefund(order),
     caseDecision: refundCase?.decisionOutcome ? {
       outcome: refundCase.decisionOutcome,
