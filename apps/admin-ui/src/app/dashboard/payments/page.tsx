@@ -363,6 +363,10 @@ const PaymentsPage = () => {
                 const adminFee = order.platformFee;
                 const sellerShare = order.sellerEarning;
                 const tookMoney = order.tookMoney === true;
+                // The server could not price this row. It sends no figure rather than a zero, and the
+                // cells say so rather than printing "Not paid", which would be a claim about money
+                // nobody managed to read.
+                const unpriced = order.unpriced === true;
                 // Money was taken but no fee was ever recorded for this order: the
                 // column defaults to 0, so the server cannot tell a recorded zero
                 // from a missing one and answers null. The screen says so instead
@@ -392,7 +396,9 @@ const PaymentsPage = () => {
                       </span>
                     </TableCell>
                     <TableCell className="text-center">
-                      {!tookMoney ? (
+                      {unpriced ? (
+                        <span className="text-gray-500 text-sm">Could not be priced</span>
+                      ) : !tookMoney ? (
                         <span className="text-gray-400 text-sm">Not paid</span>
                       ) : feeUnknown ? (
                         <span className="text-gray-500 text-sm">Not recorded</span>
@@ -410,7 +416,9 @@ const PaymentsPage = () => {
                       )}
                     </TableCell>
                     <TableCell className="text-center">
-                      {!tookMoney ? (
+                      {unpriced ? (
+                        <span className="text-gray-500 text-sm">Could not be priced</span>
+                      ) : !tookMoney ? (
                         <span className="text-gray-400 text-sm">Not paid</span>
                       ) : feeUnknown ? (
                         <span className="text-gray-500 text-sm">Not recorded</span>

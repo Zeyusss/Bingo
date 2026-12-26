@@ -7340,6 +7340,40 @@ const ORDER_ADMIN_PAYMENT_WORD_VIEW = {
 // query. Anything outside ORDER_STATUSES is refused rather than run as a filter
 // that matches nothing: a typo would otherwise look like "no orders".
 
+/**
+ * A row the admin list could not price, named rather than dropped.
+ *
+ * The columns the query's own projection carried are still true and are still sent - the reference,
+ * the buyer, the shop, the status - and every figure the enrichment would have computed is null
+ * rather than zero: `tookMoney: null` is not "no money was taken", it is "this build could not say",
+ * and the page prints that instead of a number. `unpricedStep` names what failed, so the row and the
+ * log say the same thing.
+ *
+ * Nothing here reads a field the enrichment was needed to compute: a fallback that reached for one
+ * would throw again inside the catch.
+ */
+const unpricedAdminOrderRow = (order: any, step: string) => ({
+  id: order?.id ?? null,
+  orderNumber: order?.orderNumber ?? null,
+  status: order?.status ?? null,
+  createdAt: order?.createdAt ?? null,
+  paymentMethod: order?.paymentMethod ?? null,
+  total: order?.total ?? null,
+  user: order?.user ? { name: order.user.name ?? null, email: order.user.email ?? null } : null,
+  shop: order?.shop ? { name: order.shop.name ?? null } : null,
+  platformFee: null,
+  sellerEarning: null,
+  tookMoney: null,
+  feeRecorded: null,
+  refundReserved: false,
+  // No word from the priced reader: `paymentWord` is what that reader decides, and this row is the
+  // one where it could not decide. The Orders page falls back to the status column.
+  paymentWord: null,
+  paymentCaveat: null,
+  unpriced: true,
+  unpricedStep: step,
+});
+
 export const getAdminOrders = async (
   req: any,
   res: Response,
@@ -7427,63 +7461,92 @@ export const getAdminOrders = async (
     res.status(200).json({
       success: true,
       orders: orders.map((order: any) => {
-        // What the platform took and what the shop keeps, net of refunds, or null
-        // when the order took no money at all - a pending checkout, a cancelled
-        // order, an abandoned one. The screen prints the number when there is one
-        // and says so when there is not, instead of computing a fee out of a total
-        // nobody paid.
-        const money = countsAsSale(order) ? orderMoneyOf(order) : null;
-        return {
-          ...orderResponse(order, {
-            ...orderLineView("admin"),
-            ...ORDER_ADMIN_RELEASE_REFUSAL_VIEW,
-          }),
-          user: order.user ? pickFields(order.user, ORDER_ADMIN_BUYER_VIEW) : null,
-          shop: order.shop ? pickFields(order.shop, ORDER_ADMIN_SHOP_VIEW) : null,
-          platformFee: money ? money.platformFee : null,
-          sellerEarning: money ? money.sellerEarning : null,
-          // Three states, and the screen needs all three: no money was taken
-          // (both figures null, tookMoney false), money was taken and its fee is
-          // recorded, and money was taken but no fee was ever recorded
-          // (feeRecorded false). Printing 0.00 for the third would claim the
-          // platform took nothing, which is a guess about someone's money.
-          tookMoney: money !== null,
-          feeRecorded: money ? money.feeRecorded : false,
-          // A refund that is committed but has not settled. The figures stay at
-          // full value - that is the reservation rule every dashboard uses - but
-          // this is the one screen where someone reconciles against Stripe, so it
-          // has to be able to say the money is on its way back.
-          refundReserved: money ? money.refundReserved : false,
-          // The payment column's word. "Paid" is a claim about where the money is, and a
-          // refunded row contradicts it, so the refund reader answers the column instead - the
-          // same rule, from the same function, that the buyer's order page prints. Only "Paid"
-          // is replaced: a cancelled order keeps its own word because the refund line is a
-          // second fact rather than a second answer, and a failed refund leaves the money where
-          // it was, which is what "Paid" still says.
-          //
-          // The sweep's stop is computed here because it is not a field of the row: the three
-          // guards are columns, and the reader takes the one token they add up to. Without it a
-          // row nobody is asking about any more keeps the promise the retry sentence makes.
-          // The word reads the fold the money beside it reads. `refundViewOf` answers from
-          // `state.moneyState` when it is there, and the row carries the snapshot from
-          // NET_MONEY_SELECT - but nothing handed it over, so a row whose columns are silent and
-          // whose fold says refunded fell through to `order.status` and printed "Paid" above money
-          // the same screen priced at zero. No events are passed, because the money readers do not
-          // read them either: both take the snapshot or fall back to the columns together.
-          paymentWord: refundWordInsteadOfPaid(
-            {
-              ...order,
-              refundSweepStopped: refundSweepStoppedBy(order),
-              state: orderStateForScreen(order.stateProjection, order.stateVersion, []),
-            },
-            order.status,
-          ) ?? order.status,
-          // The operator's second line, from the same payload and the module that holds the
-          // sentence: the page prints what it is sent rather than reading the row's facts a
-          // second time. Null on every row the provider never refused, so the ordinary row
-          // renders nothing under its pill.
-          paymentCaveat: operatorRefundCaveatOf(order),
-        };
+        // One row the list cannot price must not take the page down with it. The enrichment
+        // below reads the row's own shape - the money figures, the payment word, the caveat -
+        // and a shape nothing here anticipated throws inside it, which turns one order into a
+        // 500 for the operator paging the queue. So each row is priced inside its own guard: a
+        // row that throws comes back named, with the step that failed and no figure claimed,
+        // and the rows around it are untouched. `step` is what the person reading the row is
+        // told; the log line is what a developer reads.
+        let priced: any;
+        let step = "the money figures";
+        try {
+          // What the platform took and what the shop keeps, net of refunds, or null
+          // when the order took no money at all - a pending checkout, a cancelled
+          // order, an abandoned one. The screen prints the number when there is one
+          // and says so when there is not, instead of computing a fee out of a total
+          // nobody paid.
+          const money = countsAsSale(order) ? orderMoneyOf(order) : null;
+          // The word is computed here rather than inside the literal so the step marker can name it:
+          // a row whose word cannot be read is a different report from one whose figures cannot, and
+          // a single marker for the whole object would say "the money figures" about both.
+          step = "the payment word";
+          const paymentWord =
+            refundWordInsteadOfPaid(
+              {
+                ...order,
+                refundSweepStopped: refundSweepStoppedBy(order),
+                state: orderStateForScreen(order.stateProjection, order.stateVersion, []),
+              },
+              order.status,
+            ) ?? order.status;
+          step = "the refund caveat";
+          const paymentCaveat = operatorRefundCaveatOf(order);
+          // What is left of the row is its own fields: the projection, the buyer and the shop. A
+          // throw there is a shape nothing here anticipated either, and it has its own name so the
+          // report does not blame a figure the row never reached.
+          step = "the row's own fields";
+          priced = {
+            ...orderResponse(order, {
+              ...orderLineView("admin"),
+              ...ORDER_ADMIN_RELEASE_REFUSAL_VIEW,
+            }),
+            user: order.user ? pickFields(order.user, ORDER_ADMIN_BUYER_VIEW) : null,
+            shop: order.shop ? pickFields(order.shop, ORDER_ADMIN_SHOP_VIEW) : null,
+            platformFee: money ? money.platformFee : null,
+            sellerEarning: money ? money.sellerEarning : null,
+            // Three states, and the screen needs all three: no money was taken
+            // (both figures null, tookMoney false), money was taken and its fee is
+            // recorded, and money was taken but no fee was ever recorded
+            // (feeRecorded false). Printing 0.00 for the third would claim the
+            // platform took nothing, which is a guess about someone's money.
+            tookMoney: money !== null,
+            feeRecorded: money ? money.feeRecorded : false,
+            // A refund that is committed but has not settled. The figures stay at
+            // full value - that is the reservation rule every dashboard uses - but
+            // this is the one screen where someone reconciles against Stripe, so it
+            // has to be able to say the money is on its way back.
+            refundReserved: money ? money.refundReserved : false,
+            // The payment column's word. "Paid" is a claim about where the money is, and a
+            // refunded row contradicts it, so the refund reader answers the column instead - the
+            // same rule, from the same function, that the buyer's order page prints. Only "Paid"
+            // is replaced: a cancelled order keeps its own word because the refund line is a
+            // second fact rather than a second answer, and a failed refund leaves the money where
+            // it was, which is what "Paid" still says.
+            //
+            // The sweep's stop is computed here because it is not a field of the row: the three
+            // guards are columns, and the reader takes the one token they add up to. Without it a
+            // row nobody is asking about any more keeps the promise the retry sentence makes.
+            // The word reads the fold the money beside it reads. `refundViewOf` answers from
+            // `state.moneyState` when it is there, and the row carries the snapshot from
+            // NET_MONEY_SELECT - but nothing handed it over, so a row whose columns are silent and
+            // whose fold says refunded fell through to `order.status` and printed "Paid" above money
+            // the same screen priced at zero. No events are passed, because the money readers do not
+            // read them either: both take the snapshot or fall back to the columns together.
+            paymentWord,
+            // The operator's second line, from the same payload and the module that holds the
+            // sentence: the page prints what it is sent rather than reading the row's facts a
+            // second time. Null on every row the provider never refused, so the ordinary row
+            // renders nothing under its pill.
+            paymentCaveat,
+          };
+        } catch (error: any) {
+          logger.error(
+            `Admin order list: order ${order?.id ?? "(no id)"} could not be priced at ${step}, and the row is returned unpriced: ${error?.message ?? error}`,
+          );
+          priced = unpricedAdminOrderRow(order, step);
+        }
+        return priced;
       }),
       currentPage: page,
       totalPages,
