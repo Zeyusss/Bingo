@@ -102,6 +102,13 @@ describe("the refund reconcile sweep", () => {
     const outcome = await runRefundReconciliation(d as any);
 
     expect(settleOne.mock.calls.map((call: any[]) => call[0].id)).toEqual(["first", "second"]);
+    // The returned object is read here rather than dropped: the second order answered `pending`, the
+    // first threw, so the counts say so and the status rule turns the failure into Failed.
+    expect(outcome).toEqual({
+      failed: 1,
+      details: expect.objectContaining({ checked: 2, settled: 0, pending: 1, failed: 1 }),
+    });
+    expect(jobRunStatusOf(outcome)).toBe("Failed");
     // The sentence, and the error's own message inside it: the step writes in more than one place,
     // so the sweep cannot name the write and the error is what does.
     const said = d.logger.error.mock.calls.map((call: any[]) => String(call[0])).join("\n");
@@ -115,24 +122,42 @@ describe("the refund reconcile sweep", () => {
     expect(alert).toContain("first: the refund_committed event could not be appended");
   });
 
-  it("returns the counts, and the status rule reads Failed from them", async () => {
-    // The row: the sweep caught per order and returned an empty object whether or not anything
-    // failed, so a run whose every order threw recorded Success - the catch that keeps one bad row
-    // from aborting the page is exactly what kept the run from throwing. `failed` is the field the
-    // status rule turns into Failed, so the counts are the fix and this is where they are read.
-    const settleOne = jest.fn(async (order: any) => {
-      if (order.id === "first") throw new Error("the log is down");
-      return { state: "pending" };
-    });
-    const d = deps(settleOne);
+  // One case per state `settlePendingRefund` can answer with, because a count and a subtraction are
+  // indistinguishable while every order lands in the same bucket - which is exactly how the previous
+  // head had a green case asserting that two pending refunds had settled. Each case drives a whole
+  // run in one state and names the one bucket that may move.
+  it.each([
+    ["refunded", "settled"],
+    ["pending", "pending"],
+    ["manual", "manual"],
+    ["skipped", "skipped"],
+  ])("counts a %s answer in its own bucket and nowhere else", async (state, bucket) => {
+    const d = deps(jest.fn(async () => ({ state })));
 
     const outcome = await runRefundReconciliation(d as any);
 
-    expect(outcome).toEqual({
-      failed: 1,
-      details: { checked: 2, settled: 1, failed: 1, lastFailure: "first: the log is down" },
-    });
-    expect(jobRunStatusOf(outcome)).toBe("Failed");
+    const details: any = { checked: 2, settled: 0, pending: 0, manual: 0, skipped: 0, failed: 0 };
+    details[bucket] = 2;
+    expect(outcome).toEqual({ failed: 0, details });
+  });
+
+  it("counts checked as the sum of the buckets, one order per state", async () => {
+    // The identity, on a run that fills every bucket at once: checked === settled + pending +
+    // manual + skipped + failed, every term a `+=` on the branch that ran. Counted from the page
+    // length instead, this holds today only because the catch keeps going, and a `continue` or a
+    // guard added later breaks it without any case noticing.
+    const answers = ["refunded", "pending", "manual", "skipped"];
+    const fourOrders = [{ id: "a" }, { id: "b" }, { id: "c" }, { id: "d" }];
+    const d = deps(jest.fn(async (order: any) => ({ state: answers[fourOrders.indexOf(order)] })));
+    d.db.orders.findMany = jest.fn(async () => fourOrders);
+
+    const outcome = await runRefundReconciliation(d as any);
+
+    const details = (outcome as any).details;
+    expect(details).toEqual({ checked: 4, settled: 1, pending: 1, manual: 1, skipped: 1, failed: 0 });
+    expect(details.checked).toBe(
+      details.settled + details.pending + details.manual + details.skipped + details.failed,
+    );
   });
 
   it("records Failed for the run when one order threw, through the registered handler", async () => {
@@ -148,12 +173,22 @@ describe("the refund reconcile sweep", () => {
       expect.objectContaining({
         status: "Failed",
         error: expect.stringContaining("1 of the items this run handled failed"),
-        details: { checked: 2, settled: 1, failed: 1, lastFailure: "first: the log is down" },
+        details: {
+          checked: 2,
+          settled: 0,
+          pending: 1,
+          manual: 0,
+          skipped: 0,
+          failed: 1,
+          lastFailure: "first: the log is down",
+        },
       }),
     );
   });
 
-  it("records Success with the counts when every order settles", async () => {
+  it("records Success with the counts when no order failed, and counts pending as pending", async () => {
+    // Pending is the ordinary answer for a card refund, so this run is a success and has settled
+    // nothing: the previous head asserted `settled: 2` here, which is the defect one field over.
     db.orders.findMany.mockResolvedValue(orders());
     settleStep.mockResolvedValue({ state: "pending" });
 
@@ -161,7 +196,10 @@ describe("the refund reconcile sweep", () => {
 
     expect(record).toHaveBeenCalledWith(
       "order_reconcile_refunds",
-      expect.objectContaining({ status: "Success", details: { checked: 2, settled: 2, failed: 0 } }),
+      expect.objectContaining({
+        status: "Success",
+        details: { checked: 2, settled: 0, pending: 2, manual: 0, skipped: 0, failed: 0 },
+      }),
     );
   });
 

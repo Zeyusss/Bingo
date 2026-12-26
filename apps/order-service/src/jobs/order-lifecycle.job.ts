@@ -1244,19 +1244,31 @@ export const runRefundReconciliation = async (deps: RefundReconciliationDeps) =>
     const { refundAlreadyIssued, refundAtProvider, processRefund } =
       require('../utils/processRefund') as typeof import('../utils/processRefund');
 
-    let failures = 0;
+    // Every number below is counted on the branch where the thing happened, and `checked` is counted
+    // the same way rather than taken from the page length: `checked === settled + pending + manual +
+    // skipped + failed` then holds by construction, and a `continue`, a `break` or a guard added
+    // later cannot quietly break it. No number here is another number subtracted - a subtraction is
+    // right exactly when nothing fails, which is the shape this row was filed for.
+    const tally = { checked: 0, settled: 0, pending: 0, manual: 0, skipped: 0, failed: 0 };
     let lastFailure = '';
     for (const order of pendingRefunds) {
+      tally.checked += 1;
       try {
-        await settleOne(order, {
+        const { state } = await settleOne(order, {
           prisma: db as any,
           refundAlreadyIssued,
           refundStateAtProvider: refundAtProvider,
           processRefund,
           logger,
         });
+        // `refunded` is the only state in which money went back; `pending` is the ordinary answer
+        // for a card refund, `manual` is the hand-over, and `skipped` is another runner's row.
+        if (state === 'refunded') tally.settled += 1;
+        else if (state === 'pending') tally.pending += 1;
+        else if (state === 'manual') tally.manual += 1;
+        else if (state === 'skipped') tally.skipped += 1;
       } catch (orderError) {
-        failures += 1;
+        tally.failed += 1;
         // The step this catch wraps does not write in one place: `settlePendingRefund` writes
         // through more than one transaction and through several bare writes on `db`, one of them
         // outside any transaction, so no line here can name which write threw. The error does, when
@@ -1274,9 +1286,9 @@ export const runRefundReconciliation = async (deps: RefundReconciliationDeps) =>
         );
       }
     }
-    if (failures > 0) {
+    if (tally.failed > 0) {
       await alert(
-        `${failures} cancelled order(s) could not be checked for their refund in the last run, so their refunds are not being settled. Last error: ${lastFailure}`,
+        `${tally.failed} cancelled order(s) could not be checked for their refund in the last run, so their refunds are not being settled. Last error: ${lastFailure}`,
       );
     }
     // The counts go out with the run, and `failed` is what decides its status. This sweep catches
@@ -1285,12 +1297,15 @@ export const runRefundReconciliation = async (deps: RefundReconciliationDeps) =>
     // alert above tells a person; this is what the job-runs table and its badge read, and a money
     // path reporting health it does not have is the defect, not the missing sentence.
     return {
-      failed: failures,
+      failed: tally.failed,
       details: {
-        checked: pendingRefunds.length,
-        settled: pendingRefunds.length - failures,
-        failed: failures,
-        ...(failures > 0 ? { lastFailure } : {}),
+        checked: tally.checked,
+        settled: tally.settled,
+        pending: tally.pending,
+        manual: tally.manual,
+        skipped: tally.skipped,
+        failed: tally.failed,
+        ...(tally.failed > 0 ? { lastFailure } : {}),
       },
     };
   }
