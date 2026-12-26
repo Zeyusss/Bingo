@@ -17,15 +17,19 @@ const source = readFileSync(
   "utf8",
 );
 
-/** The receipt job's own block: from its definition to the next scheduled job. */
+/** The receipt job's own block: from its definition to the close of its own registration. */
 const receiptJobSource = () => {
   const start = source.indexOf("const confirmDeliveredReceiptsJob");
   expect(start).toBeGreaterThan(-1);
-  // The job's own definition begins with scheduleJob(, so the block ends at the
-  // NEXT one, not the first one after start.
   const own = source.indexOf("scheduleJob(", start);
-  const next = own === -1 ? -1 : source.indexOf("scheduleJob(", own + 1);
-  return source.slice(start, next === -1 ? undefined : next);
+  expect(own).toBeGreaterThan(-1);
+  // The block ends at this job's own close - `}));` at column 0 - rather than at the next
+  // `scheduleJob(` in the file. That held only while every top-level declaration between two jobs
+  // was itself a job: row 4076 extracted the refund sweep into a named function that sits between
+  // this job and the next one, and the old rule then swallowed a body that is not this job's.
+  const close = source.indexOf("\n}));", own);
+  expect(close).toBeGreaterThan(-1);
+  return source.slice(start, close + "\n}));".length);
 };
 
 describe("the COD receipt sweep", () => {

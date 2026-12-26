@@ -1196,13 +1196,31 @@ export const alertRefundJobFailure = async (message: string) => {
 };
 
 
-// max-gap: 30m
-export const reconcileRefundsJob = scheduleJob('order-reconcile-refunds', '*/30 * * * *', trackedRun('order_reconcile_refunds', async () => {
-  try {
-    if (!(await acquireCronLock('order-reconcile-refunds', 25 * 60 * 1000))) return { skipped: true as const };
+// The sweep's own body, named and given its dependencies, so a case can reach it. The cron helper
+// registers the job from a closure, so before this the only way to exercise the sweep was to mock
+// the module's imports - a mock-the-world test that could not make one order fail and watch what the
+// sweep did about it. The deps are the shape `settlePendingRefund` already takes, which is why its
+// cases read cleanly, and the case for this one reads the same way.
+export type RefundReconciliationDeps = {
+  /** The same client the registered job uses; a case passes a double. */
+  db: typeof prisma;
+  /** The per-order step. Injected because a case has to make one order throw. */
+  settleOne: typeof settlePendingRefund;
+  /** What the sweep says when orders failed, injected so a case can read it. */
+  alert: typeof alertRefundJobFailure;
+  logger: typeof logger;
+};
+
+export const runRefundReconciliation = async (deps: RefundReconciliationDeps) => {
+  const { db, settleOne, alert } = deps;
+  // Shadowed deliberately: the body below is the job's own text and reads `logger` the way the
+  // module does, so swapping the call sites without renaming the binding keeps this extraction
+  // reviewable line by line against the closure it came from.
+  const logger = deps.logger;
+  {
     const checkAfter = new Date(Date.now() - REFUND_CHECK_DELAY_MS);
 
-    const pendingRefunds = await prisma.orders.findMany({
+    const pendingRefunds = await db.orders.findMany({
       where: pendingRefundSweepWhere(checkAfter),
       // One projection, shared with the CLI: the amount a person still owes is the
       // cap less the money that has gone back, so a field dropped here prices the
@@ -1230,8 +1248,8 @@ export const reconcileRefundsJob = scheduleJob('order-reconcile-refunds', '*/30 
     let lastFailure = '';
     for (const order of pendingRefunds) {
       try {
-        await settlePendingRefund(order, {
-          prisma,
+        await settleOne(order, {
+          prisma: db as any,
           refundAlreadyIssued,
           refundStateAtProvider: refundAtProvider,
           processRefund,
@@ -1257,11 +1275,28 @@ export const reconcileRefundsJob = scheduleJob('order-reconcile-refunds', '*/30 
       }
     }
     if (failures > 0) {
-      await alertRefundJobFailure(
+      await alert(
         `${failures} cancelled order(s) could not be checked for their refund in the last run, so their refunds are not being settled. Last error: ${lastFailure}`,
       );
     }
     return {};
+  }
+};
+
+// max-gap: 30m
+export const reconcileRefundsJob = scheduleJob('order-reconcile-refunds', '*/30 * * * *', trackedRun('order_reconcile_refunds', async () => {
+  // The lock and the run-level failure report stay with the job rather than the sweep: the lock is
+  // what stops two instances sweeping at once, which is a property of the registration, and the
+  // catch below reports a run that died rather than an order that failed. The sweep owns the
+  // per-order work and its own summary, which is what a case drives.
+  try {
+    if (!(await acquireCronLock('order-reconcile-refunds', 25 * 60 * 1000))) return { skipped: true as const };
+    return await runRefundReconciliation({
+      db: prisma,
+      settleOne: settlePendingRefund,
+      alert: alertRefundJobFailure,
+      logger,
+    });
   } catch (error) {
     logger.error(`[order-lifecycle] reconcileRefundsJob failed: ${error}`);
     await alertRefundJobFailure(`The refund reconciliation job failed: ${error}`);
