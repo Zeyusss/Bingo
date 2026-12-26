@@ -78,7 +78,7 @@ const HEAD = "3333333333333333333333333333333333333333";
 // what a reviewer quoting a tree is naming.
 const HEAD_TREE = "5555555555555555555555555555555555555555";
 
-const run = ({ body, head = HEAD, commits = [BASE, MIDDLE, HEAD], headTree = HEAD_TREE, base, requireSignatures, cwd = work }) => {
+const run = ({ body, head = HEAD, commits = [BASE, MIDDLE, HEAD], headTree = HEAD_TREE, base, requireSignatures, extra = [], cwd = work }) => {
   const bodyFile = join(work, "body.txt");
   const commitsFile = join(work, "commits.txt");
   writeFileSync(bodyFile, body);
@@ -86,6 +86,9 @@ const run = ({ body, head = HEAD, commits = [BASE, MIDDLE, HEAD], headTree = HEA
   const argv = [gate, "--body-file", bodyFile, "--head", head, "--commits-file", commitsFile, "--head-tree", headTree];
   if (base) argv.push("--base", base);
   if (requireSignatures) argv.push("--require-signatures", String(requireSignatures));
+  // Raw trailing arguments, so a case can hand the gate a count it cannot read and a flag with
+  // nothing after it - the two shapes a typed number never produces.
+  argv.push(...extra);
   try {
     const stdout = execFileSync(process.execPath, argv, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     return { status: 0, output: stdout };
@@ -227,7 +230,7 @@ try {
   const foreign = run({ body: "Reviewed-by: reviewer-a, tree 4444444444444444444444444444444444444444\n" });
   check("a verdict naming a sha outside the pull request is refused", foreign.status === 1 && /neither the head/.test(foreign.output), `exit ${foreign.status}: ${foreign.output.trim().slice(0, 300)}`);
 
-  const good = run({ body: `Some body text.\n\nReviewed-by: reviewer-a, tree ${HEAD}\n` });
+  const good = run({ body: `Some body text.\n\nReviewed-by: reviewer-a, tree ${HEAD}\n`, requireSignatures: 1 });
   check("a verdict naming the head passes, and says who reviewed which tree", good.status === 0 && good.output.includes(HEAD) && good.output.includes("reviewer-a"), `exit ${good.status}: ${good.output.trim().slice(0, 300)}`);
 
   const noInputs = (() => {
@@ -240,14 +243,14 @@ try {
   })();
   check("run with no inputs at all it refuses rather than passing", noInputs.status === 1 && /inputs missing/.test(noInputs.output), `exit ${noInputs.status}: ${noInputs.output.trim().slice(0, 300)}`);
 
-  const tree = run({ body: `Reviewed-by: reviewer-a, tree ${HEAD_TREE}\n` });
+  const tree = run({ body: `Reviewed-by: reviewer-a, tree ${HEAD_TREE}\n`, requireSignatures: 1 });
   check(
     "a verdict naming the head's tree passes, and says it matched the tree",
     tree.status === 0 && tree.output.includes("reviewed tree") && tree.output.includes(HEAD_TREE),
     `exit ${tree.status}: ${tree.output.trim().slice(0, 300)}`
   );
 
-  const commit = run({ body: `Reviewed-by: reviewer-a, head ${HEAD}\n` });
+  const commit = run({ body: `Reviewed-by: reviewer-a, head ${HEAD}\n`, requireSignatures: 1 });
   check(
     "a verdict naming the head commit passes, and says it matched the commit",
     commit.status === 0 && commit.output.includes("reviewed head commit"),
@@ -263,6 +266,7 @@ try {
 
   const fencedBesideReal = run({
     body: "```\nReviewed-by: reviewer-a, tree " + MIDDLE + "\n```\nReviewed-by: reviewer-b, head " + HEAD + "\n",
+    requireSignatures: 1,
   });
   check(
     "a real verdict beside a quoted one passes on the real one",
@@ -291,7 +295,7 @@ try {
     `exit ${tabIndented.status}: ${tabIndented.output.trim().slice(0, 300)}`
   );
 
-  const indentedBesideReal = run({ body: "    Reviewed-by: reviewer-a, tree " + HEAD_TREE + "\nReviewed-by: reviewer-b, head " + HEAD + "\n" });
+  const indentedBesideReal = run({ body: "    Reviewed-by: reviewer-a, tree " + HEAD_TREE + "\nReviewed-by: reviewer-b, head " + HEAD + "\n", requireSignatures: 1 });
   check(
     "a real verdict at the left margin passes beside an indented one",
     indentedBesideReal.status === 0 && indentedBesideReal.output.includes("reviewer-b"),
@@ -319,7 +323,7 @@ try {
     `exit ${unclosedFence.status}: ${unclosedFence.output.trim().slice(0, 300)}`
   );
 
-  const twoSpaces = run({ body: "  Reviewed-by: reviewer-a, head " + HEAD + "\n" });
+  const twoSpaces = run({ body: "  Reviewed-by: reviewer-a, head " + HEAD + "\n", requireSignatures: 1 });
   check(
     "a line indented by two spaces still counts, which is the edge the four-space rule does not reach",
     twoSpaces.status === 0,
@@ -342,6 +346,7 @@ try {
   const replaySigned = run({
     body: `Reviewed-by: reviewer-a, head ${CUT_HEAD}, base ${CUT_BASE}\n`,
     head: REPLAY_HEAD,
+    requireSignatures: 1,
     commits: [MOVED_BASE, REPLAY_HEAD],
     headTree: REPLAY_TREE,
     base: MOVED_BASE,
@@ -598,6 +603,46 @@ try {
     `exit ${twoReviewers.status}: ${twoReviewers.output.trim().slice(0, 400)}`
   );
 
+  // The default and the supplied count, pinned in both directions: with no flag a one-signature body
+  // is refused, and with the flag at one the same body passes. Before this cut the first of these
+  // passed, which is what made the default invisible.
+  const defaultIsTwo = run({ body: "Reviewed-by: reviewer-a, head " + HEAD + "\n" });
+  check(
+    "with no flag a one-signature body is refused, and the refusal says the cut requires two",
+    defaultIsTwo.status === 1 &&
+      /fewer signatures/.test(defaultIsTwo.output) &&
+      /--require-signatures 2 and the body carries 1 distinct reviewer/.test(defaultIsTwo.output),
+    `exit ${defaultIsTwo.status}: ${defaultIsTwo.output.trim().slice(0, 300)}`
+  );
+  const suppliedOne = run({ body: "Reviewed-by: reviewer-a, head " + HEAD + "\n", requireSignatures: 1 });
+  check(
+    "with the flag at one the same body passes, so the default is a default and not a rule",
+    suppliedOne.status === 0,
+    `exit ${suppliedOne.status}: ${suppliedOne.output.trim().slice(0, 300)}`
+  );
+
+  // The refusal, pinned case by case. Every one of these used to resolve to one and pass, which is why
+  // the block that refuses them could be deleted without the suite noticing. Each asserts exit 2 and
+  // the quoted value it read, because the value is what the caller has to fix.
+  const refusal = (label, extra, expected) => {
+    const result = run({ body: "Reviewed-by: reviewer-a, head " + HEAD + "\n", extra });
+    check(label, result.status === 2 && result.output.includes(expected), `exit ${result.status}: ${result.output.trim().slice(0, 300)}`);
+  };
+  refusal("a count that is not a number is stopped, naming the value it read", ["--require-signatures", "two"], '"two"');
+  refusal("a count of zero is stopped, naming the value it read", ["--require-signatures", "0"], '"0"');
+  refusal("a negative count is stopped, naming the value it read", ["--require-signatures", "-1"], '"-1"');
+  refusal("a fractional count is stopped, naming the value it read", ["--require-signatures", "1.5"], '"1.5"');
+  refusal(
+    "a flag followed by another flag is stopped, naming that flag rather than blaming the body",
+    ["--require-signatures", "--body-file"],
+    '"--body-file"'
+  );
+  refusal(
+    "a flag with nothing after it is stopped, naming the empty value rather than reading the default",
+    ["--require-signatures"],
+    '""'
+  );
+
   // The asymmetry, stated as a case: a stale tree is forgiven only when a patch-id on the line
   // matches the cut. With no patch-id named, a stale tree still refuses - that is the behaviour
   // before this change and it does not move.
@@ -616,6 +661,7 @@ try {
     head: CUT_HEAD,
     headTree: CUT_TREE,
     commits: [CUT_BASE, CUT_HEAD],
+    requireSignatures: 1,
     cwd: repo,
   });
   check(

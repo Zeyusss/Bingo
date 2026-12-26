@@ -76,6 +76,10 @@ const runGate = (
       base,
       "--commits-file",
       commitsFile,
+      // The cases in this file are about the empty-diff refusal, not the signature count: one
+      // signature is enough here, so the fixture says so rather than relying on a default of one.
+      "--require-signatures",
+      "1",
     ],
     { cwd, encoding: "utf8" }
   );

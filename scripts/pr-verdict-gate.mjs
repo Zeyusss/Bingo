@@ -837,9 +837,26 @@ for (const review of verdicts) {
 }
 
 const requiredSignatures = (() => {
-  const raw = value("--require-signatures") ?? process.env.PR_REQUIRE_SIGNATURES ?? "1";
+  // Two, and refused rather than coerced. The count is the whole rule this gate enforces, so a value
+  // it cannot read is the caller's mistake to fix and not a number to guess at: reading a typo as 1
+  // made every mistyped invocation check less than the caller asked for, in the quiet direction, on
+  // the one question the gate exists to answer.
+  //
+  // Three shapes reach here and they are kept apart, because `value()` cannot tell the first from the
+  // third: the flag absent (the environment, then two), the flag present with a value, and the flag
+  // present with nothing after it. The last is a value the caller meant to give and did not, so it is
+  // refused by name rather than read as the default - which is the shape `--require-signatures` last
+  // on a command line takes, and the one that used to fall through in silence.
+  const at = args.indexOf("--require-signatures");
+  const raw = at === -1 ? (process.env.PR_REQUIRE_SIGNATURES ?? "2") : (args[at + 1] ?? "");
   const parsed = Number(raw);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : 1;
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    stop(
+      `--require-signatures ${JSON.stringify(raw)} is not a count this gate can use`,
+      "The value must be a whole number of at least 1. A flag with nothing after it is refused rather than read as the default, because the number decides whether a cut lands with the signatures it is supposed to have."
+    );
+  }
+  return parsed;
 })();
 if (matching.length >= requiredSignatures) {
   const first = matching[0];

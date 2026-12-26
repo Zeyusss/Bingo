@@ -123,10 +123,10 @@ jobs:
       - name: The verdict must name the head being merged
         run: |
           set -euo pipefail
-          # Two, written out: every cut here carries two verdict lines, a money and security one plus
-          # an independent reviewer's, and the flag with nothing after it reads as 1 - which is what
-          # this workflow passed while the merge lane passed two, leaving the required check weaker
-          # than the habit it exists to enforce.
+          # Two, written out rather than taken from the gate's default: every cut here carries two
+          # verdict lines, a money and security one plus an independent reviewer's, so the count is
+          # part of the command at both call sites - here and in AGENTS.md - and neither depends on
+          # what the gate would do if it were left out.
           node scripts/pr-verdict-gate.mjs \
             --body-file /tmp/pr-body.txt \
             --head "$(cat /tmp/pr-head.txt)" \

@@ -86,6 +86,9 @@ describe("the verdict gate and a refusal", () => {
       dir,
       `Reviewed-by: independent-reviewer, patch-id ${patchId}, range ${base}..${head}\n` +
         `Refused-by: money and security reviewer 2, patch-id ${other}\n`,
+      // One reviewer in this body, and the case is about the refusal rather than the count: the
+      // gate's default is two, so a case that means "one is enough here" has to say so.
+      ["--require-signatures", "1"],
     );
 
     expect(result.status).toBe(0);
@@ -96,7 +99,7 @@ describe("the verdict gate and a refusal", () => {
     const { dir, base, head, patchId } = repo();
     const body = `Reviewed-by: independent-reviewer, patch-id ${patchId}, range ${base}..${head}\n`;
 
-    expect(runGate(dir, body).status).toBe(0);
+    expect(runGate(dir, body, ["--require-signatures", "1"]).status).toBe(0);
     const two = runGate(dir, body, ["--require-signatures", "2"]);
     expect(two.status).toBe(1);
     expect(two.stderr).toContain("fewer signatures than this cut requires");
@@ -219,7 +222,11 @@ describe("the verdict gate and a refusal", () => {
     git(dir, ["add", "."]);
     amended(dir, "head again");
 
-    const result = runGate(dir, `${rangeLine(dir)}\n` + `Refused-by: money and security reviewer 2, patch-id ${patchId}, for: diff (the door prices before the round trip)\n`);
+    const result = runGate(
+      dir,
+      `${rangeLine(dir)}\n` + `Refused-by: money and security reviewer 2, patch-id ${patchId}, for: diff (the door prices before the round trip)\n`,
+      ["--require-signatures", "1"],
+    );
 
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("pr verdict: OK");
@@ -250,7 +257,11 @@ describe("the verdict gate and a refusal", () => {
     const refusedHead = git(dir, ["rev-parse", "HEAD"]);
     amended(dir, "head (#2605)");
 
-    const result = runGate(dir, `${rangeLine(dir)}\n` + `Refused-by: independent-reviewer, head ${refusedHead}, for: subject (the subject carries no pull number)\n`);
+    const result = runGate(
+      dir,
+      `${rangeLine(dir)}\n` + `Refused-by: independent-reviewer, head ${refusedHead}, for: subject (the subject carries no pull number)\n`,
+      ["--require-signatures", "1"],
+    );
 
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("pr verdict: OK");
@@ -321,7 +332,7 @@ describe("the verdict gate and a refusal", () => {
     // a signature as a note and signed anyway. The case is here so the sentence that claimed
     // otherwise cannot come back without reding.
     const { dir } = repo();
-    const result = runGate(dir, `${rangeLine(dir)} (read the gate diff)\n`);
+    const result = runGate(dir, `${rangeLine(dir)} (read the gate diff)\n`, ["--require-signatures", "1"]);
 
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("pr verdict: OK");

@@ -197,6 +197,10 @@ describe("what counts as a mention of a signature", () => {
         base,
         "--commits-file",
         path.join(dir, "commits.txt"),
+        // One signature in these bodies, and the cases here are about what counts as a mention
+        // rather than the count: the gate's default is two, so the fixture says one is enough.
+        "--require-signatures",
+        "1",
       ],
       { encoding: "utf8" },
     );

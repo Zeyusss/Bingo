@@ -85,9 +85,9 @@ character for character. Copy the line above; do not retype it.
   3. run `node scripts/pr-verdict-gate.mjs --body-file <body> --head <head> --head-tree <tree>
      --base <merge base> --commits-file <file> --require-signatures 2` and require OK. The number is
      part of the command: every cut here carries two verdict lines, money and security plus an
-     independent reviewer, and the flag with nothing after it silently reads as 1. It compares the
-     diff the reviewer signed with the diff about to be merged, file for file and line for line, which
-     the merge call itself does not do;
+     independent reviewer, the gate's own default is two, and a flag with nothing after it is refused
+     rather than read as a default. It compares the diff the reviewer signed with the diff about to be
+     merged, file for file and line for line, which the merge call itself does not do;
   4. `PUT /repos/Zeyusss/Bingo/pulls/<n>/merge` with `{"sha": "<head>", "merge_method": "rebase"}`.
      The sha pins what merges: a head that moved after the line was posted is refused rather than
      landing something nobody read;
