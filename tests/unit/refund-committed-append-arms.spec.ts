@@ -60,7 +60,7 @@ const HOUR = 60 * 60 * 1000;
  * exists to remove. The version read answers a row with no version yet, so the writer's own first
  * append takes it to 1 and the reply it gets back is the row it landed on.
  */
-const makeDeps = () => {
+const makeDeps = (options: { appendThrows?: boolean } = {}) => {
   const events: any[] = [];
   const base: any = {
     orders: { findUnique: jest.fn(async () => ({ stateVersion: 0 })), updateMany: jest.fn(async () => ({ count: 1 })) },
@@ -77,6 +77,9 @@ const makeDeps = () => {
             findMany: jest.fn(async () => []),
             findUnique: jest.fn(async () => null),
             create: jest.fn(async (args: any) => {
+              // Only the refund_committed append throws: the arm's own figure write has already
+              // happened, and what this exercises is the append failing after it.
+              if (options.appendThrows && args?.data?.kind === "refund_committed") throw new Error("the log is down");
               events.push(args?.data ?? {});
               return args?.data ?? {};
             }),
@@ -358,6 +361,35 @@ describe("a hand-off that commits a refund figure appends the event that says so
     const committed = committedEvents(events);
     expect(committed).toHaveLength(1);
     expect(committed[0].data?.amountMinor).toBe(300_00);
+  });
+
+  it("names the log write when the nothing-to-refund arm's event could not be appended", async () => {
+    // The append is the last write in the arm's transaction, so its failure rolls the figure back -
+    // and the enclosing catch reports the retry. That sentence is true and does not say which write
+    // failed, so the failure is named where it happened. Both halves are asserted: a case that only
+    // checked the new words would let a later edit drop the retry sentence in silence.
+    const { deps, events } = makeDeps({ appendThrows: true });
+    const result = await settlePendingRefund(
+      cashOrder({ id: "order-cash-log-down", updatedAt: new Date(Date.now() - 20 * 60 * 1000), total: 500, refundOwedMinor: 500_00 }) as any,
+      deps,
+    );
+
+    const said = (deps.logger.error as jest.Mock).mock.calls.map((call: any[]) => String(call[0])).join("\n");
+    expect(said).toContain("the refund_committed event could not be appended");
+    // The clause that says what the failure did to the write, not only which write failed: the prefix
+    // above is satisfied by any sentence that starts the same way, and a case that pinned only the
+    // prefix let "so the retry's write was abandoned" through - a sentence that says the opposite of
+    // what this arm is supposed to establish. The cause is not asserted here and cannot be on this
+    // path: the enclosing catch interpolates `${error}`, `Error.prototype.toString()` drops `cause`,
+    // and the object never escapes the function.
+    expect(said).toContain("so the retry's write was rolled back");
+    expect(said).toContain("the log is down");
+    expect(said).toContain("Retry of the refund for order");
+    // And the arm did not report a manual hand-off it could not record: the retry stays pending,
+    // and no event landed - read from the store the double writes into, because a call that threw
+    // is still a call and `mock.calls` cannot tell an appended row from an attempted one.
+    expect(result.state).toBe("pending");
+    expect(committedEvents(events)).toHaveLength(0);
   });
 
   it("appends nothing on the card path of the nothing-to-refund arm", async () => {

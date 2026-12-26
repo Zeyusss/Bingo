@@ -1549,6 +1549,18 @@ export const settlePendingRefund = async (
           position: 'rowVersion',
           at: new Date(now),
           data: { amountMinor: manualMovementMinor },
+        }).catch((logError: unknown) => {
+          // The event is the last write in this transaction, so its failure is what rolls the arm's
+          // figure back - and the catch below reports the retry, which is true and does not say which
+          // write failed. A person reading "Retry of the refund ... failed" cannot tell a log write
+          // that failed from a provider that refused, so the failure is named where it happened and
+          // the cause is chained rather than flattened into the sentence.
+          throw new Error(
+            `the refund_committed event could not be appended, so the retry's write was rolled back: ${
+              (logError as Error)?.message ?? String(logError)
+            }`,
+            { cause: logError },
+          );
         });
       }
       return written;
