@@ -102,6 +102,20 @@ describe("the body's shas", () => {
     expect(ok).toBe(true);
   });
 
+  it("lets a superseded line name the thing a refusal was about, which is never this head", () => {
+    // The verdict gate asks a body to account for a refusal about an earlier head with a
+    // `Superseded:` line naming it. That sha is not the head being merged by construction, so
+    // without this the check refuses the shape the gate now requires - the clearing written on its
+    // own paragraph, which is how a person writes it. A blank line sits between the two lines on
+    // purpose: directly under the refusal, the continuation rule already excused it, and a fixture
+    // in that shape passes with the old regex and holds nothing.
+    const { ok } = checkBodyShas(
+      body({ money: `Refused-by: money and security reviewer 2, patch-id 8b28dfa20fe812bab56ebaf8ba4909b4f4c9f81e\n\nSuperseded: patch-id 8b28dfa20fe812bab56ebaf8ba4909b4f4c9f81e` }),
+      known,
+    );
+    expect(ok).toBe(true);
+  });
+
   it("does not read a comment id as a sha", () => {
     const tokens = shaTokens(body());
     expect(tokens.some((t: any) => t.token === "8074928676")).toBe(false);

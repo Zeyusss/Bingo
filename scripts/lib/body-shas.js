@@ -11,7 +11,8 @@
 //
 //   - every sha token in a body is the head, the base, the tree, the patch-id, or sits on a
 //     reviewer's verdict line (`Reviewed-by:` / `Refused-by:` and its continuations), which
-//     names the head it signed - not always the head being merged;
+//     names the head it signed - not always the head being merged - or on a `Superseded:` line,
+//     which names the thing a refusal was about and is not this head by definition;
 //   - every `git diff --name-status <base>..<head>` line in the body ends at the current head.
 //
 // Both halves are bounded by what actually went wrong. The first version exempted everything
@@ -25,7 +26,11 @@
 // rather than the length alone: without it every `comment 8074928676` would read as a stale sha.
 
 const SHA_TOKEN = /\b[0-9a-f]{7,40}\b/g;
-const VERDICT_LINE = /^(Reviewed-by|Refused-by):/i;
+// `Superseded:` is the line that answers a refusal about a head or a diff this pull no longer
+// carries, so it necessarily names a sha that is not the head being merged - that is the whole point
+// of it. Without this, the one body shape the verdict gate now asks for is the one shape this check
+// refuses, and the two gates contradict each other.
+const VERDICT_LINE = /^(Reviewed-by|Refused-by|Superseded):/i;
 
 /** A sha in a body: hex, at least 7 characters, and at least one letter. A comment id is digits only. */
 const looksLikeSha = (token) => /[a-f]/.test(token);

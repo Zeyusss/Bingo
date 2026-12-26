@@ -555,6 +555,12 @@ const isFullSha = (sha) => /^[0-9a-f]{40}$/.test(sha);
 // allowed here and only here; a signature with a clause after it is a signature with a reservation
 // attached, which is not what "Reviewed-by" says.
 const REFUSAL = /^\s*refused-by\s*:\s*(.+?)\s*,?\s*(head|tree|patch[- ]?id)\s+([0-9a-fA-F]{7,64})(?:\s*\((.*)\))?\s*$/i;
+// The companion line that answers a refusal about a head or a diff this pull no longer carries:
+// `Superseded: patch-id <id>` or `Superseded: head <sha>`, naming the thing the refusal named. It is
+// its own label rather than a clause on the refusal, because a refusal is the reviewer's line and the
+// clearing is the cut's answer to it - two facts, written by two people, and a gate that read one as
+// the other could not tell an objection that was answered from one that was dropped.
+const SUPERSEDED = /^\s*superseded\s*:\s*(head|tree|patch[- ]?id)\s+([0-9a-fA-F]{7,64})\s*$/i;
 // Four columns is a quotation: an indented code block, a list continuation, a nested quote. Measured
 // in columns the way markdown measures them - a space is one, a tab advances to the next multiple of
 // four - because counting whitespace characters reads " \t" and "  \t" as two and three characters
@@ -571,6 +577,8 @@ const indentColumns = (line) => {
 };
 const verdicts = [];
 const refusals = [];
+const superseded = [];
+const unreadableRefusals = [];
 const indented = [];
 const unreadable = [];
 const badForLines = [];
@@ -594,6 +602,14 @@ for (const line of body.split("\n")) {
   // report on a required check, which sends a reader looking for a line that is not missing. The
   // anchor is the one `parseReviewLine` uses, so the count and the parse cannot disagree about what
   // an attempt is.
+  // A quotation is not a clearing either: an indented or fenced `Superseded:` line is somebody's
+  // example, and reading it as the cut's answer would let a body clear a refusal it never addressed.
+  const supersededLine = SUPERSEDED.exec(line);
+  if (supersededLine && indentColumns(line) < 4) {
+    const spelled = supersededLine[1].toLowerCase();
+    superseded.push({ field: /^patch/.test(spelled) ? "patch-id" : spelled, sha: supersededLine[2].toLowerCase() });
+    continue;
+  }
   if (/^\s*(reviewed-by|refused-by)\s*:/i.test(line)) mentions += 1;
   const parsed = parseReviewLine(line);
   if (!parsed) continue;
@@ -603,6 +619,11 @@ for (const line of body.split("\n")) {
   }
   if (parsed.bad) {
     if (parsed.badFor) badForLines.push({ value: parsed.badFor, raw: line.trim() });
+    // A refusal that parses to nothing is the same drop as a refusal about a head nobody carries, and
+    // it is the easiest one to write by accident: the label and a name, and no field. It cannot be
+    // cleared, because a clearing names the thing the refusal named and this one names nothing, so it
+    // is collected here and answered by writing the field rather than by a `Superseded:` line.
+    if (/^\s*refused-by\s*:/i.test(line)) unreadableRefusals.push(line.trim());
     unreadable.push(line.trim());
     continue;
   }
@@ -758,7 +779,11 @@ if (unreadableSubjectRefusal) {
 const refusedHead = refusals.find((r) => {
   const headField = fieldOf(r, "head");
   const treeField = fieldOf(r, "tree");
-  if ((headField && (namesHead(headField.sha) || namesHeadTree(headField.sha))) || (treeField && namesHeadTree(treeField.sha))) {
+  // A tree field carrying the landing head's value is the same claim as a head field carrying it: the
+  // reviewer quoted the commit under the other word. Without this term such a refusal was "not this
+  // cut" and clearable, while the identical value under `head` blocked - the position-dependent hole
+  // that matching on words in the clearing was supposed to close, left open on this side.
+  if ((headField && (namesHead(headField.sha) || namesHeadTree(headField.sha))) || (treeField && (namesHeadTree(treeField.sha) || namesHead(treeField.sha)))) {
     return true;
   }
   // A refusal about the subject outlives the commit it was written against: an amend moves the head
@@ -800,6 +825,63 @@ if (refusedPatch) {
         ? `\nThis refusal is about the commit subject, and the head being merged carries the message it named: "${cutSubject()}".`
         : "\nThis refusal is about the diff, and the cut's patch-id is the one it names.") +
       "\nA refusal blocks the patch-id it names however many signatures sit beside it. A cut that is refused and signed is refused: re-cut it, have the reviewer sign the new id, and leave the refusal in the body as the record."
+  );
+}
+
+// Every refusal that did not stop above names something this pull no longer carries: an earlier head,
+// an earlier patch-id. Until this existed those lines were in neither list and nothing said so - and
+// that is the case a refusal is written for, not an edge of it. A refused cut is force-pushed or
+// amended, the new head is signed, and the objection about the old one is silently in neither list:
+// three refusals went up on 2026-12-26 and a refused head was re-cut within the hour, so the shape is
+// the ordinary one for a rework.
+//
+// So an unaccounted refusal stops the gate until the body says what happened to it. The clearing is a
+// companion line, `Superseded: patch-id <id>` or `Superseded: head <sha>`, naming what the refusal
+// named: the diff it objected to is gone and the refusal stays in the body as the record. A refusal
+// about the head being merged still blocks above, whatever clearing sits beside it, and a clearing
+// that names something else clears nothing.
+// The clearing names a field word AND a value, and it clears only a refusal that named that same
+// word with that same value. Comparing the value alone made the word decorative: `Refused-by: ...,
+// head <A>` was cleared by `Superseded: patch-id <A>`, so a body could say the diff was superseded
+// when what the reviewer named was a commit - and a label a person can fill in without thinking
+// about what it answers is the same defect as a check whose name answers a narrower question than
+// its reader assumes. Matching on the word and the value together also makes the position of the
+// field irrelevant, which it was not before: the same value under `tree` was clearable while it
+// blocked under `head`. A refusal that names more than one field needs each of them named, because
+// a clearing that accounts for half a refusal has not accounted for the objection.
+const clearedBy = (review) => {
+  const named = review.fields.filter((field) => IDENTIFYING.has(field.field));
+  if (named.length === 0) return false;
+  return named.every((field) => superseded.some((line) => line.field === field.field && line.sha === field.sha));
+};
+// Every refusal still standing here named something this pull does not carry: a refusal about the
+// head, its tree or the diff's patch-id has already stopped above, so what is left is an earlier head
+// or an earlier id. It is accounted for by a clearing or it stops the gate. There is deliberately no
+// second "is this about the cut" check here: one existed, it refused the same inputs the two blocks
+// above already refuse, and a case that two paths can satisfy cannot say which one ran.
+const unaccounted = refusals.filter((review) => !clearedBy(review));
+if (unreadableRefusals.length > 0) {
+  fail(
+    "a refusal names nothing this gate can match, so nothing it says can be answered or cleared",
+    unreadableRefusals.map((line) => `  ${line}`).join("\n") +
+      "\n\nA refusal names the thing it refused with `head <sha>`, `tree <sha>` or `patch-id <id>` - the same three fields a signature uses - because a gate that cannot match it cannot block it, and a refusal that blocks nothing reads as an objection that was answered. Write the field the reviewer meant, or take the line out."
+  );
+}
+if (unaccounted.length > 0) {
+  fail(
+    "a refusal names something that is not this cut, and the body does not say it was superseded",
+    unaccounted
+      .map((review) => {
+        const named = review.fields.filter((field) => IDENTIFYING.has(field.field));
+        return (
+          `Refused-by: ${review.reviewer}` +
+          named.map((field) => `, ${field.field} ${field.sha}`).join("") +
+          (review.reason ? ` - ${review.reason}` : "") +
+          `\nThe gate cannot match it to the head being merged (${head}${headTree ? `, tree ${headTree}` : ""}) or to the diff's patch-id (${cutPatchId() || "not computed"}).`
+        );
+      })
+      .join("\n\n") +
+      "\n\nA refusal about a head or a diff this pull no longer carries belongs in the body as the record, and it has to say so: write `Superseded: patch-id <the id the refusal named>` - or `Superseded: head <sha>` - under it. Without that line the gate cannot tell a refusal that was answered from one that was dropped, and a dropped refusal is how a refused cut gets re-cut and signed with the objection still standing."
   );
 }
 

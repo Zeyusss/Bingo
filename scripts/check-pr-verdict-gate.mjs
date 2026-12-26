@@ -47,6 +47,21 @@
 //                                                         like a clean diff
 //   a prefix of the cut's patch-id              exit 1  - a patch-id is compared whole, never by
 //                                                         prefix
+//   a refusal naming another head               exit 1  - a refusal about a head this pull does not
+//                                                         carry used to be in neither list and was
+//                                                         dropped: the shape a rework takes
+//   the same refusal, superseded                exit 0  - the body says the diff it named is gone
+//                                                         and keeps the refusal as the record
+//   a refusal naming another patch-id           exit 1  - and cleared by that patch-id, exit 0
+//   a superseded line naming something else     exit 1  - a clearing clears only what it names
+//   a clearing beside a refusal on this head    exit 1  - a refusal about this cut blocks whatever
+//                                                         sits beside it
+//   an indented superseded line                 exit 1  - a quotation clears nothing
+//   a refusal naming nothing at all              exit 1  - it parses to nothing, so it blocked
+//                                                         nothing and passed as a note beside a
+//                                                         green gate
+//   a signature naming nothing at all            exit 0  - the rule stops at refusals: a signature
+//                                                         that names nothing simply does not count
 //
 //   two lines by one reviewer, head and patch-id    exit 1  - one review is one signature however
 //     under --require-signatures 2                           many lines it is written on: the count
@@ -718,6 +733,126 @@ try {
     "a line naming only a base is refused by name",
     rangeOnly.status === 1 && /names only a base or a range/.test(rangeOnly.output),
     `exit ${rangeOnly.status}: ${rangeOnly.output.trim().slice(0, 300)}`
+  );
+
+  // A refusal about something this pull no longer carries used to be dropped: it named neither the
+  // head being merged nor the diff's patch-id, so it sat in neither list and a body carrying a live
+  // objection passed. That is the shape a rework takes - the refused head is force-pushed away and the
+  // new one is signed - so the drop is the case the refusal was written for, not an edge of it.
+  const droppedRefusal = run({
+    body: `Reviewed-by: reviewer-a, head ${HEAD}\nRefused-by: reviewer-b, head ${MIDDLE} (the objection this pull answers)\n`,
+    requireSignatures: 1,
+  });
+  check(
+    "a refusal naming a head this pull does not carry is refused rather than dropped",
+    droppedRefusal.status === 1 && /names something that is not this cut/.test(droppedRefusal.output) && droppedRefusal.output.includes(MIDDLE),
+    `exit ${droppedRefusal.status}: ${droppedRefusal.output.trim().slice(0, 500)}`,
+  );
+
+  const clearedRefusal = run({
+    body: `Reviewed-by: reviewer-a, head ${HEAD}\nRefused-by: reviewer-b, head ${MIDDLE} (the objection this pull answers)\nSuperseded: head ${MIDDLE}\n`,
+    requireSignatures: 1,
+  });
+  check(
+    "the same refusal passes once the body says it was superseded, and stays as the record",
+    clearedRefusal.status === 0,
+    `exit ${clearedRefusal.status}: ${clearedRefusal.output.trim().slice(0, 500)}`,
+  );
+
+  const clearedPatch = run({
+    body: `Reviewed-by: reviewer-a, head ${HEAD}\nRefused-by: reviewer-b, patch-id ${BASE} (the objection this pull answers)\nSuperseded: patch-id ${BASE}\n`,
+    requireSignatures: 1,
+  });
+  check(
+    "a refusal naming another diff is cleared by naming that patch-id",
+    clearedPatch.status === 0,
+    `exit ${clearedPatch.status}: ${clearedPatch.output.trim().slice(0, 500)}`,
+  );
+
+  const clearingNamesAnother = run({
+    body: `Reviewed-by: reviewer-a, head ${HEAD}\nRefused-by: reviewer-b, head ${MIDDLE} (the objection this pull answers)\nSuperseded: head ${BASE}\n`,
+  });
+  check(
+    "a superseded line naming something else clears nothing",
+    clearingNamesAnother.status === 1 && /names something that is not this cut/.test(clearingNamesAnother.output),
+    `exit ${clearingNamesAnother.status}: ${clearingNamesAnother.output.trim().slice(0, 500)}`,
+  );
+
+  const clearingOnTheLandingHead = run({
+    body: `Reviewed-by: reviewer-a, head ${HEAD}\nRefused-by: reviewer-b, head ${HEAD} (still wrong)\nSuperseded: head ${HEAD}\n`,
+  });
+  check(
+    "a refusal about the head being merged blocks whatever clearing sits beside it",
+    clearingOnTheLandingHead.status === 1 && /refused this head/.test(clearingOnTheLandingHead.output),
+    `exit ${clearingOnTheLandingHead.status}: ${clearingOnTheLandingHead.output.trim().slice(0, 500)}`,
+  );
+
+  // A refusal with no field at all is the easiest one to write by accident and the hardest to notice:
+  // it parses to nothing, so it sat in the "did not parse" note beside a gate that passed. A refusal
+  // that names nothing blocks nothing, and a refusal that blocks nothing reads as one that was
+  // answered.
+  const fieldlessRefusal = run({
+    body: `Reviewed-by: reviewer-a, head ${HEAD}\nRefused-by: reviewer-b\n`,
+    requireSignatures: 1,
+  });
+  check(
+    "a refusal naming no head, tree or patch-id is refused rather than noted",
+    fieldlessRefusal.status === 1 && /names nothing this gate can match/.test(fieldlessRefusal.output),
+    `exit ${fieldlessRefusal.status}: ${fieldlessRefusal.output.trim().slice(0, 500)}`,
+  );
+
+  // The rule stops at refusals. A signature line that does not parse is still a note rather than a
+  // failure, because a signature that names nothing simply does not count, and the count is where it
+  // is answered. The note itself goes to stderr and this helper captures stdout on a pass, so the case
+  // pins the outcome - a green run - and the absence of the refusal the rule gives refusals.
+  const fieldlessSignature = run({
+    body: `Reviewed-by: reviewer-a, head ${HEAD}\nReviewed-by: reviewer-b\n`,
+    requireSignatures: 1,
+  });
+  check(
+    "a signature line naming nothing is still a note rather than a failure",
+    fieldlessSignature.status === 0 && !/names nothing this gate can match/.test(fieldlessSignature.output),
+    `exit ${fieldlessSignature.status}: ${fieldlessSignature.output.trim().slice(0, 500)}`,
+  );
+
+  const quotedClearing = run({
+    body: `Reviewed-by: reviewer-a, head ${HEAD}\nRefused-by: reviewer-b, head ${MIDDLE} (the objection this pull answers)\n    Superseded: head ${MIDDLE}\n`,
+  });
+  check(
+    "an indented superseded line is a quotation and clears nothing",
+    quotedClearing.status === 1 && /names something that is not this cut/.test(quotedClearing.output),
+    `exit ${quotedClearing.status}: ${quotedClearing.output.trim().slice(0, 500)}`,
+  );
+
+  // The word on the clearing is load-bearing: matching the value alone cleared a refusal about a
+  // commit with a line claiming a diff was superseded.
+  const wrongWord = run({
+    body: `Reviewed-by: reviewer-a, head ${HEAD}\nRefused-by: reviewer-b, head ${MIDDLE} (the objection this pull answers)\nSuperseded: patch-id ${MIDDLE}\n`,
+  });
+  check(
+    "a clearing under the wrong field word does not clear the refusal",
+    wrongWord.status === 1 && /names something that is not this cut/.test(wrongWord.output),
+    `exit ${wrongWord.status}: ${wrongWord.output.trim().slice(0, 500)}`,
+  );
+
+  const halfNamed = run({
+    body: `Reviewed-by: reviewer-a, head ${HEAD}\nRefused-by: reviewer-b, head ${MIDDLE}, tree ${BASE} (two fields)\nSuperseded: head ${MIDDLE}\n`,
+  });
+  check(
+    "a refusal naming two fields needs both named to be cleared",
+    halfNamed.status === 1 && /names something that is not this cut/.test(halfNamed.output),
+    `exit ${halfNamed.status}: ${halfNamed.output.trim().slice(0, 500)}`,
+  );
+
+  // A refusal that quotes the landing head under `tree` is about this cut, and a clearing under the
+  // same word cannot clear it: the position of the field was the last place the hole could hide.
+  const treeCarriesHead = run({
+    body: `Reviewed-by: reviewer-a, head ${HEAD}\nRefused-by: reviewer-b, tree ${HEAD} (the wrong word)\nSuperseded: tree ${HEAD}\n`,
+  });
+  check(
+    "a refusal carrying the landing head in its tree field blocks, and a clearing cannot answer it",
+    treeCarriesHead.status === 1 && /refused this head/.test(treeCarriesHead.output),
+    `exit ${treeCarriesHead.status}: ${treeCarriesHead.output.trim().slice(0, 500)}`,
   );
 
 } finally {

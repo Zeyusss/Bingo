@@ -85,7 +85,8 @@ describe("the verdict gate and a refusal", () => {
     const result = runGate(
       dir,
       `Reviewed-by: independent-reviewer, patch-id ${patchId}, range ${base}..${head}\n` +
-        `Refused-by: money and security reviewer 2, patch-id ${other}\n`,
+        `Refused-by: money and security reviewer 2, patch-id ${other}\n` +
+        `Superseded: patch-id ${other}\n`,
       // One reviewer in this body, and the case is about the refusal rather than the count: the
       // gate's default is two, so a case that means "one is enough here" has to say so.
       ["--require-signatures", "1"],
@@ -224,7 +225,9 @@ describe("the verdict gate and a refusal", () => {
 
     const result = runGate(
       dir,
-      `${rangeLine(dir)}\n` + `Refused-by: money and security reviewer 2, patch-id ${patchId}, for: diff (the door prices before the round trip)\n`,
+      `${rangeLine(dir)}\n` +
+        `Refused-by: money and security reviewer 2, patch-id ${patchId}, for: diff (the door prices before the round trip)\n` +
+        `Superseded: patch-id ${patchId}\n`,
       ["--require-signatures", "1"],
     );
 
@@ -259,7 +262,9 @@ describe("the verdict gate and a refusal", () => {
 
     const result = runGate(
       dir,
-      `${rangeLine(dir)}\n` + `Refused-by: independent-reviewer, head ${refusedHead}, for: subject (the subject carries no pull number)\n`,
+      `${rangeLine(dir)}\n` +
+        `Refused-by: independent-reviewer, head ${refusedHead}, for: subject (the subject carries no pull number)\n` +
+        `Superseded: head ${refusedHead}\n`,
       ["--require-signatures", "1"],
     );
 
@@ -267,6 +272,68 @@ describe("the verdict gate and a refusal", () => {
     expect(result.stdout).toContain("pr verdict: OK");
     expect(result.stdout).toContain("was about the commit subject, and the subject has since changed");
     expect(result.stdout).toContain('it named "head", the head being merged says "head (#2605)"');
+  });
+
+  it("refuses the same three bodies when the clearing line is missing, naming what is unaccounted", () => {
+    // The other half of the contract: a refusal about an earlier head or an earlier id is accounted
+    // for by a `Superseded:` line, and without one the gate stops rather than dropping it. Each of
+    // these three bodies passes with the line - the three cases above - and refuses without it.
+    const moved = repo();
+    const other = moved.patchId.replace(/.$/, (last) => (last === "0" ? "1" : "0"));
+    const offPatch = runGate(
+      moved.dir,
+      `Reviewed-by: independent-reviewer, patch-id ${moved.patchId}, range ${moved.base}..${moved.head}\n` +
+        `Refused-by: money and security reviewer 2, patch-id ${other}\n`,
+      ["--require-signatures", "1"],
+    );
+    expect(offPatch.status).toBe(1);
+    expect(offPatch.stderr).toContain("names something that is not this cut");
+    expect(offPatch.stderr).toContain(other);
+
+    const recut = repo();
+    const beforeRecut = recut.patchId;
+    fs.appendFileSync(path.join(recut.dir, "f.txt"), "three\n");
+    git(recut.dir, ["add", "."]);
+    amended(recut.dir, "head again");
+    const staleRefusal = runGate(
+      recut.dir,
+      `${rangeLine(recut.dir)}\n` + `Refused-by: money and security reviewer 2, patch-id ${beforeRecut}, for: diff (the door prices before the round trip)\n`,
+      ["--require-signatures", "1"],
+    );
+    expect(staleRefusal.status).toBe(1);
+    expect(staleRefusal.stderr).toContain("names something that is not this cut");
+    expect(staleRefusal.stderr).toContain(beforeRecut);
+
+    const amendedSubject = repo();
+    const headBeforeAmend = git(amendedSubject.dir, ["rev-parse", "HEAD"]);
+    amended(amendedSubject.dir, "head (#2605)");
+    const staleSubject = runGate(
+      amendedSubject.dir,
+      `${rangeLine(amendedSubject.dir)}\n` + `Refused-by: independent-reviewer, head ${headBeforeAmend}, for: subject (the subject carries no pull number)\n`,
+      ["--require-signatures", "1"],
+    );
+    expect(staleSubject.status).toBe(1);
+    expect(staleSubject.stderr).toContain("names something that is not this cut");
+    expect(staleSubject.stderr).toContain(headBeforeAmend);
+  });
+
+  it("clears a refusal only under the field word it named, never by value alone", () => {
+    // A clearing that matched the value alone made the word decorative: a refusal about a commit
+    // could be answered by a line claiming a diff was superseded, and the body then read as an
+    // answer that was never given.
+    const { dir, patchId } = repo();
+    // The refusal names another diff, so it is not this cut's; the clearing names the same value
+    // under `head`, which is not the word the refusal used.
+    const other = patchId.replace(/.$/, (last) => (last === "0" ? "1" : "0"));
+    const result = runGate(
+      dir,
+      `${rangeLine(dir)}\n` +
+        `Refused-by: money and security reviewer 2, patch-id ${other}\n` +
+        `Superseded: head ${other}\n`,
+      ["--require-signatures", "1"],
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("names something that is not this cut");
   });
 
   it("reads a refusal with no `for:` exactly as it did before the field existed", () => {
