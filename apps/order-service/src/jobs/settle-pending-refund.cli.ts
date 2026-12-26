@@ -16,16 +16,29 @@ import { PrismaClient } from '@prisma/client';
 import { PENDING_REFUND_SELECT, refundableFrom, settlePendingRefund } from '../utils/settle-pending-refund';
 import { processRefund, refundAlreadyIssued, refundAtProvider } from '../utils/processRefund';
 
-const ids = process.argv.slice(2);
+type CliDeps = Parameters<typeof settlePendingRefund>[1] & {
+  prisma: {
+    orders: { findFirst: (args: any) => Promise<any> };
+    $disconnect: () => Promise<void>;
+  };
+};
 
-const main = async () => {
-  if (ids.length === 0) {
-    console.error('Give at least one order id.');
-    process.exit(1);
-  }
-  const prisma = new PrismaClient();
-  try {
-    for (const id of ids) {
+/**
+ * One JSON line per id, and the ids after a throw are still attempted.
+ *
+ * The catch is per id because the output is: a driver reading this stream cannot tell a run that
+ * stopped from a run that finished, and every id after the first throw would silently never be
+ * attempted. So a failed id prints its own line, the loop goes on, and the count comes back for the
+ * exit code.
+ *
+ * It does not retry, and it is not meant to. The retry lives in `settlePendingRefund`, whose arms
+ * return `{ state: "pending" }` themselves; this catch decides only whether the next id runs.
+ */
+export const runIds = async (ids: string[], deps: CliDeps): Promise<{ failures: number }> => {
+  const { prisma } = deps;
+  let failures = 0;
+  for (const id of ids) {
+    try {
       const order = await prisma.orders.findFirst({
         // The same two origins the sweep selects, so an operator pointing at an owed-and-unread row
         // - a cap and no status - gets it settled rather than `not-pending`. The per-order step below
@@ -40,25 +53,50 @@ const main = async () => {
         console.log(JSON.stringify({ id, state: 'not-pending' }));
         continue;
       }
-      const { state } = await settlePendingRefund(order as any, {
-        prisma,
-        refundAlreadyIssued,
-        refundStateAtProvider: refundAtProvider,
-        processRefund,
-        logger: {
-          info: (message) => console.error(message),
-          warning: (message) => console.error(message),
-          error: (message) => console.error(message),
-        },
-      });
+      const { state } = await settlePendingRefund(order as any, deps);
       console.log(JSON.stringify({ id, state }));
+    } catch (orderError) {
+      // The id's own line, in the same shape as a settled one, so a driver that reads the stream
+      // sees every id it asked about. The message is the error's own, which is where the write is
+      // named when a write is what failed, and the exit code still reports that the batch failed.
+      failures += 1;
+      const said = orderError instanceof Error ? orderError.message : String(orderError);
+      console.log(JSON.stringify({ id, state: 'failed', error: said }));
     }
+  }
+  return { failures };
+};
+
+const main = async () => {
+  const ids = process.argv.slice(2);
+  if (ids.length === 0) {
+    console.error('Give at least one order id.');
+    process.exit(1);
+  }
+  const prisma = new PrismaClient();
+  try {
+    const { failures } = await runIds(ids, {
+      prisma: prisma as any,
+      refundAlreadyIssued,
+      refundStateAtProvider: refundAtProvider,
+      processRefund,
+      logger: {
+        info: (message) => console.error(message),
+        warning: (message) => console.error(message),
+        error: (message) => console.error(message),
+      },
+    });
+    if (failures > 0) process.exitCode = 1;
   } finally {
     await prisma.$disconnect();
   }
 };
 
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+// Only when run, not when imported: the spec drives `runIds` with its own prisma and provider
+// stubs, and an unguarded `main()` would read this process's argv and end the test run.
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
