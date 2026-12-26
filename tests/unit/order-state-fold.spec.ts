@@ -435,6 +435,35 @@ describe("Part C - what the fold does when it cannot know", () => {
     expect(state.status).toBe("Paid");
     expect(state.deliveryStatus).toBe("Shipped");
   });
+
+  it("C5 a cancellation after an undone one folds to the same state as one cancellation", () => {
+    // #2148's trade: a stale duplicate may apply a second cancellation after a revert, and the reason
+    // that is safe is that the fold reads one cancellation state rather than counting them. Nothing
+    // held that until now - C4 stops at the revert and never folds a second cancellation. The two logs
+    // below are the whole argument, and the assertion is the whole state rather than the fields a
+    // reader happens to print, because a fold that started counting would show up in a field this row
+    // does not name.
+    const once = fold([
+      ev(1, "order_placed"),
+      ev(2, "payment_settled"),
+      ev(3, "cancelled", { actorType: "buyer" }),
+    ]);
+    const twice = fold([
+      ev(1, "order_placed"),
+      ev(2, "payment_settled"),
+      ev(3, "cancelled", { actorType: "buyer" }),
+      ev(4, "cancellation_reverted", { data: { status: "Paid" } }),
+      ev(5, "cancelled", { actorType: "buyer" }),
+    ]);
+
+    expect(twice).toEqual(once);
+    // Named as well as compared, so the row reads as the fact it pins: one cancellation state, no
+    // count of them, and no money on a log that never carried a refund.
+    expect(twice.status).toBe("Cancelled");
+    expect(twice.moneyState).toBe("paid");
+    expect(twice.wasCancelled).toBe(true);
+    expect(twice.refundedMinor).toBe(0);
+  });
 });
 
 // The order axis: the lifecycle reading the status block is built from. It is computed from the
