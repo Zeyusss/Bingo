@@ -1249,7 +1249,7 @@ export const runRefundReconciliation = async (deps: RefundReconciliationDeps) =>
     // skipped + failed` then holds by construction, and a `continue`, a `break` or a guard added
     // later cannot quietly break it. No number here is another number subtracted - a subtraction is
     // right exactly when nothing fails, which is the shape this row was filed for.
-    const tally = { checked: 0, settled: 0, pending: 0, manual: 0, skipped: 0, failed: 0 };
+    const tally = { checked: 0, settled: 0, pending: 0, manual: 0, skipped: 0, unknown: 0, failed: 0 };
     let lastFailure = '';
     for (const order of pendingRefunds) {
       tally.checked += 1;
@@ -1267,6 +1267,13 @@ export const runRefundReconciliation = async (deps: RefundReconciliationDeps) =>
         else if (state === 'pending') tally.pending += 1;
         else if (state === 'manual') tally.manual += 1;
         else if (state === 'skipped') tally.skipped += 1;
+        // A member added to `SettleState` lands here rather than in no bucket, so `checked` keeps
+        // equalling the sum by construction and the new state shows up as a number that is
+        // obviously wrong instead of one that quietly stops adding up. The union is closed at four
+        // today, so this branch is provably unreachable right now - it is here for the day it is
+        // not, and a change whose point is that a number must not lie should not carry a number
+        // that lies the moment someone widens the union.
+        else tally.unknown += 1;
       } catch (orderError) {
         tally.failed += 1;
         // The step this catch wraps does not write in one place: `settlePendingRefund` writes
@@ -1304,6 +1311,7 @@ export const runRefundReconciliation = async (deps: RefundReconciliationDeps) =>
         pending: tally.pending,
         manual: tally.manual,
         skipped: tally.skipped,
+        unknown: tally.unknown,
         failed: tally.failed,
         ...(tally.failed > 0 ? { lastFailure } : {}),
       },

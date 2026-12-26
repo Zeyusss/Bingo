@@ -136,7 +136,7 @@ describe("the refund reconcile sweep", () => {
 
     const outcome = await runRefundReconciliation(d as any);
 
-    const details: any = { checked: 2, settled: 0, pending: 0, manual: 0, skipped: 0, failed: 0 };
+    const details: any = { checked: 2, settled: 0, pending: 0, manual: 0, skipped: 0, unknown: 0, failed: 0 };
     details[bucket] = 2;
     expect(outcome).toEqual({ failed: 0, details });
   });
@@ -154,9 +154,43 @@ describe("the refund reconcile sweep", () => {
     const outcome = await runRefundReconciliation(d as any);
 
     const details = (outcome as any).details;
-    expect(details).toEqual({ checked: 4, settled: 1, pending: 1, manual: 1, skipped: 1, failed: 0 });
+    expect(details).toEqual({
+      checked: 4,
+      settled: 1,
+      pending: 1,
+      manual: 1,
+      skipped: 1,
+      unknown: 0,
+      failed: 0,
+    });
     expect(details.checked).toBe(
-      details.settled + details.pending + details.manual + details.skipped + details.failed,
+      details.settled + details.pending + details.manual + details.skipped + details.unknown + details.failed,
+    );
+  });
+
+  it("counts a state the chain does not name in its own bucket, and the sum still holds", async () => {
+    // `SettleState` is closed at four today, so this branch is unreachable in the type sense and
+    // the cast below is the only way to reach it. That is the point: the day a fifth member is
+    // added, the number must land in a bucket that is obviously wrong rather than vanish from the
+    // sum - the shape the payment-provider guard had, catching the arm that says nothing and
+    // missing the one that says something in an existing word.
+    const answers: Record<string, any> = { first: "refunded", second: "a-state-nobody-named-yet" };
+    const d = deps(jest.fn(async (order: any) => ({ state: answers[order.id] })));
+
+    const outcome = await runRefundReconciliation(d as any);
+
+    const details = (outcome as any).details;
+    expect(details).toEqual({
+      checked: 2,
+      settled: 1,
+      pending: 0,
+      manual: 0,
+      skipped: 0,
+      unknown: 1,
+      failed: 0,
+    });
+    expect(details.checked).toBe(
+      details.settled + details.pending + details.manual + details.skipped + details.unknown + details.failed,
     );
   });
 
@@ -179,6 +213,7 @@ describe("the refund reconcile sweep", () => {
           pending: 1,
           manual: 0,
           skipped: 0,
+          unknown: 0,
           failed: 1,
           lastFailure: "first: the log is down",
         },
@@ -198,7 +233,7 @@ describe("the refund reconcile sweep", () => {
       "order_reconcile_refunds",
       expect.objectContaining({
         status: "Success",
-        details: { checked: 2, settled: 0, pending: 2, manual: 0, skipped: 0, failed: 0 },
+        details: { checked: 2, settled: 0, pending: 2, manual: 0, skipped: 0, unknown: 0, failed: 0 },
       }),
     );
   });
