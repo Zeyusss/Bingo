@@ -6,7 +6,13 @@
 // index on the same two fields. MongoDB indexes a missing field as null, so that index would
 // let a shop hold one unpaid request and refuse the second (measured on a real server:
 // E11000 on the second pending row), and the boot check has to refuse it rather than name it.
-import { assertWithdrawalReferenceIndex } from "../../apps/order-service/src/utils/withdrawal-reference-index";
+import { readFileSync } from "fs";
+import { join } from "path";
+import {
+  assertWithdrawalReferenceIndex,
+  WITHDRAWAL_REFERENCE_INDEX,
+} from "../../apps/order-service/src/utils/withdrawal-reference-index";
+import { WITHDRAWAL_REFERENCE_INDEX_NAME } from "../../scripts/lib/index-definition.js";
 
 const SCRIPTED = {
   name: "withdrawal_requests_one_reference_per_shop",
@@ -101,5 +107,28 @@ describe("assertWithdrawalReferenceIndex", () => {
     await expect(
       assertWithdrawalReferenceIndex(client(new Error("ns does not exist: withdrawal_requests"))),
     ).rejects.toThrow(/run `node scripts\/create-withdrawal-reference-index.mjs`/);
+  });
+});
+
+describe("the index name has one home", () => {
+  // The name lived in two files: the script that creates the index and the boot check that refuses
+  // to serve without it. A copy of a name is a copy that can be edited on one side, and the failure
+  // that buys is the one this whole row is about - a service that boots over a database the script
+  // never touched, with both files reading correct on their own.
+  it("is the same string in the service and in the module the script reads", () => {
+    expect(WITHDRAWAL_REFERENCE_INDEX).toBe(WITHDRAWAL_REFERENCE_INDEX_NAME);
+    expect(WITHDRAWAL_REFERENCE_INDEX).toBe("withdrawal_requests_one_reference_per_shop");
+  });
+
+  it("is not retyped in the create script", () => {
+    // A source pin rather than a behaviour: the script runs against a server and cannot be called
+    // from here, so what can be checked is that it carries no copy of the name and takes it from
+    // the shared module. Re-inlining the literal is the edit this case exists to refuse.
+    const source = readFileSync(
+      join(__dirname, "../..", "scripts/create-withdrawal-reference-index.mjs"),
+      "utf8",
+    );
+    expect(source).not.toContain('"withdrawal_requests_one_reference_per_shop"');
+    expect(source).toContain("WITHDRAWAL_REFERENCE_INDEX_NAME");
   });
 });

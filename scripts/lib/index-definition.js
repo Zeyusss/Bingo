@@ -98,10 +98,18 @@ const EMAIL_NORMALISED_INDEX = {
   sparse: true,
 };
 
+// The rail's reference index, which is one name and no shape: the withdrawal index's matcher
+// compares the filter and the keys and deliberately ignores the name, so what the create script
+// and the boot check have to agree on is the string they send and look for. It lived twice - here
+// and in apps/order-service/src/utils/withdrawal-reference-index.ts - and a copy of a name is a
+// copy that can be edited on one side.
+const WITHDRAWAL_REFERENCE_INDEX_NAME = "withdrawal_requests_one_reference_per_shop";
+
 module.exports = {
   sameIndex,
   definitionMismatchMessage,
   decideExistingIndex,
   OPEN_CASE_INDEX,
   EMAIL_NORMALISED_INDEX,
+  WITHDRAWAL_REFERENCE_INDEX_NAME,
 };

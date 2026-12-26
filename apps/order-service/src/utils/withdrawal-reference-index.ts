@@ -22,11 +22,19 @@
 // The matcher is its own rather than the shared one in withdrawal-index.ts: that one refuses a
 // partial or sparse shape on purpose, because the keys it asserts cover every document, and
 // this key covers only the documents that carry a reference.
+import {
+  WITHDRAWAL_REFERENCE_INDEX_NAME,
+} from "../../../../scripts/lib/index-definition.js";
 import { IndexPrerequisiteError } from "./boot-index-report";
 
 type RawClient = { $runCommandRaw: (command: any) => PromiseLike<any> };
 
-export const WITHDRAWAL_REFERENCE_INDEX = "withdrawal_requests_one_reference_per_shop";
+/**
+ * The name, from the module the create script reads it from: `scripts/lib/index-definition.js`
+ * declares it once, so the script that builds the index and this check that refuses to serve
+ * without it cannot come to disagree about what it is called.
+ */
+export const WITHDRAWAL_REFERENCE_INDEX = WITHDRAWAL_REFERENCE_INDEX_NAME;
 
 /**
  * The filter the index has to carry, and the only one that works.

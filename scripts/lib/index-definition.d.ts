@@ -11,6 +11,8 @@ export type IndexShape = {
 export declare const OPEN_CASE_INDEX: IndexShape & { name: string; key: Record<string, number> };
 /** One account per address, as the product compares addresses: unique and sparse. */
 export declare const EMAIL_NORMALISED_INDEX: IndexShape & { name: string; key: Record<string, number> };
+/** The rail's reference index name: what the create script sends and the boot check looks for. */
+export declare const WITHDRAWAL_REFERENCE_INDEX_NAME: string;
 export declare const sameIndex: (
   stored: IndexShape | null | undefined,
   expected: IndexShape | null | undefined,

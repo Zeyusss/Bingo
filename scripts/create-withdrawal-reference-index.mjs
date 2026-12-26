@@ -20,9 +20,16 @@
 // an index it does not declare in place), but a deploy that runs this script again costs
 // nothing.
 import { PrismaClient } from "@prisma/client";
-import { sameIndex, definitionMismatchMessage } from "./lib/index-definition.js";
+import {
+  sameIndex,
+  definitionMismatchMessage,
+  WITHDRAWAL_REFERENCE_INDEX_NAME,
+} from "./lib/index-definition.js";
 
-const INDEX_NAME = "withdrawal_requests_one_reference_per_shop";
+// Not a literal here: the boot check that refuses to serve without this index looks for the same
+// name, and it reads it from the same module. Two copies of a name is one edit away from a service
+// that boots over a database this script never touched.
+const INDEX_NAME = WITHDRAWAL_REFERENCE_INDEX_NAME;
 const prisma = new PrismaClient();
 
 // What is actually on the collection, read rather than inferred from a reply: creating an
