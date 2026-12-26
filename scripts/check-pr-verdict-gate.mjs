@@ -15,6 +15,12 @@
 //   a line this cannot parse                    exit 1  - a verdict we cannot read is not a verdict
 //   a line naming a sha from nowhere            exit 1  - it is not in this pull request
 //   a line naming the head                      exit 0  - and it says which reviewer and which tree
+//   a nine-character head                       exit 1  - a prefix is not a name: this exact line
+//                                                         passed on a `head.startsWith(sha)` match
+//                                                         until 2026-12-26, nine characters and all
+//   a nine-character head beside a base         exit 1  - the base does not make a short head whole
+//   a full head with a tree the head lacks      exit 1  - the tree is the claim about content, and
+//                                                         a matching head cannot vouch for it
 //   a line naming the head's tree               exit 0  - the tree is what a verdict usually quotes
 //   a line inside a fenced code block           exit 1  - a quoted example is not a verdict
 //   a line indented four spaces                 exit 1  - an indented block, a list continuation
@@ -255,6 +261,43 @@ try {
     "a verdict naming the head commit passes, and says it matched the commit",
     commit.status === 0 && commit.output.includes("reviewed head commit"),
     `exit ${commit.status}: ${commit.output.trim().slice(0, 300)}`
+  );
+
+  // A head is forty characters or it is a prefix, and a prefix names more than one commit. Until
+  // 2026-12-26 the match ran `head.startsWith(sha)`, so this exact line passed: the gate printed the
+  // weaker success sentence and counted the line, and a reviewer had signed nine characters.
+  const shortHead = run({ body: `Reviewed-by: reviewer-a, head ${HEAD.slice(0, 9)}\n`, requireSignatures: 1 });
+  check(
+    "a nine-character head is refused, and the refusal says what a head is",
+    shortHead.status === 1 && /not forty characters/.test(shortHead.output) && shortHead.output.includes(HEAD.slice(0, 9)),
+    `exit ${shortHead.status}: ${shortHead.output.trim().slice(0, 300)}`,
+  );
+
+  // The same line with a base beside it: the base does not make a short head whole, because the head
+  // is what the gate matches against the commit being merged.
+  const shortHeadWithBase = run({ body: `Reviewed-by: reviewer-a, head ${HEAD.slice(0, 9)}, base ${BASE}\n`, requireSignatures: 1 });
+  check(
+    "a nine-character head beside a base is refused the same way",
+    shortHeadWithBase.status === 1 && /not forty characters/.test(shortHeadWithBase.output),
+    `exit ${shortHeadWithBase.status}: ${shortHeadWithBase.output.trim().slice(0, 300)}`,
+  );
+
+  // The other direction, and the reason the head is not enough on its own: a line naming the head
+  // and a tree the head does not have used to pass on the head, which made the tree decorative.
+  const wrongTree = run({ body: `Reviewed-by: reviewer-a, head ${HEAD}, tree ${MIDDLE}\n`, requireSignatures: 1 });
+  check(
+    "a full head with a tree the head does not have is refused",
+    wrongTree.status === 1 && /a tree that is not the head's/.test(wrongTree.output) && wrongTree.output.includes(HEAD_TREE),
+    `exit ${wrongTree.status}: ${wrongTree.output.trim().slice(0, 300)}`,
+  );
+
+  // The control for that case: the same line with the head's own tree still passes, so the rule
+  // above refuses the contradiction and not the shape.
+  const headAndTree = run({ body: `Reviewed-by: reviewer-a, head ${HEAD}, tree ${HEAD_TREE}\n`, requireSignatures: 1 });
+  check(
+    "a full head beside the head's own tree passes",
+    headAndTree.status === 0 && headAndTree.output.includes("reviewed tree"),
+    `exit ${headAndTree.status}: ${headAndTree.output.trim().slice(0, 300)}`,
   );
 
   const fenced = run({ body: "For example:\n```\nReviewed-by: reviewer-a, tree " + HEAD_TREE + "\n```\n" });

@@ -535,6 +535,15 @@ const parseReviewLine = (line) => {
 
 /** The fields that can identify what a reviewer read. A base is not one of them. */
 const IDENTIFYING = new Set(["head", "tree", "patch-id"]);
+// A signature has to name the commit it reviewed, and a prefix is not a name. Until this was pinned,
+// the head match accepted `head.startsWith(sha)`, so a line quoting nine characters -
+// `head 1cd91dcbc` - counted as a verdict on the head being merged: every commit sharing that prefix
+// would have passed, and the OK sentence quietly changed shape to the weaker one, because a head
+// that matches by prefix is not a head that was compared. Forty characters is the shortest string
+// that identifies a commit here, so that is the requirement, for the head and for the tree. A base
+// stays prefixable: the gate resolves it and replays the diff, so the comparison does the work there
+// rather than the string.
+const isFullSha = (sha) => /^[0-9a-f]{40}$/.test(sha);
 // A refusal is the other half of a review, and until this existed the gate had no concept of one:
 // it recomputed a patch-id and passed on a single signature. Tonight that meant four refusals
 // reached the merge lane as messages and none reached a pull request body, so nothing downstream
@@ -615,6 +624,21 @@ if (rangeOnly.length > 0) {
   );
 }
 
+// The shape rule, named: a head or a tree shorter than forty characters is refused as itself, before
+// any comparison, so a reader is told the line is short rather than told it names nothing.
+const shortShas = [...verdicts, ...refusals].flatMap((review) =>
+  (review.fields ?? [])
+    .filter((field) => (field.field === "head" || field.field === "tree") && !isFullSha(field.sha))
+    .map((field) => ({ ...field, reviewer: review.reviewer })),
+);
+if (shortShas.length > 0) {
+  fail(
+    "a verdict line names a head or a tree that is not forty characters",
+    shortShas.map((field) => `Line: ${field.reviewer}: ${field.field} ${field.sha} (${field.sha.length} characters)`).join("\n") +
+      "\nA head or a tree is forty hexadecimal characters, lowercase, as git prints them. A shorter string is a prefix, and a prefix names more than one commit: a nine-character head passed this gate until 2026-12-26, because the match ran `head.startsWith(sha)`. A base may stay a prefix, because the gate resolves it and replays the diff rather than comparing the string."
+  );
+}
+
 // A `for:` this cannot read is not the same as no `for:`: the absent field means `for: diff`, and
 // reading an unknown word as that default is how a refusal about a subject becomes a refusal about
 // content that has since moved. The two it accepts are named, and the line is refused by name.
@@ -673,8 +697,8 @@ if (verdicts.length === 0) {
 }
 
 const inCommits = (sha) => commits.some((c) => c === sha || c.startsWith(sha) || sha.startsWith(c));
-const namesHead = (sha) => head === sha || head.startsWith(sha) || sha.startsWith(head);
-const namesHeadTree = (sha) => Boolean(headTree) && (headTree === sha || headTree.startsWith(sha) || sha.startsWith(headTree));
+const namesHead = (sha) => isFullSha(sha) && head === sha;
+const namesHeadTree = (sha) => Boolean(headTree) && isFullSha(sha) && headTree === sha;
 
 const fieldOf = (review, name) => review.fields.find((field) => field.field === name);
 const namesPatchId = (sha) => Boolean(cutPatchId()) && sha === cutPatchId();
@@ -808,6 +832,36 @@ for (const review of refusals) {
 // which is the shape every lane actually writes, and the hole a per-line dedupe leaves open. Two
 // distinct names is the most a body-only gate can mean, because the gate's header already says it
 // cannot require the reviewer to be anyone in particular.
+// A line that names the head and a tree the head does not have is not a signature on the head. The
+// tree is the part a reviewer quotes to prove which content they read, so a wrong one is a wrong
+// claim, and admitting the line on the head beside it would make the tree decorative: a body could
+// carry the right head, any tree at all, and pass. This is the other direction of the same hole as a
+// nine-character head - one field matching cannot vouch for the field beside it.
+const contradictoryTrees = verdicts
+  .map((review) => ({ review, headField: fieldOf(review, "head"), treeField: fieldOf(review, "tree") }))
+  .filter(
+    ({ headField, treeField }) =>
+      Boolean(headField) &&
+      Boolean(treeField) &&
+      isFullSha(headField.sha) &&
+      namesHead(headField.sha) &&
+      !namesHeadTree(treeField.sha) &&
+      !namesHead(treeField.sha),
+  );
+if (contradictoryTrees.length > 0) {
+  fail(
+    "a verdict line names the head and a tree that is not the head's",
+    contradictoryTrees
+      .map(
+        ({ review, treeField }) =>
+          `Line: ${review.reviewer}: head ${head}, tree ${treeField.sha}` +
+          `\nThe head's tree is ${headTree ?? "(not given; pass --head-tree)"}.`,
+      )
+      .join("\n") +
+      "\nA tree names the content a reviewer read, so a tree the head does not have is a claim about different content. Sign the head's own tree, or name the head and the base of the diff you read - the gate replays that diff and compares it to the one being merged."
+  );
+}
+
 const matching = [];
 const landingBase = cutPatchId() ? patchIdRange.split("..")[0] : "";
 for (const review of verdicts) {
@@ -1003,6 +1057,6 @@ fail(
   verdicts.map((v) => `Verdict: ${v.reviewer}: ${v.fields.map((f) => `${f.field} ${f.sha}`).join(", ")}`).join("\n") +
     `\nHead: ${head}${headTree ? ` (tree ${headTree})` : " (its tree was not given, so a verdict naming a tree could not match)"}` +
     `\nNone of those shas is the head, the head's tree, or one of the ${commits.length} commit(s) this pull request would merge.` +
-    "\nA patch-id on the line is recorded and not compared, so it cannot admit a verdict. The form that survives a replay is a range: `range <base>..<head>` is accepted when its diff matches the diff being merged - same files, then the changed lines of each file in order - so it stays valid when master moves under it." +
+    "\nA patch-id on the line is recorded and not compared, so it cannot admit a verdict. The form that survives a replay names the head and the base together: `head <sha>, base <sha>` is accepted when the diff it names matches the diff being merged - same files, then the changed lines of each file in order - so it stays valid when master moves under it." +
     (base ? "" : " Pass --base so a range can be compared.")
 );
