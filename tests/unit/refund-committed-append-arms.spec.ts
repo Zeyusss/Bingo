@@ -392,6 +392,42 @@ describe("a hand-off that commits a refund figure appends the event that says so
     expect(committedEvents(events)).toHaveLength(0);
   });
 
+  it("names the log write when the pending-request event could not be appended", async () => {
+    // The provider accepted the refund and the row stays "pending"; the append is the last write in
+    // that arm, so a throw from it reaches the enclosing catch, which reports the retry as failed
+    // and writes a note saying the last attempt failed. Both sentences were written for a provider
+    // answer, and on this path the provider said yes - so the failure is named where it happened and
+    // the sentence says what it means for the money, not only which write failed.
+    const { deps, events } = makeDeps({ appendThrows: true });
+    (deps.processRefund as jest.Mock).mockResolvedValue({ refunded: false, pending: true, message: "accepted" });
+    const result = await settlePendingRefund(
+      cashOrder({
+        id: "order-pending-log-down",
+        paymentMethod: "Card",
+        paymentIntentId: "pi_pending",
+        updatedAt: new Date(Date.now() - 20 * 60 * 1000),
+      }) as any,
+      deps,
+    );
+
+    const said = (deps.logger.error as jest.Mock).mock.calls.map((call: any[]) => String(call[0])).join("\n");
+    expect(said).toContain("the refund_committed event for the pending request could not be appended");
+    expect(said).toContain("the refund itself was accepted");
+    expect(said).toContain("the log is down");
+    expect(said).toContain("Retry of the refund for order");
+    // The money did move, so the pass does not claim a manual hand-off and does not claim nothing
+    // happened: the row stays pending for the next sweep, and no event landed.
+    expect(result.state).toBe("pending");
+    expect(committedEvents(events)).toHaveLength(0);
+    // And the note a person reads does not deny, in its first clause, what its second says: the
+    // provider accepted this refund, so the note names the recording as what failed.
+    const noteWrite = (deps.prisma.orders.updateMany as jest.Mock).mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => typeof args?.data?.refundNote === "string");
+    expect(noteWrite?.data?.refundNote).toContain("The refund was accepted, but recording it failed:");
+    expect(noteWrite?.data?.refundNote).not.toContain("The last refund attempt failed:");
+  });
+
   it("appends nothing on the card path of the nothing-to-refund arm", async () => {
     // A card row keeps its status and carries no figure: the provider's answer does not establish
     // that the buyer was charged, so nothing is recorded as refunded - and nothing is appended.

@@ -1361,7 +1361,35 @@ export const settlePendingRefund = async (
           data: { amountMinor: owedMinor },
         },
         { where: { id: order.id }, data: {} },
-      );
+      ).catch((logError: unknown) => {
+        // This append is the last write in the arm and nothing after it depends on it, so a throw
+        // here does not leave a half-written state - what it does is reach the catch at the end of
+        // this `try`, which reports the retry as failed and writes a note saying the last attempt
+        // failed. Both of those sentences were written for a provider answer, and on this path the
+        // provider has already accepted the refund: a reader cannot tell which write failed, and
+        // the note says the attempt failed when the attempt succeeded. So the failure is named
+        // where it happened, and the name below lets that catch write a note that does not deny its
+        // own second clause.
+        //
+        // What the throw buys is that sentence and that note, and nothing else. It does not buy a
+        // retry: the arm's own `return { state: "pending" }` is what keeps the row pending, and the
+        // next sweep stops at `refundAlreadyIssued` answering `issued` before it sends anything, so
+        // this event is not appended on a later pass either. A swallow would leave the row with no
+        // note at all; neither shape records the event again, which is a hole in the order log and
+        // not a sentence problem, and it is its own row.
+        const recordingFailed = new Error(
+          `the refund_committed event for the pending request could not be appended, so the log does not record that the provider accepted this refund (the refund itself was accepted and the row stays "pending"): ${
+            (logError as Error)?.message ?? String(logError)
+          }`,
+          { cause: logError },
+        );
+        // The catch below writes one note for every failure on this path, and its opening clause
+        // says the attempt failed - which is true of a provider that threw and false here, where the
+        // provider accepted and only the record of it did not land. The name is how the catch tells
+        // the two apart; without it the note would deny, in its first clause, what its second says.
+        recordingFailed.name = 'RefundRecordingError';
+        throw recordingFailed;
+      });
       return { state: 'pending' };
     }
 
@@ -1600,7 +1628,14 @@ export const settlePendingRefund = async (
     try {
       const noted = await db.orders.updateMany({
         where: { id: order.id, refundStatus: 'pending' },
-        data: { refundNote: `The last refund attempt failed: ${String((error as any)?.message ?? error)}` },
+        data: {
+          // What failed, named: an append that did not land leaves the refund accepted at the
+          // provider, so the note must not open by saying the attempt failed.
+          refundNote:
+            (error as any)?.name === 'RefundRecordingError'
+              ? `The refund was accepted, but recording it failed: ${String((error as any)?.message ?? error)}`
+              : `The last refund attempt failed: ${String((error as any)?.message ?? error)}`,
+        },
       });
       if (noted.count !== 1) {
         deps.logger.warning?.(
