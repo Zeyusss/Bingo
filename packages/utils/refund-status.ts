@@ -70,6 +70,11 @@ import {
   PARTIAL_REFUND_UNCONFIRMED_LINE,
 } from "@packages/utils/refund-copy";
 import { refundSweepStopNamed } from "@packages/utils/refund-sweep";
+import {
+  KNOWN_REFUND_STATES,
+  MONEY_BACK_STATES as MONEY_BACK_STATE_NAMES,
+} from "./refund-status-list";
+
 
 export type RefundStatus = RefundState;
 
@@ -232,21 +237,7 @@ export const refundStatusOf = (order: OrderRefund): RefundStatus | null => {
   // a confident money sentence over a column nobody could parse, which is worse than the missing
   // line this file's own comment worries about.
   const value = stateOf(order.refundStatus);
-  const known: readonly (string | null | undefined)[] = [
-    "refunded",
-    "pending",
-    // The provider could not be read. Listed here for the reason this whole file
-    // exists: a status outside this list falls through the page's refund chain and
-    // the buyer reads "Paid" with no refund line at all, which is worse than any
-    // wording. It is a state, so it gets a sentence.
-    "unverified",
-    "manual",
-    "manual_pending",
-    "manual_settled",
-    "failed",
-    "disputed",
-  ];
-  if (!known.includes(value)) return null;
+  if (!KNOWN_REFUND_STATES.includes(value)) return null;
   if (value === "manual" && providerRefusedRefund(order)) return "manual_refused";
   // A refund can be recorded on an order that still reads Paid: a refund made
   // in the Stripe dashboard moves the money and only sets refundStatus, and the
@@ -547,7 +538,9 @@ const settledInFull = (order: OrderRefund): boolean =>
   order.refundUnattributedAt ? false : settledReachesTotal(order.refundSettledMinor, order.total);
 
 /** The statuses whose sentence says the money is back. */
-export const MONEY_BACK_STATES: readonly RefundStatus[] = ["refunded", "manual_settled"];
+export const MONEY_BACK_STATES: readonly RefundStatus[] = MONEY_BACK_STATE_NAMES as readonly RefundStatus[];
+
+
 
 /**
  * The states whose sentence says the money has not come back. A settled figure at

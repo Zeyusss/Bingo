@@ -698,6 +698,11 @@
     "report-objectid-filters.mjs": {
       "kind": "tool",
       "why": "A read-only audit run by hand when someone wants the map: it lists every @db.ObjectId column a `where:` filters on that check-objectid-columns.mjs does not carry - 64 of them when it was written, against a name-keyed derivation that reported 126. It is deliberately not a guard. Which of those columns belong in the table is a classification per column, on evidence, and a gate over a lower bound would report green over the population it cannot see, which is the defect the family it audits exists to close. It needs no database and no credential, so it runs anywhere the tree is."
+    },
+    "seller-reversal-inventory.ts": {
+      "kind": "tool",
+      "why": "Read-only inventory of orders that owe the seller's wallet a reversal it never got, for the withdrawal gate that needs zero unresolved missing reversals before WITHDRAWALS_OPEN flips. It needs a live database, so it cannot be a ci.yml step: the count is a property of the data, not of the tree, and a build has none. It writes nothing and is run by hand when the gate is being considered, which is why it is a tool rather than a guard - there is nothing in CI it could check.",
+      "covers": "Which orders are in the population, which of them owe a reversal, and the two reasons a zero can rest on nothing: an empty population and a ledger that holds no earning row for anything in it. The count is a superset - it does not subtract the seller's keep - and the CLI exits non-zero when the count is non-zero so a caller cannot read a zero by accident, in either arm: the code is set before the text or `--json` branch prints, and the notes that say why a zero is zero travel in the `--json` object as well as on the text, from the same call, so a script is told what a person is told."
     }
   },
   "pinnedChecks": {
