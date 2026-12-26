@@ -1628,12 +1628,12 @@ export const settlePendingRefund = async (
     // saying the attempt failed and returned "pending", so a refund the provider answered and
     // refused sat in the retry queue for a question that cannot change, and a refund whose answer
     // was lost - the money may have moved with it - sat there reading exactly the same. The closes
-    // have asked the marker since #2741 (`orders.ts:1418`, `:1787`, `shared.ts:469`); this is the
+    // have asked the marker since #2741 (`orders.ts:1418`, `:1794`, `shared.ts:469`); this is the
     // same question on the arm that retries.
     if (hasProviderRefundRefusal(error)) {
       // The provider answered and said it will not send this refund. Nothing moved, a retry cannot
       // change it, and the row is a hand refund a person sends another way - the state the closes
-      // write for the same event (`orders.ts:6699-6705`, `:9848-9862`), with the stamp that says
+      // write for the same event (`orders.ts:6699-6705`, `:9891-9892`), with the stamp that says
       // which answer it was. Pinned to `pending`, so a row another writer moved keeps its state.
       try {
         const marked = await db.orders.updateMany({
