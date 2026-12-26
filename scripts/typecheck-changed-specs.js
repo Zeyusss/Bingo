@@ -282,6 +282,68 @@ const loadBaseline = () => {
 // because failing on that debt would block every pull request. What it may not do is call itself
 // clean: a run whose only errors were in an imported file read as a pass, and that is how a cut
 // carrying a real TS2339 in the page its spec imports was signed.
+// The uncompared imports, recorded per file rather than as a total. A total is the wrong instrument:
+// one file can gain an error while another loses one and the sum never moves, which is the shape a
+// future simplification would leave green. This map is the population the run's verdict line names,
+// and the three ways it can move are all red - a file with more errors than recorded, a file the map
+// has never heard of, and a file with fewer than recorded, because an entry that is too high silently
+// permits the regression back up to it.
+//
+// What is NOT red is a file in the map this run never saw. A narrowed run compiles the changed specs
+// and their imports, so a file outside that closure is absent rather than fixed - the same reason the
+// spec-errors baseline's `fixed` direction is not read here.
+const UNCOMPARED_BASELINE = "tests/typecheck/uncompared-imports.baseline.json";
+
+const compareUncompared = (outsideFiles, recorded) => {
+  const findings = [];
+  for (const entry of outsideFiles) {
+    const before = recorded[entry.file];
+    if (before === undefined) {
+      findings.push({ kind: "new", file: entry.file, actual: entry.count, recorded: null });
+    } else if (entry.count > before) {
+      findings.push({ kind: "grew", file: entry.file, actual: entry.count, recorded: before });
+    } else if (entry.count < before) {
+      findings.push({ kind: "shrank", file: entry.file, actual: entry.count, recorded: before });
+    }
+  }
+  return findings;
+};
+
+const readUncomparedBaseline = (file = path.join(ROOT, UNCOMPARED_BASELINE)) => {
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (error) {
+    throw new CannotRun(
+      `the uncompared-imports baseline could not be read (${file}): ${error.message}. A gate that cannot read the set it compares has nothing to compare, so this is no result rather than a clean one.`,
+    );
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new CannotRun(`the uncompared-imports baseline is not JSON (${file}): ${error.message}`);
+  }
+  if (!parsed || typeof parsed.files !== "object" || parsed.files === null || Array.isArray(parsed.files)) {
+    throw new CannotRun(
+      `the uncompared-imports baseline has no files map (${file}). It records a count per file, never a total: a total cannot tell one file gaining an error from another losing one.`,
+    );
+  }
+  // A map with no entries is the green-over-nothing state the missing file is refused for, one step
+  // later: every run would compare against nothing, pass, and read as though the set had been checked.
+  if (Object.keys(parsed.files).length === 0) {
+    throw new CannotRun(
+      `the uncompared-imports baseline records no files (${file}). An empty map is not a clean tree - it is a comparison against nothing, which every run passes.`,
+    );
+  }
+  for (const [name, count] of Object.entries(parsed.files)) {
+    if (!Number.isInteger(count) || count < 1) {
+      throw new CannotRun(`the uncompared-imports baseline records ${JSON.stringify(count)} for ${name}, and a count is a whole number of at least 1`);
+    }
+  }
+  return parsed.files;
+};
+
 const verdictLine = ({ changedCount, scopedCount, outside, outsideFiles = [], outsideInDiff = [] }) => {
   // The first clause may not say "no error" while anything was left un-compared: two readers took
   // that clause as the verdict on a head whose error was in a file the cut had changed, and signed
@@ -433,6 +495,9 @@ const main = () => {
   // whole-tree check takes about files outside the spec scopes. The verdict line carries the count
   // so the number is visible rather than silently dropped, and so the run cannot read as a pass.
   if (added.length === 0) {
+    // Read before anything is printed: a missing baseline is a no-result, and a run that printed a
+    // clean verdict and then failed would be the same sentence nobody reads, one line earlier.
+    const recorded = readUncomparedBaseline(process.env.UNCOMPARED_BASELINE || path.join(ROOT, UNCOMPARED_BASELINE));
     console.log(verdictLine({ changedCount: changed.length, scopedCount: scoped.length, outside, outsideFiles, outsideInDiff }));
     if (outsideInDiff.length > 0) {
       for (const entry of outsideInDiff) {
@@ -440,6 +505,24 @@ const main = () => {
       }
       console.error(`${outsideInDiff.reduce((sum, entry) => sum + entry.count, 0)} error(s) in file(s) this branch changes, which the changed-spec type-check did not compare.`);
       return 1;
+    }
+    const findings = compareUncompared(outsideFiles, recorded);
+    if (findings.length > 0) {
+      for (const finding of findings) {
+        const line = finding.kind === "new"
+          ? `UNCOMPARED_NEW     ${finding.file}  ${finding.actual} error(s), and the baseline has no entry for this file`
+          : finding.kind === "grew"
+            ? `UNCOMPARED_GREW    ${finding.file}  ${finding.actual} error(s), baseline records ${finding.recorded}`
+            : `UNCOMPARED_SHRANK  ${finding.file}  ${finding.actual} error(s), baseline records ${finding.recorded} - lower the entry in ${UNCOMPARED_BASELINE}`;
+        console.error(`  ${line}`);
+      }
+      console.error(
+        `${findings.length} file(s) in the uncompared set moved against ${UNCOMPARED_BASELINE}. That set is debt in files the changed specs import: it is named in the verdict line and never compared, so this is the one place it is measured. Fix the errors, or change the recorded count in a commit that says why.`,
+      );
+      return 1;
+    }
+    if (outside > 0) {
+      console.log(`uncompared-imports: ${outsideFiles.length} file(s) with ${outside} error(s), every one at its recorded count in ${UNCOMPARED_BASELINE}`);
     }
     return 0;
   }
@@ -462,6 +545,9 @@ if (require.main === module) {
 }
 
 module.exports = {
+  compareUncompared,
+  readUncomparedBaseline,
+  UNCOMPARED_BASELINE,
   compile,
   heapNote,
   killedRunMessage,

@@ -15,7 +15,7 @@ import os from "os";
 import path from "path";
 import { spawnSync } from "child_process";
 
-const { verdict, verdictLine, changedSpecs, IS_SPEC, compilerDidNotFinish, compile, heapNote, killedRunMessage, silentRunMessage } = require("../../scripts/typecheck-changed-specs");
+const { verdict, verdictLine, changedSpecs, IS_SPEC, compilerDidNotFinish, compile, heapNote, killedRunMessage, silentRunMessage, compareUncompared, readUncomparedBaseline, CannotRun } = require("../../scripts/typecheck-changed-specs");
 const { parseErrors } = require("../../scripts/typecheck-specs");
 
 type BaselineEntry = { file: string; code: string; message: string; count: number };
@@ -311,12 +311,12 @@ describe("typecheck-changed-specs", () => {
     }
   });
 
-  it("exits 0 when the only errors are in a file the changed spec imports, and says so", () => {
-    // The decision this pins is a comment otherwise: `typecheck-changed-specs.js:191-198` says the
-    // run exits 0 because failing on imported debt would block every pull request. Nothing tested
-    // it, so a well-meaning `return outside > 0 ? 1 : 0` was green - and would have blocked every
-    // pull request in the tree. The reversal is silent and the suite agrees with it, which is why
-    // this case exists rather than a paragraph in a body.
+  it("exits 0 when the only errors are in a file the changed spec imports and the baseline records that file", () => {
+    // This case used to pin the opposite policy - imported debt exits 0, because failing on all of
+    // it would block every pull request in the tree - and the row it belonged to found the cost of
+    // that: the set was named in a sentence, never compared, and grew from one error to three. The
+    // policy now is imported debt is fine at its recorded count and nowhere else, so this case pins
+    // the recorded half and the two below it pin the unrecorded half.
     //
     // Built as a real run: a spec that imports a file with a type error of its own, compiled by the
     // script itself. The spec file is clean, the error is outside the changed set, so the run is
@@ -329,17 +329,21 @@ describe("typecheck-changed-specs", () => {
       "import { broken } from \"./zz-exit-code-pin-import\";\n\nit(\"pins the import\", () => {\n  expect(broken).toBe(1);\n});\n",
     );
     try {
+      const baselinePath = path.join(os.tmpdir(), `uncompared-baseline-${process.pid}-recorded.json`);
+      fs.writeFileSync(baselinePath, JSON.stringify({ files: { "tests/unit/zz-exit-code-pin-import.ts": 1 } }));
       const run = spawnSync(
         process.execPath,
         ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-exit-code-pin.spec.ts"],
-        { cwd: ROOT, encoding: "utf8" },
+        { cwd: ROOT, encoding: "utf8", env: { ...process.env, UNCOMPARED_BASELINE: baselinePath } },
       );
       // The error is in the imported file, so the run counts it and does not say clean. (Naming
       // the file is a separate cut; this case is about the exit code only, and asserting the name
       // here would make it depend on that one.)
       expect(run.stdout).toContain("1 error(s) in file(s) the changed specs import were NOT compared");
       expect(run.stdout).not.toContain("clean:");
-      // And the exit code stays 0. This is the assertion the cut exists for.
+      // And the exit code stays 0, because the baseline records this file at this count. The line
+      // that says so is printed, so a reader can tell "compared and clean" from "recorded debt".
+      expect(run.stdout).toContain("every one at its recorded count");
       expect(run.status).toBe(0);
     } finally {
       fs.rmSync(specPath, { force: true });
@@ -363,10 +367,12 @@ describe("typecheck-changed-specs", () => {
       "import { broken } from \"../fixtures/zz-evidence-uncompared-import\";\n\nit(\"pins the import\", () => {\n  expect(broken).toBe(1);\n});\n",
     );
     try {
+      const baselinePath = path.join(os.tmpdir(), `uncompared-baseline-${process.pid}-evidence.json`);
+      fs.writeFileSync(baselinePath, JSON.stringify({ files: { "tests/fixtures/zz-evidence-uncompared-import.ts": 1 } }));
       const run = spawnSync(
         process.execPath,
         ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-evidence-uncompared.spec.ts", "--evidence-out", evidencePath],
-        { cwd: ROOT, encoding: "utf8" },
+        { cwd: ROOT, encoding: "utf8", env: { ...process.env, UNCOMPARED_BASELINE: baselinePath } },
       );
       // Imported debt, none of it in a file the run was told about: the run exits 0 and the file now
       // carries the count, the files, and an empty inDiff - so a consumer can tell the two apart.
@@ -382,3 +388,103 @@ describe("typecheck-changed-specs", () => {
       fs.rmdirSync(path.dirname(importPath), { recursive: false });
     }
   }, 30000);
+
+  it("exits 1 when the changed specs import a file the baseline has never heard of", () => {
+    // The realistic regression is a new import bringing a new broken file into the set, not an old
+    // file getting worse. A map that only checked the files it records would wave this through.
+    const specPath = path.join(ROOT, "tests/unit/zz-uncompared-new.spec.ts");
+    const importPath = path.join(ROOT, "tests/unit/zz-uncompared-new-import.ts");
+    const baselinePath = path.join(os.tmpdir(), `uncompared-baseline-${process.pid}-empty.json`);
+    fs.writeFileSync(importPath, 'export const broken: number = "not a number";\n');
+    fs.writeFileSync(
+      specPath,
+      'import { broken } from "./zz-uncompared-new-import";\n\nit("pins the import", () => {\n  expect(broken).toBe(1);\n});\n',
+    );
+    // A map with entries, none of them this file: absence from a non-empty map is the case, because
+    // an empty map is refused outright as a comparison against nothing.
+    fs.writeFileSync(baselinePath, JSON.stringify({ files: { "apps/elsewhere.ts": 1 } }));
+    try {
+      const run = spawnSync(
+        process.execPath,
+        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-uncompared-new.spec.ts"],
+        { cwd: ROOT, encoding: "utf8", env: { ...process.env, UNCOMPARED_BASELINE: baselinePath } },
+      );
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain("UNCOMPARED_NEW");
+      expect(run.stderr).toContain("tests/unit/zz-uncompared-new-import.ts");
+    } finally {
+      fs.rmSync(specPath, { force: true });
+      fs.rmSync(importPath, { force: true });
+      fs.rmSync(baselinePath, { force: true });
+    }
+  }, 30000);
+
+  it("exits 2, not 0, when the baseline is missing - an unreadable set is no result", () => {
+    const specPath = path.join(ROOT, "tests/unit/zz-uncompared-missing.spec.ts");
+    const importPath = path.join(ROOT, "tests/unit/zz-uncompared-missing-import.ts");
+    fs.writeFileSync(importPath, 'export const broken: number = "not a number";\n');
+    fs.writeFileSync(
+      specPath,
+      'import { broken } from "./zz-uncompared-missing-import";\n\nit("pins the import", () => {\n  expect(broken).toBe(1);\n});\n',
+    );
+    try {
+      const run = spawnSync(
+        process.execPath,
+        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-uncompared-missing.spec.ts"],
+        { cwd: ROOT, encoding: "utf8", env: { ...process.env, UNCOMPARED_BASELINE: path.join(os.tmpdir(), `no-such-baseline-${process.pid}.json`) } },
+      );
+      expect(run.status).toBe(2);
+      expect(run.stderr).toContain("could not be read");
+    } finally {
+      fs.rmSync(specPath, { force: true });
+      fs.rmSync(importPath, { force: true });
+    }
+  }, 30000);
+
+  it("is per file, not a total: one file gains an error and another loses one, the sum unchanged", () => {
+    // The case a future simplification breaks. Two files, two errors, before and after - a map
+    // reduced to a number passes this and everything else stays green.
+    const recorded = { "apps/a.ts": 1, "apps/b.ts": 1 };
+    const findings = compareUncompared(
+      [{ file: "apps/a.ts", count: 0 }, { file: "apps/c.ts", count: 2 }],
+      recorded,
+    );
+    expect(findings.map((finding: { kind: string; file: string }) => `${finding.kind} ${finding.file}`)).toEqual([
+      "shrank apps/a.ts",
+      "new apps/c.ts",
+    ]);
+    // The sum is the same on both sides, which is the whole point: 2 before, 2 after.
+    const before = Object.values(recorded).reduce((sum, count) => sum + count, 0);
+    const after = [{ file: "apps/a.ts", count: 0 }, { file: "apps/c.ts", count: 2 }].reduce((sum, entry) => sum + entry.count, 0);
+    expect(after).toBe(before);
+  });
+
+  it("does not report a recorded file the run never saw - absent is not fixed", () => {
+    // A narrowed run compiles the changed specs and their imports. A file outside that closure is
+    // absent rather than fixed, the same reason the spec-errors baseline's `fixed` direction is not
+    // read here. Reporting it would red every pull request for files it never compiled.
+    const findings = compareUncompared([{ file: "apps/a.ts", count: 1 }], { "apps/a.ts": 1, "apps/elsewhere.ts": 3 });
+    expect(findings).toEqual([]);
+  });
+
+  it("refuses an empty map - a comparison against nothing passes everything", () => {
+    const file = path.join(os.tmpdir(), `uncompared-baseline-${process.pid}-emptymap.json`);
+    fs.writeFileSync(file, JSON.stringify({ files: {} }));
+    try {
+      expect(() => readUncomparedBaseline(file)).toThrow(CannotRun);
+      expect(() => readUncomparedBaseline(file)).toThrow(/records no files/);
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
+  });
+
+  it("refuses a baseline that records a total instead of a map", () => {
+    const file = path.join(os.tmpdir(), `uncompared-baseline-${process.pid}-total.json`);
+    fs.writeFileSync(file, JSON.stringify({ total: 3 }));
+    try {
+      expect(() => readUncomparedBaseline(file)).toThrow(CannotRun);
+      expect(() => readUncomparedBaseline(file)).toThrow(/records a count per file, never a total/);
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
+  });
