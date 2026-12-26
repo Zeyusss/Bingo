@@ -83,7 +83,9 @@ character for character. Copy the line above; do not retype it.
      and require them completed success - the newest run, because a stale failure from before the
      line sits beside it in the same list;
   3. run `node scripts/pr-verdict-gate.mjs --body-file <body> --head <head> --head-tree <tree>
-     --base <merge base> --commits-file <file> --require-signatures` and require OK. It compares the
+     --base <merge base> --commits-file <file> --require-signatures 2` and require OK. The number is
+     part of the command: every cut here carries two verdict lines, money and security plus an
+     independent reviewer, and the flag with nothing after it silently reads as 1. It compares the
      diff the reviewer signed with the diff about to be merged, file for file and line for line, which
      the merge call itself does not do;
   4. `PUT /repos/Zeyusss/Bingo/pulls/<n>/merge` with `{"sha": "<head>", "merge_method": "rebase"}`.
