@@ -93,6 +93,28 @@ it("names the part that came back when the row is hand-pending and something set
   expect(line).not.toContain("The money is still owed to you.");
 });
 
+it("keeps the settled sentence when a hand-pending row's log says the refund came back in full", () => {
+  // The row the provider settles while a case still holds it: the case recorded the money as owed,
+  // the provider then refunded the whole charge, so the marker is at the total and the row's own
+  // status is still `manual_pending` until the settle route closes it. The hand arm below is gated
+  // on the fold still reading `pending`, and this is the row that gate is for: without it the buyer
+  // is told the money is still owed over a log that says all of it came back.
+  const order = {
+    ...handPendingOrder(),
+    refundSettledMinor: 8000,
+    state: handPendingState({ moneyState: "refunded", refundedMinor: 8000 }),
+  };
+  const view = refundViewOf(order as never, { refundHandPaid: true });
+
+  expect(view.kind).toBe("status");
+  expect(view.kind === "status" ? view.status : null).toBe("refunded");
+  const line = view.kind === "status" ? view.line : null;
+  expect(line).toBe(
+    "The refund is complete: it has gone back to your payment method, and it can take 5 to 10 business days to show in your bank or wallet, depending on your provider.",
+  );
+  expect(line).not.toBe(HAND_OWED);
+});
+
 it("gives the money line the part sentence, not the whole-order one, on a part-settled hand row", () => {
   // The page prints the state form under this headline, so a money line claiming the whole payment
   // is still owed would sit two lines under a sentence naming the part that came back.
