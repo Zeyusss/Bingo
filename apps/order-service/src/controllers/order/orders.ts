@@ -1565,6 +1565,13 @@ export const createOrder = async (
               // window into a noisy one. Nothing is retried here: the money does not move on this
               // run either way, and the note is what tells a person it did not.
               const carrying = claimed.count === 0 ? await rowTheClaimMet(order) : null;
+              // Two of these three clauses are load-bearing and one is symmetry. `notedIds.add` is
+              // what keeps one refund to one line: without it the same order is noted twice and the
+              // log carries two, which a case reds on. The `!notedIds.has(carrying.id)` here cannot
+              // fire - `notedIds` is keyed by the row's id and this loop walks distinct orders, so
+              // nothing has been added for this order before this line runs - and it stays so the
+              // two sites read alike. The reclaim's check below is the one that does the work,
+              // because only the reclaim can meet an order this loop has already noted.
               if (carrying && rowCarriesSomeoneElsesRecord(carrying, replacedObligation.identity) && !notedIds.has(carrying.id)) {
                 notedIds.add(carrying.id);
                 await noteProviderRefundOwnedElsewhere({
