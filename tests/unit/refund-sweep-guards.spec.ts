@@ -149,3 +149,33 @@ describe("the guards the refund sweep applies", () => {
     expect(refundSweepStopNamed(null)).toBeNull();
   });
 });
+
+describe("the sentence the sweep prints when one order's settlement throws", () => {
+  // The catch wraps `settlePendingRefund`, whose writes span more than one transaction and several
+  // bare writes on `db` - one of them outside any transaction - so the catch cannot name which write
+  // threw; the error does, and that is what the line carries. What it must not do is print a sentence
+  // a reader cannot tell apart from a provider refusing, which is what "Failed to reconcile refund
+  // for order X" did. These cases read the job's text, so they pin the wording and cannot tell
+  // whether it is true: the reason has to be right in the comment, not merely present in it.
+  const catchLines = jobCode.split("\n");
+  const says = catchLines.find((line) => line.includes("settlePendingRefund threw for order")) ?? "";
+  const said = catchLines.find((line) => line.includes("const said = orderError instanceof Error")) ?? "";
+
+  it("names the step that threw rather than a generic reconciliation failure", () => {
+    expect(says).toContain("so its refund was not settled in this run");
+    expect(says).toContain("${said}");
+    expect(jobCode).not.toContain("Failed to reconcile refund for order");
+  });
+
+  it("carries the error's own message, which is where the write is named", () => {
+    // `String(orderError)` would print "Error: <message>" and lose nothing, but `message` is what a
+    // reader scans for, and the difference matters for an error whose name says nothing.
+    expect(said).toContain("orderError.message");
+    expect(said).toContain("String(orderError)");
+  });
+
+  it("keeps the count and the last failure the alert reports", () => {
+    expect(jobCode).toContain("failures += 1;");
+    expect(jobCode).toContain("lastFailure = `${order.id}: ${said}`;");
+  });
+});

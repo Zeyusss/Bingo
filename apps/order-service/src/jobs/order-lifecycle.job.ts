@@ -1239,8 +1239,21 @@ export const reconcileRefundsJob = scheduleJob('order-reconcile-refunds', '*/30 
         });
       } catch (orderError) {
         failures += 1;
-        lastFailure = String(orderError);
-        logger.error(`[order-lifecycle] Failed to reconcile refund for order ${order.id}: ${orderError}`);
+        // The step this catch wraps does not write in one place: `settlePendingRefund` writes
+        // through more than one transaction and through several bare writes on `db`, one of them
+        // outside any transaction, so no line here can name which write threw. The error does, when
+        // a write is what failed, and that is what this line carries. It matters that the shape is
+        // not described as one transaction: a throw can leave the provider's refund accepted, the
+        // `refund_committed` event unappended and the row still `pending`, which is the state the
+        // pending-request arm exists to describe. What this line must not do is claim a write it
+        // does not know, and the sentence it used to print claimed even less - "Failed to reconcile
+        // refund for order X" - which a reader cannot tell apart from a provider that refused. So it
+        // names the order, the step that threw, and the error's own message.
+        const said = orderError instanceof Error ? orderError.message : String(orderError);
+        lastFailure = `${order.id}: ${said}`;
+        logger.error(
+          `[order-lifecycle] settlePendingRefund threw for order ${order.id}, so its refund was not settled in this run: ${said}`,
+        );
       }
     }
     if (failures > 0) {
