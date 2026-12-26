@@ -1246,7 +1246,7 @@ export const runRefundReconciliation = async (deps: RefundReconciliationDeps) =>
 
     // Every number below is counted on the branch where the thing happened, and `checked` is counted
     // the same way rather than taken from the page length: `checked === settled + pending + manual +
-    // skipped + failed` then holds by construction, and a `continue`, a `break` or a guard added
+    // skipped + unknown + failed` then holds by construction, and a `continue`, a `break` or a guard added
     // later cannot quietly break it. No number here is another number subtracted - a subtraction is
     // right exactly when nothing fails, which is the shape this row was filed for.
     const tally = { checked: 0, settled: 0, pending: 0, manual: 0, skipped: 0, unknown: 0, failed: 0 };

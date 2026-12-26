@@ -143,7 +143,7 @@ describe("the refund reconcile sweep", () => {
 
   it("counts checked as the sum of the buckets, one order per state", async () => {
     // The identity, on a run that fills every bucket at once: checked === settled + pending +
-    // manual + skipped + failed, every term a `+=` on the branch that ran. Counted from the page
+    // manual + skipped + unknown + failed, every term a `+=` on the branch that ran. Counted from the page
     // length instead, this holds today only because the catch keeps going, and a `continue` or a
     // guard added later breaks it without any case noticing.
     const answers = ["refunded", "pending", "manual", "skipped"];
