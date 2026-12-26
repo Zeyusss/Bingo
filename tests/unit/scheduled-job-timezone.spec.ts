@@ -368,6 +368,25 @@ describe("the gap a schedule declares", () => {
     // otherwise be an implicit any, which typecheck-changed-specs refuses.
     expect(calls.every((call: { declared: number | null }) => call.declared !== null)).toBe(true);
   });
+
+  it("declares the gap it measures, not merely one it stays inside", () => {
+    // The rule is `worst > declared`, so a 26-hour declaration passes as silently as the 25
+    // this job actually has: the guard catches a declaration that is too tight and not one that
+    // is too generous. Pinned here for the one job whose gap a daylight-saving night changes,
+    // because 25 is the tight value rather than merely a number above 24.
+    const source = fs.readFileSync(
+      path.join(ROOT, "apps/order-service/src/jobs/case-photo-sweep.schedule.ts"),
+      "utf8"
+    );
+    const cron = source.match(/"(0 [^"]*)"/);
+    expect(cron).not.toBeNull();
+    const zone = source.match(/timezone:\s*"([^"]+)"/);
+    expect(zone).not.toBeNull();
+    const walk = gapWalk(cron![1], zone![1]);
+    expect(walk).not.toBeNull();
+    expect(walk!.worstMinutes).toBe(25 * 60);
+    expect(source).toContain("max-gap: 25h");
+  });
 });
 
 // The zone name is written twice - the schedule option and the audit line - and until this case

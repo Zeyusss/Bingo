@@ -366,17 +366,30 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // Two passes: the offset at the naive instant is a guess, and the offset at the instant that guess
 // produces is the answer. One pass is wrong inside the hour a transition falls in, which is the only
 // hour this whole function exists for.
+// One formatter per zone: constructing one costs more than formatting with it, and the walk asks
+// this question twice per fire, so a cadence call in a named zone paid for two constructions per
+// fire - 31.8 seconds for "*/2 * * * *" with a zone before this cache.
+const offsetFormatters = new Map();
+const offsetFormatter = (zone) => {
+  let formatter = offsetFormatters.get(zone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone: zone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+    offsetFormatters.set(zone, formatter);
+  }
+  return formatter;
+};
+
 const zoneOffsetMs = (t, zone) => {
   const parts = {};
-  const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: zone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hour12: false,
-  });
+  const formatter = offsetFormatter(zone);
   for (const part of formatter.formatToParts(new Date(t))) parts[part.type] = part.value;
   // Intl renders midnight as 24 in some locales; "en-CA" does, and 24:00 is the next day.
   const hour = parts.hour === "24" ? "00" : parts.hour;
@@ -389,14 +402,19 @@ const wallToUtc = (y, m, d, hour, minute, zone) => {
 };
 
 /** The local calendar date and weekday at an instant, in a zone. */
+const dayFormatters = new Map();
+const dayFormatter = (zone) => {
+  let formatter = dayFormatters.get(zone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" });
+    dayFormatters.set(zone, formatter);
+  }
+  return formatter;
+};
+
 const zoneDay = (t, zone) => {
   const parts = {};
-  const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: zone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  });
+  const formatter = dayFormatter(zone);
   for (const part of formatter.formatToParts(new Date(t))) parts[part.type] = part.value;
   const y = +parts.year;
   const m = +parts.month;
@@ -539,7 +557,11 @@ const scanJobTimezones = (root) => {
     // An unreadable cron is already a finding above, and a call whose timezone is
     // an expression has nothing to walk; both are reported where they are found.
     if (typeof cron !== "string") continue;
-    const walk = gapWalk(cron, zoneOf(call));
+    // A zone that is not a real zone is already an offender above, and the walk would only add a
+    // second line about the same call: one finding per call, where it is found.
+    const callZone = zoneOf(call);
+    if (typeof callZone === "string" && !isValidZone(callZone)) continue;
+    const walk = gapWalk(cron, callZone);
     if (walk && walk.zoneError) {
       unresolved.push(`${call.file}:${call.line} timezone could not be resolved, so its gap cannot be measured: ${walk.zoneError}`);
       continue;

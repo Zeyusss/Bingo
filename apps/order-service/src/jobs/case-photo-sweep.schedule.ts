@@ -23,7 +23,9 @@ const LOCK_MS = 6 * 60 * 60 * 1000;
 // `Africa/Cairo`, so on the night the clock goes back the gap between two runs is 25 hours. The
 // guard walks the schedule's own zone and measured it (2027-10-29 is the first), so the declaration
 // says what the job does rather than what a UTC walk would like it to do. It stays a tight number on
-// purpose: a run that is skipped gives 49 hours, which still fails here.
+// purpose: a run that is skipped gives 49 hours, which breaches this declaration rather than being
+// absorbed by the guard - the guard expands crons and never reads a runtime fire, so 25 hours is the
+// tightest declaration that passes rather than a number a skipped run would have to fail.
 export const casePhotoSweepJob = scheduleJob(
   "case-photo-sweep",
   "0 3 * * *",
