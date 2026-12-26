@@ -33,9 +33,9 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
   default: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), delete: jest.fn() },
 }));
 
-import fs from "fs";
 import path from "path";
 import { render, screen, cleanup } from "@testing-library/react";
+import { routeTree, resolveTarget } from "../../scripts/lib/route-tree";
 import RecentOrdersTable from "../../apps/admin-ui/src/app/dashboard/components/RecentOrdersTable";
 import { useRecentOrders } from "../../apps/admin-ui/src/hooks/useDashboardData";
 
@@ -45,38 +45,6 @@ const STOREFRONT = "https://shop.example.test";
 const SLUG = "lavender-and-oat-soap-set";
 
 const APP_DIR = path.join(__dirname, "..", "..", "apps", "admin-ui", "src", "app");
-
-/** Every route admin-ui serves, as segment lists. `(group)` folders do not appear in a URL. */
-const routePatterns = (appDir: string): string[][] => {
-  const routes: string[][] = [];
-  const walk = (dir: string, segments: string[]) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (entry.isDirectory()) {
-        const isGroup = entry.name.startsWith("(") && entry.name.endsWith(")");
-        walk(path.join(dir, entry.name), isGroup ? segments : [...segments, entry.name]);
-      } else if (/^page\.(tsx|ts|jsx|js)$/.test(entry.name)) {
-        routes.push(segments);
-      }
-    }
-  };
-  walk(appDir, []);
-  return routes;
-};
-
-/** Whether a target path is one of those routes. `[id]` matches one segment, `[...rest]` the tail. */
-const servedBy = (routes: string[][], target: string): boolean => {
-  const parts = target.split(/[?#]/)[0].split("/").filter(Boolean);
-  return routes.some((route) => {
-    for (let i = 0; i < route.length; i += 1) {
-      const segment = route[i];
-      if (segment.startsWith("[...")) return parts.length > i;
-      if (i >= parts.length) return false;
-      if (segment.startsWith("[")) continue;
-      if (segment !== parts[i]) return false;
-    }
-    return route.length === parts.length;
-  });
-};
 
 const row = {
   id: "ord-1",
@@ -110,12 +78,14 @@ afterEach(() => {
 
 it("sends every control to a page this app serves, or to the storefront in a new tab", () => {
   const { container } = renderCard();
-  const routes = routePatterns(APP_DIR);
+  // scripts/lib/route-tree.js, which the sweep will use too - this card is its first caller, and
+  // its own table is tests/unit/route-tree-resolves.spec.ts.
+  const tree = routeTree(APP_DIR);
   // The tree read is real: admin-ui serves the dashboard, its orders list, and one dynamic route.
-  expect(routes.length).toBeGreaterThan(3);
-  expect(servedBy(routes, "/order/abc")).toBe(true);
-  expect(servedBy(routes, "/orders")).toBe(false);
-  expect(servedBy(routes, "/dashboard/does-not-exist")).toBe(false);
+  expect(tree.pages.length).toBeGreaterThan(3);
+  expect(resolveTarget(tree, "/order/abc").verdict).toBe("resolves");
+  expect(resolveTarget(tree, "/orders").verdict).toBe("missing");
+  expect(resolveTarget(tree, "/dashboard/does-not-exist").verdict).toBe("missing");
 
   const anchors = Array.from(container.querySelectorAll("a"));
   expect(anchors.length).toBeGreaterThan(0);
@@ -125,7 +95,7 @@ it("sends every control to a page this app serves, or to the storefront in a new
   for (const anchor of inApp) {
     const href = anchor.getAttribute("href") as string;
     // The pair, so a failure prints the target that did not resolve rather than "false".
-    expect({ href, served: servedBy(routes, href) }).toEqual({ href, served: true });
+    expect({ href, verdict: resolveTarget(tree, href).verdict }).toEqual({ href, verdict: "resolves" });
   }
 
   const leaving = anchors.filter((a) => !(a.getAttribute("href") ?? "").startsWith("/"));

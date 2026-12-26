@@ -983,13 +983,13 @@ const ProductDetails = ({ productDetails }: { productDetails: any }) => {
                 </p>
 
                 <div className="grid grid-cols-2 gap-4">
-                  <Link href={`/seller/${productDetails?.Shop?.sellers?.[0]?.id || productDetails?.Shop?.id}`} className="text-center p-4 bg-orange-50 rounded-lg hover:bg-orange-100 transition-colors">
+                  <Link href={`/shop/${productDetails?.Shop?.id}`} className="text-center p-4 bg-orange-50 rounded-lg hover:bg-orange-100 transition-colors">
                     <div className="w-8 h-8 bg-orange-100 rounded-full mx-auto mb-2 flex items-center justify-center">
                       <Package className="w-4 h-4 text-orange-600" />
                     </div>
                     <p className="font-medium text-sm">Products</p>
                   </Link>
-                  <Link href={`/seller/${productDetails?.Shop?.sellers?.[0]?.id || productDetails?.Shop?.id}#reviews`} className="text-center p-4 bg-orange-50 rounded-lg hover:bg-orange-100 transition-colors">
+                  <Link href={`/shop/${productDetails?.Shop?.id}#reviews`} className="text-center p-4 bg-orange-50 rounded-lg hover:bg-orange-100 transition-colors">
                     <div className="w-8 h-8 bg-orange-100 rounded-full mx-auto mb-2 flex items-center justify-center">
                       <Star className="w-4 h-4 text-orange-600" />
                     </div>

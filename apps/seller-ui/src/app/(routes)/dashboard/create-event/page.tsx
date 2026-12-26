@@ -502,7 +502,7 @@ const CreateEventPage = () => {
 
             <button
               type="button"
-              onClick={() => router.push("/dashboard/events")}
+              onClick={() => router.push("/dashboard/all-events")}
               disabled={isSubmitting}
               className="border border-gray-300 hover:bg-gray-50 disabled:bg-gray-100 text-slate-700 px-6 py-2 rounded-md font-medium transition-colors"
             >

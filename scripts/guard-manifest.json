@@ -710,6 +710,20 @@
       "kind": "tool",
       "why": "Read-only inventory of orders that owe the seller's wallet a reversal it never got, for the withdrawal gate that needs zero unresolved missing reversals before WITHDRAWALS_OPEN flips. It needs a live database, so it cannot be a ci.yml step: the count is a property of the data, not of the tree, and a build has none. It writes nothing and is run by hand when the gate is being considered, which is why it is a tool rather than a guard - there is nothing in CI it could check.",
       "covers": "Which orders are in the population, which of them owe a reversal, and the two reasons a zero can rest on nothing: an empty population and a ledger that holds no earning row for anything in it. The count is a superset - it does not subtract the seller's keep - and the CLI exits non-zero when the count is non-zero so a caller cannot read a zero by accident, in either arm: the code is set before the text or `--json` branch prints, and the notes that say why a zero is zero travel in the `--json` object as well as on the text, from the same call, so a script is told what a person is told."
+    },
+    "lib/route-tree.js": {
+      "kind": "library",
+      "why": "The question behind a route-target check: given an app's `src/app` directory, which pages does it serve, and does one destination resolve to one of them. Here rather than inside a spec so the sweep the register asks for (todo-01M9WMH5JZDKAEANQMTBV7HZWJ) and the card that came first share one implementation - tests/unit/route-tree-resolves.spec.ts pins its rules, and tests/unit/recent-orders-links-resolve.spec.tsx is its first caller. It answers per app, because /dashboard/events resolves in admin-ui and 404s in seller-ui."
+    },
+    "lib/route-tree.d.ts": {
+      "kind": "library",
+      "why": "The types for lib/route-tree.js, written beside it because the library is plain CommonJS - a Next config, a future gate script and a .ts/.tsx spec all require it, and the declaration is what the two TypeScript callers see."
+    },
+    "check-route-targets.js": {
+      "kind": "guard",
+      "step": "Every control in a UI points at a page that app serves",
+      "covers": "Every destination written under apps/admin-ui, apps/seller-ui and apps/user-ui as a literal in-app path (href, router.push, router.replace, window.location.href, redirect, permanentRedirect), as a template with a static leading slash whose interpolations are read as one segment each, or as a config field a component renders as a destination (actionLink, redirect_link). Each one is resolved whole against the route tree of the app the file belongs to, through scripts/lib/route-tree.js, so /dashboard/events resolves in admin-ui and is a finding in seller-ui.",
+      "doesNotCover": "A destination built at runtime (href={expr}, router.push(expr)): counted and printed on every run so a green is not read as \"every link was checked\", but not judged, because the value does not exist until the page runs. A destination that leaves the app - an absolute URL, //host, mailto:, tel:, or a template on an interpolated base - where this app's tree cannot speak for the other origin. A relative destination, which is rooted at the page it sits on. Whether a page renders anything: a route that exists and throws resolves here. And whether a query key names a section the page renders, which the register files as a second check."
     }
   },
   "pinnedChecks": {

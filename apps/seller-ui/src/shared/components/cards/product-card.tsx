@@ -62,7 +62,12 @@ const ProductCard = ({ product, isEvent }: { product: any; isEvent?: boolean }) 
         </div>
       )}
 
-      <Link href={`/product/${product?.slug}`} className="block group">
+      <Link
+        href={`${process.env.NEXT_PUBLIC_USER_UI_LINK}/product/${product?.slug}`}
+        className="block group"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
         <div className="relative w-full h-[200px] bg-gray-700 border-b border-gray-600">
           <Image
             src={
@@ -78,13 +83,22 @@ const ProductCard = ({ product, isEvent }: { product: any; isEvent?: boolean }) 
       </Link>
 
       <div className="p-4 flex flex-col gap-2">
-        <Link href={`/shop/${product?.Shop?.name}`} className="block">
+        <Link
+          href={`${process.env.NEXT_PUBLIC_USER_UI_LINK}/shop/${product?.Shop?.id}`}
+          className="block"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
           <span className="text-blue-400 text-xs font-semibold hover:underline">
             {product?.Shop?.name || "Unknown Shop"}
           </span>
         </Link>
 
-        <Link href={`/product/${product?.slug}`}>
+        <Link
+          href={`${process.env.NEXT_PUBLIC_USER_UI_LINK}/product/${product?.slug}`}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
           <h3 className="font-bold text-base line-clamp-2 hover:text-blue-400 transition">
             {product?.title || "Untitled Product"}
           </h3>
@@ -124,7 +138,11 @@ const ProductCard = ({ product, isEvent }: { product: any; isEvent?: boolean }) 
       )}
       
       <div className="absolute z-10 flex flex-col gap-2 right-3 top-3 items-end">
-        <Link href={`/product/${product?.slug}`}>
+        <Link
+          href={`${process.env.NEXT_PUBLIC_USER_UI_LINK}/product/${product?.slug}`}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
           <button 
             className="bg-gray-800 rounded-full p-2 shadow-md hover:bg-blue-600 transition group border border-gray-600"
             title="View Product"

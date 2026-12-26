@@ -788,6 +788,13 @@ jobs:
       - name: Every fixed-hour job names its clock, and every schedule fires inside the gap it declares
         run: node scripts/check-job-timezones.js
 
+      # A control pointing at a page the app does not serve looks exactly like one that does, and
+      # four of them reached master in a week. This resolves every literal, shaped and config-field
+      # destination against the app's own tree, and prints how many destinations it could not judge,
+      # so a green run is not read as "every link was checked".
+      - name: Every control in a UI points at a page that app serves
+        run: node scripts/check-route-targets.js
+
       # This one reads the deploy environment, so the step hands it a valid one.
       # What it proves here is that the rules still pass a configuration that is
       # correct; the refusal direction is the boot guard's, which asserts the
