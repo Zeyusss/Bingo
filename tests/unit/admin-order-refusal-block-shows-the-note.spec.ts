@@ -115,3 +115,37 @@ it("does not put the shop's refusal on the buyer's payload at all", async () => 
   // Absent rather than empty: the gate is the audience, not the length of a list.
   expect("refundRecordRefusals" in payload).toBe(false);
 });
+
+it("carries the entries an unidentified movement could not choose between", async () => {
+  // The reader between the writer and the screen. The event carries the candidates, and a payload
+  // that dropped them would leave the admin's sentence counting entries it cannot name - the person
+  // would be told there are two and shown neither.
+  db.order_events.findMany.mockResolvedValue([
+    {
+      kind: "refund_record_refused",
+      at: new Date("2026-12-25T00:00:00Z"),
+      data: {
+        amountMinor: 30_000,
+        refundOutcome: "refunded",
+        reason: "unidentified_movement",
+        refusedStatus: null,
+        candidates: [
+          { amountMinor: 30_000, landedMinor: 30_000, paymentIntentId: "pi_1" },
+          { amountMinor: 30_000, landedMinor: 12_000, paymentIntentId: null },
+          // No landing: a candidate a person could not pick between is dropped, not printed blank.
+          { amountMinor: 30_000 },
+        ],
+      },
+    },
+  ]);
+
+  const { res } = await run("admin");
+  const refusals = res.json.mock.calls[0][0].order.refundRecordRefusals;
+
+  expect(refusals).toHaveLength(1);
+  expect(refusals[0].reason).toBe("unidentified_movement");
+  expect(refusals[0].candidates).toEqual([
+    { amountMinor: 30_000, landedMinor: 30_000, paymentIntentId: "pi_1" },
+    { amountMinor: 30_000, landedMinor: 12_000, paymentIntentId: null },
+  ]);
+});

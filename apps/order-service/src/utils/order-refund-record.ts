@@ -814,6 +814,37 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
       });
     }
     if (candidates.length > 0) {
+      // A refusal a person has to act on, so it goes on the order's log as well as into the warning
+      // the webhook logs: the money is counted and cannot be proven to be this refund's, nothing
+      // here releases it, and an admin has to say which entry it was. The kind is the refusal kind -
+      // the record was refused - and `reason` is what makes this a different fact from a close that
+      // found the refund settled elsewhere; the screen reads the reason, not the kind.
+      await recordOrderEventOnly(input.tx, {
+        orderId: input.orderId,
+        kind: "refund_record_refused",
+        actorType: "provider",
+        actorId: null,
+        // The refund, not the cause. `orderEventKey` is kind + order + discriminator, so a
+        // cause-only key would make a second, different unidentified movement on this order find
+        // this row and append nothing - the second refund would leave no trace at all.
+        discriminator: `stripe:${input.refundId}:unidentified-movement`,
+        at: input.now ?? new Date(),
+        data: {
+          amountMinor: Math.max(0, Math.round(input.amountMinor)),
+          refundOutcome: "refunded",
+          reason: "unidentified_movement",
+          refusedStatus: null,
+          refundId: input.refundId,
+          paymentIntentId: input.paymentIntentId ?? null,
+          // The entries it could not choose between, in the shape the reader guards: the screen can
+          // only say what it was told, and the person picking needs the figures.
+          candidates: candidates.map((candidate) => ({
+            amountMinor: Math.max(0, Math.round(candidate.amountMinor)),
+            landedMinor: Math.max(0, Math.round(candidate.landedMinor)),
+            paymentIntentId: candidate.paymentIntentId ?? null,
+          })),
+        },
+      });
       return { ok: false, reason: "unidentified_movement", candidates };
     }
     return { ok: false, reason: "nothing_to_release" };

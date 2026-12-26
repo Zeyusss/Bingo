@@ -18,6 +18,11 @@ export type RefundRecordRefusal = {
    * the line has a fallback rather than assuming one.
    */
   refusedStatus?: string | null;
+  /**
+   * The entries an unidentified movement could not choose between. Absent on every other reason,
+   * and on an event written before the field existed, which is why the sentence reads without it.
+   */
+  candidates?: { amountMinor: number | null; landedMinor: number; paymentIntentId: string | null }[] | null;
   // `detail` was here and is gone: its only producer was `recordError?.message`, whatever the driver
   // threw, and a raw constraint or table name is jargon on the screen of the person who has to act.
   // The arm's own sentence is the actionable half. A disclosure of the driver's text would need a

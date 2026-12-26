@@ -9514,6 +9514,19 @@ const refundRecordRefusalsOf = (rows: any[]) =>
       // Read with the same type guard as the rest: an event written before this field existed
       // answers undefined and the line falls back rather than claiming a state it was never told.
       refusedStatus: typeof row.data?.refusedStatus === "string" ? row.data.refusedStatus : null,
+      // The entries an unidentified movement could not choose between. Guarded the same way and
+      // filtered to the ones that carry the figure the sentence names: a candidate without a
+      // `landedMinor` is not something a person could pick between, so it is dropped rather than
+      // printed as a blank.
+      candidates: Array.isArray(row.data?.candidates)
+        ? row.data.candidates
+            .filter((candidate: any) => typeof candidate?.landedMinor === "number")
+            .map((candidate: any) => ({
+              amountMinor: typeof candidate.amountMinor === "number" ? candidate.amountMinor : null,
+              landedMinor: candidate.landedMinor,
+              paymentIntentId: typeof candidate.paymentIntentId === "string" ? candidate.paymentIntentId : null,
+            }))
+        : [],
     }));
 
 // cancel order

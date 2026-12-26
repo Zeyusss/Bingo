@@ -228,6 +228,12 @@ export const refundNotRecordedLine = (fact: {
    * settled refund.
    */
   refusedStatus?: string | null;
+  /**
+   * The entries the refusal could not choose between, carried only by the reason that has them.
+   * Optional because an event written before the field existed carries none, and the sentence has
+   * to read without it rather than print an empty list.
+   */
+  candidates?: { amountMinor: number | null; landedMinor: number; paymentIntentId: string | null }[] | null;
 }): string => {
   const money = fact.amountMinor === null ? "a refund" : `a refund of ${formatEgp(fact.amountMinor / 100)}`;
   const where =
@@ -291,6 +297,21 @@ export const refundNotRecordedLine = (fact: {
           ? "Settle that payout rather than writing a second record."
           : "Nothing here to write.";
     return `${where}. This order is not the record: ${why}. ${next}`;
+  }
+  if (fact.reason === "unidentified_movement") {
+    // The provider sent the money back and this order counts movements of that amount with no refund
+    // id on them, so nothing here can say which one the refund was - and the release that would take
+    // it off the marker refuses rather than guess. The line names the amount and where the entries
+    // landed and stops: the person reading it is deciding which entry to release, and the words say
+    // what is known about the money rather than what is unknown about the bookkeeping.
+    const landed = (fact.candidates ?? []).map((candidate) => formatEgp(candidate.landedMinor / 100));
+    const counted =
+      landed.length === 0
+        ? "This order counts settled movements of that amount with no refund id on them"
+        : `This order counts ${landed.length} settled movement${landed.length === 1 ? "" : "s"} of that amount with no refund id on ${
+            landed.length === 1 ? "it" : "them"
+          } (${landed.join(", ")})`;
+    return `${where}. ${counted}, so nothing here can tell which entry this refund was. Release the refund from the entry it belongs to, using the payment record.`;
   }
   return `${where}. This order never recorded it: ${why}. Write it down from the payment record.`;
 };

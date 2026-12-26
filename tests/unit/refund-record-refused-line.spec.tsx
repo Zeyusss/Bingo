@@ -207,3 +207,46 @@ describe("the next step does not restate the reason", () => {
   it("does not say the hand payout twice", () => repeats("manual_pending", /hand payout/));
   it("does not say the order is marked refunded twice", () => repeats("refunded", /marked refunded/));
 });
+
+describe("a movement the release could not identify", () => {
+  // The provider sent the money back and this order counts movements of that amount with no refund
+  // id on them, so the release refuses rather than guess. The admin is the person who decides, and
+  // the line has to give them the amount, the entries it counted and where each landed - and it has
+  // to say what is known about the money rather than what is unknown about the bookkeeping.
+  const fact = () => ({
+    amountMinor: 30_000,
+    refundOutcome: "refunded" as string | null,
+    reason: "unidentified_movement",
+    refusedStatus: null,
+    candidates: [
+      { amountMinor: 30_000, landedMinor: 30_000, paymentIntentId: "pi_1" },
+      { amountMinor: 30_000, landedMinor: 12_000, paymentIntentId: null },
+    ],
+  });
+
+  it("names the amount, the entries it counted and where they landed, and asks for the entry", () => {
+    const line = refundNotRecordedLine(fact());
+
+    // The refund's own figure, from the failure.
+    expect(line).toContain("300");
+    // How many entries it counted, and where each landed - the two facts the person picks from.
+    expect(line).toContain("2 settled movements");
+    expect(line).toContain("120");
+    // What to do: release the refund from the entry it belongs to.
+    expect(line).toContain("Release the refund from the entry it belongs to");
+    // Not the sentence for a row that never recorded it: this row recorded the money twice, which is
+    // the whole reason the release could not choose.
+    expect(line).not.toContain("never recorded it");
+    // And no accusation of the provider or the buyer: the word for our bookkeeping stays off it.
+    expect(line.toLowerCase()).not.toContain("unidentified");
+  });
+
+  it("reads without the candidates, for an event written before they were carried", () => {
+    const line = refundNotRecordedLine({ ...fact(), candidates: null });
+
+    expect(line).toContain("settled movements of that amount");
+    // No empty pair of brackets where the list would be.
+    expect(line).not.toContain("()");
+    expect(line).toContain("Release the refund from the entry it belongs to");
+  });
+});
