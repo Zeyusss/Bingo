@@ -175,7 +175,11 @@ describe("the sentence the sweep prints when one order's settlement throws", () 
   });
 
   it("keeps the count and the last failure the alert reports", () => {
-    expect(jobCode).toContain("failures += 1;");
+    // This pins a source line and cannot tell whether the count is kept: the sweep's own
+    // `records Failed for the run when one order threw` case holds that, and what is left for this
+    // one is the wording. So it is a source-text pin by design, and it is stale on every rename -
+    // which is why the rename that red `main` step 8 was this line and not a defect.
+    expect(jobCode).toContain("tally.failed += 1;");
     expect(jobCode).toContain("lastFailure = `${order.id}: ${said}`;");
   });
 });
