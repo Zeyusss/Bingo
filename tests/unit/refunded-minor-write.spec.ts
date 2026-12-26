@@ -15,6 +15,8 @@ jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: { orders:
 
 import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
 import { writeRefundedMinor } from "../../apps/order-service/src/utils/refunded-minor-write";
+import type { Prisma } from "@prisma/client";
+import { sameNumberAsRead } from "../../apps/order-service/src/utils/order-refund-record";
 
 const row = (over: Record<string, any> = {}) => ({
   refundedMinor: 50000,
@@ -33,7 +35,11 @@ const transaction = (fresh: any, count = 1) => {
       }),
     },
   });
-  return { handle, writes };
+  // The writer takes a `Prisma.TransactionClient`, so the double is cast to it rather than the
+  // annotation being weakened to `any`: the annotation is what makes every write through this
+  // handle checked against the real client, and a double that cannot satisfy it is the double's
+  // problem.
+  return { handle: handle as unknown as Prisma.TransactionClient, writes };
 };
 
 const CLAIM = { refundStatus: "manual_pending" };
@@ -72,9 +78,16 @@ describe("a lowering write of refundedMinor", () => {
     expect(result).toMatchObject({ ok: true, previousMinor: 50000, writtenMinor: 20000, lowered: true });
     expect(writes).toHaveLength(1);
     expect(writes[0].data).toEqual({ refundStatus: null, refundedMinor: 20000 });
-    // The caller's claim is preserved verbatim, and the figures the writer read are added to it so
-    // a row that moved between the read and the write matches nothing.
-    expect(writes[0].where).toMatchObject({ id: "o1", refundStatus: "manual_pending", refundedMinor: 50000 });
+    // The caller's claim is preserved verbatim as one arm, and the figures the writer read are arms
+    // of their own, so a row that moved between the read and the write matches nothing.
+    expect(writes[0].where).toEqual({
+      id: "o1",
+      AND: [
+        sameNumberAsRead("refundedMinor", 50000),
+        sameNumberAsRead("refundSettledMinor", 10000),
+        CLAIM,
+      ],
+    });
   });
 
   it("is refused when the floor it states is not the row's settled marker", async () => {
@@ -173,10 +186,213 @@ describe("a row that moves between the read and the write", () => {
     expect(writes).toHaveLength(1);
     // The claim it lost on names both figures it was priced from, so the caller can say which
     // number moved rather than "something changed".
-    expect(writes[0].where).toMatchObject({ id: "o1", refundedMinor: 50000 });
-    expect(Object.keys(writes[0].where)).toEqual(
-      expect.arrayContaining(["refundedMinor", "refundSettledMinor", "refundStatus"]),
-    );
+    expect(writes[0].where).toEqual({
+      id: "o1",
+      AND: [
+        sameNumberAsRead("refundedMinor", 50000),
+        sameNumberAsRead("refundSettledMinor", 10000),
+        CLAIM,
+      ],
+    });
+  });
+
+  it("keeps both pins when both figures were absent at the read", async () => {
+    // The absent-figure arm. An absent figure is an `{ OR: [...] }` term, so a writer that spreads
+    // both pins into one object keeps only the second: the pin on `refundedMinor` disappears, and a
+    // concurrent write that sets the figure matches this where and is overwritten. Asserted through
+    // the call's own argument, because the shape is the thing being pinned.
+    const { handle } = transaction(row({ refundedMinor: null, refundSettledMinor: null }));
+
+    const result = await writeRefundedMinor({ tx: handle, orderId: "o1", value: 50000 });
+
+    expect(result).toMatchObject({ ok: true, previousMinor: 0, writtenMinor: 50000, lowered: false });
+    expect(handle.orders.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: "o1",
+        AND: [sameNumberAsRead("refundedMinor", null), sameNumberAsRead("refundSettledMinor", null)],
+      },
+      data: { refundedMinor: 50000 },
+    });
+  });
+
+  it("refuses a caller whose own claim names a figure this writer pins, and writes nothing", async () => {
+    // The caller-names-a-figure arm. Three of the eleven sites PR 2 routes carry `refundedMinor` in
+    // their own where. Inside the AND list such a claim can only agree with the pin, which is
+    // redundant, or disagree, which makes a write that never matches and reads as a conflict nobody
+    // can clear - so it is refused by name instead, which is what tells PR 2 to drop the field
+    // rather than leave a redundant conjunct behind.
+    const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 0 }));
+
+    const result = await writeRefundedMinor({
+      tx: handle,
+      orderId: "o1",
+      where: { refundedMinor: 0, refundSettledMinor: 0 },
+      value: 50000,
+    });
+
+    // Both fields, so narrowing the refusal to one of them is caught rather than passing quietly.
+    expect(result).toMatchObject({
+      ok: false,
+      reason: "where_names_a_figure",
+      namedFields: ["refundedMinor", "refundSettledMinor"],
+    });
+    expect(writes).toEqual([]);
+    expect(handle.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses a caller who nests the figure inside its own AND clause", async () => {
+    // The refusal reads through a top-level `AND`, because a nested clause would otherwise go out as
+    // a third conjunct that can never match: it fails closed, but it answers `conflict` and tells
+    // the caller nothing about why.
+    const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 0 }));
+
+    const result = await writeRefundedMinor({
+      tx: handle,
+      orderId: "o1",
+      where: { AND: [{ refundedMinor: 0 }] },
+      value: 50000,
+    });
+
+    expect(result).toMatchObject({ ok: false, reason: "where_names_a_figure", namedFields: ["refundedMinor"] });
+    expect(writes).toEqual([]);
+  });
+
+  it.each([
+    ["a plain figure", 50000],
+    ["a set operator", { set: 50000 }],
+    ["an increment, which is what the record write itself uses", { increment: 40000 }],
+    ["a value that is not a number at all", "50000"],
+  ])("refuses a call whose data writes the settled marker, given %s", async (_label, marker) => {
+    // Rule 1 compares the figure with the marker the row held at the read, so a call that writes
+    // the marker through `data` leaves the row below the money that moved. Refused by name, so an
+    // operator shape cannot slip through a read of the value: `Number({ increment })` is NaN and
+    // every comparison against it is false.
+    const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
+
+    const result = await writeRefundedMinor({
+      tx: handle,
+      orderId: "o1",
+      value: 20000,
+      atLeastMinor: 10000,
+      data: { refundSettledMinor: marker as any },
+    });
+
+    expect(result).toMatchObject({ ok: false, reason: "data_names_the_marker" });
+    expect(writes).toEqual([]);
+    expect(handle.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["an operator object", { increment: 1 }],
+    ["a string", "abc"],
+  ])("refuses a figure that is %s, rather than writing NaN through the guard", async (_label, value) => {
+    // `Number()` coerces both of these to NaN, and every comparison against NaN is false, so a
+    // value-shaped rule passes them and the write lands a figure no rule judged. Refused by name.
+    const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
+
+    const result = await writeRefundedMinor({ tx: handle, orderId: "o1", value: value as any });
+
+    expect(result).toMatchObject({ ok: false, reason: "value_is_not_a_figure" });
+    expect(writes).toEqual([]);
+  });
+
+  it.each([
+    ["an operator object", { increment: 1 }],
+    ["a string", "abc"],
+  ])("refuses a floor that is %s", async (_label, floor) => {
+    const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
+
+    const result = await writeRefundedMinor({
+      tx: handle,
+      orderId: "o1",
+      value: 20000,
+      atLeastMinor: floor as any,
+    });
+
+    expect(result).toMatchObject({ ok: false, reason: "floor_is_not_a_figure" });
+    expect(writes).toEqual([]);
+  });
+
+  it.each([
+    ["a set operator landing on the figure", { set: 50000 }],
+    ["an increment of zero", { increment: 0 }],
+  ])("refuses the marker written as %s, even though it would land on the figure", async (_label, marker) => {
+    // The allowance is a plain finite number equal to the figure, and nothing else: an operator's
+    // landed value is not knowable from the argument, which is the shape this whole class started
+    // from. Judging it would mean evaluating it.
+    const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
+
+    const result = await writeRefundedMinor({
+      tx: handle,
+      orderId: "o1",
+      value: 50000,
+      data: { refundSettledMinor: marker as any },
+    });
+
+    expect(result).toMatchObject({ ok: false, reason: "data_names_the_marker" });
+    expect(writes).toEqual([]);
+  });
+
+  it("refuses a marker that rounds to the figure but is not the figure", async () => {
+    // The allowance is equality, not "rounds to": a marker written as 20000.4 beside a figure of
+    // 20000 leaves the row 0.4 below its marker, through the branch whose whole purpose is to leave
+    // it at the floor. Prisma does not reject a Float for that column, so the guard has to.
+    const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
+
+    const result = await writeRefundedMinor({
+      tx: handle,
+      orderId: "o1",
+      value: 20000,
+      atLeastMinor: 10000,
+      data: { refundSettledMinor: 20000.4 },
+    });
+
+    expect(result).toMatchObject({ ok: false, reason: "data_names_the_marker" });
+    expect(writes).toEqual([]);
+  });
+
+  it("writes when the same call sets the marker to the figure it writes, which is a routed arm's shape", async () => {
+    // The one shape allowed through: the marker set to the figure leaves the row at rule 1's floor,
+    // not below it. `providerRefundWrite` writes exactly this, and clearing the marker through
+    // `data: null` must keep working too.
+    const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
+
+    const result = await writeRefundedMinor({
+      tx: handle,
+      orderId: "o1",
+      value: 50000,
+      data: { refundSettledMinor: 50000 },
+    });
+    expect(result).toMatchObject({ ok: true, writtenMinor: 50000 });
+    expect(writes).toHaveLength(1);
+
+    const cleared = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
+    const clearedResult = await writeRefundedMinor({
+      tx: cleared.handle,
+      orderId: "o1",
+      value: 50000,
+      data: { refundSettledMinor: null },
+    });
+    expect(clearedResult).toMatchObject({ ok: true });
+    expect(cleared.writes).toHaveLength(1);
+  });
+
+  it("keeps a caller's claim that names no figure as an arm of the same AND list", async () => {
+    // The other side of that refusal: a claim about anything else is combined, never spread beside
+    // the pins, so nothing in the object can override what the writer read.
+    const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 0 }));
+
+    await writeRefundedMinor({ tx: handle, orderId: "o1", where: CLAIM, value: 50000 });
+
+    expect(writes[0].where).toEqual({
+      id: "o1",
+      AND: [
+        sameNumberAsRead("refundedMinor", 50000),
+        sameNumberAsRead("refundSettledMinor", 0),
+        CLAIM,
+      ],
+    });
+    expect(Object.keys(writes[0].where).sort()).toEqual(["AND", "id"]);
   });
 
   it("refuses an order that is not there, having judged nothing", async () => {

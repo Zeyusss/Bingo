@@ -84,6 +84,16 @@
       "reason": "A CLI entry point: it parses arguments and calls the sweep, and its guard calls are the sweep's, driven by that module's cases. Nothing here decides a write.",
       "specs": [],
       "needsCase": false
+    },
+    "apps/order-service/src/utils/refunded-minor-write.ts": {
+      "specs": [
+        "tests/unit/refunded-minor-write.spec.ts"
+      ],
+      "needsCase": false,
+      "reason": "The single writer pins both figures it read in one AND list, with the caller's own claim as a further arm, so a claim that names a figure is combined with the pin instead of replacing it.",
+      "helpers": [
+        "sameNumberAsRead"
+      ]
     }
   }
 }

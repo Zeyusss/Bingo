@@ -642,8 +642,8 @@ describe("every lowering write of refundedMinor this scan can see compares the s
       // before the write. A scan cannot price that, which is why the check moved to the write
       // rather than staying here; the next cut routes the eleven sites through it, and this list
       // then names writes that bypass the chokepoint rather than expressions it cannot read.
-      "input.value === null ? null : Math.round(Number(input.value))",
       'price.kind === "cap" && isSendableRefundMinor(totalMinor) ? totalMinor : null',
+      "requestedRaw === null ? null : Math.round(requestedRaw)",
       "unset ? committedMinor : { increment: committedMinor }",
     ]);
   });

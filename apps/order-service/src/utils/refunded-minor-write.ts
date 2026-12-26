@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { sameNumberAsRead } from "./order-refund-record";
 
 // The one place an order's committed refund figure is written, and the two refusals that make it
@@ -43,6 +44,14 @@ export type RefundedMinorRefusal =
   | "lowered_without_a_floor"
   /** A floor was stated, and it is not the settled marker this row holds. */
   | "floor_is_not_the_settled_marker"
+  /** The caller's own claim names a figure this writer pins, so it can only fight it. */
+  | "where_names_a_figure"
+  /** The same call writes the settled marker through `data`, which can leave the row below rule 1. */
+  | "data_names_the_marker"
+  /** The figure asked for is not a number: `Number()` coerces it to NaN, which no rule can judge. */
+  | "value_is_not_a_figure"
+  /** The floor stated is not a number, so it cannot be the row's marker. */
+  | "floor_is_not_a_figure"
   /** The row moved between the read and the write: the claim no longer matches. */
   | "conflict";
 
@@ -61,6 +70,8 @@ export type RefundedMinorWriteResult =
       settledMinor?: number;
       requestedMinor?: number | null;
       statedFloorMinor?: number | null;
+      /** The columns the caller's own where named, when it named one of the pinned figures. */
+      namedFields?: string[];
     };
 
 const whole = (value: number | null | undefined): number => Math.max(0, Math.round(Number(value ?? 0)));
@@ -69,12 +80,17 @@ const whole = (value: number | null | undefined): number => Math.max(0, Math.rou
  * Write the committed refund figure on one order, refusing the two ways it can go wrong.
  *
  * `where` and `data` are the caller's own: the claim the write runs under (ids, the status a
- * reservation sits in, any marker it was priced from) and everything else the same call writes
- * beside the figure. The writer adds the two figures it read to the claim, so a row that moved
- * between its read and its write makes the update match nothing rather than overwrite.
+ * reservation sits in) and everything else the same call writes beside the figure. The two figures
+ * this writer read are pinned as conjuncts of the same claim, so a row that moved between the read
+ * and the write makes the update match nothing rather than overwrite.
+ *
+ * Rule 1 - nothing below the money that moved - holds on rows whose `refundedMinor` was at or above
+ * `refundSettledMinor` when it was read. On a legacy row whose figure sits below its marker, an arm
+ * can price a legitimate settlement below the marker and rule 1 refuses it: the marker floor is
+ * this writer's, not something the caller's arm supplies.
  */
 export const writeRefundedMinor = async (input: {
-  tx: any;
+  tx: Prisma.TransactionClient;
   orderId: string;
   /** The caller's own claim on the row. Preserved verbatim; the writer adds to it, never edits it. */
   where?: Record<string, any>;
@@ -97,7 +113,20 @@ export const writeRefundedMinor = async (input: {
 
   const previousMinor = whole(fresh?.refundedMinor);
   const settledMinor = whole(fresh?.refundSettledMinor);
-  const requestedMinor = input.value === null ? null : Math.round(Number(input.value));
+  // Refused by name rather than judged by a comparison, because `Number({ increment: 1 })` and
+  // `Number("abc")` are both NaN, every comparison against NaN is false, and a NaN figure written
+  // through the guard is a cleared column dressed as a successful write.
+  const requestedRaw = input.value === null ? null : Number(input.value);
+  if (input.value !== null && !Number.isFinite(requestedRaw)) {
+    return {
+      ok: false,
+      reason: "value_is_not_a_figure",
+      previousMinor,
+      settledMinor,
+      requestedMinor: null,
+    };
+  }
+  const requestedMinor = requestedRaw === null ? null : Math.round(requestedRaw);
   // A cleared column prices at zero, so a clear is judged as the write to zero it is.
   const wanted = requestedMinor === null ? 0 : requestedMinor;
 
@@ -121,6 +150,15 @@ export const writeRefundedMinor = async (input: {
         requestedMinor,
       };
     }
+    if (!Number.isFinite(Number(input.atLeastMinor))) {
+      return {
+        ok: false,
+        reason: "floor_is_not_a_figure",
+        previousMinor,
+        settledMinor,
+        requestedMinor,
+      };
+    }
     if (Math.round(Number(input.atLeastMinor)) !== settledMinor) {
       return {
         ok: false,
@@ -133,13 +171,81 @@ export const writeRefundedMinor = async (input: {
     }
   }
 
+  // Rule 1 compares the figure with the marker the row held at the read, so a call that writes the
+  // marker through `data` can leave the row below the money that moved without ever disagreeing with
+  // what was read - the state rule 1 exists to prevent, written by the call meant to prevent it.
+  //
+  // Refused by name rather than by reading the value: a marker written as `{ increment }` or
+  // `{ set }` is what this codebase already writes (`order-refund-record.ts:687` raises it with an
+  // increment), and any read of the value is a shape nobody thought of away from being wrong. The
+  // same rule as `where_names_a_figure`, applied to the other argument. A caller that genuinely
+  // needs to move the marker does it in its own write.
+  // The test is on the name, not on a comparison of the value: `Number({ increment: 40000 })` is
+  // NaN and every comparison against NaN is false, so a value test accepts every operator shape -
+  // and the operator shape is what this codebase already writes (`order-refund-record.ts:687`).
+  // A name test cannot be talked around by a value. One shape is allowed through, because a routed
+  // arm writes it: the marker set to the figure being written, which leaves the row exactly at rule
+  // 1's floor rather than below it. Anything else that names the marker is refused.
+  const data = (input.data ?? {}) as Record<string, any>;
+  if ("refundSettledMinor" in data && data.refundSettledMinor !== null && data.refundSettledMinor !== undefined) {
+    // The allowance is a plain finite number exactly equal to the figure, and nothing else. An
+    // operator is refused even when it would happen to land equal - `{ set: figure }`,
+    // `{ increment: 0 }` - because the value it lands is not knowable from the argument, and a
+    // shape that has to be evaluated to be judged is where this class started.
+    const written = data.refundSettledMinor;
+    const allowed = typeof written === "number" && Number.isInteger(written) && written === wanted;
+    if (!allowed) {
+      return {
+        ok: false,
+        reason: "data_names_the_marker",
+        previousMinor,
+        settledMinor,
+        requestedMinor,
+      };
+    }
+  }
+
+  // The claim this write runs under: the two figures it read, and the caller's own where.
+  //
+  // `AND` of conjuncts, not a spread into one object. `sameNumberAsRead` answers `{ OR: [...] }`
+  // for an absent figure, so spreading two of them left a single `OR` key - the second pin - and on
+  // a row holding neither figure the pin on `refundedMinor` vanished. That is the six absolute sets
+  // that fill a figure from nothing, which is exactly where a concurrent write setting the figure
+  // would have matched and been overwritten: the doc's "match nothing rather than overwrite" was
+  // false there. `AND` also stops a caller's own clause from replacing a pin: a claim can narrow
+  // this write, never replace the figures it was priced from. `refundRecordWhere`
+  // (order-refund-record.ts:283) is the same shape for the same reason.
+  const claim: Record<string, any>[] = [
+    sameNumberAsRead("refundedMinor", fresh?.refundedMinor ?? null),
+    sameNumberAsRead("refundSettledMinor", fresh?.refundSettledMinor ?? null),
+  ];
+  const callerWhere = input.where ?? {};
+  if (Object.keys(callerWhere).length > 0) {
+    // Refused rather than merged. The writer pins what it read, so a caller's second clause on the
+    // same column can only agree, which is redundant, or disagree, which makes a write that can
+    // never match and reads as a conflict nobody can clear. Three of the eleven sites carry
+    // `refundedMinor` in their where today and lose it when they are routed.
+    const nested = Array.isArray(callerWhere.AND) ? callerWhere.AND : [];
+    const named = ["refundedMinor", "refundSettledMinor"].filter(
+      (field) =>
+        field in callerWhere ||
+        nested.some((clause: any) => clause !== null && typeof clause === "object" && field in clause),
+    );
+    if (named.length > 0) {
+      return {
+        ok: false,
+        reason: "where_names_a_figure",
+        previousMinor,
+        settledMinor,
+        requestedMinor,
+        namedFields: named,
+      };
+    }
+    claim.push(callerWhere);
+  }
+
   const written = await input.tx.orders.updateMany({
-    where: {
-      id: input.orderId,
-      ...sameNumberAsRead("refundedMinor", fresh?.refundedMinor ?? null),
-      ...sameNumberAsRead("refundSettledMinor", fresh?.refundSettledMinor ?? null),
-      ...(input.where ?? {}),
-    },
+    where: { id: input.orderId, AND: claim },
     data: {
       ...(input.data ?? {}),
       refundedMinor: requestedMinor,
