@@ -1279,7 +1279,20 @@ export const runRefundReconciliation = async (deps: RefundReconciliationDeps) =>
         `${failures} cancelled order(s) could not be checked for their refund in the last run, so their refunds are not being settled. Last error: ${lastFailure}`,
       );
     }
-    return {};
+    // The counts go out with the run, and `failed` is what decides its status. This sweep catches
+    // per order so one bad row cannot abort the page - and that catch is also what kept the run
+    // from throwing, so an empty object recorded Success for a run whose every order failed. The
+    // alert above tells a person; this is what the job-runs table and its badge read, and a money
+    // path reporting health it does not have is the defect, not the missing sentence.
+    return {
+      failed: failures,
+      details: {
+        checked: pendingRefunds.length,
+        settled: pendingRefunds.length - failures,
+        failed: failures,
+        ...(failures > 0 ? { lastFailure } : {}),
+      },
+    };
   }
 };
 

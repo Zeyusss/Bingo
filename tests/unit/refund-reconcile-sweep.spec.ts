@@ -42,16 +42,28 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   stripe: { paymentIntents: { retrieve: jest.fn(), cancel: jest.fn() } },
 }));
 
+// The registered handler passes the real per-order step, so a case that drives the registration has
+// to be able to make one order throw. The sweep's own cases inject their own `settleOne` and never
+// reach this mock.
+jest.mock("../../apps/order-service/src/utils/settle-pending-refund", () => ({
+  __esModule: true,
+  PENDING_REFUND_SELECT: {},
+  settlePendingRefund: jest.fn(),
+}));
+
 import { runRefundReconciliation, reconcileRefundsJob } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 import { scheduleJob } from "@packages/libs/lifecycle";
 import { recordJobRun } from "@packages/libs/job-runs";
 import { acquireCronLock } from "@packages/libs/cron-lock";
 import prisma from "@packages/libs/prisma";
+import { jobRunStatusOf } from "../../apps/order-service/src/jobs/job-run-status";
+import { settlePendingRefund } from "../../apps/order-service/src/utils/settle-pending-refund";
 
 const schedule = scheduleJob as unknown as jest.Mock;
 const record = recordJobRun as unknown as jest.Mock;
 const lock = acquireCronLock as unknown as jest.Mock;
 const db = prisma as any;
+const settleStep = settlePendingRefund as unknown as jest.Mock;
 
 // Captured at import, because `beforeEach` clears the mock: the registration happened when the job
 // module loaded, and that call is the thing the dashboard and the job-runs table depend on.
@@ -87,7 +99,7 @@ describe("the refund reconcile sweep", () => {
     });
     const d = deps(settleOne);
 
-    await expect(runRefundReconciliation(d as any)).resolves.toEqual({});
+    const outcome = await runRefundReconciliation(d as any);
 
     expect(settleOne.mock.calls.map((call: any[]) => call[0].id)).toEqual(["first", "second"]);
     // The sentence, and the error's own message inside it: the step writes in more than one place,
@@ -101,6 +113,56 @@ describe("the refund reconcile sweep", () => {
     const alert = String(d.alert.mock.calls[0][0]);
     expect(alert).toContain("1 cancelled order(s)");
     expect(alert).toContain("first: the refund_committed event could not be appended");
+  });
+
+  it("returns the counts, and the status rule reads Failed from them", async () => {
+    // The row: the sweep caught per order and returned an empty object whether or not anything
+    // failed, so a run whose every order threw recorded Success - the catch that keeps one bad row
+    // from aborting the page is exactly what kept the run from throwing. `failed` is the field the
+    // status rule turns into Failed, so the counts are the fix and this is where they are read.
+    const settleOne = jest.fn(async (order: any) => {
+      if (order.id === "first") throw new Error("the log is down");
+      return { state: "pending" };
+    });
+    const d = deps(settleOne);
+
+    const outcome = await runRefundReconciliation(d as any);
+
+    expect(outcome).toEqual({
+      failed: 1,
+      details: { checked: 2, settled: 1, failed: 1, lastFailure: "first: the log is down" },
+    });
+    expect(jobRunStatusOf(outcome)).toBe("Failed");
+  });
+
+  it("records Failed for the run when one order threw, through the registered handler", async () => {
+    // End to end rather than through the sweep alone: the registration is what writes the row the
+    // dashboard reads, and the empty object used to make this Success.
+    db.orders.findMany.mockResolvedValue(orders());
+    settleStep.mockRejectedValueOnce(new Error("the log is down")).mockResolvedValue({ state: "pending" });
+
+    await (reconcileRefundsJob as unknown as () => Promise<void>)();
+
+    expect(record).toHaveBeenCalledWith(
+      "order_reconcile_refunds",
+      expect.objectContaining({
+        status: "Failed",
+        error: expect.stringContaining("1 of the items this run handled failed"),
+        details: { checked: 2, settled: 1, failed: 1, lastFailure: "first: the log is down" },
+      }),
+    );
+  });
+
+  it("records Success with the counts when every order settles", async () => {
+    db.orders.findMany.mockResolvedValue(orders());
+    settleStep.mockResolvedValue({ state: "pending" });
+
+    await (reconcileRefundsJob as unknown as () => Promise<void>)();
+
+    expect(record).toHaveBeenCalledWith(
+      "order_reconcile_refunds",
+      expect.objectContaining({ status: "Success", details: { checked: 2, settled: 2, failed: 0 } }),
+    );
   });
 
   it("alerts nobody when every order settles", async () => {
