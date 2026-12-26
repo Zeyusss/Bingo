@@ -97,6 +97,59 @@ describe("the admin's words for a refused refund record", () => {
     rerender(<RefundRecordRefusals refusals={[]} />);
     expect(screen.queryByTestId("refund-record-refusals")).toBeNull();
   });
+
+  /* The block is drawn directly under the card's own `Refunded:` row, which prints the figure the
+   * order does carry. On a seeded 250.00 refusal with 90.00 already settled the two numbers sat one
+   * line apart and nothing said they were about different money, so the block read as a settlement
+   * of the refund above it - the one reading that is false. The heading is what separates them, and
+   * it is a sentence nothing held: no case asserted it, so an edit could drop it and every test
+   * still passed. This holds the heading and the order it is read in.
+   *
+   * Not covered here: the `Refunded:` row itself lives in the page (`order/[id]/page.tsx`,
+   * `refundedRowText`), not in this component, so this case cannot and does not assert what that row
+   * prints. It asserts only that the block announces itself as a separate refund before its line. */
+  it("announces itself as a separate refund, above the line it labels", () => {
+    render(<RefundRecordRefusals refusals={[refused({ amountMinor: 25_000 })]} />);
+    const block = screen.getByTestId("refund-record-refusals");
+    const heading = block.firstElementChild;
+    // The heading is not one of the lines: the lines are `<p>`s, one per refused record.
+    expect(heading?.tagName).not.toBe("P");
+    expect(heading?.textContent).toMatch(/separate refund/i);
+    expect(heading?.textContent).toMatch(/did not record/i);
+    const line = block.querySelector("p");
+    if (!heading || !line) throw new Error("the block drew no heading, or no line under it");
+    expect(line.textContent).toContain("The payment provider sent");
+    // Above it, not below: a label read after the line has already been read as the refund's own.
+    expect(heading.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  /* The block exists to show what the payment provider answered, and the answer is the one fact
+   * that does not change with the state that refused the write: `refunded`, `disputed` and
+   * `manual_pending` are three different reasons the record was refused, not three different
+   * answers. A drive reported the answer falling to "is not on this order" on the two states that
+   * are not a plain refund - the sentence a block built for the provider's answer must never print
+   * while it has one. Driven across the states and the answers rather than asserted on one pair,
+   * because the failure was exactly one arm being wired to the wrong input. */
+  it("keeps the provider's answer on every state that refused the write", () => {
+    const answer: Record<string, string> = {
+      refunded: "The payment provider sent",
+      pending: "accepted a refund of 250.00 EGP and has not paid it out",
+      manual: "Nothing at the payment provider sent",
+    };
+    for (const refusedStatus of ["refunded", "disputed", "manual_pending"]) {
+      for (const [refundOutcome, expected] of Object.entries(answer)) {
+        const line = refundNotRecordedLine(refused({ refusedStatus, refundOutcome }));
+        expect(line).toContain(expected);
+        expect(line).not.toContain("is not on this order");
+      }
+    }
+    // The fallback belongs to the row that has no answer recorded, and only there.
+    for (const refusedStatus of ["refunded", "disputed", "manual_pending"]) {
+      expect(refundNotRecordedLine(refused({ refusedStatus, refundOutcome: null }))).toContain(
+        "is not on this order",
+      );
+    }
+  });
 });
 
 /* ------------------------------------------------------------------------------------------- *
