@@ -636,6 +636,13 @@ describe("every lowering write of refundedMinor this scan can see compares the s
       // list is for - the figure is still the total's minor value, and the arms that read it are
       // pinned by their own cases.
       'cash && price.kind === "cap" && Number.isFinite(orderTotalMinor(order.total))\n        ? orderTotalMinor(order.total)\n        : null',
+      // The chokepoint's own write (row todo-01M9N4858JC8RCX6FQHYF6F3HG, PR 1). The figure it
+      // writes is a name it resolved from its caller and judged against the row it read - below
+      // the money that moved, or below the row's own without a matching floor - and it refuses
+      // before the write. A scan cannot price that, which is why the check moved to the write
+      // rather than staying here; the next cut routes the eleven sites through it, and this list
+      // then names writes that bypass the chokepoint rather than expressions it cannot read.
+      "input.value === null ? null : Math.round(Number(input.value))",
       'price.kind === "cap" && isSendableRefundMinor(totalMinor) ? totalMinor : null',
       "unset ? committedMinor : { increment: committedMinor }",
     ]);
