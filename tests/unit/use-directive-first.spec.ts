@@ -68,6 +68,25 @@ const SERVER_DIRECTIVE_AFTER_CONST = `const TIMEOUT_MS = 30_000;
 export const load = async () => TIMEOUT_MS;
 `;
 
+const BOTH_DIRECTIVES = `'use client';
+
+import { save } from "./save";
+
+export const saveThing = async (input: string) => {
+  'use server';
+  return save(input);
+};
+`;
+
+const ACTION_IMPORT_ABOVE_ITS_MARKER = `import { save } from "./save";
+
+export const saveThing = async (input: string) => {
+  const helper = await import("./helper");
+  'use server';
+  return save(helper);
+};
+`;
+
 describe("use-directive-first guard", () => {
   it("fails a module that puts an import above the directive", () => {
     const { code, stdout } = run({ "apps/user-ui/src/hooks/useThing.ts": IMPORT_ABOVE });
@@ -117,4 +136,28 @@ describe("use-directive-first guard", () => {
     expect(code).toBe(2);
     expect(stdout).toContain("measured nothing");
   });
+  it("leaves a module alone when it carries a module directive and a function-body one", () => {
+    // The shape the guard has to tell apart inside one file, and the one nothing watched: a client
+    // module whose action marks itself with 'use server' in the function body. The rule is about the
+    // module's first statement, so the second directive is out of scope and must not be a finding.
+    const { code, stdout } = run({ "apps/user-ui/src/hooks/saveThing.ts": BOTH_DIRECTIVES });
+    expect(code).toBe(0);
+    expect(stdout).toContain("1 module(s) carry a module directive");
+    expect(stdout).toContain("0 finding(s)");
+  });
+
+  it("leaves a function-body directive alone when an import inside that function precedes it", () => {
+    // The mirror: a dynamic import above a function-body 'use server' is not a statement that
+    // displaced a module directive, because a function body carries none of the module's statements.
+    // A reader that walked into function bodies would red this file, and the module carries no
+    // module-level directive at all, so the second file is what keeps the run honest rather than
+    // reporting that it measured nothing.
+    const { code, stdout } = run({
+      "apps/order-service/src/saveThing.ts": ACTION_IMPORT_ABOVE_ITS_MARKER,
+      "apps/order-service/src/other.ts": DIRECTIVE_FIRST,
+    });
+    expect(code).toBe(0);
+    expect(stdout).toContain("0 finding(s)");
+  });
+
 });
