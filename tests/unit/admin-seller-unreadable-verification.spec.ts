@@ -271,6 +271,28 @@ describe("repairing the value", () => {
     expect(db.sellers.updateMany).not.toHaveBeenCalled();
   });
 
+  it("names a column that was never written as absent, not as a value it read", async () => {
+    // The fourth shape, and the only one whose sentence is written specially: `absent` is the
+    // column missing from the document, which reads as the enum's default rather than as a value
+    // nothing here can classify. Without this case the sentence could lose that branch and every
+    // case above would stay green, because the number and the empty string both take the other arm.
+    db.sellers.findUnique.mockResolvedValueOnce({ id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") });
+    // The projection returns the document without the field, which is what `storedVerificationStatus`
+    // reads as `{ value: null, absent: true }`.
+    db.sellers.aggregateRaw.mockResolvedValue([{ _id: { $oid: sellerId } }]);
+
+    const { res } = await repair({ verificationStatus: "Pending" });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    const said = String(res.json.mock.calls[0][0].message);
+    expect(said).toContain("absent, which reads as its default");
+    // The flattening this pins against: without the branch the sentence prints `object null`, which
+    // says the column was written with a null rather than never written at all.
+    expect(said).not.toContain("object null");
+    expect(db.sellers.updateMany).not.toHaveBeenCalled();
+    expect(audit).not.toHaveBeenCalled();
+  });
+
   it("refuses when the stored value cannot be read, rather than writing blind", async () => {
     db.sellers.findUnique.mockResolvedValueOnce({ id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") });
     db.sellers.aggregateRaw.mockRejectedValue(new Error("connection reset"));
