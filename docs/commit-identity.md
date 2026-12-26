@@ -62,9 +62,10 @@ stay where they are - the rule on history is forward-only.
 checks are `main`, `typecheck`, `CodeQL` and `verdict` (the `Branches` ruleset is the record, and
 `ui-e2e.yml` names them), and adding `identity` to that list is a repository setting, not a file. It would not be what blocks a bad landing in any case. `master` takes a direct push only from a
 commit whose four required checks are already green: the `Branches` ruleset requires `main`,
-`typecheck`, `CodeQL` and `verdict`, and forbids deletion and non-fast-forward. A cut lands through
-the merges API, which is a merge rather than a push - the required checks are evaluated against the
-head being merged, which is why a queued `verdict` refuses the merge call. What blocks a
+`typecheck`, `CodeQL` and `verdict`, and forbids deletion and non-fast-forward. A cut lands by
+updating `refs/heads/master` to the head, which is a fast-forward rather than a merge - the required
+checks are evaluated against that sha, which is why a queued `verdict` is waited for rather than
+pushed past. What blocks a
 bad landing is that protocol, which requires green on the sha that lands - so the job is named
 `identity` there.
 If `identity` is ever added to the required list, the comment in `ui-e2e.yml` that names the four
@@ -192,15 +193,14 @@ appears twice on `master`.
      both halves: that the sha merged is the sha at origin, and that the green run is that sha's own.
    - **The push form, which is history rather than a route.** Pushing the same sha to
      `merge/pr-<number>` and waiting for that push run was how the stronger form was taken until
-     2026-12-25; a cut now lands through the merges API, and the read above is the form. A push
-event runs on the exact sha, where a pull-request run can test the merge ref instead of the head,
-     so the push form was the stronger one when the commit's own runs were not plainly on the sha -
-     forty-seven landings on 2026-12-12 were made by the read alone.
-5. Land it: `PUT /repos/Zeyusss/Bingo/pulls/<number>/merge` with `{"sha": "<head>", "merge_method":
-   "rebase"}`, then delete the branch. `master` moves to a rewritten commit whose tree is the tree
-   that was green - the same tree and the same parent, a later committer timestamp, and the reviewed
-   head not an ancestor at all. The landed commit's own run is the push run on the new `master` head,
-   which is the record after the fact rather than a gate before it.
+     2026-12-25; a cut now lands by updating `refs/heads/master` to the head, and the read above is
+     the form. A push event runs on the exact sha, where a pull-request run can test the merge ref
+     instead of the head, so the push form was the stronger one when the commit's own runs were not
+     plainly on the sha - forty-seven landings on 2026-12-12 were made by the read alone.
+5. Land it: `PATCH /repos/Zeyusss/Bingo/git/refs/heads/master` with `{"sha": "<head>", "force":
+   false}`, then delete the branch. `master` moves to that commit - the sha the line named, not a
+   rewrite of it, which is the whole point of the route. The landed commit's own run is the push run
+   on the new `master` head, which is the record after the fact rather than a gate before it.
 
 Until 2026-12-09 the protocol cut a merge commit and pushed that instead, because a push run was
 the only way to get the landing commit tested as itself. It put every change on `master` twice.

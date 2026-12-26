@@ -76,7 +76,7 @@ character for character. Copy the line above; do not retype it.
   commit, so a change never appears twice on master.
 - One PR merges at a time, in order.
 - Nothing merges without an APPROVE verdict and green checks on the head being merged.
-- The reviewed head lands unchanged, through the merges API:
+- The reviewed head lands unchanged, by updating `master` to it:
 
   1. the branch head is the commit to land, unamended;
   2. read the newest `verdict` run at that head, by start time, and the gate's other required checks,
@@ -88,19 +88,31 @@ character for character. Copy the line above; do not retype it.
      independent reviewer, the gate's own default is two, and a flag with nothing after it is refused
      rather than read as a default. It compares the diff the reviewer signed with the diff about to be
      merged, file for file and line for line, which the merge call itself does not do;
-  4. `PUT /repos/Zeyusss/Bingo/pulls/<n>/merge` with `{"sha": "<head>", "merge_method": "rebase"}`.
-     The sha pins what merges: a head that moved after the line was posted is refused rather than
-     landing something nobody read;
+  4. land by updating the ref to the head itself:
+     `PATCH /repos/Zeyusss/Bingo/git/refs/heads/master` with `{"sha": "<head>", "force": false}`.
+     A ref update is not a merge and rewrites nothing, so the commit that lands is the commit that was
+     signed: the sha `master` carries is the sha the two lines name. `force: false` is a fast-forward
+     check: it refuses an update that would overwrite work, which is what happens when `master` moved
+     under the branch. A branch that moved after the line was posted is not refused - the named sha is
+     what lands, which is why the sha has to be the signed one. The hazard in this direction is the
+     reverse: landing the signed sha when the branch has moved past it leaves the later commits on the
+     branch and not on `master`;
   5. read the committer back - author and committer both `Zeyad  Ali <dght839@gmail.com>` - prove the
      landing, and report the new master sha with the row it closes: a landing that is not reported is
      a row that stays open, and the row is how the next lane knows the work is done (the register is
      a hint, not a source of truth - see the register note below).
 
-  A rebase merge rewrites the commit onto the current tip, so `master` carries a new sha for the same
-  tree: same tree, the same parent when `master` has not moved since the cut was cut, a later
-  committer timestamp, and the reviewed head is not an ancestor of `master` at all. That is why the verdict gate accepts a tree as well as a sha, and why a
-  signature survives the rewrite - it names content, not the commit. Prove a landing by comparing the
-  changed lines per file against the reviewed diff, then `git patch-id --stable` as corroboration.
+  The merges API is the route this document used to name, and it rewrites. Measured at #2682: the head
+  `b0d8dc29` carried tree `4cdf6a959a` and landed as `8784c4f7` with the same tree and the same parent,
+  so `master` carried a commit no signature named - and because the base had not moved, the tree still
+  matched, which is exactly what a gate comparing trees cannot catch. `GitHub <noreply@github.com>` with
+  a gpgsig is an API landing. The author's own identity means only that the commit was written under
+  the author's identity - a ref update and a rewrite before the line both produce it - so the committer
+  tells you how a commit was made, and the sha is what proves the landing. Whether that landing ran as
+  `rebase` or `squash` is not recorded anywhere, and both produce
+  one single-parent commit carrying the head's tree, so nothing here claims which of the two it was.
+  Prove a landing from `master`'s own objects: `git diff origin/master <head>` empty, the new lines
+  read out of `git show origin/master:<path>`, and `git patch-id --stable` as corroboration.
 - If `master` moved under the branch, rebase the branch and let the replay rule below decide whether
   the line survives; it names the test and what the test cannot answer. A rebase before a line is
   free, a rebase after one is a reissue.
@@ -118,9 +130,9 @@ character for character. Copy the line above; do not retype it.
   line, which is a worse outcome than waiting, and the line has to be re-issued at the new head.
 - The push route - pushing the sha to `merge/pr-<n>`, waiting for that push run, fast-forwarding
   `master` - is not a route any more: a direct push is taken only from a commit whose four required
-  checks are already green, so the merges API is the way a change lands. What survives of it is the
-  run: `ci.yml` still runs on `master` and on `merge/**`, and the push run on the new master head is
-  the record after a landing.
+  checks are already green, so a cut lands by updating `refs/heads/master` to the head. What survives
+  of the push route is the run: `ci.yml` still runs on `master` and on `merge/**`, and the push run on
+  the new master head is the record after a landing.
 - A replay keeps the reviewer's patch-id only if no landing since has edited a file the cut edits.
   The id is hashed over the diff with its hunk context, so a landing in the same file moves it and the
   verdict has to be re-signed. `git log --oneline <old base>..<new base> -- <the cut's files>` answers
@@ -145,16 +157,23 @@ character for character. Copy the line above; do not retype it.
 - After the merge, read the push run on the new master head. Green or red, it is the record, and a
   red master is reported at once, not left for the next agent to find.
 
-Check: the tree `master` carries equals the reviewed head's tree, the landing commit's changed lines
-match the reviewed diff file for file, and the push run on the new master head is green or reported
-red. `git log --format=%p` shows one parent, so the commit that landed is not a merge commit.
+Check: the sha `master` carries is the reviewed head - a ref update makes that exact, and a tree
+match alone cannot tell a rewritten commit from the signed one. A ref update lands the sha the line
+named, which is the branch head when the line was posted and need not be the branch head when it
+lands. Then the tree `master` carries equals the reviewed head's tree, the landing commit's changed
+lines match the reviewed diff file for file, and the push run on the new master head is green or
+reported red. `git log --format=%p` shows one parent,
+so the commit that landed is not a merge commit - true of both routes, and the reason it is not the
+thing to check.
 
 Two things this rule rests on:
 
 - `master` takes a direct push only from a commit whose four required checks are already green: the
   `Branches` ruleset requires `main`, `typecheck`, `CodeQL` and `verdict` and forbids deletion and
-  non-fast-forward. A cut lands through the merges API, which is a merge and not a push. The API route does not create a merge commit when `merge_method` is `rebase`, and under
-  this account's token the rewritten commit carries `Zeyad  Ali <dght839@gmail.com>` on both halves.
+  non-fast-forward. A cut lands by updating `refs/heads/master` to the head, which is a fast-forward
+  and not a merge. A merge commit is not the hazard: the merges API does not create one when
+  `merge_method` is `rebase`, and #2682 has one parent. The hazard is a rewritten commit, which that
+  route does land - a new sha carrying the signed tree, which the gate's tree comparison accepts.
 - `e2e.yml` and `ui-e2e.yml` run on a pull request and on a push to `master`, not on `merge/**`, so
   the e2e coverage of the landing tree before it lands is the pull-request run. That run tests the
   merge ref, and its tree equals the head's because the rebase merge refuses a conflict rather than
