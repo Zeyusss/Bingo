@@ -261,8 +261,19 @@ export const appendRefundSettledIn = async (
  * pinned to a figure that was absent would never land and the queue would refuse every
  * settle on a row that had never seen a refund.
  */
-export const sameNumberAsRead = (field: string, value: number | null | undefined) =>
-  value === null || value === undefined ? unset(field) : { [field]: Math.round(Number(value)) };
+export const sameNumberAsRead = (field: string, value: number | null | undefined) => {
+  if (value === null || value === undefined) return unset(field);
+  // Refused by name rather than coerced. `Number({ increment: 1 })` and `Number("abc")` are both
+  // NaN, and a pin of NaN matches nothing: every write running under that claim answers `conflict`
+  // with nothing in the answer saying the pin was the problem. The shape test is the one
+  // `appendRefundSettledIn` reads the marker with twenty lines above, which is where this shape was
+  // first found - the increment form is what this tree writes, so a value test would accept it.
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    const shown = typeof value === "object" ? JSON.stringify(value) : String(value);
+    throw new Error(`sameNumberAsRead(${field}): a pin has to be a finite number, not ${typeof value} ${shown}`);
+  }
+  return { [field]: Math.round(value) };
+};
 
 /**
  * The where a route writes its refund record with: the status the row was re-read in, and
