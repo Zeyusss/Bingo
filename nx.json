@@ -16,8 +16,29 @@
       "!{projectRoot}/.eslintrc.json",
       "!{projectRoot}/eslint.config.mjs"
     ],
+    // A cached build must not serve code from a workspace dependency that changed. `default` is
+    // `{projectRoot}/**/*` plus this list, and `production` extends `default`, so a glob here reaches
+    // every target's inputs - the four inferred lists included, without replacing any of them.
+    //
+    // It belongs here rather than in `targetDefaults.build.inputs` for two reasons. A `targetDefaults`
+    // entry REPLACES an inferred target's inputs instead of extending them: the version that tried it
+    // took the build inputs from five entries to three on the two webpack apps and from four to three
+    // on the two Next apps, dropped `^typecheck` from their `dependsOn`, and moved them from
+    // `default`/`^default` to `production`/`^production`. And the cache this key feeds is shared and
+    // remote (`nxCloudId` below), so the key has to reflect the workspace's shared source and not only
+    // the project's own files.
+    //
+    // Measured 2026-12-26 on `order-service`: before, a `packages/` edit left the key alone and the
+    // next build restored a bundle without the change in it (cache 1/1 hit, the changed constant
+    // absent); after, the same edit misses and rebuilds with it. `^production` alone is not enough -
+    // the apps are inferred with no `project.json` and an empty `implicitDependencies`, so the graph
+    // has no edge to `packages/` and a dependency-relative input covers nothing.
+    //
+    // The cost is real: every target now invalidates on a `packages/` change, not only the builds that
+    // consume it. That is slower and correct, and it is what this list is for.
     "sharedGlobals": [
-      "{workspaceRoot}/.github/workflows/ci.yml"
+      "{workspaceRoot}/.github/workflows/ci.yml",
+      "{workspaceRoot}/packages/**/*"
     ]
   },
   "nxCloudId": "685fcc3279ed6f5c2512c441",
