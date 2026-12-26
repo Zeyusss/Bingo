@@ -760,6 +760,45 @@ describe("charge.refunded", () => {
     expect(allocation.some((line) => /the money is counted/.test(line))).toBe(false);
   });
 
+
+  it("does not raise a marker that already covers the refund, and offers no movement claim for it", async () => {
+    // The behaviour #2295 changed silently. The allocation priced its movement from the plan's added
+    // figure, so a row whose marker already counted this refund had the marker incremented by the
+    // figure the plan wanted to add - money counted twice - and a movement claim was asked for it.
+    // One formula later the provider's figure for this order less what the marker already counted is
+    // nothing, so the allocation is filtered out before any claim is read: the marker keeps the
+    // figure it had and nothing is offered.
+    claimLog.length = 0;
+    db.orders.findMany.mockResolvedValue([
+      { ...order, status: "Paid", refundedMinor: 0, refundSettledMinor: 1000 },
+    ]);
+    db.orders.findUnique.mockResolvedValue({
+      stateVersion: 1,
+      refundStatus: null,
+      refundedMinor: 0,
+      refundSettledMinor: 1000,
+      refundSettledIds: [],
+      refundFailedIds: [],
+      refundSettledMovements: [],
+    });
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 1000, status: "succeeded", metadata: {} }] },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 1000, currency: "egp" });
+
+    // The marker is never written: no update carries the field at all, so the figure the row holds is
+    // the figure it keeps.
+    const writes = db.orders.updateMany.mock.calls.map((call: any) => call[0]);
+    expect(writes.some((write: any) => (write?.data ?? write)?.refundSettledMinor !== undefined)).toBe(false);
+    // Nothing claims money moved, so no settlement event is appended for this refund.
+    const appended = db.order_events.create.mock.calls.map((call: any) => call[0]?.data);
+    expect(appended.map((data: any) => data?.kind)).not.toContain("refund_settled");
+    // And the claim is never asked: the allocation is filtered before the site that asks it is
+    // reached, which is why this case holds the filter and not the claim.
+    expect(claimLog.filter((entry) => /charge\.refunded allocation/.test(entry.message))).toHaveLength(0);
+  });
+
   it("records a partial refund on the only order of the payment, without marking it unknown", async () => {
     charges.retrieve.mockResolvedValue({
       id: "ch_1",
