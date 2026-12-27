@@ -1,0 +1,6 @@
+export const refundWrite = (input: { orderId: string; recorded: number; refunded: number }) => {
+  return {
+    where: { id: input.orderId, refundedMinor: input.recorded },
+    data: { refundedMinor: input.refunded },
+  };
+};

@@ -1,0 +1,676 @@
+#!/usr/bin/env node
+// Every write of the order's committed refund figure is a known write, and every routed site says
+// what it priced from.
+//
+// `orders.refundedMinor` is money COMMITTED to a refund: it rises when a decision or a payout
+// reserves an amount, and it falls when a reservation comes back off. `refunded-minor-write.ts` is
+// the one place it is meant to be written, and its header enumerates the sites that do not go
+// through it and why each one cannot. That list is prose, which means a reader re-verifies it by
+// hand and a fifteenth writer appears without anyone deciding it should - the same failure the
+// refund-status census (`check-refund-status-one-writer.js`) exists to stop for its column, and the
+// reason this file is shaped like that one.
+//
+// Two doors, because the cut that built the writer opened two:
+//
+//   RM1  a write of the column outside the writer. Every property assignment named
+//        `refundedMinor` that sits under a data-shaped key of a write call on the `orders` model,
+//        is bound to a variable that reaches such a call in the same file, is returned as a write
+//        descriptor, or is the patch a callback hands to a helper that spreads it into such a
+//        write. Each is allow-listed with the reason it is not routed; a new one is a finding.
+//
+//   RM2  a routed site that does not state what it priced from. `writeRefundedMinor` requires
+//        either `expectMinor` (the figure the caller's arithmetic was priced from, pinned as a
+//        conjunct of the same claim) or `claimless: true` (no claim at all). The type makes the
+//        choice mandatory for a TypeScript caller, and nothing else looks at it: a site that had a
+//        figure claim can write `claimless: true` and lose the pin its `where` carried, and the
+//        write still lands. So every call site must state a claim mode, and a `claimless` site must
+//        be listed below with the reason it has no claim to state. There is none in this tree: the
+//        list is empty, and that emptiness is the measurement, not an oversight.
+//
+// What it cannot see, stated rather than left to be discovered:
+//  - a patch built in one file and spread into a write in another, which needs a resolver this
+//    check does not have. `recordRefundOnOrder` in orders.ts is the one helper this walks into, by
+//    name, because two sites hand it a callback that returns the patch and the decision to write is
+//    in that callback; a second helper of that shape is a site this census would miss, which is why
+//    the helper set is a list and not a pattern.
+//  - a write through a helper that takes the field and builds the data object itself: the
+//    assignment is in the helper, which this reads, but the decision to write is not visible here.
+//  - an aliased model handle (`const o = prisma.orders; o.update({ data: { refundedMinor } })`),
+//    which resolves to "o" rather than "orders" and is skipped. Nothing does that today.
+//  - computed keys, which no site uses.
+//  - the value itself. This says where the column may be written and what a routed site claims; a
+//    wrong figure at an allowed site is the writer's own refusal and the money guard's business.
+//
+// When this fires: read the site, decide whether the write belongs to a path that should have one,
+// and either route it through the writer or add an entry naming the file, the enclosing function,
+// the whole normalised statement and why that write is the right one there. An entry that matches
+// no write is a problem on every run, because the statement it names has changed or the write has
+// gone: re-read the site and update the entry. Nothing about this is silent.
+//
+// A run that walks nothing exits 1 rather than passing on an empty set: a rename, a broken root or
+// a pre-filter that stopped matching would otherwise be a green over a population it never read.
+//
+// Advisory by default; --strict exits 1 on an unlisted write or an unstated claim. Run from the
+// repo root:
+//   node scripts/check-refunded-minor-writes.js [--strict] [--json]
+
+const fs = require("fs");
+const path = require("path");
+const ts = require("typescript");
+const { normalise } = require("./count-guard-check");
+
+const RULE = "RM1";
+const CLAIM_RULE = "RM2";
+const FIELD = "refundedMinor";
+const WRITER = "writeRefundedMinor";
+const CLAIM_KEYS = ["expectMinor", "claimless"];
+// The model this rule is scoped to. `order_cases` carries no such column, and the scope is stated
+// so that a future column of the same name on another model is out of scope by the rule rather than
+// by an entry.
+const MODEL = "orders";
+const DEFAULT_ROOTS = ["apps", "packages", "scripts"];
+
+const SOURCE_FILE = /\.(ts|tsx|js|mjs|cjs)$/;
+const TEST_FILE = /\.(spec|test)\.(ts|tsx|js|mjs|cjs)$/;
+
+const WRITE_CALLEES = new Set([
+  "update",
+  "updateMany",
+  "updateOne",
+  "create",
+  "createMany",
+  "upsert",
+  "findOneAndUpdate",
+  "findOneAndReplace",
+  "$runCommandRaw",
+]);
+
+const WRITE_KEYS = new Set(["data", "create", "update", "u", "$set", "$inc", "updates", "$unset"]);
+
+// A helper that takes a patch builder as an argument and spreads what it returns into a `data`
+// object on the scoped model. `recordRefundOnOrder(orderId, claim, builder)` builds its where from
+// `refundRecordWhere` and its data from the builder's return, so the decision to write the column is
+// in the caller's callback while the write is in the helper - the shape a statement walk cannot see
+// on its own. One name, because a pattern here would be a resolver by another spelling.
+const PATCH_HELPERS = new Set(["recordRefundOnOrder"]);
+
+// Every statement in the tree that writes the column, with the reason it is not routed. Keyed on the
+// file, the enclosing function and the whole normalised statement, one entry per occurrence, so an
+// edit to any of them makes its entry dead and a second write inside one of these functions is a
+// finding rather than something an entry covers. The writer's own statement is here too: it is the
+// one place, and a census that exempted it by file name would stop reading the file it is about.
+const ALLOW = [
+  {
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "createOrder",
+    stmt: "const written = await tx.orders.updateMany({ where: { id: allocation.orderId, // Each question carries its own OR, so they are joined rather than written as // sibling keys: the figure the plan was built from, whether this row is another // writer's to close (row 888), and the marker this write increments. A sibling // key would let one OR overwrite the other, which is the shape row 2589 fixed. AND: [ figureWhere, ...(movesTheFigure ? [notOwnedByAnotherWriter(REFUND_FIGURE_OWNED_BY_ANOTHER_WRITER)] : []), markerPin, ], // The claim, on the ids this allocation placed and the provider says moved: // an id already counted or already failed cannot be counted again, which is // what makes a redelivered charge.refunded write nothing. // Prisma's list filters have no `not`, so the refusal is a top-level NOT: // an id already counted, or already reported failed, cannot be counted again. // No id clause: the claim is decided above, from the row this event just read. }, data: { // The figure, and only on the allocation that adds one: a write that adds // nothing is here for the marker alone, because its figure already holds // this money and re-stating it is an increment of zero under a guard that // has to keep matching. ...(allocation.addedMinor > 0 ? { refundedMinor: allocation.targetMinor } : {}), // This branch records a refund the provider has already paid back, so what it // records as settled is settled by definition. The marker rides the same // guarded write as the figure, from the values the plan was built from: the // money this write moved, never the target, so a partial after a partial adds // rather than replacing. ...markerWrite.data, updatedAt: new Date(), }, });",
+    reason:
+      "A raise that also writes the settled marker: `markerWrite.data` rides this same statement, and the writer refuses a `data` that names `refundSettledMinor` by name (`data_names_the_marker`), because one statement through it cannot both set the figure and move the marker by an amount of its own. The marker is `settledMarkerFor`'s, computed from the row this route read.",
+  },
+  {
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "write",
+    stmt: "const write = (client?: Pick<typeof prisma, \"orders\">) => recordRefundOnOrder( orderId, { refundedMinor: order.refundedMinor, refundSettledMinor: (order as any).refundSettledMinor }, ({ refundedMinor, refundSettledMinor }) => ({ refundStatus: refundOutcome, refundedMinor: totalMinorForRecord, refundNote: refundOutcome === \"manual\" ? refundMessage || \"The payment provider did not send this refund.\" : null, // The same fact as the note above, in the form a reader can act on: the note // is prose, and the buyer's failure sentence could only be chosen from a // case's refundStatus, so this door's refusal reached nobody. The write records // the attempt this door is making: a stamp means it was refused, a null means it // was not, and nothing here says the field is cleared elsewhere (see the column's // comment in prisma/schema.prisma). refundProviderRefusedAt: refundRefusedByProvider ? new Date() : null, // Priced by this route from the row, not chosen by a person - and absent wherever the // figure is absent, so a row with no cap never claims a source for one. A spread rather // than a conditional value, so the source lands with the figure and a scan reading the // text sees a literal rather than an expression. refundOwedMinor: refundOutcome === \"refunded\" ? null : Math.max(0, totalMinorForRecord - refundedMinor), ...(refundOutcome === \"refunded\" ? {} : { refundOwedSource: \"cap\" }), // Written with the cap and cleared with it: a base that outlives its cap // prices the next cap against a figure from an older obligation (row 1300). // Written with the cap and cleared with it, from the same row the cap came // from, re-read at the write: a base read separately is a second instant // (row 1300), and the provider's webhook settles money on this row while // the refund call is in flight (row 1597). refundSettledBaseMinor: refundOutcome === \"refunded\" ? null : refundSettledMinor, }), client, undefined, saw, );",
+    reason:
+      "The patch builder this route hands to `recordRefundOnOrder`, whose where is `refundRecordWhere` - the figure and the marker as this route read them, before the transaction opened. The writer's pin is its own read inside the transaction, a later instant, so it cannot reproduce that claim; moving that claim into `expectMinor` is a cut of its own with its own argument.",
+  },
+  {
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "settleManualOrderRefund",
+    stmt: "const filled = await tx.orders.updateMany({ where: { id: orderId, OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }], }, data: { refundedMinor: goneBackMinor }, });",
+    reason:
+      "Excluded by name rather than by shape, and the one site in the census that silently does nothing and returns success: its where is `OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }]`, a fill from nothing, and a miss only skips the log entry below it. Its where is the whole of its safety, so it cannot be routed until its caller can tell a miss from a refusal.",
+  },
+  {
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "refundRecord",
+    stmt: "return { refundStatus, refundProviderRefusedAt: refusedAt, // Not the settled arm. That arm's figure is raised by `raiseRefundedMinorToTotal` after // this write, and an absolute figure here is the write that lowers a row a case decision // has already refunded past its total: a case records what the provider actually paid, so // `refundedMinor` can sit above the order's total, and the buyer cancelling afterwards used // to cut it down to the total - the seller's net revenue then read higher than the money // that went back. ...(refundStatus === \"refunded\" ? {} : { refundedMinor: totalMinor }), ...(isCashOnDelivery ? { refundNote: \"The buyer paid in cash, so a person has to hand the cash back and record it.\" } : {}), // What a person still has to send, written with the status. This // is the path that puts a card refund in the queue every day, and // without it every new row lands with no amount recorded. A pending // refund carries it too: a pending refund that stops retrying is // listed by the queue, and the money is not back either. // Priced by this route from the row, not chosen by a person; absent wherever the figure is, // so a row with no cap never claims a source for one. refundOwedMinor: refundStatus === \"manual\" || refundStatus === \"pending\" ? Math.max(0, totalMinor - refundedMinor) : null, ...(refundStatus === \"manual\" || refundStatus === \"pending\" ? { refundOwedSource: \"cap\" } : {}), // Written with the cap and cleared with it, from the same row the cap came // from: a base read separately is a second instant (row 1300). refundSettledBaseMinor: refundStatus === \"manual\" || refundStatus === \"pending\" ? refundSettledMinor : null, // A settled refund clears the sentence the cancellation claim wrote // about a refund that was still waiting. Left on the row it outlives // the refund and reads as current on every surface that shows it. ...(refundStatus === \"refunded\" ? { refundNote: null } : {}), };",
+    reason:
+      "The data builder this route hands to `recordRefundOnOrder` at :10693, and the same class as the builder above: the figure it writes is priced from the row read before the transaction opened, and the writer's pin is a later instant.",
+  },
+  {
+    file: "apps/order-service/src/controllers/order/reconciliation.ts",
+    fn: "closeLostChargeback",
+    stmt: "const closed = await tx.orders.updateMany({ where: closeWhere, data: { needsReconciliationAt: null, reconciliationClearedAt: now, reconciliationClearedBy: req.user.id, reconciliationClearedReason: reason.slice(0, 500), // The loss is named, not written as a bare figure (row 2054). The columns are the roll-up of // the disputes the order names, and this close can land on a row that already carries an // earlier loss on the same payment: writing the figure here would replace that loss with // this one. The id is named with this write and the figure recomputed from the ledger below, // which is the same derivation every other arm uses. // // A row whose dispute id cannot be read keeps the old write, because a figure with no // identity cannot be recomputed and dropping it would report the seller's revenue as whole. ...(lossIdsToName.length > 0 ? { chargebackLossIds: { push: lossIdsToName } } : { chargebackLostMinor: amountMinor, chargebackLostAt: now }), // The queued refund ends here. Nothing is sent and nothing is owed: the // provider holds no refund on this payment, and the buyer's money came back // through the bank. Left behind, the status would keep the row in the refund // queue asking a person to pay money the bank already returned. ...(abandonedRefund ? { refundStatus: null, refundOwedMinor: null, refundSettledBaseMinor: null, // The committed figure ends at what the marker says actually moved - the // invariant this file states above the reservation arm: after a release, // refundedMinor equals refundSettledMinor, and only money that really went // back stays recorded as refunded. Assigning the marker is that invariant by // construction, where subtracting a reservation would not be: there is no base // to price from here, because this same write nulls the base the reservation // arm prices its release from. An absent marker means no refunded money is on // record and the figure goes with it; a marker at zero says the same thing // written down; a marker above zero is the money that moved, and it stays. refundedMinor: order.refundSettledMinor === null || order.refundSettledMinor === undefined ? null : Math.max(0, Math.round(Number(order.refundSettledMinor))), refundNote: `The refund queued on this order was not sent: the bank took the payment back through a chargeback and the payment provider shows no refund on it. Abandoned by the reconciliation close: ${reason}`.slice( 0, 500, ), } : {}), // The reservation arm ends the same way and for the same reason. A hand refund // the chargeback cancelled is not a refund anybody will send: the bank already // returned the buyer's money. Left on the row, manual_pending keeps // reservedRefundHoldMinorForShop reading a live reservation, so the seller's // available figure stays reduced for a payout that will never happen. // // The refund queue will not pay this row: it excludes a row carrying a loss // (settle-pending-refund.ts:243). The case's own close releases a reservation on // the case path instead (case-decision.ts:579), so this close is not the only // writer that releases one. // // The note is the one order-cancel's loss branch writes, so every loss path says // the same sentence about the same event. ...(reservationRefund ? { refundStatus: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: CHARGEBACK_LOSS_NO_REFUND_NOTE, } : {}), }, });",
+    reason:
+      "The close's own where - `closeWhere` - is built from the row read outside the transaction, so the claim it writes under was read before this write's transaction opened. The figure it writes is the marker's own value, so its claim on the figure is the marker pin it already carries; routing it is a later cut with its own argument.",
+  },
+  {
+    file: "apps/order-service/src/utils/case-decision.ts",
+    fn: "settleManualRefund",
+    stmt: "const released = await tx.orders.updateMany({ where: { id: orderCase.orderId, refundedMinor: reserved, ...sameNumberAsRead(\"refundSettledMinor\", fresh?.refundSettledMinor), refundStatus: reservationHoldingStatusClause(fresh?.refundStatus), }, // The status moves with the figures, so the order stops carrying a stale // `manual_pending` token. It is not a queue leak: the order-side queue arm excludes // a recorded loss (`chargebackLossAbsentWhere`, orders.ts:5898-5912), and the case // arm drops the row the moment this transaction writes the case `manual_settled`. // What the stale token does is misdescribe the order to every other reader of the // column, and it leaves the row in a state the settle and reopen routes both refuse. // On a loss recognised by amount alone, the seller's card reads the held row with no // cap as unpriced and says a person is needed, on a case that is now settled; a row // carrying `chargebackLostAt` takes the card's lost-chargeback arm before it reaches // that, so the narrower shape is the one this names. // // Null is the state the sibling lost-chargeback close leaves, and the honest one // here: nothing is owed to the buyer and nothing was paid by us. It is not // \"refunded\", which would claim a refund we made and would be priced from // `refundedMinor` by readers using netRevenueOf. // // The notice stamp goes in the same write. It is per entry into \"manual_pending\", // and this transaction is the end of that entry: left set, the next entry into // \"manual_pending\" would not notify anyone, because the claim at :2345-2353 only // matches an unset stamp. The hand-payout settle clears it in its own compare-and-set // ahead of its status write (:1001-1016) because that write changes the value the // clear matches on; here the guarded write below is the one that changes it, so one // write covers both. data: { refundedMinor: committedAfterRelease, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null, refundStatus: null, refundNotifiedAt: null, }, });",
+    reason:
+      "The release that also writes `refundStatus`, and the refund-status census reads the `data` of orders writes: a status written through this writer is a statement that census cannot see, so this write cannot route until that census can.",
+  },
+  {
+    file: "apps/order-service/src/utils/case-decision.ts",
+    fn: "settleManualRefund",
+    stmt: "const cleared = await tx.orders.updateMany({ where: { id: orderCase.orderId, refundStatus: \"manual_pending\", // The figures this subtraction was computed from, so two settles cannot race one // correction: a row whose committed figure or marker moved since the read is not the row // this priced. ...sameNumberAsRead(\"refundedMinor\", fresh?.refundedMinor), ...sameNumberAsRead(\"refundSettledMinor\", fresh?.refundSettledMinor), }, data: { refundStatus: \"refunded\", // The payout the ledger row above records is money that moved, and // `refundSettledMinor` is the only column that says so: the settle used to leave // it at zero and leave `refundSettledAt` empty, so an order the platform had paid // cash out on claimed nothing had come back and carried no stamp of when it did // (row 1287). Nothing read it wrongly today - every money reader asks the status // first, and a refunded row answers from `refundedMinor` - but four writers price // a base from this marker (case-decision.ts:1715, order-cancel.ts:142, // settle-pending-refund.ts:367, orders.ts:1872) and are safe only because each of // them refuses a refunded order first. This is a record gap the revenue rule masks, // not a live revenue error, and it is closed here rather than left to the order of // two checks in somebody else's code. // // The marker is raised by what moved, never assigned to the decision's figure: a // provider refund that paid part of this decision already raised it, and the // payout here is the remainder. Same write, same transaction, and the one helper // that writes these two columns (order-refund-record.ts:64). ...settledMarkerFor({ currentMarker: fresh?.refundSettledMinor, statusBefore: \"manual_pending\", amountMovedMinor: payoutMinor, committedTotalAfterMinor: reserved, now, }).data, // The reservation less the part the provider already settled, floored at the marker this // write leaves. See the block above the update for why the floor and why the subtraction // cannot exceed what the reservation added. refundedMinor: committedAfterMinor, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null, }, });",
+    reason:
+      "The settle that writes the settled marker through `data` (`settledMarkerFor(...).data`), which the writer refuses by name: the marker moves by an amount of its own while the figure is set to another, and one statement through this writer cannot state both.",
+  },
+  {
+    file: "apps/order-service/src/utils/order-refund-record.ts",
+    fn: "recordRefundedMinor",
+    stmt: "const written = await input.tx.orders.updateMany({ where: { id: input.orderId, ...(unset ? { OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] } : { refundedMinor: alreadyRefunded }), // The marker, pinned to the figure this transaction read, on EVERY path that reaches this // write. It is not conditional on this write carrying the marker, and an earlier version of // this comment said it was: every path here prices its committed figure from // `fresh?.refundSettledMinor` - `committedRefundDelta`'s `settledBeforeMinor` on the // moneyMoved arm, `reservationDelta`'s `movedMinor` on the other - so a marker that rose in // the window makes both figures stale, whether or not the marker itself is written. Measured // on the pending-decision shape (`moneyMoved: true, moneySettled: false`) with the marker // raised 0 to 20000 inside the window: unpinned, the call answers ok and 5000 of committed // money is never counted. // // A top-level AND beside the OR above, not inside it: `sameNumberAsRead` answers an absent // marker with its own `{ OR: [...] }`, and a second top-level OR key would replace the first // rather than merge with it - the committed-figure arm would disappear on exactly the rows // whose marker is null, which are the ones this pin exists for. That composition is carried // by the \"keeps the committed-figure arm\" case, not by this paragraph. AND: [sameNumberAsRead(\"refundSettledMinor\", fresh?.refundSettledMinor)], // No id clause: the claim is decided above, from the row this transaction read. }, data: { // An increment, never an assignment: it can only add to what the order has // already refunded, whoever else is writing. refundedMinor: unset ? committedMinor : { increment: committedMinor }, // The settled marker rides this same guarded write, under this same condition: a // refund that moved and a refund that was only committed differ by this field and // by nothing else, so writing them apart is how they drift. ...((input.moneySettled ?? input.moneyMoved) ? settledMarkerFor({ currentMarker: fresh?.refundSettledMinor ?? null, statusBefore: fresh?.refundStatus ?? null, amountMovedMinor: input.amountMinor, committedTotalAfterMinor: alreadyRefunded + committedMinor, now: new Date(), refundIds: input.refundId ? [input.refundId] : undefined, }).data : {}), updatedAt: new Date(), }, });",
+    reason:
+      "An increment, never an assignment: `{ increment: committedMinor }` can only add to what the order has already refunded, whoever else is writing. This writer takes a number, so routing it would convert an add into a read and set.",
+  },
+  {
+    file: "apps/order-service/src/utils/order-refund-record.ts",
+    fn: "raiseRefundedMinorToTotal",
+    stmt: "const written = await input.tx.orders.updateMany({ where: { id: input.orderId, // The caller's guard and this field's own condition are both ANDed, never // merged as sibling keys: a guard that carries its own OR (the absent-field // arm a null status needs) would otherwise be overwritten by the amount's. AND: [ ...(input.guard ? [input.guard] : []), unset ? { OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] } : { refundedMinor: recorded }, // The marker as this transaction read it, because the entry this write appends names the // figure the marker stands at once it lands. Without the pin, a marker that moved in // between would leave the entry naming a figure the row has already left - a mislabelled // movement, which is the quiet kind of wrong. Pinned, that write misses and the caller // reports the conflict. sameNumberAsRead(\"refundSettledMinor\", fresh?.refundSettledMinor), // The refusal is on the ids, never on the figure: a raise that refused because the // marker looked wrong would block a legitimate refund, while one that refuses // because this refund was already counted or already reported failed is the only // refusal that means anything. // No id clause in this where, on purpose. Prisma leaves an omitted String[] ABSENT // in the document and materialises [] only when the row is read back, and its // generated filter for \"this list does not contain X\" ANDs the $in with a // `$ne $$REMOVE` guard that excludes an absent field - so a where-side refusal // rejects most real rows. The refusal is decided in code below, from the row this // transaction just read, and the write stays a compare-and-set on values every // document has. ], }, data: { // An increment, never an assignment, except on a row that has no amount at // all - where there is nothing to lower. refundedMinor: unset ? input.totalMinor : { increment: differenceMinor }, // The settled marker rises by the money that moved, never by the column's shortfall. // // The two are different figures and the difference is a reservation: `recordRefundedMinor` // raises `refundedMinor` without touching the marker when nothing has moved yet, so a case // decision that reserved 300 of a 1,000 order leaves the column at 300 and the marker at 0. // A provider refund of the whole charge then moves 1,000, and the column's shortfall is 700 - // writing 700 to the marker would record 700 of the 1,000 that went back, word the buyer's // page \"partly refunded\" over a fully refunded order, and price a later hand payout from a // marker that undercounts the money. So the marker rises to the total, by what the marker has // not yet counted: `totalMinor - markerBefore`, which is the money this refund moved and the // record had not. // // It still never assigns the total: a part refund already settled 150 of a 300 order leaves // the marker at 150, and the write that settles the rest adds the other 150. Assigning the // total here would read 450 settled on a 300 order, which is the arithmetic that goes wrong // in a part-then-full sequence. ...marker.data, // The movement rides the same write as the figure it describes, so the account and the marker // cannot drift apart. Only when the figure moved: an entry recorded for money this write did // not add is the account and the marker stating different things. ...(marker.moved ? { refundSettledMovements: { push: [movement] } } : {}), ...(marker.moved && wantedIds.length > 0 ? { refundSettledIds: { push: wantedIds } } : {}), updatedAt: new Date(), }, });",
+    reason:
+      "An increment, and the same reason as the statement above: the difference is added to whatever the column holds, which is the property that makes two refunds land as one total.",
+  },
+  {
+    file: "apps/order-service/src/utils/reconciliation-refund-write.ts",
+    fn: "providerRefundWrite",
+    stmt: "return { recordsMoney: true, where: recorded === 0 ? { OR: [...unset(\"refundedMinor\").OR, { refundedMinor: 0 }] } : { refundedMinor: recorded }, data: { refundStatus: REFUND_STATUS_REFUNDED, // Same reason as the arm above: the money is back, so nothing is owed. refundOwedMinor: null, refundSettledBaseMinor: null, refundedMinor: refunded, ...settled, }, };",
+    reason:
+      "A returned write descriptor whose where is built from the figure the caller read before this write's transaction: the claim is the stale read's, and the writer's own pin is a later instant.",
+  },
+  {
+    file: "apps/order-service/src/utils/refunded-minor-write.ts",
+    fn: "writeRefundedMinor",
+    stmt: "const written = await input.tx.orders.updateMany({ where: { id: input.orderId, AND: claim }, data: { ...(input.data ?? {}), refundedMinor: requestedMinor, }, });",
+    reason:
+      "The one writer itself. Every routed site reaches the column through this statement, and its claim is built from its own read inside the caller's transaction plus the caller's `expectMinor`.",
+  },
+  {
+    file: "apps/order-service/src/utils/settle-pending-refund.ts",
+    fn: "settlePendingRefund",
+    stmt: "const written = await tx.orders.updateMany({ // The figure the movement is measured from is pinned to what this pass read. Without it a // writer that raises `refundedMinor` between the read above and this write has its figure // replaced by the absolute total, while the event appended below claims `total - the stale // read` - an overstatement, and nothing would red. The same guard the reconciliation clear // and the cancel route state with `sameNumberAsRead`. where: { id: order.id, AND: [{ refundStatus: 'pending' }, sameNumberAsRead('refundedMinor', order.refundedMinor)], }, // A person owes this money, so the order records the amount committed: a // case must not decide the same total again on top of it. data: { refundStatus: 'manual', // The hand-off writes a manual obligation of its own, and no provider refused it, so a stamp it // is not writing goes with the state it described rather than pairing with this one. What it // must not do is clear a stamp the row arrived with: that stamp is a provider's refusal, and // deleting it leaves the row reading as a plain hand-over whose reason was never recorded - the // defect this row is about, one door over. refundProviderRefusedAt: refusalStamp, // Only when the total prices a refund, which is not the same question as whether it is a // finite number: a stored negative is finite, so this arm wrote it into refundedMinor as a // negative reservation - money that went back, recorded as minus 250.00 - and a stored zero // wrote a reservation of nothing. The door asks this question with the same predicate, so the // two cannot drift apart. // An unpriced row must not acquire a commitment from the order total on hand-off. ...(committedFigureMinor !== null ? { refundedMinor: committedFigureMinor } : {}), // Why the queue row exists, written with the status that puts it there - or no cap at all, // with the base cleared beside it, when there is no figure to write. // The sweep priced this cap from the row; a row with no figure records no source either. refundOwedMinor: capRecorded ? owedMinor : null, ...(capRecorded ? { refundOwedSource: \"cap\" } : {}), // The marker this cap is measured from, written with it. refundSettledBaseMinor: capRecorded ? Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))) : null, // The provider's own last words when there are any: a queue row with a // blank reason is worse than no queue. refundNote: !capRecorded ? 'The refund could not be confirmed for more than a day, and this order has no figure that can be priced from its total, so the amount has to be priced from the payment record before it is settled.' : cash ? 'The cash refund was not handed over within a day, so a person has to hand it back and record it.' : refusalStamp ? // The row arrived carrying a refusal, so the sentence that says why it is here is that // refusal's own note. \"Nobody could confirm it for more than a day\" is false here: the // provider answered, plainly, and nothing was going to ask again. (order.refundNote ?? PROVIDER_REFUSED_REFUND_NOTE) : order.refundNote ? `The refund could not be confirmed for more than a day. ${order.refundNote}` : 'The refund could not be confirmed with the payment provider for more than a day, so a person has to settle it.', }, });",
+    reason:
+      "The hand-off arm: its where pins `sameNumberAsRead('refundedMinor', order.refundedMinor)`, the figure this pass read before the transaction, and the writer's pin is a later instant - so routing it would trade a claim about the read for a claim about the write.",
+  },
+  {
+    file: "apps/order-service/src/utils/settle-pending-refund.ts",
+    fn: "settlePendingRefund",
+    stmt: "const written = await tx.orders.updateMany({ // Pinned for the same reason as the day-old arm: the movement is measured from this read, // so the write must refuse if the column moved since. where: { id: order.id, AND: [refundableFrom('pending', 'unverified'), sameNumberAsRead('refundedMinor', order.refundedMinor)], }, data: { refundStatus: 'manual', // The stamp the row arrived with, carried rather than cleared: a cash hand-back or a // nothing-to-refund answer is not a refusal this arm made, and nulling the column was a // claim about the row's history the pass never read. With `manual` beside it, the stamp is // what the buyer's refusal sentence is derived from. refundProviderRefusedAt: refusalStamp, // The figure, when the total prices one. A commitment already on the row is NOT preserved // here, and that is the code's intent rather than an oversight: a cash order with nothing // to refund at the provider owes the whole total at the door, so a smaller commitment is // raised to it. What is withheld is only the figure on a row whose total cannot price one - // an unpriceable total would store NaN in the column a later decision reads as money. The // status and the note below still land, so the row moves and a person is told to hand the // cash back; what is withheld is the cap, not the decision. ...(manualFigureMinor !== null ? { refundedMinor: manualFigureMinor } : {}), ...(cash ? { // Priced by this sweep from the row, not chosen by a person. refundOwedMinor: owedMinor, refundOwedSource: \"cap\", refundSettledBaseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))), } : {}), refundNote: refusalStamp ? PROVIDER_REFUSED_REFUND_NOTE : manualNothingToRefundNote, }, });",
+    reason:
+      "The cash arm, pinned the same way and for the same reason as the hand-off above: the movement is measured from the figure this pass read, so the write must refuse if the column moved since.",
+  },
+  {
+    file: "scripts/repair-refunded-minor.js",
+    fn: "main",
+    stmt: "const result = await prisma.orders.updateMany({ where: writeWhere(order), data: { refundedMinor: plan.refundedMinor }, });",
+    reason:
+      "A hand-run repair tool rather than a request path: it recomputes the column from the ledger for the rows a person names, writes the figure its own `writeWhere(order)` guards on the row it read, and exits non-zero when a row moved. It is the site the writer's own header did not name until this census found it, and the header names it now; it cannot route without a transaction and a claim the script does not have.",
+  },
+];
+
+// A routed site that states no claim. Empty, and that is the census: `claimless: true` has no
+// production user today, so a site that reaches for it is a decision someone has to write down here
+// rather than a line that passes review as a detail.
+const CLAIMLESS_ALLOW = [];
+
+const unwrap = (node) => {
+  let current = node;
+  while (
+    current &&
+    (ts.isParenthesizedExpression(current) || ts.isAsExpression(current) || ts.isSatisfiesExpression?.(current))
+  ) {
+    current = current.expression;
+  }
+  return current;
+};
+
+const propKey = (node) =>
+  ts.isIdentifier(node.name) ? node.name.text : ts.isStringLiteral(node.name) ? node.name.text : "";
+
+const calleeName = (call) => {
+  const expression = call.expression;
+  if (ts.isPropertyAccessExpression(expression)) return expression.name.text;
+  if (ts.isIdentifier(expression)) return expression.text;
+  return "";
+};
+
+// The model a write call targets: `tx.orders.updateMany` -> "orders", `orders.update` -> "orders",
+// `prisma.order_cases.update` -> "order_cases". The rule is scoped to one model, so this is what
+// decides whether a write is in scope at all.
+const calleeModel = (call) => {
+  const expression = call.expression;
+  if (!ts.isPropertyAccessExpression(expression)) return "";
+  const receiver = expression.expression;
+  if (ts.isPropertyAccessExpression(receiver)) return receiver.name.text;
+  if (ts.isIdentifier(receiver)) return receiver.text;
+  return "";
+};
+
+function walkFiles(dir, out) {
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const entry of entries) {
+    const next = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "node_modules" || entry.name === "dist" || entry.name === "fixtures") continue;
+      walkFiles(next, out);
+    } else if (SOURCE_FILE.test(entry.name) && !TEST_FILE.test(entry.name)) {
+      out.push(next);
+    }
+  }
+  return out;
+}
+
+function enclosingFnName(node) {
+  let current = node.parent;
+  while (current) {
+    if (ts.isFunctionDeclaration(current) && current.name) return current.name.text;
+    if (ts.isVariableDeclaration(current) && ts.isIdentifier(current.name)) {
+      const init = current.initializer;
+      if (init && (ts.isArrowFunction(init) || ts.isFunctionExpression(init))) return current.name.text;
+    }
+    if (ts.isMethodDeclaration(current) && current.name && ts.isIdentifier(current.name)) {
+      return current.name.text;
+    }
+    current = current.parent;
+  }
+  return "<module>";
+}
+
+function enclosingStatement(node) {
+  let current = node;
+  while (current && !ts.isStatement(current)) current = current.parent;
+  return current;
+}
+
+// The identifier an object literal is bound to, when it is bound to one in this file.
+function boundName(prop) {
+  let current = prop.parent;
+  while (current) {
+    if (ts.isVariableDeclaration(current) && ts.isIdentifier(current.name)) return current.name.text;
+    if (ts.isCallExpression(current) || ts.isStatement(current)) return null;
+    current = current.parent;
+  }
+  return null;
+}
+
+// Does this property assignment write the column where it stands?
+function inlineWrite(prop) {
+  let current = prop.parent;
+  let viaKey = null;
+  while (current) {
+    if (ts.isCallExpression(current)) {
+      const name = calleeName(current);
+      if (!WRITE_CALLEES.has(name) || !viaKey) return null;
+      if (calleeModel(current) !== MODEL) return null;
+      return `${name} via ${viaKey}`;
+    }
+    if (ts.isPropertyAssignment(current) && current !== prop && WRITE_KEYS.has(propKey(current))) {
+      viaKey = propKey(current);
+    }
+    current = current.parent;
+  }
+  return null;
+}
+
+// Does a write call on the scoped model in this file carry `name` as its data, directly or spread?
+// An object built first and written second is how several arms write: the decision is in the object
+// literal and the write is a few lines down.
+function reachesWrite(source, name) {
+  let hit = null;
+  const visit = (node) => {
+    if (hit) return;
+    if (ts.isCallExpression(node) && WRITE_CALLEES.has(calleeName(node)) && calleeModel(node) === MODEL) {
+      for (const arg of node.arguments) {
+        if (!ts.isObjectLiteralExpression(arg)) continue;
+        for (const prop of arg.properties) {
+          if (!(ts.isPropertyAssignment(prop) && WRITE_KEYS.has(propKey(prop)))) continue;
+          const value = unwrap(prop.initializer);
+          if (ts.isIdentifier(value) && value.text === name) {
+            hit = `${calleeName(node)} via ${propKey(prop)}`;
+            return;
+          }
+          if (ts.isObjectLiteralExpression(value)) {
+            for (const inner of value.properties) {
+              if (ts.isSpreadAssignment(inner) && ts.isIdentifier(inner.expression) && inner.expression.text === name) {
+                hit = `${calleeName(node)} via ${propKey(prop)} spread`;
+                return;
+              }
+            }
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return hit;
+}
+
+// Is this function's name handed to one of the patch helpers as an argument in this file? A builder
+// declared above the call and passed by name - `const refundRecord = (...) => { ... return { ... } }`
+// then `recordRefundOnOrder(orderId, claim, refundRecord, ...)` - is the same write as the inline
+// arrow, one binding further away. Same file, so this is a name lookup rather than the cross-file
+// resolver this check does not have.
+function handedToPatchHelper(source, fnName) {
+  if (!fnName || fnName === "<module>") return false;
+  let hit = false;
+  const visit = (node) => {
+    if (hit) return;
+    if (ts.isCallExpression(node) && PATCH_HELPERS.has(calleeName(node))) {
+      for (const arg of node.arguments) {
+        const value = unwrap(arg);
+        if (ts.isIdentifier(value) && value.text === fnName) {
+          hit = true;
+          return;
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return hit;
+}
+
+// The outermost object literal the property sits in, when that literal is returned - from a
+// `return` statement, or as an arrow's body, including the arrow a caller hands to a patch helper.
+// A returned literal carrying the column under a `data` key is a write descriptor: the caller
+// performs the write and this function decides it. A returned object that spreads a row is a view of
+// that row, and a returned where clause is a query: neither writes, and a rule that flagged them
+// would be a rule people learn to work around.
+function returnedVerdict(prop, source) {
+  let outer = null;
+  let node = prop.parent;
+  while (node && !ts.isStatement(node) && !ts.isCallExpression(node)) {
+    if (ts.isObjectLiteralExpression(node)) outer = node;
+    node = node.parent;
+  }
+  if (!outer) return null;
+  let parent = outer.parent;
+  while (
+    parent &&
+    (ts.isParenthesizedExpression(parent) ||
+      ts.isAsExpression(parent) ||
+      ts.isSatisfiesExpression?.(parent) ||
+      ts.isConditionalExpression(parent))
+  ) {
+    parent = parent.parent;
+  }
+  let inArrowBody = false;
+  if (parent && ts.isArrowFunction(parent)) {
+    const body = unwrap(parent.body);
+    let walk = outer;
+    while (walk) {
+      if (walk === body) {
+        inArrowBody = true;
+        break;
+      }
+      walk = walk.parent;
+    }
+  }
+  const returnedAs = Boolean(parent && ts.isReturnStatement(parent)) || inArrowBody;
+  if (!returnedAs) return null;
+  // The patch a callback hands to a helper that spreads it into a write on the scoped model. The
+  // callback is an argument of that call, so the literal is a write descriptor even though nothing
+  // in this function returns it.
+  if (inArrowBody) {
+    let up = parent;
+    while (up && !ts.isCallExpression(up)) up = up.parent;
+    if (up && PATCH_HELPERS.has(calleeName(up))) return "returned write descriptor";
+  }
+  // A named builder passed to the helper at a distance: the literal is returned from a function
+  // whose name appears in that call's arguments.
+  if (handedToPatchHelper(source, enclosingFnName(prop))) return "returned write descriptor";
+  let viaKey = false;
+  let current = prop.parent;
+  while (current && current !== outer) {
+    if (ts.isPropertyAssignment(current) && current !== prop && WRITE_KEYS.has(propKey(current))) viaKey = true;
+    current = current.parent;
+  }
+  return viaKey ? "returned write descriptor" : "returned view or query";
+}
+
+// The claim mode a `writeRefundedMinor` call states, if any. Read from the object argument's own
+// property names: a spread or a variable is not a stated claim, and a call site that hides its claim
+// in one is the finding rather than a shape to resolve.
+function claimMode(call) {
+  for (const arg of call.arguments) {
+    const value = unwrap(arg);
+    if (!value || !ts.isObjectLiteralExpression(value)) continue;
+    const keys = value.properties.map((prop) =>
+      ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop) ? propKey(prop) : ts.isSpreadAssignment(prop) ? "<spread>" : ""
+    );
+    const stated = CLAIM_KEYS.filter((key) => keys.includes(key));
+    const claimless = value.properties.some(
+      (prop) => ts.isPropertyAssignment(prop) && propKey(prop) === "claimless" && unwrap(prop.initializer)?.kind === ts.SyntaxKind.TrueKeyword
+    );
+    return { keys, stated, claimless, spread: keys.includes("<spread>") };
+  }
+  return null;
+}
+
+function scanFile(file, text) {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const findings = [];
+  const ignored = [];
+  const claims = [];
+  const visit = (node) => {
+    // A shorthand counts: `{ refundedMinor }` in a data object writes the column exactly as
+    // `refundedMinor: refundedMinor` does, and a rule that read only the long form would be
+    // switched off by the shorter spelling.
+    const namesField =
+      (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) && propKey(node) === FIELD;
+    if (namesField) {
+      const value = ts.isPropertyAssignment(node) ? node.initializer : undefined;
+      const isSelect = Boolean(value) && value.kind === ts.SyntaxKind.TrueKeyword;
+      if (!isSelect) {
+        let how = returnedVerdict(node, source);
+        if (how === "returned view or query") {
+          ignored.push({ file, fn: enclosingFnName(node), line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1 });
+          how = null;
+        }
+        if (!how) how = inlineWrite(node);
+        if (!how) {
+          const name = boundName(node);
+          if (name) how = reachesWrite(source, name);
+        }
+        if (how) {
+          const statement = enclosingStatement(node);
+          findings.push({
+            rule: RULE,
+            file,
+            fn: enclosingFnName(node),
+            stmt: normalise(statement ? statement.getText(source) : node.getText(source)),
+            line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+            how,
+          });
+        }
+      }
+    }
+    if (ts.isCallExpression(node) && calleeName(node) === WRITER) {
+      const mode = claimMode(node);
+      claims.push({
+        rule: CLAIM_RULE,
+        file,
+        fn: enclosingFnName(node),
+        line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+        stmt: normalise(enclosingStatement(node)?.getText(source) ?? node.getText(source)),
+        mode,
+      });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return { findings, ignored, claims };
+}
+
+// `realTree` is the caller's statement that this scan is the repository itself, not a fixture: the
+// positive control below is a statement about the real tree, so a scan of a fixture reports its own
+// count without being held to it.
+function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW, claimlessAllow = CLAIMLESS_ALLOW, realTree = false } = {}) {
+  const files = [];
+  for (const root of roots) {
+    const full = path.join(rootDir, root);
+    if (fs.existsSync(full)) walkFiles(full, files);
+  }
+  const findings = [];
+  const ignored = [];
+  const claims = [];
+  for (const file of files.sort()) {
+    const text = fs.readFileSync(file, "utf8");
+    if (!text.includes(FIELD) && !text.includes(WRITER)) continue;
+    const scanned = scanFile(path.relative(rootDir, file), text);
+    for (const finding of scanned.findings) findings.push(finding);
+    for (const shape of scanned.ignored) ignored.push(shape);
+    for (const claim of scanned.claims) claims.push(claim);
+  }
+
+  const problems = [];
+  const matched = new Map();
+  for (const finding of findings) {
+    const entry = allow.find(
+      (candidate) => candidate.file === finding.file && candidate.fn === finding.fn && candidate.stmt === finding.stmt
+    );
+    if (!entry) continue;
+    matched.set(entry, (matched.get(entry) || 0) + 1);
+    finding.allow = entry;
+  }
+  for (const entry of allow) {
+    const hits = matched.get(entry) || 0;
+    const expected = entry.count ?? 1;
+    if (hits === 0) {
+      problems.push(
+        `entry for ${entry.file} in ${entry.fn} matches no write. The statement it names has changed, or the write has gone: re-read the site and update the entry. Nothing about this is silent.`
+      );
+    } else if (hits !== expected) {
+      problems.push(
+        `${hits} writes in ${entry.file} in ${entry.fn} match one entry that declares ${expected}. An entry covers one statement, so another write there needs its own argument - and a second write to this column is the defect this check exists to find.`
+      );
+    }
+  }
+
+  // RM2. A call site states a claim mode, and a `claimless` one is a decision recorded below.
+  for (const claim of claims) {
+    if (!claim.mode || claim.mode.stated.length === 0) {
+      claim.finding = "states no claim";
+    } else if (claim.mode.claimless) {
+      const entry = claimlessAllow.find(
+        (candidate) => candidate.file === claim.file && candidate.fn === claim.fn && candidate.stmt === claim.stmt
+      );
+      if (entry) claim.allow = entry;
+      else claim.finding = "claimless with no entry";
+    }
+  }
+  for (const entry of claimlessAllow) {
+    const hit = claims.some((claim) => claim.file === entry.file && claim.fn === entry.fn && claim.stmt === entry.stmt);
+    if (!hit) {
+      problems.push(
+        `claimless entry for ${entry.file} in ${entry.fn} matches no call site. The call has gone or its statement changed: re-read it and update the entry.`
+      );
+    }
+  }
+
+  // The positive control. A walk that read no write of the column found nothing because it looked
+  // nowhere, not because the tree is clean - the same defect as an aggregate over a collection that
+  // does not exist. It is a statement about the real tree, so a fixture scan reports its own count.
+  const unstatedClaims = claims.filter((claim) => claim.finding === "states no claim");
+  const unlistedClaimless = claims.filter((claim) => claim.finding === "claimless with no entry");
+  const emptyWalk = realTree && findings.length === 0;
+
+  return { findings, allow, problems, ignored, claims, unstatedClaims, unlistedClaimless, emptyWalk, realTree, files: files.length };
+}
+
+function report(result, { strict = false, json = false } = {}) {
+  const unlisted = result.findings.filter((finding) => !finding.allow);
+  const listed = result.findings.filter((finding) => finding.allow);
+  if (json) {
+    console.log(
+      JSON.stringify(
+        {
+          found: result.findings.length,
+          allowListed: listed.length,
+          unlisted: unlisted.length,
+          ignored: result.ignored ?? [],
+          claimSites: result.claims.length,
+          unstatedClaims: result.unstatedClaims.length,
+          unlistedClaimless: result.unlistedClaimless.length,
+          emptyWalk: result.emptyWalk,
+          problems: result.problems,
+          findings: result.findings,
+          claims: result.claims,
+        },
+        null,
+        2
+      )
+    );
+  } else {
+    for (const finding of result.findings) {
+      const where = `${finding.file}:${finding.line} in ${finding.fn} (${finding.how})`;
+      if (finding.allow) {
+        console.log(`  allow-listed  ${where}`);
+      } else {
+        console.log(`  UNLISTED      ${where}`);
+        console.log(`      ${finding.stmt.slice(0, 200)}`);
+      }
+    }
+    for (const claim of result.claims) {
+      const where = `${claim.file}:${claim.line} in ${claim.fn}`;
+      if (claim.finding === "states no claim") {
+        console.log(`  NO CLAIM    ${where} calls ${WRITER} without expectMinor and without claimless`);
+      } else if (claim.finding === "claimless with no entry") {
+        console.log(`  CLAIMLESS   ${where} states claimless: true and no entry below records why`);
+      } else if (claim.allow) {
+        console.log(`  claimless-listed  ${where}`);
+      } else {
+        console.log(`  claiming    ${where} (${claim.mode.stated.join(", ")})`);
+      }
+    }
+    for (const problem of result.problems) console.log(`  PROBLEM  ${problem}`);
+    console.log(
+      `orders.refundedMinor writes: ${result.findings.length} found, ${listed.length} allow-listed, ${unlisted.length} unlisted`
+    );
+    if (result.ignored?.length) {
+      console.log(`not writes (out of scope by the rule): ${result.ignored.length} returned view, query or result`);
+    }
+    // The scope, printed on every run: a clean count over a population this walk never read is the
+    // defect the file exists to find, so what it walked and what it skipped are both said.
+    console.log(
+      `scope: ${result.realTree ? "real tree" : "not the real tree"}, ${result.files} file(s) read, ` +
+        `${result.findings.length} statement(s) walked, ${result.claims.length} ${WRITER} call site(s), ` +
+        `${result.unstatedClaims.length} with no claim stated, ${result.unlistedClaimless.length} claimless without an entry`
+    );
+  }
+  if (result.emptyWalk) {
+    console.log(
+      `  PROBLEM  the walk found no write of orders.${FIELD} at all. That is a broken root, a rename or a filter, not a clean tree: the column has writes in it.`
+    );
+    return 1;
+  }
+  if (result.problems.length) return 1;
+  if (strict && (unlisted.length || result.unstatedClaims.length || result.unlistedClaimless.length)) return 1;
+  // A call site with no claim mode is a finding at any run, not only under --strict: the writer's
+  // whole argument is that the claim is stated, and a site that states neither has silently taken
+  // the weaker of the two behaviours.
+  if (result.unstatedClaims.length) return 1;
+  return 0;
+}
+
+module.exports = {
+  scan,
+  scanFile,
+  report,
+  ALLOW,
+  CLAIMLESS_ALLOW,
+  DEFAULT_ROOTS,
+  FIELD,
+  WRITER,
+  RULE,
+  CLAIM_RULE,
+  MODEL,
+  WRITE_CALLEES,
+  WRITE_KEYS,
+  PATCH_HELPERS,
+  CLAIM_KEYS,
+};
+
+if (require.main === module) {
+  const argv = process.argv.slice(2);
+  const result = scan({ realTree: true });
+  process.exit(report(result, { strict: argv.includes("--strict"), json: argv.includes("--json") }));
+}

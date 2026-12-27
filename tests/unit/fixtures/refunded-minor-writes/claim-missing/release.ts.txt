@@ -1,0 +1,5 @@
+import { writeRefundedMinor } from "./refunded-minor-write";
+
+export const release = async (tx: any, orderId: string, reserved: number) => {
+  return writeRefundedMinor({ tx, orderId, value: reserved });
+};

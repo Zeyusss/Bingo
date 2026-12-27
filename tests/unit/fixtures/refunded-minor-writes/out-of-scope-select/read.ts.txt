@@ -1,0 +1,3 @@
+export const read = async (prisma: any, orderId: string) => {
+  return prisma.orders.findUnique({ where: { id: orderId }, select: { refundedMinor: true } });
+};

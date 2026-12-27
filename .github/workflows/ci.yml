@@ -733,6 +733,22 @@ jobs:
       - name: Every write to the order's refund status is a known write
         run: node scripts/check-refund-status-one-writer.js --strict
 
+      # The committed refund figure, and the census the writer's own header could not be: that header
+      # enumerates the sites it does not route and why each one cannot, in prose, which a reader
+      # re-verifies by hand and which a fifteenth writer can outrun. This is the same instrument as
+      # the status census above, for the column the chokepoint was built for, and it holds two
+      # doors rather than one: a write of `orders.refundedMinor` outside the writer, and a routed
+      # site that states no claim. `claimless: true` has no production user today, so a site that
+      # reaches for it has to be written down in the script rather than pass review as a detail.
+      #
+      # It walks into one helper by name - `recordRefundOnOrder` takes a patch builder and spreads
+      # what it returns into the write - because two sites decide the write in a callback while the
+      # statement lives in the helper. A second helper of that shape is a site it would miss, which
+      # is why that set is a list rather than a pattern; the rest of what it cannot see is in the
+      # script's header.
+      - name: Every write of the order's committed refund figure is a known write
+        run: node scripts/check-refunded-minor-writes.js --strict
+
       # One answer to "did another writer get there first". The rule lived in twelve places in
       # seven sets before packages/utils/write-conflict.ts, and they disagreed about the driver's
       # own codes, so the same request could retry a conflict and then hand the same shape to code

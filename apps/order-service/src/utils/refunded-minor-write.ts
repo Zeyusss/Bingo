@@ -18,6 +18,14 @@ import { sameNumberAsRead } from "./order-refund-record";
 //     and whose `data` carries no marker.
 //   - Cannot route at all, because the figure is an increment: `order-refund-record.ts:1327` and
 //     `:1772`. This writer takes a number, so routing one would convert an add into a read and set.
+//   - Cannot route at all, because there is no transaction to open and no claim to state:
+//     `scripts/repair-refunded-minor.js:285`, the hand-run repair tool. It recomputes the column
+//     from the ledger for the rows a person names, writes the figure its own `writeWhere(order)`
+//     guards on the row it read, and exits non-zero when a row moved. Nothing else runs in a
+//     transaction with it and the claim its `where` carries is the read it made moments earlier in
+//     the same script, which this writer cannot reproduce from inside a caller's transaction. It is
+//     named here because a census of the column found it and this list did not: a list that reads
+//     as complete and is not is worse than no list.
 //   - Cannot route yet, because the claim it writes under was read BEFORE the transaction opened:
 //     `settle-pending-refund.ts:980` and `:1560`, the data builders at `orders.ts:6770` and
 //     `:10666`, `controllers/order/reconciliation.ts:1282`, and the descriptor at

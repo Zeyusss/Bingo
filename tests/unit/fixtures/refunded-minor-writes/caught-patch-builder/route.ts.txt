@@ -1,0 +1,4 @@
+export const record = async (order: any) => {
+  const patch = ({ refundedMinor }: { refundedMinor: number }) => ({ refundedMinor });
+  return recordRefundOnOrder(order.id, { refundedMinor: order.refundedMinor }, patch);
+};
