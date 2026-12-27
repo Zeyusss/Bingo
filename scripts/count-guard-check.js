@@ -700,6 +700,17 @@ const ALLOW = [
   {
     rule: "A",
     file: "apps/order-service/src/jobs/case-sweep.job.ts",
+    fn: "recordStranded",
+    stmt:
+      "db.order_cases.updateMany({ where: { id: caseId, AND: [unset(\"freezeRefusedAt\")] }, data: { freezeRefusedAt: now, freezeRefusedReason: reason }, })",
+    reason:
+      "Records a case the sweep can never freeze, once, and the guarded statement is the record. `freezeRefusedAt` unset means nobody has recorded this case yet, so a zero means another pass - or a concurrent one - stamped it first, and that pass is the one that pushed the id into its run summary and logged the line: this pass saying nothing is the dedupe working rather than a lost write, because the row it would have written is already written. A write that fails is read the same way, through the `catch` that answers null, so a failure records nothing and the case is picked up again on the next pass with the guard still unset. The count IS read here - `if (stamped?.count !== 1) return;` - and the statement still lands on this list because the write is made inside a `.then()` callback, which the reader cannot follow the count out of; this entry records that, not a discarded count. The where is the case id and the unset guard and nothing else, and the data is the two stamps, so no figure and no status can be moved by this write.",
+    fnHash: "cc54e6d402e7b166",
+    claimHash: "41c967ea78acc760",
+  },
+  {
+    rule: "A",
+    file: "apps/order-service/src/jobs/case-sweep.job.ts",
     fn: "retryHelpRequestNotifications",
     stmt:
       "prisma.help_requests.updateMany({ where: { id: request.id, sellerNotifyLeaseUntil: lease }, data: { sellerNotifyLeaseUntil: null }, })",

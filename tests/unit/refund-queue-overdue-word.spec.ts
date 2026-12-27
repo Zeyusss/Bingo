@@ -32,6 +32,25 @@ describe("a row the sweep has stamped overdue", () => {
     expect(reason).toMatch(/reopen/);
   });
 
+  it("says the case will never be decided on its own when the sweep gave up on it", () => {
+    // The case has no money held and no pass will decide it, so the work is a person opening
+    // it. The sentence names which refusal it was, because "cancelled" and "the order is gone"
+    // send a reader to two different places.
+    const cancelled = refundReason({ ...base, freezeRefusedReason: "order_cancelled" });
+    expect(cancelled).toMatch(/cancelled/);
+    expect(cancelled).toMatch(/nothing will decide this case on its own/);
+    expect(cancelled).toMatch(/Open the case and decide it/);
+    // `order_missing` is not rendered here at all: a case with no order row has no row in this
+    // queue, so the sentence for it would be a claim the screen cannot keep. It falls through to
+    // the ordinary arms rather than borrowing the cancelled one.
+    const gone = refundReason({ ...base, freezeRefusedReason: "order_missing" });
+    expect(gone).not.toMatch(/could not hold this order's money/);
+    // The ordering the comment argues is pinned here rather than left to a comment: a row the bank
+    // has taken back says the dispute, not "the sweep could not hold this order's money".
+    const dispute = "The bank took this payment back, so nothing can be paid by hand.";
+    expect(refundReason({ ...base, freezeRefusedReason: "order_cancelled", handPayoutBlocked: dispute })).toBe(dispute);
+  });
+
   it("still says the dispute when the bank has taken the payment back", () => {
     const dispute = "The bank took this payment back, so nothing can be paid by hand.";
     const reason = refundReason({

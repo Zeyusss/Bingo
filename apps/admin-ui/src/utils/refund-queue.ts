@@ -59,6 +59,13 @@ export interface RefundQueueRow {
    */
   handPayoutOverdueAt?: string | null;
   /**
+   * Why the sweep can never freeze this order's open case. Only `order_cancelled` reaches a row:
+   * the other value, `order_missing`, is stamped on a case whose order row is gone, and this
+   * queue's rows come from the orders collection, so that case has nothing to render on. It is
+   * recorded on the case and named in the sweep's run summary, and a screen for it is its own row.
+   */
+  freezeRefusedReason?: string | null;
+  /**
    * Whether a person can record a hand payout. The server requires a recorded price.
    */
   canSettle?: boolean | null;
@@ -392,6 +399,17 @@ export function refundReason(order: RefundQueueRow): string {
   // says the same thing in the same words.
   if (order.handPayoutOverdueAt) {
     return "This case was decided over a day ago and its payout is not fully recorded. Open the case to record it, or reopen it if the money cannot be settled there.";
+  }
+  // The case the sweep can never freeze. It sits after the two refusals above for the same
+  // reason the overdue arm does, and before the price arms because what is wrong here is not a
+  // figure: the case has no money held and no pass will decide it, so the work is a person
+  // opening it and deciding. The sentence says that, and says the state rather than guessing at
+  // the order's status - `order_cancelled` and `order_closed` are the two the sweep records.
+  // Keyed on the exact value, not on the field being set: `order_missing` is never shown here,
+  // because a case with no order behind it has no row in this queue. A sentence for it would be a
+  // claim the screen cannot keep.
+  if (order.freezeRefusedReason === "order_cancelled") {
+    return "The case sweep could not hold this order's money because the order is cancelled, so nothing will decide this case on its own. Open the case and decide it.";
   }
   if (order.refundPriceMissing) {
     return order.canConfirmProvider

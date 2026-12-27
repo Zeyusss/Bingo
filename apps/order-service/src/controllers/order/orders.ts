@@ -7818,6 +7818,37 @@ export const getRefundsNeedingAttention = async (
       }
     }
 
+    // A case the sweep has given up on: its order refuses the case's mark permanently (a
+    // Cancelled order, or an order row that is gone), so no pass can hold its money and none can
+    // decide it either - the decision phase reads frozen orders. The stamp is the only place that
+    // state is written, and until this arm nothing read it, so the case was recorded where nobody
+    // looked. It is listed here so a person can decide it, which is the whole point of recording
+    // the refusal: nothing about the money is decided by the stamp, and this queue shows the row
+    // rather than acting on it.
+    // Only `order_cancelled` is read, and the exclusion is the point rather than a narrowing for
+    // tidiness: a case stamped `order_missing` has no order row, and this queue's rows come from
+    // `prisma.orders.findMany`, so its id matches nothing and it cannot be shown here whatever the
+    // where says. Reading it would have put a sentence on the screen for a row that never renders -
+    // a visibility claim with nothing behind it. That state is recorded on the case and named in
+    // the sweep's run summary; a screen for it is its own row.
+    const casesTheSweepGaveUpOn = await prisma.order_cases.findMany({
+      where: {
+        status: { in: ["open", "awaiting_seller"] },
+        freezeRefusedAt: { isSet: true, not: null },
+        freezeRefusedReason: "order_cancelled",
+      },
+      select: { orderId: true, freezeRefusedReason: true },
+    });
+    const strandedOrderIds = [
+      ...new Set(casesTheSweepGaveUpOn.map((row: any) => row.orderId).filter(Boolean)),
+    ];
+    const freezeRefusedByOrder = new Map<string, string>();
+    for (const row of casesTheSweepGaveUpOn as any[]) {
+      if (row?.orderId && row?.freezeRefusedReason) {
+        freezeRefusedByOrder.set(String(row.orderId), String(row.freezeRefusedReason));
+      }
+    }
+
     // A refusal writes nothing on the order, and the order-side arm below reads that
     // field and nothing else. settle-pending-refund marks a Cancelled order "manual"
     // with no case involved, and charge.refunded writes it too, so an order can carry
@@ -7946,6 +7977,10 @@ export const getRefundsNeedingAttention = async (
         // person can close it, and the hand-payout guard refuses the payout on the loss. A
         // display is not a payout.
         ...(caseOrderIds.length ? [{ id: { in: caseOrderIds } }] : []),
+        // The case the sweep can never freeze. Its order carries no mark, so no other arm here
+        // asks for it, and the case is open: without this line the state the sweep records is one
+        // nothing shows.
+        ...(strandedOrderIds.length ? [{ id: { in: strandedOrderIds } }] : []),
         // The fourth meaning, and the one that had no arm: the provider moved money this order
         // cannot account for, so the two records disagree about what went back. The drift handler
         // stamps refundUnattributedAt and leaves refundStatus as it found it (orders.ts:3134), so a
@@ -8305,6 +8340,10 @@ export const getRefundsNeedingAttention = async (
         // nothing has recorded. Null on every row still inside its day and on every row
         // with no case behind it, which is what keeps this from becoming a second status.
         handPayoutOverdueAt: handPayoutOverdueByOrder.get(String(order.id)) ?? null,
+        // Why the sweep can never freeze this order's open case, when it cannot: `order_cancelled`
+        // or `order_missing`. Null on every other row, so the screen's sentence arms stay as they
+        // were.
+        freezeRefusedReason: freezeRefusedByOrder.get(String(order.id)) ?? null,
         // The control on a capless row posts to the order's open case, and it renders only where
         // that case and the unattributed mark are both there - so the row cannot offer an action
         // the route would refuse with a 404 or a 409.

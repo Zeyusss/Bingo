@@ -1676,6 +1676,23 @@ model order_cases {
   // and the buyer's page keeps the sentence that is true either way.
   sellerMessagedAt  DateTime?
   sweepGaveUpReason String?
+  // When the sweep found this case can never take its order's mark, and why.
+  //
+  // A case is frozen by setFundsFrozen, which takes the order with the same arms the open path
+  // uses - so an order that is Cancelled, or gone, refuses the mark for as long as it exists. The
+  // freeze pass would then retry the case every fifteen minutes forever and log each time, and the
+  // decision phase reads frozen orders, so nothing would decide it either.
+  //
+  // Stamped once, guarded on this field being absent, and both readers key on it: the freeze page
+  // leaves the case out, and the refund queue lists it with the reason. It is NOT a decision - the
+  // case stays open and a person still decides it, which is why the decide page does not filter on
+  // it. Deliberately a pair of its own rather than `sweepGaveUpAt` above, whose register says
+  // nothing writes it and which older rows carry for a different reason.
+  freezeRefusedAt     DateTime?
+  // order_cancelled | order_missing. The first is a terminal status, the second an order row that
+  // is not there. A refusal that can clear (refund-pending, held-by-another-case) is never stamped:
+  // it is retried, because stamping it would stop a case that could still be frozen.
+  freezeRefusedReason String?
   updatedAt         DateTime  @updatedAt
 
   // The auto-decision sweep's query: still waiting on the seller, past the due time.

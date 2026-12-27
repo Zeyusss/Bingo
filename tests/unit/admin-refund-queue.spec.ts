@@ -620,6 +620,49 @@ describe("getRefundsNeedingAttention", () => {
     expect(row.canSettle).toBe(false);
   });
 
+  it("lists a case the sweep can never freeze, and says why on the row", async () => {
+    // The sweep stamps a case whose order refuses its mark permanently. That stamp is the only
+    // place the state is written, and until this arm nothing read it - so the case existed and
+    // nobody saw it, which is the shape this row exists to close.
+    db.order_cases.findMany.mockImplementation((args: any) =>
+      Promise.resolve(
+        args?.where?.freezeRefusedAt
+          ? [{ orderId: "order-stranded", freezeRefusedReason: "order_cancelled" }]
+          : [],
+      ),
+    );
+    db.orders.findMany.mockResolvedValue([
+      {
+        id: "order-stranded",
+        status: "Cancelled",
+        paymentMethod: "cod",
+        total: 500,
+        refundStatus: null,
+        refundAttempts: 0,
+      },
+    ]);
+    db.orders.count.mockResolvedValue(1);
+
+    const res = await call();
+
+    // The read is the stamp's own, on the case, not inferred from the order.
+    expect(db.order_cases.findMany).toHaveBeenCalledWith({
+      where: {
+        status: { in: ["open", "awaiting_seller"] },
+        freezeRefusedAt: { isSet: true, not: null },
+        freezeRefusedReason: "order_cancelled",
+      },
+      select: { orderId: true, freezeRefusedReason: true },
+    });
+    expect(db.orders.findMany.mock.calls[0][0].where.OR).toContainEqual({
+      id: { in: ["order-stranded"] },
+    });
+    const row = body(res).orders[0];
+    expect(row.id).toBe("order-stranded");
+    // The row carries the reason, so the screen can say which of the two refusals it was.
+    expect(row.freezeRefusedReason).toBe("order_cancelled");
+  });
+
   it("names an order once when two open cases point at it", async () => {
     db.order_cases.findMany.mockResolvedValue([{ orderId: "order-1" }, { orderId: "order-1" }]);
 

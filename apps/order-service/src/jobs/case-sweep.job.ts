@@ -265,8 +265,41 @@ export const missingFreezeWhere = () => ({
   AND: [
     { OR: [{ fundsFrozenAt: null }, { fundsFrozenAt: { isSet: false } }] },
     { OR: [{ decidedAt: null }, { decidedAt: { isSet: false } }] },
+    // A case whose order can never carry a mark is stamped once and then left off this page:
+    // retrying it every fifteen minutes forever wrote a log line nobody could act on and made
+    // the run read as failing. The stamp is `freezeRefusedAt`, and the case stays undecided -
+    // a person still decides it, which is why `autoDecideWhere` deliberately does not filter
+    // on this field.
+    unset("freezeRefusedAt"),
   ],
 });
+
+/**
+ * The refusals that can never clear on their own, and the ones that can.
+ *
+ * `setFundsFrozen` takes the order with the same arms the open path uses, so a case can be open
+ * on an order that will refuse the mark for as long as it exists. Two of the four answers are
+ * permanent: `cancelled` is a terminal status, and `closed` means the claim could not read the
+ * order. The other two are not, and treating them the same would stop a case that could still be
+ * frozen: `refund-pending` can move to `refunded` or `manual`, and `held-by-another-case` is the
+ * race the page excludes on its next run. So only the permanent two are stamped.
+ *
+ * `closed` is not enough on its own to stamp, though: `case-decision.ts` reaches it through a
+ * `.catch(() => null)`, so a read that failed once looks exactly like an order that is gone. The
+ * caller reads the order itself before stamping, and only a genuinely absent row is stamped
+ * `order_missing`; a row that is there, or a read that cannot answer, keeps retrying.
+ */
+const PERMANENT_FREEZE_REFUSALS = new Set(["cancelled", "closed"]);
+
+const permanentFreezeRefusal = (error: any): string | null => {
+  if (!error || error.code !== "CASE_ORDER_HELD") return null;
+  const reason = String(error.reason ?? "");
+  return PERMANENT_FREEZE_REFUSALS.has(reason) ? reason : null;
+};
+
+/** The reason stamped for a claim the order refuses, after the absent-row check above. */
+const freezeRefusalReasonCode = (refusal: string, orderIsGone: boolean): string =>
+  orderIsGone ? "order_missing" : `order_${refusal}`;
 
 export type SweepResult = {
   runId: string;
@@ -275,6 +308,12 @@ export type SweepResult = {
   refused: Array<{ caseId: string; reason: string }>;
   released: string[];
   frozen: string[];
+  /**
+   * Cases stamped this run as never freezable: their order refuses the mark permanently, so no
+   * later pass can freeze them and none can decide them either. Recorded on the case, once, and
+   * printed here so a run says what it gave up on rather than failing on it every fifteen minutes.
+   */
+  stranded: string[];
   /** Cases stamped this run as decided, past their deadline, with no payout recorded. */
   overdue: string[];
   // One entry per case or order a write could not touch. A failure here is not
@@ -401,6 +440,7 @@ export const runCaseSweep = async (input: {
     refused: [],
     released: [],
     frozen: [],
+    stranded: [],
     overdue: [],
     failed: [],
     unreadable: [],
@@ -582,10 +622,36 @@ export const runCaseSweep = async (input: {
     const rows = await db.orders.findMany({ where: { id: { in: missing.map((c: any) => c.orderId) } } });
     for (const row of rows ?? []) pageOrders.set(String(row.id), row);
   }
+  // Stamp a case the sweep can never freeze, once. The guard is the field itself, so a second
+  // pass - or a concurrent one - writes nothing and says nothing: the record is the stamp, and a
+  // line per run is what this replaces.
+  const recordStranded = async (caseId: string, reason: string, cause: unknown) => {
+    const stamped = await Promise.resolve()
+      .then(() =>
+        db.order_cases.updateMany({
+          where: { id: caseId, AND: [unset("freezeRefusedAt")] },
+          data: { freezeRefusedAt: now, freezeRefusedReason: reason },
+        }),
+      )
+      .catch(() => null);
+    if (stamped?.count !== 1) return;
+    result.stranded.push(caseId);
+    logger.error(
+      `[case-sweep] run ${runId} case ${caseId} cannot take its order's mark (${reason}); ` +
+        `recorded on the case and no longer retried, and it still needs a person to decide it: ${cause}`,
+    );
+  };
+
   for (const orderCase of missing) {
     try {
       const order = pageOrders.get(String(orderCase.orderId));
-      if (!order) continue;
+      if (!order) {
+        // No order row at all. This used to be a silent `continue`: the case stayed on the page
+        // and nothing anywhere said its order was missing, which is the one state the queue's
+        // "the order record is gone" sentence is written for. Stamped once, like a refusal.
+        await recordStranded(orderCase.id, "order_missing", new Error(`order ${orderCase.orderId} is not there`));
+        continue;
+      }
       // The steady state - a case another open case holds - is off the page by the where
       // above, so reaching this with a foreign mark means the mark landed between that
       // read and this loop. That is the race the held refusal was written for, and it is
@@ -610,6 +676,34 @@ export const runCaseSweep = async (input: {
       if (frozen === false) continue;
       result.frozen.push(orderCase.id);
     } catch (freezeError: any) {
+      const refusal = permanentFreezeRefusal(freezeError);
+      if (refusal) {
+        // `closed` covers two different facts: an order row that is gone, and a read that failed
+        // once and was swallowed by case-decision's own `.catch(() => null)`. Only the first is
+        // permanent, so the order is read here before anything is stamped - a transient failure
+        // that got a permanent mark would strand a case that the next pass could have frozen.
+        let orderIsGone = false;
+        if (refusal === "closed") {
+          orderIsGone = await Promise.resolve()
+            .then(() => db.orders.findUnique({ where: { id: orderCase.orderId }, select: { id: true } }))
+            .then((row: any) => row === null)
+            .catch(() => false);
+          if (!orderIsGone) {
+            // The row is there, or the read cannot answer: this is the retry path, not a stamp.
+            result.failed.push({
+              id: orderCase.id,
+              step: "freeze",
+              error: String(freezeError?.message || freezeError),
+            });
+            logger.error(
+              `[case-sweep] run ${runId} could not freeze the funds for case ${orderCase.id}; the next run retries: ${freezeError}`,
+            );
+            continue;
+          }
+        }
+        await recordStranded(orderCase.id, freezeRefusalReasonCode(refusal, orderIsGone), freezeError);
+        continue;
+      }
       result.failed.push({
         id: orderCase.id,
         step: "freeze",
@@ -639,6 +733,7 @@ export const caseSweepJob = scheduleJob("case-sweep", "*/15 * * * *", async () =
       result.frozen.length ||
       result.overdue.length ||
       result.refused.length ||
+      result.stranded.length ||
       result.failed.length ||
       result.unreadable.length
     ) {

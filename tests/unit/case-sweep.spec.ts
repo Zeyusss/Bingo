@@ -347,6 +347,119 @@ describe("one write that fails does not take the repair with it", () => {
   });
 });
 
+// A case whose order will never carry its mark: the claim refuses on a terminal status or a
+// missing order, so no pass can freeze it and the decision pass - which reads frozen orders -
+// will never see it. It used to be retried every fifteen minutes forever, which is a money path
+// that says nothing a person can act on. It is stamped once instead, and it still needs deciding.
+describe("a case whose order will never carry its mark", () => {
+  const held = (reason: string) =>
+    Object.assign(new Error(`order order-1 cannot take case case-7: ${reason}`), {
+      code: "CASE_ORDER_HELD",
+      reason,
+    });
+
+  const pageWithOneCase = () => {
+    const prisma = db([], [{ id: "order-1", fundsFrozenAt: null }], {}, { "order-1": { id: "order-1", fundsFrozenAt: null } });
+    prisma.order_cases.findMany.mockImplementation(async ({ where }: any) =>
+      where.sellerAnsweredAt ? [] : where.status === "awaiting_seller" ? [] : [{ id: "case-7", orderId: "order-1", status: "open" }],
+    );
+    return prisma;
+  };
+
+  it("leaves a case it has given up on off the freeze page", () => {
+    expect(missingFreezeWhere().AND).toEqual(expect.arrayContaining([unset("freezeRefusedAt")]));
+  });
+
+  it("stamps the case once and says so, rather than retrying it every pass", async () => {
+    setFundsFrozen.mockRejectedValueOnce(held("cancelled"));
+    const prisma = pageWithOneCase();
+
+    const result = await runCaseSweep({ prisma, now, runId: "run-strand", escalate: jest.fn(async () => ({ ok: true })) });
+
+    expect(result.stranded).toEqual(["case-7"]);
+    // Not a failure: the run did what it could, and the next run has nothing to retry.
+    expect(result.failed).toEqual([]);
+    expect(prisma.order_cases.updateMany).toHaveBeenCalledWith({
+      where: { id: "case-7", AND: [unset("freezeRefusedAt")] },
+      data: { freezeRefusedAt: now, freezeRefusedReason: "order_cancelled" },
+    });
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining("case-7 cannot take its order's mark (order_cancelled)"));
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining("still needs a person to decide it"));
+  });
+
+  it("says nothing when the stamp is already there, so a second pass is silent", async () => {
+    setFundsFrozen.mockRejectedValueOnce(held("cancelled"));
+    const prisma = pageWithOneCase();
+    // The guarded stamp misses: another pass wrote it first.
+    prisma.order_cases.updateMany.mockResolvedValue({ count: 0 });
+
+    const result = await runCaseSweep({ prisma, now, runId: "run-strand-2", escalate: jest.fn(async () => ({ ok: true })) });
+
+    expect(result.stranded).toEqual([]);
+    expect(result.failed).toEqual([]);
+    expect(log.error).not.toHaveBeenCalled();
+  });
+
+  it("stamps an order that is not there at all as order_missing", async () => {
+    // The state the queue's "order record is gone" sentence is written for. It used to be a silent
+    // `continue`: the case stayed on the page and nothing said its order was missing.
+    const prisma = db([], [], {}, {});
+    prisma.order_cases.findMany.mockImplementation(async ({ where }: any) =>
+      where.sellerAnsweredAt ? [] : where.status === "awaiting_seller" ? [] : [{ id: "case-7", orderId: "order-gone", status: "open" }],
+    );
+
+    const result = await runCaseSweep({ prisma, now, runId: "run-gone", escalate: jest.fn(async () => ({ ok: true })) });
+
+    expect(result.stranded).toEqual(["case-7"]);
+    expect(result.failed).toEqual([]);
+    expect(prisma.order_cases.updateMany).toHaveBeenCalledWith({
+      where: { id: "case-7", AND: [unset("freezeRefusedAt")] },
+      data: { freezeRefusedAt: now, freezeRefusedReason: "order_missing" },
+    });
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining("case-7 cannot take its order's mark (order_missing)"));
+  });
+
+  it("keeps retrying when the order is there, because a failed read is not an absent row", async () => {
+    // `closed` covers two facts: a row that is gone, and a read that failed once and was swallowed
+    // by case-decision's own catch. Only the first is permanent - a transient failure stamped as
+    // permanent would strand a case the next pass could have frozen.
+    setFundsFrozen.mockRejectedValueOnce(held("closed"));
+    const prisma = db(
+      [],
+      [{ id: "order-1", fundsFrozenAt: null }],
+      {},
+      { "order-1": { id: "order-1", fundsFrozenAt: null } },
+    );
+    prisma.order_cases.findMany.mockImplementation(async ({ where }: any) =>
+      where.sellerAnsweredAt ? [] : where.status === "awaiting_seller" ? [] : [{ id: "case-7", orderId: "order-1", status: "open" }],
+    );
+
+    const result = await runCaseSweep({ prisma, now, runId: "run-transient", escalate: jest.fn(async () => ({ ok: true })) });
+
+    expect(result.stranded).toEqual([]);
+    expect(result.failed).toEqual([{ id: "case-7", step: "freeze", error: "order order-1 cannot take case case-7: closed" }]);
+    expect(prisma.order_cases.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ freezeRefusedAt: now }) }),
+    );
+  });
+
+  it("keeps retrying a refusal that can clear, so a pending refund is not given up on", async () => {
+    // `refund-pending` moves to `refunded` or `manual`, and `held-by-another-case` is the race
+    // the page excludes on its next run. Stamping either would stop a case that could still be
+    // frozen, so only the terminal two are stamped.
+    setFundsFrozen.mockRejectedValueOnce(held("refund-pending"));
+    const prisma = pageWithOneCase();
+
+    const result = await runCaseSweep({ prisma, now, runId: "run-retry", escalate: jest.fn(async () => ({ ok: true })) });
+
+    expect(result.stranded).toEqual([]);
+    expect(result.failed).toEqual([{ id: "case-7", step: "freeze", error: "order order-1 cannot take case case-7: refund-pending" }]);
+    expect(prisma.order_cases.updateMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ freezeRefusedAt: now }) }),
+    );
+  });
+});
+
 // Two open cases on one order: the second can never take the mark. The sweep used to
 // select it every run and skip it in silence - no log, no failed entry, nothing on any
 // screen - which is a money path that quietly does nothing. It is off the page now, and
