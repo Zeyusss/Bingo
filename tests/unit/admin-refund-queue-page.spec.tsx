@@ -211,20 +211,22 @@ it("keeps the provider-check sentence on a person-priced card row, where the rou
   expect(panel.queryByText(/No provider check is available on this row/)).toBeNull();
 });
 
-// Property: on a row the provider has already refused, the screen says why and offers no check.
+// Property: on a row whose send the provider refused, the screen says what to do and offers no check.
 //
 // The server withholds `canConfirmProvider` on the refusal stamp (#2660's refundProviderRefusedAt)
-// and puts the refusal in `providerCheckNote`. This case mounts fixtures rather than driving the
-// server, so what reds it is the flag on the fixture: set `canConfirmProvider: true` here and the
-// row grows a button that can only be answered the way it was answered before, and the case fails
-// on the button assertion. The server-side drive belongs to the queue's own spec,
-// `admin-refund-queue.spec.ts`, which mutates the gate and carries its own case for it.
-it("says the provider refused, and offers no check on that row", async () => {
-  // The queue's row carries REFUND_PROVIDER_REFUSED_NOTE (processRefund.ts:170), not the refused-send
-  // note: this is the refund-state check the provider refused, and the sentence says what to do
-  // before sending anything. Asserting the other one passed on words the screen never renders.
-  const refusal =
-    "The payment provider refused the refund-state check (a permanent failure, not an outage), so nobody can say whether a refund already exists for this order. Check the provider's dashboard before sending anything: if a refund is already there, paying by hand pays the buyer twice.";
+// and puts the send refusal in `providerCheckNote`, because the queue offers the hand payout on this
+// row: the sentence has to send a person to the provider's objection, not to the provider again.
+// This case mounts that row as the server builds it and pins the screen's side - no check control,
+// and the note rendered as the row's reason. It mounts fixtures rather than driving the server, so it
+// cannot pin the server's choice of sentence; that is `admin-refund-queue.spec.ts`, which drives the
+// queue and mutates the arm.
+it("says the send was refused, and offers no check on that row", async () => {
+  // The queue's stamped row carries REFUND_PROVIDER_SEND_REFUSED_NOTE (processRefund.ts:194): the
+  // provider answered the refund request itself, so the sentence tells a person to read the
+  // objection before paying by hand. The check-refused sentence belongs to the routes that ask the
+  // provider first, and no longer reaches this row.
+  const sendRefusal =
+    "The refund itself was refused, so nothing went back from that attempt and the same request will be refused again. Read what the provider objected to before paying by hand: it is about the refund, not about the connection.";
   await mount([row({
     id: "provider-refused-1",
     orderNumber: "ORD-1044",
@@ -233,13 +235,15 @@ it("says the provider refused, and offers no check on that row", async () => {
     refundOwedMinor: 5000,
     canSettle: true,
     canConfirmProvider: false,
-    providerCheckNote: refusal,
+    providerCheckNote: sendRefusal,
     needsProviderCheck: true,
   })]);
 
   expect(screen.queryByRole("button", { name: "Check provider refund" })).toBeNull();
-  // The reason is on the row rather than a control that vanished without saying why.
-  expect(screen.getAllByText(/refused the refund-state check/).length).toBeGreaterThan(0);
+  // The reason is on the row rather than a control that vanished without saying why, and it is the
+  // sentence the server sends for this row rather than the check's.
+  expect(screen.getAllByText(/The refund itself was refused/).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/refused the refund-state check/)).toBeNull();
 });
 
 // Property: a flag the panel could not read gets its own sentence, and names no control.

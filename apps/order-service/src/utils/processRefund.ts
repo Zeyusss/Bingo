@@ -180,6 +180,20 @@ export const REFUND_PROVIDER_REFUSED_NOTE =
 export const REFUND_PROVIDER_UNREAD_NOTE =
   "The payment provider could not be read for this order's refund, so nobody can say whether one already exists. Check the provider's dashboard before recording anything here: if a refund is already there, paying by hand pays the buyer twice.";
 
+// The send, not the check: the provider answered the refund request itself with a refusal, so
+// nothing went back on that attempt and the same request will be refused again. The two facts ask
+// opposite things of a person, which is why they cannot share a sentence: on a check refusal
+// `handPayableWithoutRead` returns false, because nobody can say whether a refund already exists,
+// while a send refusal is exactly the row a hand payout is for - and the queue offers that payout
+// on a stamped row. One sentence for both made the screen warn against the button beside it.
+//
+// Chosen by the marker and not by the reason, because the marker is the fact at the queue: a stamp
+// means a send was answered, an `unverified` status means a read failed. `RefundManualReason` is
+// typed and never persisted, and the sweep overwrites the note it rides in (this file, the block
+// above `processRefund`), so the queue cannot read a reason that is not stored.
+export const REFUND_PROVIDER_SEND_REFUSED_NOTE =
+  "The refund itself was refused, so nothing went back from that attempt and the same request will be refused again. Read what the provider objected to before paying by hand: it is about the refund, not about the connection.";
+
 export const mayBeAskedAgain = (reason: RefundManualReason | undefined | null): boolean =>
   reason === "provider-unreadable";
 

@@ -103,6 +103,7 @@ import { refundAlreadyIssued, refundStateAtProvider } from "../../apps/order-ser
 import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../apps/order-service/src/utils/case-decision";
 import {
   REFUND_PROVIDER_REFUSED_NOTE,
+  REFUND_PROVIDER_SEND_REFUSED_NOTE,
   REFUND_PROVIDER_UNREAD_NOTE,
 } from "../../apps/order-service/src/utils/processRefund";
 import {
@@ -1625,9 +1626,13 @@ describe("which queue rows a person can settle", () => {
     const row = body(res).orders[0];
 
     expect(row.needsProviderCheck).toBe(true);
-    expect(row.providerCheckNote).toBe(REFUND_PROVIDER_REFUSED_NOTE);
+    // The send's sentence, not the check's: the row offers the payout, so the words have to be the
+    // ones that send a person to read what the provider objected to. The check's sentence says
+    // nobody can say whether a refund exists, which argues with the button beside it.
+    expect(row.providerCheckNote).toBe(REFUND_PROVIDER_SEND_REFUSED_NOTE);
+    expect(row.providerCheckNote).not.toBe(REFUND_PROVIDER_REFUSED_NOTE);
     expect(row.canSettle).toBe(true);
-    expect(refundReason(row as any)).toBe(REFUND_PROVIDER_REFUSED_NOTE);
+    expect(refundReason(row as any)).toBe(REFUND_PROVIDER_SEND_REFUSED_NOTE);
   });
 
   it("warns on a row nobody could read, in words that do not claim the provider refused", async () => {
@@ -1665,10 +1670,10 @@ describe("which queue rows a person can settle", () => {
 
     expect(row.needsProviderCheck).toBe(true);
     expect(row.providerCheckNote).toBe(
-      `${REFUND_PROVIDER_REFUSED_NOTE} ${ORDER_REFUND_UNATTRIBUTED_MESSAGE}`,
+      `${REFUND_PROVIDER_SEND_REFUSED_NOTE} ${ORDER_REFUND_UNATTRIBUTED_MESSAGE}`,
     );
     expect(refundReason(row as any)).toBe(
-      `${REFUND_PROVIDER_REFUSED_NOTE} ${ORDER_REFUND_UNATTRIBUTED_MESSAGE}`,
+      `${REFUND_PROVIDER_SEND_REFUSED_NOTE} ${ORDER_REFUND_UNATTRIBUTED_MESSAGE}`,
     );
   });
 

@@ -154,7 +154,7 @@ import {
 } from "../../utils/refund-allocation";
 import type { RefundIssuedAnswer } from "../../utils/processRefund";
 import {
-  REFUND_PROVIDER_REFUSED_NOTE,
+  REFUND_PROVIDER_SEND_REFUSED_NOTE,
   REFUND_PROVIDER_UNREAD_NOTE,
 } from "../../utils/processRefund";
 import {
@@ -8237,11 +8237,12 @@ export const getRefundsNeedingAttention = async (
         // A row the provider has already refused does not offer the check again. `providerRefused`
         // is the stamp #2660 writes, and it is the one thing `hasRefundProviderToConfirm` never
         // reads: that predicate asks whether a provider exists, which is still true on a row the
-        // provider has answered for good. Asking again cannot change the answer, and the row's own
-        // `providerCheckNote` already tells the person to read the provider's dashboard before
-        // sending anything - so the sentence stays and the control goes. What the note says matters
-        // here: it is a check-first warning, not an instruction to send, and the button was what
-        // contradicted it.
+        // provider has answered for good. Asking again cannot change the answer, so the control
+        // goes; the row keeps its warning, and the note it keeps says what the person has to do
+        // instead - read what the provider objected to before paying by hand, which is the
+        // send-refusal sentence this arm prints. The control is withheld for the reason above and
+        // not for the note's sake: the note sends a person to the objection, not to the provider
+        // again.
         const canConfirmProvider =
           canAct && !providerRefused && hasRefundProviderToConfirm(order.paymentMethod, paymentIntentId);
         return {
@@ -8320,8 +8321,13 @@ export const getRefundsNeedingAttention = async (
         // rather than a list: the screen prints it as the row's reason, and a list would change the
         // payload shape for a field that has one reader.
         providerCheckNote: [
+          // The stamp is a send the provider answered with a refusal, not the check: the queue
+          // offers the hand payout on this row, so the sentence has to be the one that tells a
+          // person to read what the provider objected to rather than the one that says nobody can
+          // say whether a refund exists. The check refusal keeps its own sentence for the routes
+          // that ask the provider first (`processRefund.ts`), where no payout is offered.
           providerRefused
-            ? REFUND_PROVIDER_REFUSED_NOTE
+            ? REFUND_PROVIDER_SEND_REFUSED_NOTE
             : providerUnread
               ? REFUND_PROVIDER_UNREAD_NOTE
               : null,
