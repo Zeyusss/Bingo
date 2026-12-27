@@ -841,13 +841,61 @@ describe("cancelOrder", () => {
     expect(claimed.refundNote).toEqual(expect.any(String));
     expect(refundStillOwedMinor(claimed)).toBe(10000);
     expect(refundOwedReading(claimed)).toEqual({ kind: "priced", owedMinor: 10000 });
-    // Measured here rather than assumed: this arm leaves the row at `pending`, not `manual`, so the
-    // queue's status listing does not include it - `pending` is listed only by the stuck-attempts arm,
-    // and this fixture is at zero attempts. So the refusal stamp this arm writes can sit on a row the
-    // queue never shows, which is a different defect from the sentence and is not this cut's.
+    // The claim's write, not the arm's. `tx.orders.updateMany` is the projection write
+    // `recordOrderEvent` makes inside the claim's transaction (`order-cancel.ts:404`), and it sets
+    // `pending`; the arm's own write goes through the bare client at `orders.ts:10142`, because the
+    // refund attempt runs after the claim has committed. So this case measures the claim, which is
+    // what its title is about - the cap it leaves on the row - and the arm's write is the case below.
     const { REFUND_QUEUE_LISTED_STATUSES } = require("../../apps/order-service/src/utils/refund-queue-statuses");
     expect(claimed.refundStatus).toBe("pending");
     expect(REFUND_QUEUE_LISTED_STATUSES).not.toContain(claimed.refundStatus);
+  });
+
+  it("writes the cancel door's provider-refused row as manual, on a status the refund queue lists", async () => {
+    // The arm at `orders.ts:10126` is the only branch onto this rail that writes `manual`, and no
+    // case drove it: the case above mounts the same fixture shape but asserts on the claim's write.
+    // Two clients, two facts - the claim writes `pending` on `tx` inside the transaction that
+    // cancels the order, and the arm writes `manual` on the bare client after that commit, because
+    // a provider call cannot be held inside a database transaction.
+    //
+    // The queue listing is the point of the row: a refusal written on a status the queue does not
+    // list is a refund nobody sends, and the buyer is told a person will look at it.
+    processRefund.mockRejectedValue(new Error("provider down"));
+    refundAlreadyIssued.mockResolvedValue("provider-refused");
+    const order = {
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    };
+
+    const { res } = await run(order);
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    // The arm's own write, on the bare client rather than the transaction handle.
+    const armWrites = db.orders.updateMany.mock.calls.filter(
+      (call: any) => call[0]?.data?.refundStatus === "manual",
+    );
+    expect(armWrites).toHaveLength(1);
+    const armData = armWrites[0][0].data;
+    expect(armData.refundStatus).toBe("manual");
+    // The stamp, written rather than cleared: this row keeps its own refusal.
+    expect(armData.refundProviderRefusedAt).toBeInstanceOf(Date);
+    expect(armData.refundNote).toMatch(/refused the refund-state request permanently/i);
+
+    const { REFUND_QUEUE_LISTED_STATUSES } = require("../../apps/order-service/src/utils/refund-queue-statuses");
+    expect(REFUND_QUEUE_LISTED_STATUSES).toContain(armData.refundStatus);
+
+    // `pending` is true on this arm and means nothing on its own: the only field that says a person
+    // has it is `manual`, and a consumer that reads only `pending` will believe a job is watching a
+    // refund that no job will send. The reason string is what this arm reports alongside it.
+    expect(res.json.mock.calls[0][0].refund.manualReason).toBe("provider-refused-send");
+
+    // And the claim still wrote `pending`, once, on the transaction handle: this case cannot pass
+    // by the claim having changed instead of the arm having written.
+    expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    expect(tx.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("pending");
   });
 
   it("aborts the whole undo when the stock cannot be taken back, and says the order stays cancelled", async () => {
