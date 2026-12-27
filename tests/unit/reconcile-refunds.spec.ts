@@ -497,6 +497,55 @@ describe("settlePendingRefund", () => {
     );
   });
 
+  it("asks the provider for the commitment bounded by the order's total, not the unbounded excess", async () => {
+    // The row the hand settle priced at 100.00 before the bound: 350.00 committed against a 300.00
+    // order with 250.00 settled. Nobody is watching this call - the sweep sends it - so the bound is
+    // what stops the machine asking a provider for money the order never took.
+    const deps = makeDeps();
+    const order = makeOrder({
+      total: 300,
+      refundedMinor: 35_000,
+      refundOwedMinor: 0,
+      refundSettledMinor: 25_000,
+      refundSettledBaseMinor: 0,
+    });
+
+    await settlePendingRefund(order, deps);
+
+    // The amount and the key together: the key's amount segment is the figure the body moves, and
+    // on this row that is the order less what settled - 5000, not the 10000 the column alone prices.
+    expect(deps.processRefund).toHaveBeenCalledWith(
+      expect.objectContaining({ total: 300 }),
+      expect.objectContaining({
+        amountMinor: 5000,
+        idempotencyKey: "pending-request:order-1:pi_1:5000:25000",
+      }),
+    );
+  });
+
+  it("prices a commitment at the order's total exactly as it always did", async () => {
+    // The control at this call site: at the total the bound is the identity. 300.00 committed on a
+    // 300.00 order with 100.00 settled still asks for the 200.00 that has not moved.
+    const deps = makeDeps();
+    const order = makeOrder({
+      total: 300,
+      refundedMinor: 30_000,
+      refundOwedMinor: 0,
+      refundSettledMinor: 10_000,
+      refundSettledBaseMinor: 0,
+    });
+
+    await settlePendingRefund(order, deps);
+
+    expect(deps.processRefund).toHaveBeenCalledWith(
+      expect.objectContaining({ total: 300 }),
+      expect.objectContaining({
+        amountMinor: 20000,
+        idempotencyKey: "pending-request:order-1:pi_1:20000:10000",
+      }),
+    );
+  });
+
   it("keys the send to the promise, settled figure and all", async () => {
     // The row the reviewer's mutation was built on: a cap recorded when the row was parked
     // (100.00), and 40.00 already settled. Nothing lowers the cap when money moves, so the two

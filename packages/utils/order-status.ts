@@ -760,7 +760,25 @@ export const refundPayoutPrice = (order: {
   const committedMinor = Math.round(Number(order.refundedMinor ?? 0));
   if (Number.isFinite(committedMinor) && committedMinor > 0) {
     const settledMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
-    return { kind: "commitment", committedMinor, owedMinor: Math.max(0, committedMinor - settledMinor) };
+    // A buyer can never be owed more than they paid on that order, so the commitment is bounded by
+    // the order's own total before the settled money comes off. This arm was treating "not yet
+    // settled" as "still owed": on a row carrying 350.00 committed against a 300.00 order with
+    // 250.00 settled, the 100.00 difference is a settlement lag and not a debt, and this priced a
+    // payout above the order for it - 100.00 offered to a person, and asked of the provider by the
+    // sweep, on an order where 350.00 had gone back.
+    //
+    // Bounding does not fix that conflation; it stops the conflation from paying more than the order
+    // ever took, and it leaves the 50.00 that `refundStillOwedMinor` - the reader the queue and the
+    // screens use - already answers for the same row ("the order itself is the cap for a queued row
+    // whose writer recorded none", :784-790). The two readers now agree because the price is
+    // bounded, rather than because one of them rewrote the figure the other priced from.
+    //
+    // A row whose total cannot be priced keeps the unbounded figure: bounding it to nothing would
+    // turn an unpriceable order into a zero payout, which is a different lie.
+    const totalMinor = Math.round(Number(order.total ?? 0) * 100);
+    const boundMinor =
+      Number.isFinite(totalMinor) && totalMinor > 0 ? Math.min(committedMinor, totalMinor) : committedMinor;
+    return { kind: "commitment", committedMinor, owedMinor: Math.max(0, boundMinor - settledMinor) };
   }
   // Neither a cancellation status nor a settled amount says what is owed on this row.
   return { kind: "unpriced", owedMinor: null };

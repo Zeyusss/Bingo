@@ -486,6 +486,52 @@ describe("the cancel path, the day-old sweep and the hand settle", () => {
     expect(db.orders.updateMany.mock.calls[0][0].where.AND).toContainEqual({ refundedMinor: 30000 });
   });
 
+  it("bounds the commitment at the order's total, so an over-committed row cannot price a payout above it", async () => {
+    // 350.00 committed against a 300.00 order with 250.00 settled: the 100.00 difference is a
+    // settlement lag, not a debt, and a buyer can never be owed more than they paid on the order.
+    // The unbounded arm offered 100.00 here - and the sweep would have asked the provider for it.
+    db.orders.findUnique.mockResolvedValue({
+      id: ORDER_ID,
+      refundStatus: "manual",
+      refundOwedMinor: 0,
+      total: 300,
+      refundedMinor: 35_000,
+      refundSettledMinor: 25_000,
+      userId: "buyer-1",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+    mockRefundState.mockResolvedValue("none");
+
+    const res = await settle();
+
+    // The total, bounded, less the money that moved: the same 50.00 `refundStillOwedMinor` answers
+    // for this row, and 50.00 below what the unbounded arm offered.
+    expect(res.json.mock.calls[0][0]).toEqual({ settled: true, amountMinor: 5000 });
+    expect(db.ledger_entries.create.mock.calls[0][0].data.amountMinor).toBe(5000);
+  });
+
+  it("prices a row committed at exactly its total as it always did", async () => {
+    // The control: the bound changes nothing at or below the total. 300.00 committed on a 300.00
+    // order with 100.00 settled still prices the 200.00 that has not moved.
+    db.orders.findUnique.mockResolvedValue({
+      id: ORDER_ID,
+      refundStatus: "manual",
+      refundOwedMinor: 0,
+      total: 300,
+      refundedMinor: 30_000,
+      refundSettledMinor: 10_000,
+      userId: "buyer-1",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+    mockRefundState.mockResolvedValue("none");
+
+    const res = await settle();
+
+    expect(res.json.mock.calls[0][0]).toEqual({ settled: true, amountMinor: 20000 });
+  });
+
   it("fills a missing committed figure with what has gone back, not with the payout", async () => {
     // A row queued with no refundedMinor: left absent it reads as never refunded,
     // and a row reading "refunded" with nothing committed is priced by
