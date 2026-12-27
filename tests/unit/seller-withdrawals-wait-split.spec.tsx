@@ -180,8 +180,8 @@ it("keeps the figure and the waits in one card, with the two waits in two column
   // This asserts the class contract only; that the 360px query is really generated is checked in
   // the compiled CSS, and that the two widths lay out this way is checked in a real build.
   const waits = screen.getByText("To decide").closest("dl") as HTMLElement;
-  expect(waits.className).toContain("grid-cols-1");
-  expect(waits.className).toContain("min-[360px]:grid-cols-2");
+  expect(String(waits.className).split(/\s+/)).toContain("grid-cols-1");
+  expect(String(waits.className).split(/\s+/)).toContain("min-[360px]:grid-cols-2");
   // The rule is the shape, not decoration: it separates what is yours from what is ours inside
   // one card.
   // The token: border-transparent and border-t-2 both start with border-t and neither

@@ -301,8 +301,8 @@ it("takes the card's word from the payload, not from the row's own columns", asy
   // The chip's colour is a second rule and it is pinned beside the word: the delivery
   // colour belongs to a delivery word only, and this one is a money word, so the chip is
   // neutral. Forcing the chip back to deliveryClassOf would paint it shipped-blue here.
-  expect(cardStatus.className).toContain("bg-gray-100");
-  expect(cardStatus.className).toContain("text-gray-700");
+  expect(String(cardStatus.className).split(/\s+/)).toContain("bg-gray-100");
+  expect(String(cardStatus.className).split(/\s+/)).toContain("text-gray-700");
   expect(cardStatus.className).not.toContain("bg-blue-100");
   expect(cardStatus.className).not.toContain("text-blue-800");
   // And the delivery word is nowhere on the card.
@@ -334,7 +334,7 @@ it("keeps the delivery colour while the word is still a delivery word", async ()
 
   const cardStatus = await screen.findByTestId("recent-order-status");
   expect(cardStatus.textContent).toBe("Delivered");
-  expect(cardStatus.className).toContain("bg-green-100");
-  expect(cardStatus.className).toContain("text-green-800");
+  expect(String(cardStatus.className).split(/\s+/)).toContain("bg-green-100");
+  expect(String(cardStatus.className).split(/\s+/)).toContain("text-green-800");
   expect(cardStatus.className).not.toContain("bg-gray-100");
 });

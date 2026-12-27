@@ -77,8 +77,8 @@ it("prints the refund word the server sent instead of the row's Paid status", as
   // The colour follows the word: "Paid" stays the column's green, and the refund word is not
   // painted with it - a green "Refund issued" reads as a paid row at a glance, which is the
   // defect the word was added to fix.
-  expect(paidPills[0].className).toContain("bg-green-100");
-  expect(screen.getByText("Refund issued").className).toContain("bg-amber-100");
+  expect(String(paidPills[0].className).split(/\s+/)).toContain("bg-green-100");
+  expect(String(screen.getByText("Refund issued").className).split(/\s+/)).toContain("bg-amber-100");
 });
 
 it("falls back to the status for a row that carries no word", async () => {

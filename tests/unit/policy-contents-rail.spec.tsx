@@ -102,7 +102,7 @@ describe("the shared policy contents rail", () => {
     });
 
     const active = screen.getAllByRole("link", { name: /Case Eligibility/ })[0];
-    expect(active.className).toContain("font-bold");
+    expect(String(active.className).split(/\s+/)).toContain("font-bold");
     const inactive = screen.getAllByRole("link", { name: /Opening a Case/ })[0];
     expect(inactive.className).not.toContain("font-bold");
   });

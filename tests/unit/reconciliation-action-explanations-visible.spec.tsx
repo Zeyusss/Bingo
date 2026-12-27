@@ -124,9 +124,9 @@ it("draws the write-off heavier than the two actions that move nothing", async (
   const complete = screen.getByRole("button", { name: "Complete order" });
 
   // A filled, saturated control against a quiet outline.
-  expect(writeOff.className).toContain("bg-red-600");
+  expect(String(writeOff.className).split(/\s+/)).toContain("bg-red-600");
   expect(complete.className).not.toContain("bg-red-600");
-  expect(complete.className).toContain("border-gray-300");
+  expect(String(complete.className).split(/\s+/)).toContain("border-gray-300");
 });
 
 it("says a lost-chargeback row's reason once, in the action cell, not also in the Order column", async () => {
@@ -170,7 +170,7 @@ it("draws the state label heavier than the sentence it introduces", async () => 
   const partial = await waitFor(() => screen.getByText("Refunded in part"));
   const onRecord = screen.getByText("Refund on record");
   for (const label of [partial, onRecord]) {
-    expect(label.className).toContain("font-semibold");
-    expect(label.className).toContain("text-gray-900");
+    expect(String(label.className).split(/\s+/)).toContain("font-semibold");
+    expect(String(label.className).split(/\s+/)).toContain("text-gray-900");
   }
 });

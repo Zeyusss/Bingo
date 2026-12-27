@@ -52,11 +52,11 @@ it("still leaves the tab order on the closed state, which the delay must not und
   // visible-but-off-canvas for good. The closed state is asserted beside the delay so a future edit
   // that swaps one for the other fails here.
   render(<SidebarMobile isOpen={false} onClose={jest.fn()} />);
-  expect(panel().className).toContain("invisible");
+  expect(String(panel().className).split(/\s+/)).toContain("invisible");
   expect(panel().getAttribute("aria-hidden")).toBe("true");
 
   cleanup();
   render(<SidebarMobile isOpen onClose={jest.fn()} />);
-  expect(panel().className).toContain("visible");
+  expect(String(panel().className).split(/\s+/)).toContain("visible");
   expect(panel().getAttribute("aria-hidden")).toBe("false");
 });

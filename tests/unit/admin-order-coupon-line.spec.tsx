@@ -144,15 +144,15 @@ describe("how the line is laid out", () => {
     // The label is aligned to the top of the value, not centred beside a wrapped caveat's
     // middle line. jsdom has no layout: this pins the class that does it, and a rendered
     // measurement is the visual check.
-    expect((label.parentElement as HTMLElement).className).toContain("items-start");
+    expect(String((label.parentElement as HTMLElement).className).split(/\s+/)).toContain("items-start");
     expect((label.parentElement as HTMLElement).className).not.toContain("items-center");
   };
 
   it("keeps the amount green and mutes a caveat that says the terms are not shown", async () => {
     await mountWith({ couponCode: null, couponCodeUsed: "SAVE10" });
     const { amount, note } = await valueSpans();
-    expect(amount.className).toContain("text-green-400");
-    expect(note.className).toContain("text-gray-400");
+    expect(String(amount.className).split(/\s+/)).toContain("text-green-400");
+    expect(String(note.className).split(/\s+/)).toContain("text-gray-400");
     expect(note.className).not.toContain("green");
     await expectTopAligned();
   });
@@ -163,8 +163,8 @@ describe("how the line is laid out", () => {
       couponCodeUsed: "SAVE10",
     });
     const { amount, note } = await valueSpans();
-    expect(amount.className).toContain("text-green-400");
-    expect(note.className).toContain("text-gray-400");
+    expect(String(amount.className).split(/\s+/)).toContain("text-green-400");
+    expect(String(note.className).split(/\s+/)).toContain("text-gray-400");
     expect(note.className).not.toContain("green");
   });
 
@@ -179,7 +179,7 @@ describe("how the line is laid out", () => {
     // the last glyph, which is why the live case keeps the old markup.
     expect(block.tagName).toBe("SPAN");
     expect(block.children.length).toBe(0);
-    expect(block.className).toContain("text-green-400");
+    expect(String(block.className).split(/\s+/)).toContain("text-green-400");
     expect(block.textContent).toBe("-20.00 EGP (10% off)");
     await expectTopAligned();
     expect(label).toBeTruthy();

@@ -385,8 +385,8 @@ it("keeps the control on one line and out of the title's way", () => {
   const { container } = render(<RevenueChart />);
   const button = container.querySelector("button") as HTMLButtonElement;
 
-  expect(button.className).toContain("whitespace-nowrap");
-  expect(button.className).toContain("shrink-0");
+  expect(String(button.className).split(/\s+/)).toContain("whitespace-nowrap");
+  expect(String(button.className).split(/\s+/)).toContain("shrink-0");
   // A real button, still reachable: the wrapper it sits in is not the control.
   expect(button.tagName).toBe("BUTTON");
   expect(button.getAttribute("type")).toBe("button");

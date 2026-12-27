@@ -225,8 +225,8 @@ describe("the figure a seller can withdraw, beside the figure they earned", () =
       (element.textContent || "").startsWith("Available to withdraw"),
     ) as HTMLElement;
     expect(pill).toBeTruthy();
-    expect(pill.className).toContain("min-w-0");
-    expect(pill.className).toContain("max-w-full");
+    expect(String(pill.className).split(/\s+/)).toContain("min-w-0");
+    expect(String(pill.className).split(/\s+/)).toContain("max-w-full");
     expect(pill.className).not.toContain("whitespace-nowrap");
     expect(pill.className).not.toContain("shrink-0");
   });

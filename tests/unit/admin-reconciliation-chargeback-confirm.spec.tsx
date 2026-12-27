@@ -94,7 +94,7 @@ it("wears a neutral focus ring on both fields, not the colour of the destructive
   const amount = screen.getByLabelText("Amount the bank took (EGP)");
   const reason = screen.getByLabelText(/Why is this order being closed/);
   for (const field of [amount, reason]) {
-    expect(field.className).toContain("focus:ring-blue-500");
+    expect(String(field.className).split(/\s+/)).toContain("focus:ring-blue-500");
     expect(field.className).not.toContain("focus:ring-red-500");
   }
 });

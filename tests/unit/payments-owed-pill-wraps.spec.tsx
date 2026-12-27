@@ -89,7 +89,7 @@ describe("the payments page's owed pill at a width it cannot fit", () => {
     expect(pill!.className).not.toContain("whitespace-nowrap");
     expect(pill!.className).not.toContain("shrink-0");
     // And it can give width back rather than pushing its neighbours out of the row.
-    expect(pill!.className).toContain("min-w-0");
+    expect(String(pill!.className).split(/\s+/)).toContain("min-w-0");
   });
 
   it("keeps the one-line treatment on the pills that hold a number", async () => {
@@ -102,6 +102,6 @@ describe("the payments page's owed pill at a width it cannot fit", () => {
 
     const count = pillOf("payments");
     expect(count).not.toBeNull();
-    expect(count!.className).toContain("whitespace-nowrap");
+    expect(String(count!.className).split(/\s+/)).toContain("whitespace-nowrap");
   });
 });

@@ -169,7 +169,7 @@ describe("a rate-limited settle", () => {
 
     expect(text()).toContain("We are checking your payment");
     const icon = document.querySelector("svg");
-    expect(icon?.getAttribute("class") ?? "").toContain("animate-pulse");
+    expect(String(icon?.getAttribute("class") ?? "").split(/\s+/)).toContain("animate-pulse");
   });
 
   // Seven looks is this page's own count. The real app sends eight: the page mounts

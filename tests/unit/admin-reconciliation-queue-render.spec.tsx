@@ -153,7 +153,7 @@ describe("the reconciliation queue screen", () => {
     expect(screen.queryByText("cash")).toBeNull();
     // A method that wraps makes its row taller than the one above it, and this is
     // a queue a person scans down a column.
-    expect(screen.getAllByText("Cash on delivery")[0].className).toContain("whitespace-nowrap");
+    expect(String(screen.getAllByText("Cash on delivery")[0].className).split(/\s+/)).toContain("whitespace-nowrap");
   });
 
   it("says an unrecorded rail is not recorded, rather than showing a dash or a card", async () => {
@@ -194,11 +194,11 @@ needsReconciliationAt: hoursAgo(24 * 8) }),
     const button = await waitFor(() => screen.getAllByRole("button", { name: /Complete order/ })[0]);
     // The label wrapped onto two lines in every row at 1440, which made each row
     // taller and read as "Complete / order".
-    expect(button.className).toContain("whitespace-nowrap");
+    expect(String(button.className).split(/\s+/)).toContain("whitespace-nowrap");
     // Outline by default, solid on hover and focus: twenty black buttons were the
     // loudest thing on the page while the column it is sorted by was the quietest.
-    expect(button.className).toContain("border-gray-300");
-    expect(button.className).toContain("hover:bg-gray-900");
+    expect(String(button.className).split(/\s+/)).toContain("border-gray-300");
+    expect(String(button.className).split(/\s+/)).toContain("hover:bg-gray-900");
 
     // One family, largest unit first, no division for the reader.
     expect(screen.getByText("7 h")).toBeTruthy();
@@ -207,12 +207,12 @@ needsReconciliationAt: hoursAgo(24 * 8) }),
     expect(screen.queryByText("7h")).toBeNull();
     expect(screen.queryByText("8 days")).toBeNull();
     // The oldest row is a shade darker; the seven-hour one is not.
-    expect(screen.getByText("8 d").className).toContain("text-gray-900");
-    expect(screen.getByText("7 h").className).toContain("text-gray-600");
+    expect(String(screen.getByText("8 d").className).split(/\s+/)).toContain("text-gray-900");
+    expect(String(screen.getByText("7 h").className).split(/\s+/)).toContain("text-gray-600");
     // "5 d 20 h" wrapped and left a lone "h" on its own line at the column's
     // width, and the digits have to line up down the column.
-    expect(screen.getByText("2 d 11 h").className).toContain("whitespace-nowrap");
-    expect(screen.getByText("2 d 11 h").className).toContain("tabular-nums");
+    expect(String(screen.getByText("2 d 11 h").className).split(/\s+/)).toContain("whitespace-nowrap");
+    expect(String(screen.getByText("2 d 11 h").className).split(/\s+/)).toContain("tabular-nums");
   });
 
   it("makes the order reference usable: full id on hover, a copy control, and the order's date", async () => {
@@ -247,7 +247,7 @@ needsReconciliationAt: hoursAgo(24 * 8) }),
     );
     expect(shop.className).not.toContain("truncate");
     expect(shop.className).not.toContain("whitespace-nowrap");
-    expect(shop.className).toContain("min-w-[8rem]");
+    expect(String(shop.className).split(/\s+/)).toContain("min-w-[8rem]");
     expect(shop.getAttribute("title")).toBe("The Very Long Named Cairo Bazaar And Lamp Studio");
   });
 
@@ -293,7 +293,7 @@ needsReconciliationAt: hoursAgo(24 * 8) }),
 
     const fallback = await waitFor(() => screen.getByText("No buyer"));
     // Same change as the shop's: a floor instead of a cap, and the whole name visible.
-    expect(fallback.className).toContain("min-w-[8rem]");
+    expect(String(fallback.className).split(/\s+/)).toContain("min-w-[8rem]");
     expect(fallback.className).not.toContain("truncate");
     expect(screen.queryByText("No buyer recorded")).toBeNull();
     const buyer = screen.getByText("Youssef Hany El-Sayed Ibrahim");
@@ -526,9 +526,9 @@ it("keeps a total on one line instead of breaking the figure from its currency",
   render(<ReconciliationQueuePage />);
 
   const figure = await screen.findByText("12,345.67 EGP");
-  expect(figure.className).toContain("whitespace-nowrap");
+  expect(String(figure.className).split(/\s+/)).toContain("whitespace-nowrap");
   const header = screen.getByRole("columnheader", { name: "Total" });
-  expect(header.className).toContain("whitespace-nowrap");
+  expect(String(header.className).split(/\s+/)).toContain("whitespace-nowrap");
 });
 
 describe("a row whose decision is owed on the expiry queue (row 1193)", () => {

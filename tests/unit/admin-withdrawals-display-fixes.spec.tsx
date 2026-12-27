@@ -88,8 +88,8 @@ it("holds the payout reference together, so it cannot break at its own hyphen", 
   // line on a dangling "\u00b7" and began the next with the reference.
   const reference = await screen.findByText(/^\u00b7 ref TRX-7710$/);
   expect(reference.textContent).toBe("\u00b7 ref TRX-7710");
-  expect(reference.className).toContain("whitespace-nowrap");
-  expect(reference.className).toContain("select-all");
+  expect(String(reference.className).split(/\s+/)).toContain("whitespace-nowrap");
+  expect(String(reference.className).split(/\s+/)).toContain("select-all");
 });
 
 it("does not offer a Decision column on the paid scope", async () => {
@@ -126,7 +126,7 @@ it("draws the way into the paid rows as a control, not as a fourth count", async
   // It is a button, it says whether it is pressed, it has a pointer and a hover state, and it
   // carries an icon the three static counts beside it do not.
   expect(paidCard.getAttribute("aria-pressed")).toBe("false");
-  expect(paidCard.className).toContain("cursor-pointer");
+  expect(String(paidCard.className).split(/\s+/)).toContain("cursor-pointer");
   expect(paidCard.className).toMatch(/hover:/);
   expect(paidCard.className).toMatch(/focus-visible:ring/);
   expect(paidCard.querySelector("svg")).not.toBeNull();

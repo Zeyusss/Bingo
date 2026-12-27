@@ -143,10 +143,10 @@ it("draws the focus ring on the row, where the hover fill cannot paint over it",
   const button = screen.getByRole("button", { name: "Logout" });
   const row = button.firstElementChild as HTMLElement;
 
-  expect(row.className).toContain("group-focus-visible:ring-2");
-  expect(row.className).toContain("group-focus-visible:ring-inset");
+  expect(String(row.className).split(/\s+/)).toContain("group-focus-visible:ring-2");
+  expect(String(row.className).split(/\s+/)).toContain("group-focus-visible:ring-inset");
   // The fill the ring used to disappear under, on the same element.
-  expect(row.className).toContain("hover:bg-gray-50");
+  expect(String(row.className).split(/\s+/)).toContain("hover:bg-gray-50");
   // And the button carries the group the row reads its focus state from, with no second ring of its
   // own: one indicator, and it is the one that cannot be covered.
   // The token, not a prefix: the row above carries group-focus-visible:ring-*, so

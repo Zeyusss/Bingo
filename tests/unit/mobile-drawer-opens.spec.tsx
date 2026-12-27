@@ -45,12 +45,12 @@ const drawer = (container: HTMLElement) =>
 
 it("opens the panel when the menu button is clicked", () => {
   const { container } = render(React.createElement(Header));
-  expect(drawer(container)!.className).toContain("-translate-x-full");
+  expect(String(drawer(container)!.className).split(/\s+/)).toContain("-translate-x-full");
   const menu = screen.getByLabelText("Open menu");
   expect(menu).not.toBeNull();
   fireEvent.click(menu);
   // The class the frame never saw: the panel is on the page, not parked off the left edge.
-  expect(drawer(container)!.className).toContain("translate-x-0");
+  expect(String(drawer(container)!.className).split(/\s+/)).toContain("translate-x-0");
   expect(drawer(container)!.className).not.toContain("-translate-x-full");
 });
 
@@ -63,21 +63,21 @@ it("is opened by a real button with a name, not a bare icon", () => {
   // this is the way in, and the containment case on the other side pins the way out.
   expect(toggle.tagName).toBe("BUTTON");
   expect(toggle.getAttribute("type")).toBe("button");
-  expect(drawer(container)!.className).toContain("-translate-x-full");
+  expect(String(drawer(container)!.className).split(/\s+/)).toContain("-translate-x-full");
 
   fireEvent.click(toggle);
 
-  expect(drawer(container)!.className).toContain("translate-x-0");
+  expect(String(drawer(container)!.className).split(/\s+/)).toContain("translate-x-0");
 });
 
 it("closes it again from the panel's own close control", () => {
   const { container } = render(React.createElement(Header));
   fireEvent.click(screen.getByLabelText("Open menu"));
-  expect(drawer(container)!.className).toContain("translate-x-0");
+  expect(String(drawer(container)!.className).split(/\s+/)).toContain("translate-x-0");
   const close = within(drawer(container)!).getByLabelText("Close menu");
   expect(close).not.toBeNull();
   fireEvent.click(close);
-  expect(drawer(container)!.className).toContain("-translate-x-full");
+  expect(String(drawer(container)!.className).split(/\s+/)).toContain("-translate-x-full");
 });
 
 it("keeps the mobile bar on screen after a downward scroll", () => {
@@ -141,7 +141,7 @@ it("keeps a closed panel out of the page, not just off its edge", () => {
   const { container } = render(React.createElement(Header));
   // Off-canvas still takes focus and is still announced; `invisible` and aria-hidden are what stop
   // that. And with nothing open there is no backdrop over the page.
-  expect(drawer(container)!.className).toContain("invisible");
+  expect(String(drawer(container)!.className).split(/\s+/)).toContain("invisible");
   expect(drawer(container)!.getAttribute("aria-hidden")).toBe("true");
   // The backdrop is the surface that must not be on the page while the drawer is closed. Asked by
   // its layer rather than by the old z-index class, which a layering change would silently satisfy.
@@ -185,16 +185,16 @@ it("closes the drawer when the backdrop is tapped", () => {
   expect(backdrop).not.toBeNull();
 
   fireEvent.click(backdrop);
-  expect(drawer(container)!.className).toContain("-translate-x-full");
+  expect(String(drawer(container)!.className).split(/\s+/)).toContain("-translate-x-full");
 });
 
 it("closes the drawer on Escape, the same way the filter panels do", () => {
   const { container } = render(React.createElement(Header));
   fireEvent.click(screen.getByLabelText("Open menu"));
-  expect(drawer(container)!.className).toContain("translate-x-0");
+  expect(String(drawer(container)!.className).split(/\s+/)).toContain("translate-x-0");
 
   fireEvent.keyDown(document, { key: "Escape" });
-  expect(drawer(container)!.className).toContain("-translate-x-full");
+  expect(String(drawer(container)!.className).split(/\s+/)).toContain("-translate-x-full");
 });
 
 // The two properties the Escape listener has today and nothing would notice going: it only listens

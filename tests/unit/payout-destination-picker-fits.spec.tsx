@@ -121,6 +121,6 @@ describe("the destination picker's row", () => {
     expect(grid).not.toBeNull();
     // The class that halved the picker at 440. Named, so putting it back is deliberate.
     expect(grid!.className).not.toContain("sm:grid-cols-2");
-    expect(grid!.className).toContain("lg:grid-cols-2");
+    expect(String(grid!.className).split(/\s+/)).toContain("lg:grid-cols-2");
   });
 });

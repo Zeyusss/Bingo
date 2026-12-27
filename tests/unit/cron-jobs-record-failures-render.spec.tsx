@@ -394,8 +394,8 @@ it("sets a service that did not answer apart from the counts", async () => {
     el.textContent?.includes("order-service unavailable")
   );
   // Not the same size, weight and colour as the numbers beside it.
-  expect(unavailable?.className).toContain("font-semibold");
-  expect(unavailable?.className).toContain("text-red-700");
+  expect(String(unavailable?.className).split(/\s+/)).toContain("font-semibold");
+  expect(String(unavailable?.className).split(/\s+/)).toContain("text-red-700");
 });
 
 it("does not render a missing job id as a job called unknown job", async () => {

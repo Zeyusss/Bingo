@@ -31,7 +31,7 @@ describe("the pending label, per audience", () => {
   it("is gray-400 for the admin, and not gray-500", () => {
     render(<DeliveryProgress progress={deliveryProgressOf("Shipped")} audience="admin" />);
     for (const step of ["Out for Delivery", "Delivered"]) {
-      expect(labelOf(step).className).toContain("text-gray-400");
+      expect(String(labelOf(step).className).split(/\s+/)).toContain("text-gray-400");
       expect(labelOf(step).className).not.toContain("text-gray-500");
     }
   });
@@ -39,7 +39,7 @@ describe("the pending label, per audience", () => {
   it("stays gray-500 for the seller, and never gray-400", () => {
     render(<DeliveryProgress progress={deliveryProgressOf("Shipped")} audience="seller" />);
     for (const step of ["Out for Delivery", "Delivered"]) {
-      expect(labelOf(step).className).toContain("text-gray-500");
+      expect(String(labelOf(step).className).split(/\s+/)).toContain("text-gray-500");
       expect(labelOf(step).className).not.toContain("text-gray-400");
     }
   });
@@ -51,7 +51,7 @@ describe("the pending label, per audience", () => {
   it("is gray-500 when no audience is named at all", () => {
     render(<DeliveryProgress progress={deliveryProgressOf("Shipped")} />);
     for (const step of ["Out for Delivery", "Delivered"]) {
-      expect(labelOf(step).className).toContain("text-gray-500");
+      expect(String(labelOf(step).className).split(/\s+/)).toContain("text-gray-500");
       expect(labelOf(step).className).not.toContain("text-gray-400");
     }
   });
@@ -62,9 +62,9 @@ describe("the pending label, per audience", () => {
   it("leaves the active and completed labels alone for both audiences", () => {
     for (const audience of ["admin", "seller"] as const) {
       render(<DeliveryProgress progress={deliveryProgressOf("Shipped")} audience={audience} />);
-      expect(labelOf("Shipped").className).toContain("text-orange-600");
-      expect(labelOf("Ordered").className).toContain("text-green-600");
-      expect(labelOf("Packed").className).toContain("text-green-600");
+      expect(String(labelOf("Shipped").className).split(/\s+/)).toContain("text-orange-600");
+      expect(String(labelOf("Ordered").className).split(/\s+/)).toContain("text-green-600");
+      expect(String(labelOf("Packed").className).split(/\s+/)).toContain("text-green-600");
       cleanup();
     }
   });

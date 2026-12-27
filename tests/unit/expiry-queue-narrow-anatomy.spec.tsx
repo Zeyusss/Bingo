@@ -90,7 +90,7 @@ describe("the expiry queue below the breakpoint", () => {
     renderQueue([workRow()]);
 
     const head = document.querySelector("thead") as HTMLElement;
-    expect(head.className).toContain("max-[1439px]:hidden");
+    expect(String(head.className).split(/\s+/)).toContain("max-[1439px]:hidden");
 
     const row = screen.getByTestId("work-item-wi_1");
     const labelled = Array.from(row.querySelectorAll("td")).map((cell) => cell.className).join(" ");

@@ -157,8 +157,8 @@ it("does not print an empty action line on a phone", async () => {
   // A stacked line whose whole content is a dash is clutter, so the paid row's action cell is
   // not rendered at narrow width at all - but it is still a table cell at md and up, where the
   // column has to be filled and the dash belongs.
-  expect(paidAction.className).toContain("hidden");
-  expect(paidAction.className).toContain("md:table-cell");
-  expect(pendingAction.className).toContain("block");
+  expect(String(paidAction.className).split(/\s+/)).toContain("hidden");
+  expect(String(paidAction.className).split(/\s+/)).toContain("md:table-cell");
+  expect(String(pendingAction.className).split(/\s+/)).toContain("block");
   expect(pendingAction.className).not.toContain("hidden");
 });

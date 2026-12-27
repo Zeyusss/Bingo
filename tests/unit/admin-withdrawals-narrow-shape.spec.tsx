@@ -62,15 +62,15 @@ afterEach(() => {
 it("turns the table into one card per row below the breakpoint", async () => {
   const { container } = await renderPage();
   const table = container.querySelector("table") as HTMLElement;
-  expect(table.className).toContain("max-[1199px]:block");
+  expect(String(table.className).split(/\s+/)).toContain("max-[1199px]:block");
 
   // The header is the only thing that goes: the column names are the labels each line carries.
   const thead = container.querySelector("thead") as HTMLElement;
-  expect(thead.className).toContain("max-[1199px]:hidden");
+  expect(String(thead.className).split(/\s+/)).toContain("max-[1199px]:hidden");
 
   const bodyRow = container.querySelector("tbody tr") as HTMLElement;
-  expect(bodyRow.className).toContain("max-[1199px]:block");
-  expect(bodyRow.className).toContain("max-[1199px]:rounded-xl");
+  expect(String(bodyRow.className).split(/\s+/)).toContain("max-[1199px]:block");
+  expect(String(bodyRow.className).split(/\s+/)).toContain("max-[1199px]:rounded-xl");
   // The class itself, not a string that starts with it: the row also carries
   // max-[1199px]:border-gray-200, so a substring assertion stayed green with no border on it.
   expect(bodyRow.className.split(/\s+/)).toContain("max-[1199px]:border");
@@ -98,8 +98,8 @@ it("keeps the row's controls inside the card, and only one set of them", async (
   expect(buttons.map((b) => (b.textContent ?? "").trim())).toEqual(["Approve", "Decline"]);
 
   const actionCell = buttons[0].closest("td") as HTMLElement;
-  expect(actionCell.className).toContain("max-[1199px]:block");
-  expect(actionCell.className).toContain("max-[1199px]:p-0");
+  expect(String(actionCell.className).split(/\s+/)).toContain("max-[1199px]:block");
+  expect(String(actionCell.className).split(/\s+/)).toContain("max-[1199px]:p-0");
 });
 
 it("drops the sideways-scroll shadow in the card shape and keeps it for the table", async () => {
@@ -107,5 +107,5 @@ it("drops the sideways-scroll shadow in the card shape and keeps it for the tabl
   const scroller = container.querySelector("table")?.parentElement as HTMLElement;
   // The shadow is an inline background on this element, so a plain utility cannot beat it:
   // the class is important-flagged, and that is the thing this pins.
-  expect(scroller.className).toContain("max-[1199px]:!bg-none");
+  expect(String(scroller.className).split(/\s+/)).toContain("max-[1199px]:!bg-none");
 });

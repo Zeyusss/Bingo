@@ -166,6 +166,6 @@ it("gives the two links the whole row at lg, where the right cell is narrower th
 
   const add = await screen.findByRole("button", { name: /Add another destination/ });
   const container = add.parentElement!;
-  expect(container.className).toContain("lg:col-span-2");
-  expect(container.className).toContain("xl:col-span-1");
+  expect(String(container.className).split(/\s+/)).toContain("lg:col-span-2");
+  expect(String(container.className).split(/\s+/)).toContain("xl:col-span-1");
 });

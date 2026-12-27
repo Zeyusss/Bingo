@@ -97,7 +97,7 @@ describe.each(panels)("%s", (_name, build, testId, desktopWidth) => {
     // The width where there is room for it, unchanged.
     expect(panel.className).toContain(desktopWidth);
     // The cap that keeps a strip of backdrop, and the close control, on screen at 390.
-    expect(panel.className).toContain("max-w-[85vw]");
+    expect(String(panel.className).split(/\s+/)).toContain("max-w-[85vw]");
   });
 });
 

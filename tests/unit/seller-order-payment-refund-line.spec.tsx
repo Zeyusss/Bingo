@@ -81,7 +81,7 @@ it("says a fully refunded order was refunded, not paid", async () => {
   expect(screen.queryByText("Order total:")).toBeNull();
   // A completed refund is over, not an alarm.
   const label = screen.getByText("Refunded in full");
-  expect(label.className).toContain("text-gray-700");
+  expect(String(label.className).split(/\s+/)).toContain("text-gray-700");
   expect(label.className).not.toContain("green");
   expect(label.className).not.toContain("yellow");
   expect(screen.getByText("Refunded:")).toBeTruthy();
@@ -93,9 +93,9 @@ it("says a fully refunded order was refunded, not paid", async () => {
   // The accent follows the figure that carries the fact. With nothing kept, the
   // fact is the 500 that went back - an orange zero over a grey 500 made the
   // reader hunt upward for it.
-  expect(figures[1].className).toContain("text-orange-600");
-  expect(figures[0].className).toContain("text-gray-800");
-  expect(screen.getByText("0.00 EGP").className).toContain("text-gray-800");
+  expect(String(figures[1].className).split(/\s+/)).toContain("text-orange-600");
+  expect(String(figures[0].className).split(/\s+/)).toContain("text-gray-800");
+  expect(String(screen.getByText("0.00 EGP").className).split(/\s+/)).toContain("text-gray-800");
 });
 
 it("shows a partial refund as three numbers that cannot be read as one", async () => {
@@ -124,10 +124,10 @@ it("gives the three figures a hierarchy instead of one colour", async () => {
   // The net is what the seller keeps, so it carries the accent. The gross and the
   // amount that went back are context and stay neutral - three identical accents
   // means none of them is emphasised, which reads as three warnings.
-  expect(screen.getByText("350.00 EGP").className).toContain("text-orange-600");
-  expect(screen.getByText("500.00 EGP").className).toContain("text-gray-800");
+  expect(String(screen.getByText("350.00 EGP").className).split(/\s+/)).toContain("text-orange-600");
+  expect(String(screen.getByText("500.00 EGP").className).split(/\s+/)).toContain("text-gray-800");
   expect(screen.getByText("500.00 EGP").className).not.toContain("text-orange-600");
-  expect(screen.getByText("150.00 EGP").className).toContain("text-gray-800");
+  expect(String(screen.getByText("150.00 EGP").className).split(/\s+/)).toContain("text-gray-800");
 });
 
 it("does not wear the paid colour on a partly refunded order", async () => {
@@ -135,7 +135,7 @@ it("does not wear the paid colour on a partly refunded order", async () => {
 
   const label = screen.getByText("Paid, partly refunded");
   expect(label.className).not.toContain("text-green-600");
-  expect(label.className).toContain("text-gray-700");
+  expect(String(label.className).split(/\s+/)).toContain("text-gray-700");
 });
 
 it("says a requested refund has not been sent instead of printing it as returned", async () => {
@@ -151,8 +151,8 @@ it("says a requested refund has not been sent instead of printing it as returned
   expect(screen.getByText("150.00 EGP")).toBeTruthy();
   // The gross is context here too: the figure that wants the eye is the one still
   // to be sent, and it is the only one in the attention colour.
-  expect(screen.getByText("500.00 EGP").className).toContain("text-gray-800");
-  expect(screen.getByText("150.00 EGP").className).toContain("text-yellow-700");
+  expect(String(screen.getByText("500.00 EGP").className).split(/\s+/)).toContain("text-gray-800");
+  expect(String(screen.getByText("150.00 EGP").className).split(/\s+/)).toContain("text-yellow-700");
   expect(screen.getByText(/has not been sent yet/)).toBeTruthy();
   // Nothing came back, so nothing claims it did.
   expect(screen.queryByText("Refunded:")).toBeNull();
@@ -216,7 +216,7 @@ it("does not call a part-refunded order finished when the rest is charged back",
   );
 
   const label = screen.getByText("Paid, partly refunded, payment disputed");
-  expect(label.className).toContain("text-yellow-600");
+  expect(String(label.className).split(/\s+/)).toContain("text-yellow-600");
   expect(screen.getByText("Refunded:")).toBeTruthy();
   expect(screen.getByText("150.00 EGP")).toBeTruthy();
   // What the bank can still take is what the order kept, not the gross: 350, not
@@ -242,7 +242,7 @@ it("says a cancelled order still has a refund it has not sent", async () => {
   await renderWith(order({ status: "Cancelled", refundStatus: "pending" }));
 
   const label = screen.getByText("Cancelled, refund pending");
-  expect(label.className).toContain("text-yellow-600");
+  expect(String(label.className).split(/\s+/)).toContain("text-yellow-600");
   // No cap on the row, so nothing proves the queue still owns this refund - the release
   // matches `pending` too (`case-release.ts:68-73,96-101`) - and the card sends the seller
   // to the order instead of promising a send.
@@ -352,7 +352,7 @@ it("says nothing is left to take when more went back than the order took", async
   );
 
   expect(screen.getByText("Paid, refunded in full, payment disputed")).toBeTruthy();
-  expect(screen.getByText("550.00 EGP").className).toContain("text-orange-600");
+  expect(String(screen.getByText("550.00 EGP").className).split(/\s+/)).toContain("text-orange-600");
   expect(screen.queryByText("At risk:")).toBeNull();
   expect(screen.getByText(/nothing left of this order for it to take back/)).toBeTruthy();
   // Two numbers in two colours are only wrong if the seller does the subtraction, so the card
@@ -432,10 +432,10 @@ it("says the same on a manual_pending refund, one status over", async () => {
 it("leaves a paid order with no refund alone", async () => {  await renderWith(order());
 
   const label = screen.getByText("Paid");
-  expect(label.className).toContain("text-green-600");
+  expect(String(label.className).split(/\s+/)).toContain("text-green-600");
   expect(screen.getByText("Total Paid:")).toBeTruthy();
   // A paid order's card is exactly what it was: the gross keeps the accent.
-  expect(screen.getByText("500.00 EGP").className).toContain("text-orange-600");
+  expect(String(screen.getByText("500.00 EGP").className).split(/\s+/)).toContain("text-orange-600");
   expect(screen.queryByText("Refunded:")).toBeNull();
   expect(screen.queryByText("Net after refund:")).toBeNull();
   expect(screen.queryByText(/refund/)).toBeNull();

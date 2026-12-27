@@ -118,7 +118,7 @@ it("paints the settled clause amber when the rail settled below the amount asked
   // that carries it is asserted once, so a colour swap does not need this file rewritten.
   expect(short.className).not.toBe(exact.className);
   expect(short.className).toContain("amber");
-  expect(short.className).toContain("font-medium");
+  expect(String(short.className).split(/\s+/)).toContain("font-medium");
 
   // The amount asked stays the headline in its own column, unchanged by the highlight.
   const row = short.closest("tr") as HTMLElement;

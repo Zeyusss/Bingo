@@ -167,12 +167,12 @@ it("says how many requests there are beside the title, and gives a dead button a
   expect(next.disabled).toBe(false);
   // The dead one is a different shape, not the live pill at half opacity: no fill,
   // a hairline border and a lighter label.
-  expect(previous.className).toContain("disabled:bg-transparent");
-  expect(previous.className).toContain("disabled:border-gray-200");
-  expect(previous.className).toContain("disabled:text-gray-400");
+  expect(String(previous.className).split(/\s+/)).toContain("disabled:bg-transparent");
+  expect(String(previous.className).split(/\s+/)).toContain("disabled:border-gray-200");
+  expect(String(previous.className).split(/\s+/)).toContain("disabled:text-gray-400");
   expect(previous.className).not.toContain("disabled:opacity-50");
   // The live one keeps the pill it had.
-  expect(next.className).toContain("bg-gray-100");
+  expect(String(next.className).split(/\s+/)).toContain("bg-gray-100");
 });
 
 it("counts one request in the singular and says nothing at all when the queue is empty", async () => {

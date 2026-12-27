@@ -296,7 +296,7 @@ describe("cron jobs", () => {
     // frame at 1024 broke "late by 41m" across two lines when the figure came
     // after the words, so the figure leads and the cell cannot break it.
     const late = screen.getByText("41m late");
-    expect(late.className).toContain("whitespace-nowrap");
+    expect(String(late.className).split(/\s+/)).toContain("whitespace-nowrap");
     // The stopped row also says what its last run did, so a failed-then-stopped
     // job does not read as a plain stop.
     expect(screen.getAllByText("last run success").length).toBeGreaterThanOrEqual(1);

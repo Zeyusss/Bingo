@@ -168,13 +168,13 @@ it("does not sign or colour a movement whose direction it cannot read", async ()
   // The two directions the writer does produce keep their sign and their ink.
   const credit = screen.getByText("+450.00 EGP");
   const debit = screen.getByText("-180.00 EGP");
-  expect(credit.className).toContain("text-emerald-700");
-  expect(debit.className).toContain("text-gray-900");
+  expect(String(credit.className).split(/\s+/)).toContain("text-emerald-700");
+  expect(String(debit.className).split(/\s+/)).toContain("text-gray-900");
 
   // Everything else is printed without a sign, and in neither of those inks.
   for (const amount of ["12.00 EGP", "13.00 EGP", "14.00 EGP", "15.00 EGP"]) {
     const row = screen.getByText(amount);
-    expect(row.className).toContain("text-gray-500");
+    expect(String(row.className).split(/\s+/)).toContain("text-gray-500");
     expect(row.className).not.toContain("text-emerald-700");
     expect(row.className).not.toContain("text-gray-900");
   }

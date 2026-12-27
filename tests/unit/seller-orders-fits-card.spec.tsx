@@ -184,7 +184,7 @@ describe("the seller orders table fits its card", () => {
     // they declare, and the tint is then asserted on them - the tint is the picture, not the fact.
     const openRows = Array.from(host.querySelectorAll('tr[data-open="true"]'));
     expect(openRows.length).toBe(2);
-    for (const tr of openRows) expect(tr.className).toContain("bg-orange-50/60");
+    for (const tr of openRows) expect(String(tr.className).split(/\s+/)).toContain("bg-orange-50/60");
     // The row itself is the control that opens it, so the row is what says it is open - the
     // affordance's own aria-expanded is a different element's state.
     const openRowEl = host.querySelector('tbody tr[data-open="true"]');
@@ -221,7 +221,7 @@ describe("the seller orders table fits its card", () => {
     expect(panel?.textContent).toContain("Engrave the name");
     const openRows = Array.from(host.querySelectorAll('tr[data-open="true"]'));
     expect(openRows.length).toBe(2);
-    for (const tr of openRows) expect(tr.className).toContain("bg-orange-50/60");
+    for (const tr of openRows) expect(String(tr.className).split(/\s+/)).toContain("bg-orange-50/60");
   });
 
   it("gives the affordance column a label and a touch target", () => {
@@ -232,8 +232,8 @@ describe("the seller orders table fits its card", () => {
     expect(host.querySelector("thead")!.textContent).toContain("Row details");
     expect(affordance.getAttribute("aria-label")).toBeTruthy();
     // 40px square, which is the smallest target that is reliably hittable on a phone.
-    expect(affordance.className).toContain("h-10");
-    expect(affordance.className).toContain("w-10");
+    expect(String(affordance.className).split(/\s+/)).toContain("h-10");
+    expect(String(affordance.className).split(/\s+/)).toContain("w-10");
   });
 
   it("opens the row's panel with the two jobs and the three columns it does not have room for", () => {

@@ -39,9 +39,9 @@ describe("the star picker", () => {
     const buttons = screen.getAllByRole("button");
     expect(buttons).toHaveLength(5);
     for (const button of buttons) {
-      expect(button.className).toContain("focus-visible:ring-2");
-      expect(button.className).toContain("focus-visible:ring-offset-2");
-      expect(button.className).toContain("focus:outline-none");
+      expect(String(button.className).split(/\s+/)).toContain("focus-visible:ring-2");
+      expect(String(button.className).split(/\s+/)).toContain("focus-visible:ring-offset-2");
+      expect(String(button.className).split(/\s+/)).toContain("focus:outline-none");
       // An icon-only button with no name is the other half of the same defect.
       expect(button.getAttribute("aria-label")).toMatch(/^[1-5] of 5 stars$/);
       // A control inside a form must not submit it.

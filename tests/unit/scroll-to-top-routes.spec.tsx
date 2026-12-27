@@ -39,7 +39,7 @@ describe("where the scroll-to-top button is mounted", () => {
       mountAt(pathname);
       const button = screen.getByLabelText("Scroll to top");
       expect(button.className).toContain("fixed bottom-24 right-6");
-      expect(button.className).toContain("opacity-100");
+      expect(String(button.className).split(/\s+/)).toContain("opacity-100");
     },
   );
 

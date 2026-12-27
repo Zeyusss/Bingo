@@ -53,9 +53,9 @@ describe("the admin dashboard shell on a phone", () => {
 
     // `fixed` below the breakpoint and `md:static` above it: without the pair the aside is 280px
     // of a 390px viewport and the content column is what is left.
-    expect(panel().className).toContain("fixed");
-    expect(panel().className).toContain("md:static");
-    expect(panel().className).toContain("-translate-x-full");
+    expect(String(panel().className).split(/\s+/)).toContain("fixed");
+    expect(String(panel().className).split(/\s+/)).toContain("md:static");
+    expect(String(panel().className).split(/\s+/)).toContain("-translate-x-full");
   });
 
   it("leaves one control that says which state the drawer is in", () => {
@@ -65,7 +65,7 @@ describe("the admin dashboard shell on a phone", () => {
     expect(toggle.getAttribute("aria-controls")).toBe("admin-nav");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     // The control is the strip, hidden from md up where the panel is the visible sidebar.
-    expect(toggle.parentElement!.className).toContain("md:hidden");
+    expect(String(toggle.parentElement!.className).split(/\s+/)).toContain("md:hidden");
   });
 
   it("reserves the strip's height above the page, so it does not sit on the first heading", () => {
@@ -73,8 +73,8 @@ describe("the admin dashboard shell on a phone", () => {
 
     const spacer = document.querySelector('main div[aria-hidden="true"]') as HTMLElement | null;
     expect(spacer).not.toBeNull();
-    expect(spacer!.className).toContain("h-12");
-    expect(spacer!.className).toContain("md:hidden");
+    expect(String(spacer!.className).split(/\s+/)).toContain("h-12");
+    expect(String(spacer!.className).split(/\s+/)).toContain("md:hidden");
     // And the page's own first line comes after it.
     expect(spacer!.nextElementSibling!.tagName).toBe("H1");
   });
@@ -85,7 +85,7 @@ describe("the admin dashboard shell on a phone", () => {
     const main = document.querySelector("main")!;
     // A flex child defaults to min-width: auto, so without this the column grows to the widest
     // table inside it and the document scrolls sideways.
-    expect(main.className).toContain("min-w-0");
+    expect(String(main.className).split(/\s+/)).toContain("min-w-0");
     expect(main.querySelector("[data-scroll-container]")).not.toBeNull();
   });
 
@@ -94,7 +94,7 @@ describe("the admin dashboard shell on a phone", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /open navigation/i }));
 
-    expect(panel().className).toContain("translate-x-0");
+    expect(String(panel().className).split(/\s+/)).toContain("translate-x-0");
     expect(panel().getAttribute("role")).toBe("dialog");
     expect(panel().getAttribute("aria-modal")).toBe("true");
     expect(document.body.style.overflow).toBe("hidden");

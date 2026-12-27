@@ -165,6 +165,6 @@ describe("the buyer's delivery word and colour", () => {
     withOrders([card("order-returned", "Returned")]);
     render(<ProfilePage />);
     const badge = cardFor("order-returned").getByText("Status not recognised");
-    expect(badge.className).toContain("bg-gray-100");
+    expect(String(badge.className).split(/\s+/)).toContain("bg-gray-100");
   });
 });

@@ -57,7 +57,7 @@ it("keeps the panel mounted while it is closed, which is why the off-canvas stat
   // The row's premise, pinned rather than assumed: an unmounted panel would have nothing to fix,
   // and a fix that unmounted it would lose the slide this panel is built around.
   expect(panel()).toBeTruthy();
-  expect(panel().className).toContain("-translate-x-full");
+  expect(String(panel().className).split(/\s+/)).toContain("-translate-x-full");
 });
 
 it("takes the closed panel out of the tab order and out of the accessibility tree", () => {
@@ -65,7 +65,7 @@ it("takes the closed panel out of the tab order and out of the accessibility tre
 
   // Out of the tab order: `visibility: hidden` is what stops Tab reaching a control that is off
   // screen. The transform alone leaves it reachable.
-  expect(panel().className).toContain("invisible");
+  expect(String(panel().className).split(/\s+/)).toContain("invisible");
 
   // Out of the tree: by role, so this asks what a screen reader would be given rather than which
   // attribute is present. A hidden subtree is not a match unless `hidden: true` is asked for.
@@ -97,7 +97,7 @@ it("keeps visibility through the close slide, and flips it immediately on open",
 it("puts the panel and its close control back when it is open", () => {
   mount(true);
 
-  expect(panel().className).toContain("translate-x-0");
+  expect(String(panel().className).split(/\s+/)).toContain("translate-x-0");
   expect(panel().className).not.toContain("invisible");
 
   // The control #1804 named, still reachable while the panel is open - the state that cut fixed.

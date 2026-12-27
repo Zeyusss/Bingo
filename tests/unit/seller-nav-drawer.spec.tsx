@@ -72,7 +72,7 @@ describe("the seller navigation drawer", () => {
     drawer();
     const toggle = screen.getByRole("button", { name: /open navigation/i });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
-    expect(document.getElementById("seller-nav")!.className).toContain("-translate-x-full");
+    expect(String(document.getElementById("seller-nav")!.className).split(/\s+/)).toContain("-translate-x-full");
   });
 
   it("opens from the toggle and takes the focus with it", () => {
@@ -81,7 +81,7 @@ describe("the seller navigation drawer", () => {
     fireEvent.click(toggle);
 
     const panel = document.getElementById("seller-nav")!;
-    expect(panel.className).toContain("translate-x-0");
+    expect(String(panel.className).split(/\s+/)).toContain("translate-x-0");
     expect(panel.getAttribute("role")).toBe("dialog");
     expect(panel.getAttribute("aria-modal")).toBe("true");
     expect(panel.contains(document.activeElement)).toBe(true);
@@ -96,7 +96,7 @@ describe("the seller navigation drawer", () => {
       document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     });
 
-    expect(document.getElementById("seller-nav")!.className).toContain("-translate-x-full");
+    expect(String(document.getElementById("seller-nav")!.className).split(/\s+/)).toContain("-translate-x-full");
     expect(document.activeElement).toBe(toggle);
   });
 
@@ -110,13 +110,13 @@ describe("the seller navigation drawer", () => {
     );
     const { rerender } = render(tree());
     fireEvent.click(screen.getByRole("button", { name: /open navigation/i }));
-    expect(document.getElementById("seller-nav")!.className).toContain("translate-x-0");
+    expect(String(document.getElementById("seller-nav")!.className).split(/\s+/)).toContain("translate-x-0");
 
     // Following a link is a pathname change; the drawer does not stay over the page it opened.
     mockPathname = "/dashboard/orders";
     rerender(tree());
 
-    expect(document.getElementById("seller-nav")!.className).toContain("-translate-x-full");
+    expect(String(document.getElementById("seller-nav")!.className).split(/\s+/)).toContain("-translate-x-full");
   });
 
   it("keeps Tab inside the drawer while it is open", () => {
@@ -151,7 +151,7 @@ describe("the seller navigation drawer", () => {
     expect(panel().getAttribute("aria-hidden")).toBeNull();
     // The class that keeps the static sidebar on screen at desktop. The reviewer removed it and
     // every case stayed green, which is what this line is for.
-    expect(panel().className).toContain("md:translate-x-0");
+    expect(String(panel().className).split(/\s+/)).toContain("md:translate-x-0");
   });
 
   // Rotating a phone with the menu open used to leave the panel a modal over a desktop layout,

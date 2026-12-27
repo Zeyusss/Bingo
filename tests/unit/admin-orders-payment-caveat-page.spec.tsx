@@ -130,7 +130,7 @@ it("keeps the pill and the line agreeing on the refused row", async () => {
     (el) => el.textContent?.trim() === "Refund refused",
   );
   expect(pill).toBeTruthy();
-  expect(pill!.className).toContain("bg-amber-100");
+  expect(String(pill!.className).split(/\s+/)).toContain("bg-amber-100");
   // And nothing in the row claims the refund went back, or that the row is a plain paid one:
   // either would be the contradiction the second line exists to prevent.
   expect(refusedRow.textContent).not.toMatch(/Refund issued|Refund pending|Refund failed/);
