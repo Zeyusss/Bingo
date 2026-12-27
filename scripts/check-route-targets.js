@@ -54,6 +54,13 @@ const SITES = [
   // Not `window.location.href`, which the next pattern reads: one destination counted by two
   // patterns is a census that overstates what was judged.
   { tier: "literal", re: /(?<![.\w])href\s*=\s*["'](\/[^"']*)["']/g },
+  // The same literal written the JSX way: `href={"/x"}`. No tier read this spelling before this
+  // pattern existed - the one above wants a quote directly after `=`, the shape tier wants a
+  // backtick, and the computed lookahead excludes a quote on purpose, because a quoted destination
+  // is not a computed one. So it was neither judged nor counted as unseen: a wrong target written
+  // this way passed silently, which is the defect class this sweep exists to catch. Two sites in
+  // the tree today, both `href={"/"}`, and both resolve.
+  { tier: "literal", re: /href\s*=\s*\{\s*["'](\/[^"']*)["']\s*\}/g },
   { tier: "literal", re: /router\.(?:push|replace)\(\s*["'](\/[^"']*)["']/g },
   { tier: "literal", re: /window\.location\.href\s*=\s*["'](\/[^"']*)["']/g },
   { tier: "literal", re: /(?:redirect|permanentRedirect)\(\s*["'](\/[^"']*)["']/g },
@@ -83,7 +90,7 @@ const COMPUTED = [
  * rather than an equality - a route added or a dead file deleted moves the census without reding
  * anything, while a tier that stops matching cannot hide behind a plausible smaller figure.
  *
- * Measured on this tree at 245 judged (179 literal, 62 shaped, 4 config), 358 source files and 3
+ * Measured on this tree at 247 judged (181 literal, 62 shaped, 4 config), 359 source files and 3
  * apps; the floors sit below those with room for ordinary churn.
  */
 const CENSUS_FLOOR = { apps: 3, files: 300, judged: 220 };

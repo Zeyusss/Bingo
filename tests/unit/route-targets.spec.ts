@@ -116,6 +116,22 @@ describe("the route-target sweep", () => {
     expect(counts.computed).toBe(0);
   });
 
+  it("judges a literal written inside braces, which no tier read before", () => {
+    // `href={"/x"}` fell through all three patterns: the plain literal wants a quote directly
+    // after `=`, the shape tier wants a backtick, and the computed lookahead excludes a quote on
+    // purpose, because a quoted destination is not a computed one. So it was neither judged nor
+    // counted as unseen, and a wrong target written that way passed silently.
+    const root = fixture("user-ui", ["page.tsx", "cart/page.tsx"], {
+      "nav.tsx": 'export const A = () => <a href={"/cart"}>cart</a>;\nexport const B = () => <a href={"/orderz"}>orderz</a>;\n',
+    });
+    const { findings, counts } = sweep(root);
+    expect(findings).toEqual([
+      { file: path.join("apps", "user-ui", "src", "nav.tsx"), line: 2, target: "/orderz", verdict: "missing", tier: "literal" },
+    ]);
+    expect(counts.literal).toBe(2);
+    expect(counts.computed).toBe(0);
+  });
+
   it("does not count a quoted destination the literal tier has already judged", () => {
     // The computed pattern's `\s*` backtracked to zero width, so its lookahead tested the space
     // rather than the quote: a double-quoted `window.location.href = "/cart"` was judged as a
