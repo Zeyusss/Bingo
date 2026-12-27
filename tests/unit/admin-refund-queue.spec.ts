@@ -422,12 +422,18 @@ describe("getRefundsNeedingAttention", () => {
     // `refundStatus` joins them on the fifth arm, and it asks `isSet: false` - the absence side,
     // because the person-priced writer leaves the column unwritten. It is the honest half of the
     // pair: `isSet: true` is what lies, and it appears nowhere in this filter.
+    // `paymentIntentId` joins them on the drift arm for the same shape and a different reason: its
+    // other half is `notIn` over the payments that have a drift row, and an order written before
+    // checkout recorded an intent has the column absent, which a negated literal does not match
+    // (`packages/libs/mongo/unset.ts`). An absent intent is not on a drifted payment, so that row
+    // belongs in this arm - and this entry is what makes the absence arm a red if it disappears.
     expect(isSetFieldsIn(where).sort()).toEqual([
       "chargebackLossClosedAt",
       "chargebackLostAt",
       "chargebackLostAt",
       "chargebackLostMinor",
       "chargebackLostMinor",
+      "paymentIntentId",
       "refundStatus",
     ]);
     // The owed-refund statuses, minus the orders the bank already took the money
@@ -520,8 +526,13 @@ describe("getRefundsNeedingAttention", () => {
     for (const arm of where.OR) {
       expect(Object.keys(arm).filter((k) => /^\d+$/.test(k))).toEqual([]);
     }
-    // The case-driven arm is untouched: a decision that grants a refund still lists.
-    expect(where.OR.some((arm: any) => arm.id?.in !== undefined)).toBe(false);
+    // The case-driven arm is untouched: a decision that grants a refund still lists. The one arm
+    // that carries an `id: { in }` list is the drift arm, which selects one representative order per
+    // drifted payment (row 1682); with nothing drifted that list is empty and matches nothing, which
+    // is why the arm can be present unconditionally.
+    const inArms = where.OR.filter((arm: any) => arm.id?.in !== undefined);
+    expect(inArms).toHaveLength(1);
+    expect(inArms[0].id.in).toEqual([]);
   });
 
   it("adds no exclusion when no case has refused a refund", async () => {
@@ -1346,6 +1357,139 @@ describe("which queue rows a person can settle", () => {
     total: 400,
     refundedMinor: 40000,
     ...over,
+  });
+
+  it("lists one row per drifted payment, not one per order on it, and leaves the order stamp out of the same payment", async () => {
+    // Row 1682. A payment-level drift is one fact about one payment - `payment_drifts` holds it
+    // once - so listing every order that hangs off the payment put N copies of one fact on page
+    // one. The representative is the lowest order id on the payment, chosen deterministically, and
+    // the order-stamp arm excludes a payment the payment-level row already speaks for, so the same
+    // drift cannot be counted twice: once as the payment's row and once per stamped order.
+    // Two reads now: the uncleared set (which picks the representative) and the any-row set
+    // (which the stamp arm excludes against). Both name this payment, which is the state before
+    // any clear.
+    db.payment_drifts.findMany
+      .mockImplementationOnce(() => Promise.resolve([{ paymentIntentId: "pi-drifted" }]))
+      .mockImplementationOnce(() => Promise.resolve([{ paymentIntentId: "pi-drifted" }]));
+    db.order_cases.findMany.mockResolvedValue([]);
+    // The representatives are asked for first, with the intent selected; the queue's own page query
+    // comes second. `mockImplementationOnce` twice rather than an implementation, so nothing this
+    // case installs can answer for the next one.
+    db.orders.findMany
+      .mockImplementationOnce(() =>
+        Promise.resolve([
+          { id: "order-a", paymentIntentId: "pi-drifted" },
+          { id: "order-b", paymentIntentId: "pi-drifted" },
+          { id: "order-c", paymentIntentId: "pi-drifted" },
+        ]),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve([queueRow({ refundStatus: "refunded", paymentIntentId: "pi-drifted" })]),
+      );
+    db.orders.count.mockResolvedValue(1);
+
+    await call();
+
+    const where = db.orders.findMany.mock.calls[1][0].where;
+    const representativeArm = (where.OR as Record<string, any>[]).find(
+      (clause) => clause.id?.in !== undefined,
+    );
+    expect(representativeArm).toBeDefined();
+    // One row for the payment, and it is the first order rather than all three.
+    expect(representativeArm!.id.in).toEqual(["order-a"]);
+
+    const stampArm = (where.OR as Record<string, any>[]).find(
+      (clause) => "refundUnattributedAt" in clause,
+    );
+    expect(stampArm).toBeDefined();
+    // The same payment is out of the stamp arm, which is what stops the double count. A payment
+    // with no uncleared payment-level row still lists through that arm.
+    // The exclusion carries two arms: the payment's row keeps its stamps out, and an order with no
+    // `paymentIntentId` at all (optional column, written before checkout recorded one) stays in,
+    // which a bare `notIn` would drop.
+    const stampExclusion = (stampArm!.OR as Record<string, any>[]).find(
+      (clause) => clause.paymentIntentId?.notIn !== undefined,
+    );
+    expect(stampExclusion!.paymentIntentId).toEqual({ notIn: ["pi-drifted"] });
+    expect(
+      (stampArm!.OR as Record<string, any>[]).some(
+        (clause) => clause.paymentIntentId?.isSet === false,
+      ),
+    ).toBe(true);
+  });
+
+  it("keeps the payment's other stamped orders out of the queue after its drift row is cleared", async () => {
+    // The state the first version of this cut got wrong, and the reason the exclusion is built from
+    // every payment_drifts row rather than the uncleared ones. A person clears the payment's row -
+    // the route clears the payment row and ONE order's stamp (`{ id: order.id }`) - so the uncleared
+    // set is empty while the sibling orders still carry their stamps. An exclusion built from that
+    // set becomes `notIn: []`, and every sibling lists again, one per order: the fan-out returns one
+    // clear later. Worse than the display, each sibling is a row the clear route will price again.
+    db.payment_drifts.findMany
+      .mockImplementationOnce(() => Promise.resolve([])) // uncleared: the row was just cleared
+      .mockImplementationOnce(() => Promise.resolve([{ paymentIntentId: "pi-drifted" }])); // any row
+    db.order_cases.findMany.mockResolvedValue([]);
+    // One orders call, not two: with nothing uncleared there is no representative to look up, so the
+    // queue's own page query is the only read. One `Once`, because a queued implementation the code
+    // never consumes leaks into the next case in this file.
+    db.orders.findMany.mockImplementationOnce(() => Promise.resolve([]));
+    db.orders.count.mockResolvedValue(0);
+
+    await call();
+
+    const where = db.orders.findMany.mock.calls[0][0].where;
+    const representativeArm = (where.OR as Record<string, any>[]).find(
+      (clause) => clause.id?.in !== undefined,
+    );
+    // Nothing to represent: the drift is cleared.
+    expect(representativeArm!.id.in).toEqual([]);
+    const stampArm = (where.OR as Record<string, any>[]).find(
+      (clause) => "refundUnattributedAt" in clause,
+    );
+    // And the siblings stay out, because the payment still has a drift row.
+    // The exclusion carries two arms: the payment's row keeps its stamps out, and an order with no
+    // `paymentIntentId` at all (optional column, written before checkout recorded one) stays in,
+    // which a bare `notIn` would drop.
+    const stampExclusion = (stampArm!.OR as Record<string, any>[]).find(
+      (clause) => clause.paymentIntentId?.notIn !== undefined,
+    );
+    expect(stampExclusion!.paymentIntentId).toEqual({ notIn: ["pi-drifted"] });
+    expect(
+      (stampArm!.OR as Record<string, any>[]).some(
+        (clause) => clause.paymentIntentId?.isSet === false,
+      ),
+    ).toBe(true);
+  });
+
+  it("skips a refused order when it picks the payment's representative", async () => {
+    // The representative has to be a row the queue may actually show. A case that decided the buyer
+    // is owed nothing takes its order out of every other arm, so a representative chosen without
+    // that exclusion would put a refused row back on the screen as the payment's face.
+    db.payment_drifts.findMany
+      .mockImplementationOnce(() => Promise.resolve([{ paymentIntentId: "pi-drifted" }]))
+      .mockImplementationOnce(() => Promise.resolve([{ paymentIntentId: "pi-drifted" }]));
+    db.order_cases.findMany.mockImplementation((args: any) =>
+      Promise.resolve(
+        args?.where?.decisionOutcome === "no_refund" ? [{ orderId: "order-a" }] : [],
+      ),
+    );
+    db.orders.findMany
+      .mockImplementationOnce(() =>
+        Promise.resolve([
+          { id: "order-a", paymentIntentId: "pi-drifted" },
+          { id: "order-b", paymentIntentId: "pi-drifted" },
+        ]),
+      )
+      .mockImplementationOnce(() => Promise.resolve([]));
+    db.orders.count.mockResolvedValue(0);
+
+    await call();
+
+    const where = db.orders.findMany.mock.calls[1][0].where;
+    const representativeArm = (where.OR as Record<string, any>[]).find(
+      (clause) => clause.id?.in !== undefined,
+    );
+    expect(representativeArm!.id.in).toEqual(["order-b"]);
   });
 
   it("lists a row the provider and the record disagree on, and says it needs checking rather than paying", async () => {

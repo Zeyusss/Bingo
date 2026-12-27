@@ -7831,6 +7831,50 @@ export const getRefundsNeedingAttention = async (
         select: { paymentIntentId: true },
       })).map((row: any) => row.paymentIntentId),
     ];
+    // Every payment that has a drift row AT ALL, cleared or not. The order-stamp arm excludes
+    // against this set rather than against the uncleared one, and the difference is the whole
+    // reason this arm cannot simply be deleted: a person clearing the payment's row empties the
+    // uncleared set, and an exclusion built from that set would become `notIn: []` in the same
+    // moment - so the remaining stamped orders on the payment would list one per order and the
+    // fan-out would come back one clear later. A payment with a drift row has already had its say
+    // through that row; its stamps are not a second fact. Only a payment with NO row at all keeps
+    // the stamp arm, which is the genuinely legacy stamp - written before `payment_drifts` existed.
+    const paymentsWithAnyDriftRow = [
+      ...(await prisma.payment_drifts.findMany({
+        select: { paymentIntentId: true },
+      })).map((row: any) => row.paymentIntentId),
+    ];
+    // ONE ROW PER DRIFTED PAYMENT, not one per order on it (row 1682). A payment-level drift is one
+    // fact about one payment - `payment_drifts` holds it once - so listing every order that hangs
+    // off that payment put N copies of one fact on page one and pushed the actual work off it.
+    // The representative is the lowest order id on the payment that a case has not refused: an
+    // ObjectId's first four bytes are its timestamp and hex ordering follows byte order, so that is
+    // the OLDEST order on the payment to the second. Inside one second it falls to the machine and
+    // counter bytes, which is deterministic but not chronological - so "oldest to the second" is
+    // what this is, and a reader is not being shown an arbitrary member of the payment.
+    //
+    // The order stamp keeps its own arm below, for the orders whose payment has no
+    // payment-level row at all: a row stamped before `payment_drifts` existed, or by a path that writes
+    // only the order column. Where both speak for the same payment the payment-level row wins and
+    // the order arm excludes that payment, so one drift cannot be counted twice - once through the
+    // payment and once per stamped order - which is the double count this split has to avoid.
+    const driftedPaymentRepresentativeOrderIds = driftedPaymentIntentIds.length
+      ? [
+          ...(
+            await prisma.orders.findMany({
+              where: { paymentIntentId: { in: driftedPaymentIntentIds }, isDeleted: false },
+              select: { id: true, paymentIntentId: true },
+              orderBy: { id: "asc" },
+            })
+          )
+            .filter((row: any) => row?.id && !refusedOrderIds.includes(row.id))
+            .reduce((one: Map<string, string>, row: any) => {
+              if (!one.has(row.paymentIntentId)) one.set(row.paymentIntentId, row.id);
+              return one;
+            }, new Map<string, string>())
+            .values(),
+        ]
+      : [];
     const where = {
       // A plain false. Prisma cannot express "no value there" for this field: it
       // is required in the schema, so `isSet: false` is refused at runtime, and
@@ -7902,7 +7946,9 @@ export const getRefundsNeedingAttention = async (
         // listing only rows they already list. What it is, in one line: the row the record cannot
         // place, whatever its refund status.
         {
-          paymentIntentId: { in: driftedPaymentIntentIds },
+          // The one row this payment's drift gets. `in` with an empty set matches nothing, so a
+          // queue with no drift is the query it was before this arm existed.
+          id: { in: driftedPaymentRepresentativeOrderIds },
         },
         {
           // `not: null`, not `isSet: true`: Prisma's isSet matches a field that holds an explicit
@@ -7913,6 +7959,25 @@ export const getRefundsNeedingAttention = async (
           // `dispute-stamp-sweep.ts` uses `{ isSet: true, not: null }` at four sites. Absent is
           // matched by `isSet: false` and not by `isSet: true`; explicit null is matched by both.
           refundUnattributedAt: { not: null },
+          // Only where no payment-level row speaks for the payment - cleared or not. That row is
+          // the authoritative statement of the same fact, and listing both would show one drift
+          // twice - once as the payment's row and once per stamped order - which is the double
+          // count the split exists to avoid. It has to be "any row" and not "uncleared row": the
+          // clear empties the uncleared set, so an exclusion built from it would let the remaining
+          // stamps on the payment back in the moment a person answered the row. A payment with NO
+          // row at all keeps this arm, so a stamp written before `payment_drifts` existed is still
+          // visible here.
+          // Two arms, not one, because `paymentIntentId` is optional on this collection: an order
+          // written before checkout recorded an intent has the field absent, and Prisma on Mongo
+          // does not match a negated literal against an absent field
+          // (`packages/libs/mongo/unset.ts`, and `refund-obligations.ts:68` spells the same clause
+          // for `refundStatus`). Those rows are not on a drifted payment - there is no payment to
+          // check - so this arm has to keep them, and a bare `notIn` would drop them from the queue
+          // without saying so.
+          OR: [
+            { paymentIntentId: { notIn: paymentsWithAnyDriftRow } },
+            { paymentIntentId: { isSet: false } },
+          ],
           // The row the record cannot place, whatever its refund status: that is what this arm
           // selects, and it is why it is keyed on the stamp alone.
           //
