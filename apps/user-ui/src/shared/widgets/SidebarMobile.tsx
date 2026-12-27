@@ -6,6 +6,7 @@ import { X, Search, ChevronRight } from "lucide-react";
 import { CATEGORY_OPTIONS } from "@packages/libs/validation/categories";
 import { useEscapeToClose } from "../../hooks/useEscapeToClose";
 import { LAYER, setDrawerOpen } from "@packages/utils/layers";
+import { lockBodyScroll } from "@packages/utils/body-scroll-lock";
 
 // Named by canonical slug, never by a typed label. The label comes from the same list the seller
 // form and the product filter use (packages/libs/validation/categories.ts), so it cannot drift
@@ -109,6 +110,24 @@ const SidebarMobile = ({
     return () => setDrawerOpen(false);
   }, [isOpen]);
 
+  // The page behind the drawer does not scroll while the drawer is open.
+  //
+  // It did: at 390x844 a 600px wheel over the panel took window.scrollY from 0 to 600 and left every
+  // category row exactly where it was, because the panel itself was not a scroller - its computed
+  // overflow was `visible` and its content ran 983px down a 844px panel. So the one gesture a person
+  // uses to reach the end of a list moved the catalogue behind it instead, and the last categories
+  // were reachable by nothing. The lock and the scroll container are one fix: a panel that scrolls
+  // over a page that also scrolls is two scrollers, which is the state this replaces.
+  //
+  // The same counted lock the filter panels and the cart use, so an overlay opening over this one
+  // cannot unlock the page when it closes first.
+  useEffect(() => {
+    if (!isOpen) return;
+    if (typeof document === "undefined") return;
+    const release = lockBodyScroll(document.body);
+    return () => release();
+  }, [isOpen]);
+
   return (
     <>
       {/* Off-canvas is not the same as out of the page: a drawer parked at -280px still takes focus
@@ -137,7 +156,11 @@ const SidebarMobile = ({
           transitionTimingFunction: "ease-in-out",
           transitionDelay: isOpen ? "0s, 0s" : "0s, 300ms",
         }}
-        className={`fixed top-0 left-0 h-full w-[280px] bg-white shadow ${
+        // A column of three bands with a fixed height, so the list is the only thing that can
+        // grow past the panel and the header and the tabs stay where a thumb expects them.
+        // `overflow-hidden` on the panel is what makes it the outer bound: without it the list's
+        // overflow escapes the panel and the page behind is what scrolls.
+        className={`fixed top-0 left-0 flex h-full w-[280px] flex-col overflow-hidden bg-white shadow ${
           isOpen ? "translate-x-0 visible" : "-translate-x-full invisible"
         }`}
       >
@@ -148,7 +171,7 @@ const SidebarMobile = ({
           tall oval. The icons are `shrink-0` so their boxes are theirs, the input takes the shrink
           with `min-w-0 flex-1`, and the close control keeps a square box nothing can take width
           from. */}
-      <div className="flex items-center p-4 border-b">
+      <div className="flex shrink-0 items-center p-4 border-b">
         <Search size={18} aria-hidden="true" data-icon="search" className="shrink-0 text-gray-400 mr-2" />
         <input
           type="text"
@@ -182,7 +205,7 @@ const SidebarMobile = ({
           the panel here is one list replaced by another rather than two panels. What a reader needs
           to hear is which of the two is showing, which is what pressed says. The group says "one of
           these two": without it the auto-unpress of the other button is never announced. */}
-      <div role="group" aria-label="Drawer sections" className="flex border-b text-sm font-semibold">
+      <div role="group" aria-label="Drawer sections" className="flex shrink-0 border-b text-sm font-semibold">
         <button
           type="button"
           aria-pressed={activeTab === "categories"}
@@ -209,7 +232,12 @@ const SidebarMobile = ({
         </button>
       </div>
 
-      <div className="p-4 text-sm">
+      {/* The one scroller: it takes what the header and the tabs leave, and `min-h-0` is what lets a
+          flex child shrink below its content so this can overflow at all - without it the child
+          keeps its content height and the panel is the thing that overflows. `overscroll-contain`
+          keeps a flick at either end from chaining to the page, which the lock already holds but a
+          touch device can still hand to the document. */}
+      <div data-testid="mobile-drawer-scroll" className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 text-sm">
         {activeTab === "categories" && (
           <ul aria-label="Categories">
             {categories.map((item) => (
