@@ -349,6 +349,57 @@ describe("cancelOrder", () => {
     expect(data.refundNote).toEqual(expect.any(String));
   });
 
+  // The record write, told from the claim beside it: the claim sets `status: "Cancelled"` and the
+  // record writes the refund fields, and both go through the same transaction double.
+  const recordWriteOf = () =>
+    tx.orders.updateMany.mock.calls
+      .map((call: any) => call[0])
+      .find((args: any) => args?.data && "refundStatus" in args.data && !("status" in args.data));
+
+  it("writes no figure on a row committed past its total, and still queues the record", async () => {
+    // A case recorded what the provider actually paid, so the column sits above the order's total:
+    // 350.00 committed on a 300.00 order. There is nothing left to commit, and writing the total
+    // here would cut the column down to it - the seller's net revenue then reading higher than the
+    // money that went back. The rest of the record still has to land, or the row stays in the queue.
+    const { res } = await run({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_over_committed",
+      total: 300,
+      refundedMinor: 35_000,
+      refundSettledMinor: 25_000,
+    });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const record = recordWriteOf();
+    expect(record).toBeDefined();
+    expect(record.data).not.toHaveProperty("refundedMinor");
+    expect(record.data.refundStatus).toEqual(expect.any(String));
+    expect(record.data.refundOwedMinor).toBe(0);
+    expect(record.data.refundSettledBaseMinor).toBe(25_000);
+  });
+
+  it("still writes the total on a row that has not been committed past it", async () => {
+    // The control, and the reason the omission above is a condition rather than a deletion: on a
+    // row with 100.00 of a 300.00 order committed, this record is what commits the rest.
+    const { res } = await run({
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_part_committed",
+      total: 300,
+      refundedMinor: 10_000,
+      refundSettledMinor: 0,
+    });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const record = recordWriteOf();
+    expect(record).toBeDefined();
+    expect(record.data.refundedMinor).toBe(30_000);
+    expect(record.data.refundOwedMinor).toBe(20_000);
+  });
+
   it("cancels a lost-chargeback order without queueing a refund", async () => {
     // The bank returned this payment when the chargeback was lost, so the buyer
     // already has the money. Queueing a refund here asked a person, and the

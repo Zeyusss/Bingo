@@ -10729,7 +10729,16 @@ export const cancelOrder = async (
         // `refundedMinor` can sit above the order's total, and the buyer cancelling afterwards used
         // to cut it down to the total - the seller's net revenue then read higher than the money
         // that went back.
-        ...(refundStatus === "refunded" ? {} : { refundedMinor: totalMinor }),
+        //
+        // So the arm that can see such a row writes no figure at all rather than a smaller one.
+        // Above the total the column already holds the money that went back and there is nothing
+        // left to commit, while the rest of this record - the status, the cap of zero, the base the
+        // cap is measured from - still has to land so the row leaves the queue. It is the omission
+        // the obligation writer already makes for the same reason (`recordRefundObligation`,
+        // order-refund-record.ts:497-509): a figure restated from the total writes a complete
+        // refund over a partial one. A refusal here would stop the buyer's cancellation to protect
+        // a column that does not need to move, which is the wrong trade on a buyer's own action.
+        ...(refundStatus === "refunded" || refundedMinor > totalMinor ? {} : { refundedMinor: totalMinor }),
         ...(isCashOnDelivery
           ? { refundNote: "The buyer paid in cash, so a person has to hand the cash back and record it." }
           : {}),
