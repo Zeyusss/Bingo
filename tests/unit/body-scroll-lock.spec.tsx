@@ -67,6 +67,41 @@ it("restores the page when the locks are released in the other order", () => {
   expect(document.body.style.overflow).toBe("scroll");
 });
 
+it("holds two elements separately, so releasing one gives back that element and leaves the other", () => {
+  // The drawer locks the body and a dashboard's own scrollport. A single count for the whole
+  // document restores one of them and strands the other, so what is asserted here is the value each
+  // element is given back - not that the other one is still locked, which a single counter with an
+  // early return would also satisfy.
+  const body = { style: { overflow: "scroll" } };
+  const scrollport = { style: { overflow: "" } };
+  const releaseBody = lockBodyScroll(body);
+  const releaseScrollport = lockBodyScroll(scrollport);
+  expect([body.style.overflow, scrollport.style.overflow]).toEqual(["hidden", "hidden"]);
+
+  releaseBody();
+  expect(body.style.overflow).toBe("scroll");
+  expect(scrollport.style.overflow).toBe("hidden");
+
+  releaseScrollport();
+  expect(scrollport.style.overflow).toBe("");
+  expect(body.style.overflow).toBe("scroll");
+});
+
+it("gives both elements back when the two releases come in the other order", () => {
+  const body = { style: { overflow: "scroll" } };
+  const scrollport = { style: { overflow: "" } };
+  const releaseBody = lockBodyScroll(body);
+  const releaseScrollport = lockBodyScroll(scrollport);
+
+  releaseScrollport();
+  expect(scrollport.style.overflow).toBe("");
+  expect(body.style.overflow).toBe("hidden");
+
+  releaseBody();
+  expect(body.style.overflow).toBe("scroll");
+  expect(scrollport.style.overflow).toBe("");
+});
+
 it("counts a release once, so a close handler and an unmount cleanup cannot unlock twice", () => {
   document.body.style.overflow = "scroll";
   const release = lockBodyScroll(document.body);
@@ -168,11 +203,17 @@ it("locks the page for the filters sheet and gives it back when the sheet closes
 });
 
 it("leaves no writer of the body's overflow outside the module that owns it", () => {
-  // The census is four files today - the two blog panels, the filters sheet, and the ui package's
-  // Modal. A fifth writer would pass every behavioural case above until it closed over an open
-  // overlay, which is how this one was found, so the tree is read instead: nothing under apps/ or
-  // packages/ assigns `document.body.style.overflow` except the module that counts the holders.
+  // What this is: a text read over apps/ and packages/ that skips the module owning the lock, and
+  // asserts the only file assigning an element's overflow is that module. A writer that bypasses the
+  // count passes every behavioural case above until it closes over an open overlay, which is how the
+  // drawer was found, so the tree is read rather than a component driven.
+  //
+  // What it is not: a total of callers. A number here would go stale the next time a component takes
+  // the lock, so it asserts a floor and a relationship instead - at least one caller, and every
+  // caller naming the module it calls. A walk that finds no caller is a broken traversal, not a clean
+  // tree, and that is the direction a census has to fail in.
   const offenders: string[] = [];
+  const callers: string[] = [];
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       if (entry.name === "node_modules" || entry.name === ".next" || entry.name === "dist") continue;
@@ -183,11 +224,20 @@ it("leaves no writer of the body's overflow outside the module that owns it", ()
       }
       if (!/\.(ts|tsx|js|jsx)$/.test(entry.name)) continue;
       const source = fs.readFileSync(full, "utf8");
-      if (/document\.body\.style\.overflow\s*=/.test(source) && !full.endsWith("body-scroll-lock.ts")) {
-        offenders.push(path.relative(path.join(__dirname, "../.."), full));
+      const relative = path.relative(path.join(__dirname, "../.."), full);
+      // Any assignment to an element's overflow, not the `document.body.style.overflow` spelling:
+      // the nav drawer held the body through a variable taken from an array, so the narrow pattern
+      // read as clean while a fifth writer sat in the tree.
+      if (/\.style\.overflow\s*=/.test(source) && !full.endsWith("body-scroll-lock.ts")) {
+        offenders.push(relative);
+      }
+      if (/lockBodyScroll\(/.test(source) && !full.endsWith("body-scroll-lock.ts")) {
+        // A caller that does not name the module is calling something else of the same name.
+        if (!/body-scroll-lock/.test(source)) offenders.push(`${relative} calls the lock without importing it`);
+        else callers.push(relative);
       }
     }
   };
   for (const root of ["apps", "packages"]) walk(path.join(__dirname, "../..", root));
-  expect(offenders).toEqual([]);
+  expect({ offenders, hasCallers: callers.length > 0 }).toEqual({ offenders: [], hasCallers: true });
 });

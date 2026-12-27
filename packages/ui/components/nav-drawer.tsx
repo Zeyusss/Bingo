@@ -14,6 +14,7 @@
 // work.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
+import { lockBodyScroll } from "@packages/utils/body-scroll-lock";
 
 // The width the drawer stops being a drawer at, and it is 768 rather than the 560 the first cut
 // used. Measured at the old boundary: at 559 the drawer was in charge and the content column was
@@ -89,15 +90,17 @@ export const NavDrawer = ({ children, id, label = "Navigation" }: NavDrawerProps
     // unlocked behind the backdrop. It is a note rather than a querySelectorAll because the
     // layout owns that element and a second one would be a second scrollport in the frame, which
     // is a layout decision rather than a drawer one.
+    // Each scroller goes through the shared lock rather than a save of its own. A private save
+    // restores the value this component found, which is wrong the moment another overlay holds the
+    // page too: a filter sheet that took the lock first records the page's own value, and this
+    // drawer closing underneath it would write that value back over the sheet's lock. The shared
+    // lock counts per element, so whichever closes last gives the page back.
     const scrollers = [document.body, document.querySelector<HTMLElement>("[data-scroll-container]")].filter(
       (element): element is HTMLElement => Boolean(element)
     );
-    const before = scrollers.map((element) => element.style.overflow);
-    for (const element of scrollers) element.style.overflow = "hidden";
+    const releases = scrollers.map((element) => lockBodyScroll(element));
     return () => {
-      scrollers.forEach((element, index) => {
-        element.style.overflow = before[index];
-      });
+      for (const release of releases) release();
     };
   }, [open]);
 

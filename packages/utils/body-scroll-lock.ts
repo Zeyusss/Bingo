@@ -9,8 +9,15 @@
  *
  * The lock is counted rather than stored per call, because two overlays can be open together - a
  * cart over a filter sheet - and each one unmounting must not unlock the page under the other. The
- * first lock records what was there; the last release puts it back. A release is idempotent, so a
- * component that calls it twice (a close handler and an unmount cleanup) cannot decrement twice.
+ * first lock on an element records what was there; the last release puts it back. A release is
+ * idempotent, so a component that calls it twice (a close handler and an unmount cleanup) cannot
+ * decrement twice.
+ *
+ * The count is per element, not per document. The drawer locks two scrollers at once - the body and
+ * a dashboard's own scrollport - and a single global count cannot hold two elements: the first lock
+ * would record one of them and the last release would restore only that one, leaving the other
+ * locked, or unlocking it early. Per element, each is held and given back on its own, and an
+ * element nothing else has locked is unlocked by its own last release.
  *
  * The element is a parameter rather than `document.body` read in here, so this module names no DOM
  * global and compiles in a project with no DOM lib. Every service's tsconfig includes
@@ -19,9 +26,10 @@
  */
 export type ScrollLockTarget = { style: { overflow: string } };
 
-let locks = 0;
-let originalOverflow: string | null = null;
-let lockedTarget: ScrollLockTarget | null = null;
+/** What one element holds: how many locks are open on it, and the value it had before the first. */
+type Held = { locks: number; original: string };
+
+const held = new Map<ScrollLockTarget, Held>();
 
 /**
  * Lock the element's scroll - the body, in every caller today. Returns the release; call it on
@@ -30,25 +38,25 @@ let lockedTarget: ScrollLockTarget | null = null;
  */
 export const lockBodyScroll = (target: ScrollLockTarget | null | undefined): (() => void) => {
   if (!target) return () => {};
-  if (locks === 0) {
-    lockedTarget = target;
-    originalOverflow = target.style.overflow;
+  const entry = held.get(target);
+  if (entry) {
+    entry.locks += 1;
+  } else {
+    held.set(target, { locks: 1, original: target.style.overflow });
     target.style.overflow = "hidden";
   }
-  locks += 1;
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    locks -= 1;
-    if (locks === 0) {
-      // What was there before the first lock - an empty string when nothing had set it, which is
-      // the browser's own default rather than a value this code invents. The element restored is
-      // the one the first lock took, not whichever one this release was called with.
-      if (lockedTarget) lockedTarget.style.overflow = originalOverflow ?? "";
-      lockedTarget = null;
-      originalOverflow = null;
-    }
+    const current = held.get(target);
+    if (!current) return;
+    current.locks -= 1;
+    if (current.locks > 0) return;
+    // What was there before this element's first lock - an empty string when nothing had set it,
+    // which is the browser's own default rather than a value this code invents.
+    held.delete(target);
+    target.style.overflow = current.original;
   };
 };
 
@@ -59,7 +67,5 @@ export const lockBodyScroll = (target: ScrollLockTarget | null | undefined): (()
  * otherwise leak into the next one. Nothing in the app calls this.
  */
 export const resetBodyScrollLocksForTests = (): void => {
-  locks = 0;
-  originalOverflow = null;
-  lockedTarget = null;
+  held.clear();
 };
