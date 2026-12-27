@@ -11,6 +11,7 @@ import { adminSignIn } from "../e2e/admin-factor.mjs";
 import fs from "fs";
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
+const { geoSummary, stubGeo } = require("./geo.js");
 const { PrismaClient } = require("@prisma/client");
 const bcrypt = require("bcryptjs");
 
@@ -147,6 +148,7 @@ async function main() {
   const data = await seed();
   const browser = await chromium.launch();
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await stubGeo(ctx);
   const page = await ctx.newPage();
 
   // 1. A variant line into the cart
@@ -194,6 +196,7 @@ async function main() {
     const widthCtx = await browser.newContext({
       viewport: { width, height: width === 390 ? 844 : 900 },
     });
+    await stubGeo(widthCtx);
     await loginViaApi(widthCtx, "/api/login-user", data.buyer.email);
     const widthPage = await widthCtx.newPage();
     await widthPage.goto(`${USER_UI}/cart`, { waitUntil: "domcontentloaded" });
@@ -204,6 +207,7 @@ async function main() {
 
   // 5. Seller dashboard and the product card
   const sellerCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await stubGeo(sellerCtx);
   await loginViaApi(sellerCtx, "/api/login-seller", data.seller.email);
   const sellerPage = await sellerCtx.newPage();
   await sellerPage.goto(`${SELLER_UI}/dashboard`, { waitUntil: "domcontentloaded" });
@@ -234,6 +238,7 @@ async function main() {
 
   // 7. The admin search
   const adminCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await stubGeo(adminCtx);
   // The admin sign-in is two steps now: the password leaves a challenge, and a fresh admin
   // enrols before a session exists. The helper does both and hands the cookies over.
   const adminSession = await adminSignIn({
@@ -299,6 +304,7 @@ async function main() {
     password: PASSWORD,
   };
   const formCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await stubGeo(formCtx);
   const formPage = await formCtx.newPage();
   const loginCalls = [];
   formPage.on("response", (res) => {
@@ -384,6 +390,7 @@ async function main() {
   fs.writeFileSync(`${OUT}/screens-results.md`, md);
   fs.writeFileSync(`${OUT}/screens-results.json`, JSON.stringify(results, null, 2));
   console.log(`${results.length} shots written to ${OUT}`);
+  console.log(geoSummary());
 }
 
 main().catch((e) => { console.error(e); process.exit(1); });

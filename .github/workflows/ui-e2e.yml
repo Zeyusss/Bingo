@@ -411,6 +411,17 @@ jobs:
           echo "LANG=${LANG:-<unset>} LC_ALL=${LC_ALL:-<unset>} LANGUAGE=${LANGUAGE:-<unset>}"
           node -e 'console.log("node default locale:", Intl.DateTimeFormat().resolvedOptions().locale)'
 
+      # What the browser steps below depend on, stated because it used to be a public API and a
+      # required check that a third party's quota can redden is not measuring this repository.
+      # apps/user-ui asks ipwho.is, then ipapi.co, for the visitor's country and city, and the pages
+      # that mount the hook used to make that call from the runner: #2100's run recorded
+      # `http 429 GET https://ipwho.is/` and a CORS refusal on ipapi.co as ten blocking entries on
+      # pages the cut never touched, #2114 had 38 of 77 steps erroring and then all 77 pass on a
+      # re-run of the same head, and #2116 hit the same class an hour later. Both hosts are now
+      # answered inside the page by tests/ui/geo.js, installed beside every `newContext` in
+      # tests/ui, so these steps reach no third-party endpoint and a rate limiter cannot red them.
+      # They still depend on what they always depended on: the stack this job starts, the mail
+      # catcher, and the Stripe stand-in above.
       - name: Run browser click flows (fails the job when a flow breaks)
         run: node tests/ui/click-flows.mjs
 

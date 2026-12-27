@@ -6,6 +6,7 @@ import fs from "fs";
 import { totp } from "../e2e/totp.mjs";
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
+const { geoSummary, stubGeo } = require("./geo.js");
 const { PrismaClient } = require("@prisma/client");
 const bcrypt = require("bcryptjs");
 
@@ -230,7 +231,9 @@ async function main() {
   await seed();
   const browser = await chromium.launch();
   const desktop = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  await stubGeo(desktop);
   const mobile = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await stubGeo(mobile);
 
   // user-ui pages
   await visitAll(browser, desktop, USER_UI, [
@@ -729,6 +732,7 @@ async function main() {
   // With no session the request is a 401 the app handles silently, and the page is the page an
   // anonymous reader gets.
   const anonContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await stubGeo(anonContext);
   const anonPage = await anonContext.newPage();
   await step(browser, "user-ui mobile /policies/*", { ctx: anonContext, page: anonPage }, async (p) => {
     const routes = [
@@ -839,6 +843,9 @@ async function main() {
     console.log(`BLOCKING: ${f.name}${f.error ? ": " + f.error : ""}`);
     for (const i of f.issues.filter((x) => !isNoise(x))) console.log(`  ${i}`);
   }
+  // Beside the step count, because a zero here and a green run together are the only evidence
+  // the stub met the request: a geo lookup that succeeds writes nothing to the issue list.
+  console.log(geoSummary());
   if (blocking.length) {
     console.log(`${blocking.length} of ${findings.length} steps have errors or non-noise issues`);
     process.exit(1);

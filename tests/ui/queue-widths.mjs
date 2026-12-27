@@ -18,6 +18,7 @@ import { adminSignIn } from "../e2e/admin-factor.mjs";
 import fs from "fs";
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
+const { geoSummary, stubGeo } = require("./geo.js");
 const { PrismaClient } = require("@prisma/client");
 const bcrypt = require("bcryptjs");
 
@@ -200,6 +201,7 @@ async function main() {
     const adminEmail = await seed();
     browser = await chromium.launch();
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
+    await stubGeo(ctx);
     // Two steps: the password leaves a challenge, and this fresh admin enrols before a session
     // exists. The helper does both and hands the cookies over.
     const adminSession = await adminSignIn({
@@ -295,6 +297,8 @@ async function main() {
     // and the rows go back out for the reason cleanup() gives.
     if (browser) await browser.close().catch(() => {});
     await cleanup().catch((error) => console.error(`cleanup: ${error.message}`));
+    // In the finally, so the number is printed on a run that threw as well as a clean one.
+    console.log(geoSummary());
   }
 }
 

@@ -30,6 +30,7 @@ import { createRequire } from "module";
 import fs from "fs";
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
+const { geoSummary, stubGeo } = require("./geo.js");
 
 const USER_UI = process.env.USER_UI_URL || "http://localhost:3000";
 const OUT = "tests/ui/out";
@@ -83,6 +84,7 @@ const main = async () => {
   try {
     for (const width of WIDTHS) {
       const context = await browser.newContext({ viewport: { width, height: 900 } });
+      await stubGeo(context);
       const page = await context.newPage();
       for (const path of PAGES) {
         await page.goto(USER_UI + path, { waitUntil: "domcontentloaded" });
@@ -133,6 +135,8 @@ const main = async () => {
     }
   } finally {
     await browser.close().catch(() => {});
+    // In the finally, so the number is printed on a run that threw as well as a clean one.
+    console.log(geoSummary());
   }
 };
 

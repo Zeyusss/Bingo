@@ -47,6 +47,7 @@ import { adminSignIn } from "../e2e/admin-factor.mjs";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
+const { geoSummary, stubGeo } = require("./geo.js");
 const { PrismaClient } = require("@prisma/client");
 const bcrypt = require("bcryptjs");
 
@@ -270,6 +271,7 @@ async function main() {
     const adminEmail = await seed();
     browser = await chromium.launch();
     const ctx = await browser.newContext({ viewport: { width: 1280, height: 1000 } });
+    await stubGeo(ctx);
     const adminSession = await adminSignIn({ gateway: GATEWAY, email: adminEmail, password: PASSWORD, ip: freshIp() });
     await ctx.addCookies(adminSession.cookies);
     const page = await ctx.newPage();
@@ -369,6 +371,8 @@ async function main() {
   } finally {
     if (browser) await browser.close().catch(() => {});
     await cleanup().catch((error) => console.error(`cleanup: ${error.message}`));
+    // In the finally, so the number is printed on a run that threw as well as a clean one.
+    console.log(geoSummary());
   }
 }
 

@@ -11,6 +11,7 @@ import cookieAttrs from "./cookie-attrs.js";
 const { describeCookie } = cookieAttrs;
 const require = createRequire(import.meta.url);
 const { chromium } = require("playwright");
+const { geoSummary, stubGeo } = require("./geo.js");
 const { PrismaClient } = require("@prisma/client");
 const bcrypt = require("bcryptjs");
 
@@ -157,6 +158,7 @@ const flow = async (name, browser, fn, onFailure = null) => {
   // what showed the page error behind it. Setting it on the context means Intl never consults the
   // runner at all, and the LANG pin stays as it is.
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: "en-US" });
+  await stubGeo(ctx);
   const page = await ctx.newPage();
   // The last thing the page said: a console error or an uncaught exception, whichever came last.
   // Kept on the flow so a failure block can quote it instead of describing the silence.
@@ -351,6 +353,7 @@ const warmUp = async (browser, urls) => {
   // The same locale as `flow()`: this is the warm-up context, and a page that throws on Intl here
   // leaves a worse first visit behind than no warm-up at all.
   const ctx = await browser.newContext({ locale: "en-US" });
+  await stubGeo(ctx);
   const p = await ctx.newPage();
   for (const u of urls) await open(p, u).catch(() => {});
   await ctx.close();
@@ -1074,6 +1077,7 @@ async function main() {
   fs.writeFileSync(`${OUT}/click-results.md`, md);
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md);
   console.log("\n" + md);
+  console.log(geoSummary());
   process.exit(failed.length ? 1 : 0);
 }
 
