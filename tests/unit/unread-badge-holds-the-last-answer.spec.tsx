@@ -243,7 +243,9 @@ describe("the unread badge's pill", () => {
     // Both halves of this badge are asserted in one place, because a replay that keeps the sizing
     // and loses the name - or the reverse - would otherwise pass on the other case's say-so.
     expect(screen.getByRole("status", { name: "3 unread notifications" })).toBeTruthy();
-    const tokens = pillTokens(document.querySelector(".bg-red-500"));
+    // The badge, by the handle it carries rather than by its colour: the class is the styling this
+    // case is about, and a colour change is exactly what must not make the case stop finding it.
+    const tokens = pillTokens(screen.getByTestId("sidebar-unread-badge"));
     expect(tokens).toContain("min-w-5");
     expect(tokens).toContain("px-0.5");
     expect(tokens).toContain("h-5");
@@ -259,7 +261,7 @@ describe("the unread badge's pill", () => {
       </QueryClientProvider>,
     );
     await waitFor(() => expect(badgeText()).toBe("3"));
-    const tokens = pillTokens(document.querySelector(".bg-red-500"));
+    const tokens = pillTokens(screen.getByTestId("unread-badge"));
     expect(tokens).toContain("min-w-5");
     expect(tokens).toContain("px-0.5");
     expect(tokens).not.toContain("w-5");
