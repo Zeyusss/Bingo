@@ -41,11 +41,31 @@ jest.mock("@packages/libs/prisma", () => {
     shops: [],
   };
 
+  // A date is a value, not a clause, and it is one on either side of the comparison: the reopen's
+  // guard matches the stamp it read, so a stored instant and a `where` instant that name the same
+  // moment are the same value whatever type each of them arrived as. Comparing by time only when
+  // both sides happened to be Date objects makes a stored date string against a Date in the where
+  // clause answer "no match", and a guarded write reading `count !== 1` from that reports a lost
+  // race that never happened. This is the same pair `case-reopen-refund-capacity.spec.ts` uses.
+  const instant = (value: unknown): number => {
+    if (value instanceof Date) return value.getTime();
+    if (typeof value === "string" && value.trim() !== "") return Date.parse(value);
+    return Number.NaN;
+  };
+  const sameValue = (stored: unknown, want: unknown): boolean => {
+    if (stored instanceof Date || want instanceof Date) {
+      const a = instant(stored);
+      const b = instant(want);
+      return Number.isFinite(a) && Number.isFinite(b) && a === b;
+    }
+    return stored === want;
+  };
+
   const eq = (row: Row, key: string, want: any): boolean => {
     // A Date is a value, not a clause: the reopen's guard matches the stamp it read,
     // and the store has to compare it by time rather than treat it as an operator map.
-    if (want instanceof Date) {
-      return row[key] instanceof Date ? row[key].getTime() === want.getTime() : false;
+    if (want instanceof Date || row[key] instanceof Date) {
+      return sameValue(row[key], want);
     }
     if (want && typeof want === "object" && !Array.isArray(want)) {
       if ("in" in want) return (want.in as any[]).includes(row[key]);
