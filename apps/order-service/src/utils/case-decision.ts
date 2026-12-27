@@ -78,6 +78,7 @@ import {
   settledMarkerFor,
 } from "./order-refund-record";
 import { drainRefundObligation } from "./refund-obligations";
+import { writeRefundedMinor } from "./refunded-minor-write";
 import { recordOrderEventIn, recordOrderEventOnly } from "./order-events";
 import { couponUseComesBackOnRefund, releaseOrderRedemptions } from "./coupon-claim";
 import {
@@ -2741,23 +2742,26 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               // this write reads `freshOrder` inside it, so a refund landing in between can
               // make the row "refunded" after they passed; the clause is what asks the
               // question at the write. A zero count throws below rather than passing.
-              const releasedReservation = await tx.orders.updateMany({
-                where: {
-                  id: existing.orderId,
-                  refundedMinor: reserved,
-                  // The marker this was floored against, pinned like every other figure the
-                  // write is priced from: a settle landing in between makes this match nothing.
-                  ...sameNumberAsRead("refundSettledMinor", freshOrder?.refundSettledMinor),
-                  refundStatus: reservationHoldingStatusClause(freshOrder?.refundStatus),
-                },
+              const releasedReservation = await writeRefundedMinor({
+                tx,
+                orderId: existing.orderId,
+                // The claim this write's own `where` made, moved into the writer rather than
+                // dropped: the figure the release was priced from, and the state a reservation
+                // sits in. The marker it was floored against is the writer's own pin, and
+                // `atLeastMinor` is that same figure, so a row that moved makes this match
+                // nothing exactly as the where did - the write is a compare-and-set on both
+                // figures rather than on one.
+                expectMinor: reserved,
+                where: { refundStatus: reservationHoldingStatusClause(freshOrder?.refundStatus) },
+                value: Math.max(reserved - releaseMinor, movedMinor),
+                atLeastMinor: movedMinor,
                 data: {
-                  refundedMinor: Math.max(reserved - releaseMinor, movedMinor),
                   refundOwedMinor: null,
                   refundSettledBaseMinor: null,
                   refundNote: null,
                 },
               });
-              if (releasedReservation.count !== 1) {
+              if (!releasedReservation.ok) {
                 throw new Error(
                   "the order this case reserved money on moved while the case was being closed, so nothing was written",
                 );

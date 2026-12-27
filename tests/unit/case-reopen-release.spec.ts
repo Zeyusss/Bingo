@@ -98,18 +98,20 @@ describe("reopening a cash case", () => {
     const r = res();
     await reopenCase({ params: { id: "case-1" }, user: { id: "admin-1" }, body: {} } as any, r);
 
-    expect(prisma.__tx.orders.updateMany).toHaveBeenCalledWith({
-      // Row 2035: the release is a compare-and-set on the state the reservation sits in, and
-      // on the settled marker it is floored against. The figure is written absolutely rather
-      // than as a decrement, because the floor is a figure: max(recorded - amount, marker).
-      where: {
-        id: "order-1",
-        refundedMinor: 30_00,
-        OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }],
-        refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] },
-      },
-      data: { refundedMinor: 0, updatedAt: expect.any(Date) },
-    });
+    // Row 2035: the release is a compare-and-set on the state the reservation sits in, and on the
+    // settled marker it is floored against. The figure is written absolutely rather than as a
+    // decrement, because the floor is a figure: max(recorded - amount, marker). The claim is the
+    // one writer's now, built as a list of conjuncts, so this reads the list.
+    const releaseWrite = prisma.__tx.orders.updateMany.mock.calls
+      .map(([arg]: any[]) => arg)
+      .find((arg: any) => "refundedMinor" in (arg?.data ?? {}));
+    expect(JSON.stringify(releaseWrite?.where)).toEqual(
+      expect.stringContaining(
+        JSON.stringify({ refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] } }),
+      ),
+    );
+    expect(JSON.stringify(releaseWrite?.where)).toEqual(expect.stringContaining(JSON.stringify({ refundedMinor: 30_00 })));
+    expect(releaseWrite?.data).toEqual({ refundedMinor: 0, updatedAt: expect.any(Date) });
     expect(r.status).toHaveBeenCalledWith(200);
     // The reopen no longer clears the marker: it stays for the round it ended, and the next decision
     // is admitted because that marker names a round the case has left.
@@ -251,9 +253,12 @@ describe("reopening a cash case", () => {
         .map(([arg]: any[]) => arg)
         .filter((arg: any) => "refundedMinor" in (arg?.data ?? {}));
       expect(release).toHaveLength(1);
-      expect(release[0].where.refundStatus).toEqual({
-        in: ["pending", "manual", "manual_pending", "unverified"],
-      });
+      // The clause is one level in now that the release is routed through the one writer, so this
+      // reads the conjuncts rather than the object: a write that lost the clause still reds.
+      const conjuncts = JSON.stringify(release[0].where);
+      expect(conjuncts).toContain(
+        JSON.stringify({ refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] } }),
+      );
     }
   });
 

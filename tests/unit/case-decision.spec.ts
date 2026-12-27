@@ -4681,13 +4681,36 @@ describe("a release never lowers a refunded row (row 2035)", () => {
     ...over,
   });
 
-  const honouringWrite = (row: any) => async (args: any) => {
-    const where = args?.where ?? {};
-    const required = where?.refundStatus?.in;
-    if (Array.isArray(required) && !required.includes(row.refundStatus)) return { count: 0 };
-    if (where?.refundedMinor !== undefined && Number(where.refundedMinor) !== Number(row.refundedMinor)) {
-      return { count: 0 };
+  // Reads a where the way the engine does, as far as these cases need: the conjuncts of an `AND`
+  // list are each honoured, because a write routed through the chokepoint carries its status
+  // clause one level in. A mock that read only the top level would let a refunded row through a
+  // clause it never saw, which is the failure this helper exists to catch.
+  const holdingClauseIn = (where: any): string[] | undefined => {
+    if (!where || typeof where !== "object") return undefined;
+    if (Array.isArray(where.refundStatus?.in)) return where.refundStatus.in;
+    if (Array.isArray(where.AND)) {
+      for (const clause of where.AND) {
+        const found = holdingClauseIn(clause);
+        if (found) return found;
+      }
     }
+    return undefined;
+  };
+
+  const honoursClause = (clause: any, row: any): boolean => {
+    if (!clause || typeof clause !== "object") return true;
+    if (Array.isArray(clause.AND)) return clause.AND.every((inner: any) => honoursClause(inner, row));
+    const required = clause?.refundStatus?.in;
+    if (Array.isArray(required) && !required.includes(row.refundStatus)) return false;
+    if (typeof clause?.refundStatus === "string" && clause.refundStatus !== row.refundStatus) return false;
+    if (clause?.refundedMinor !== undefined && typeof clause.refundedMinor !== "object") {
+      if (Number(clause.refundedMinor) !== Number(row.refundedMinor)) return false;
+    }
+    return true;
+  };
+
+  const honouringWrite = (row: any) => async (args: any) => {
+    if (!honoursClause(args?.where ?? {}, row)) return { count: 0 };
     Object.assign(row, args?.data ?? {});
     return { count: 1 };
   };
@@ -4750,6 +4773,59 @@ describe("a release never lowers a refunded row (row 2035)", () => {
     },
   );
 
+  it("lands the lost-chargeback release on the row it priced from, and the row is what says so", async () => {
+    // The claim this site passes is `reserved`, the figure the transaction read. This case proves
+    // it is the figure the row carries: `expectMinor: reserved - 1` makes the write match nothing,
+    // the close throws, and the row keeps its 80.00. The throw alone cannot tell you which
+    // happened - a refused release and a wrong claim throw the same sentence - so the row is the
+    // witness, and it is asserted after the drive rather than beside it.
+    const lostAt = new Date("2026-12-07T09:00:00Z");
+    const row = arrange(
+      storedOrder({ refundedMinor: 80_00, refundStatus: "manual_pending", chargebackLostAt: lostAt, chargebackLostMinor: 80_00 }),
+    );
+    // The case has to be open with its refund still reserved: a decided case answers
+    // `alreadyDecided` and never reaches the decision's release at all, which is how the first
+    // version of this case stayed green while touching nothing.
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "open",
+      refundStatus: "manual_pending",
+      decisionAmountMinor: 80_00,
+    });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: true });
+    expect(row.refundedMinor).toBe(0);
+  });
+
+  it("refuses the lost-chargeback release when the row moved under the claim, and leaves it where it is", async () => {
+    // The reviewer's drive at this site: the transaction read 80.00 and priced the release from it,
+    // the row is at 60.00 when the writer reads it, and the write must match nothing. Without the
+    // claim - `claimless: true` - the same drive lands 0 on it, taking the reservation off a row
+    // that is not the one it was priced from. The row is the witness again.
+    const lostAt = new Date("2026-12-07T09:00:00Z");
+    const row = arrange(
+      storedOrder({ refundedMinor: 80_00, refundStatus: "manual_pending", chargebackLostAt: lostAt, chargebackLostMinor: 80_00 }),
+    );
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "open",
+      refundStatus: "manual_pending",
+      decisionAmountMinor: 80_00,
+    });
+    const rowAtWrite = { ...row, refundedMinor: 60_00 };
+    prisma.__tx.orders.findUnique.mockResolvedValueOnce({ ...row }).mockResolvedValue(rowAtWrite);
+    prisma.__tx.orders.updateMany.mockImplementation(honouringWrite(rowAtWrite));
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    // The refusal, which is the same sentence a status miss and a wrong claim return - and then the
+    // row, which is the only thing that tells them apart.
+    expect(result).toMatchObject({ ok: false, reason: "decision_not_recorded" });
+    expect(rowAtWrite.refundedMinor).toBe(60_00);
+  });
+
   it("refuses the re-decision release when the row became refunded inside the transaction", async () => {
     // Site 2's window: the guards that refuse a "refunded" row read the order outside the
     // transaction (:1353), and this release reads `freshOrder` inside it. A refund landing
@@ -4781,7 +4857,7 @@ describe("a release never lowers a refunded row (row 2035)", () => {
     expect(result).toMatchObject({ ok: false, code: 409, reason: "decision_not_recorded" });
     // Nothing was lowered: the figure the readers price is where it was.
     expect(refundedInside.refundedMinor).toBe(30_00);
-    expect(prisma.__tx.orders.updateMany.mock.calls.every((c: any[]) => c[0]?.where?.refundStatus?.in)).toBe(true);
+    expect(prisma.__tx.orders.updateMany.mock.calls.every((c: any[]) => holdingClauseIn(c[0]?.where))).toBe(true);
   });
 
   it("refuses the helper's release on a refunded row too, so the helper is not the way round it", async () => {

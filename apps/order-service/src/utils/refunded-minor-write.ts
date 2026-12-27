@@ -5,25 +5,56 @@ import { sameNumberAsRead } from "./order-refund-record";
 // worth having.
 //
 // `orders.refundedMinor` is money COMMITTED to a refund: it rises when a decision or a payout
-// reserves an amount, and it falls when a reservation comes back off. Eleven statements across five
-// files write it today - five of them lowering arithmetic and six absolute sets - and each of the
-// absolute sets is safe only because its own `where` carries a claim. That is the class of safety
-// this writer replaces: a claim about a clause is not a property of the figure, and the scan that
-// was meant to read these writes cannot judge a value at all.
+// reserves an amount, and it falls when a reservation comes back off.
+//
+// Where it is written, by reading the tree rather than by counting a name. A number does not belong
+// here: this file said "eleven statements across five files" and that count was quoted back as the
+// census of the column, while the guard's five lowering sites were a different population that
+// neither contained nor was contained by it. What follows is the list and the reason each site is
+// not routed, which is what a reader can check.
+//
+//   - Routed: `case-decision.ts:2745` and `order-refund-record.ts:1473`, the two lowering sites
+//     whose claim is a read inside the caller's transaction, whose floor is the row's own marker,
+//     and whose `data` carries no marker.
+//   - Cannot route at all, because the figure is an increment: `order-refund-record.ts:1327` and
+//     `:1772`. This writer takes a number, so routing one would convert an add into a read and set.
+//   - Cannot route yet, because the claim it writes under was read BEFORE the transaction opened:
+//     `settle-pending-refund.ts:980` and `:1560`, the data builders at `orders.ts:6770` and
+//     `:10666`, `controllers/order/reconciliation.ts:1282`, and the descriptor at
+//     `reconciliation-refund-write.ts:204`. This writer's pin is on its own read inside the
+//     transaction, which is a later instant, so it cannot reproduce that claim; on a row that moved
+//     in the window it would write a figure priced from the stale read rather than match nothing.
+//   - Cannot route yet, because the same call writes `refundStatus`: `case-decision.ts:988`. The
+//     refund-status census (`scripts/check-refund-status-one-writer.js`) reads the `data` of orders
+//     writes, and a status written through this writer is a statement it cannot see.
+//   - Cannot route yet, because the same call writes the settled marker through `data`, which this
+//     writer refuses by name (`data_names_the_marker`): `case-decision.ts:1523` and `orders.ts:3480`.
+//     `settledMarkerFor` writes `refundSettledMinor: { increment: input.amountMovedMinor }`
+//     (`order-refund-record.ts:698`), so the marker moves by an amount of its own while the figure
+//     is set to another, and one statement through this writer cannot state both.
+//   - Excluded by name rather than by shape, and the one site in the census that silently does
+//     nothing and returns success: `orders.ts:9062`, the fill-from-nothing in the manual settle. Its
+//     where is `OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }]` and a miss only
+//     skips the log entry below it, so its where is the whole of its safety and it cannot be routed
+//     until its caller can tell a miss from a refusal.
+//
+// The class of safety this writer replaces: a claim about a clause is not a property of the figure.
+// Each site's `where` carried a claim on the figure, and the scan that reads these writes cannot
+// judge a value at all.
 //
 // What it refuses, and why two rules rather than a permission bit:
 //
 //   1. A figure below the money that actually moved (`refundSettledMinor`). No argument permits
 //      that. It is the floor every lowering site in the tree already computes by hand, so the rule
-//      states once what five call sites were each spelling out.
+//      states once what those call sites were each spelling out.
 //   2. A figure below the row's current one, unless the caller states the floor it is lowering to
 //      AND that floor is the settled marker this writer reads. A boolean "allow lower" would be
-//      carried by five of the eleven writes, and a sixth site copying any of them would inherit it
-//      without inheriting the reasoning. A floor has to match the row, so copying a sibling's line
+//      carried by every lowering write, and a site copying any of them would inherit it without
+//      inheriting the reasoning. A floor has to match the row, so copying a sibling's line
 //      is not enough: the copied number is checked against the row it lands on.
 //
-// A raise needs no argument, which is the common case: the six absolute sets that only ever fill a
-// figure from nothing are unchanged by this writer and cannot be refused by it.
+// A raise needs no argument, which is the common case: a site that only ever fills a figure from
+// nothing is unchanged by this writer and cannot be refused by it.
 //
 // The price, said here rather than discovered in review: the writer reads the row inside the
 // caller's transaction, so each write costs one indexed read on the money path. `updateMany` does
@@ -52,6 +83,8 @@ export type RefundedMinorRefusal =
   | "value_is_not_a_figure"
   /** The floor stated is not a number, so it cannot be the row's marker. */
   | "floor_is_not_a_figure"
+  /** The figure the caller priced from is not a number, so it cannot be pinned. */
+  | "claim_is_not_a_figure"
   /** The row moved between the read and the write: the claim no longer matches. */
   | "conflict";
 
@@ -77,12 +110,31 @@ export type RefundedMinorWriteResult =
 const whole = (value: number | null | undefined): number => Math.max(0, Math.round(Number(value ?? 0)));
 
 /**
+ * What the caller's own arithmetic was priced from.
+ *
+ * A site used to carry this as a `where` clause - `refundedMinor: reserved`, or
+ * `sameNumberAsRead("refundedMinor", fresh?.refundedMinor)` - and this writer refused that clause
+ * by name, because a second claim on a column the writer pins can only agree or fight. Moving the
+ * claim in is the answer: it becomes a conjunct of the same `AND` the writer pins, so the write
+ * lands only on a row that still carries what the caller priced from, and the site keeps the
+ * protection it had instead of trading it for the writer's later read.
+ *
+ * It is required, and a caller with no figure claim says so with `claimless` rather than by
+ * omitting it: a site that reads the figure and then lets the writer pin only its own later read
+ * has lost the claim it was written under, and that is the defect this argument exists to prevent.
+ */
+export type RefundedMinorClaim =
+  | { expectMinor: number | null; claimless?: never }
+  | { claimless: true; expectMinor?: never };
+
+/**
  * Write the committed refund figure on one order, refusing the two ways it can go wrong.
  *
  * `where` and `data` are the caller's own: the claim the write runs under (ids, the status a
- * reservation sits in) and everything else the same call writes beside the figure. The two figures
- * this writer read are pinned as conjuncts of the same claim, so a row that moved between the read
- * and the write makes the update match nothing rather than overwrite.
+ * reservation sits in) and everything else the same call writes beside the figure. The figures
+ * this writer read - and the one the caller read, through `expectMinor` - are pinned as conjuncts
+ * of the same claim, so a row that moved between a read and the write makes the update match
+ * nothing rather than overwrite.
  *
  * Rule 1 - nothing below the money that moved - holds on rows whose `refundedMinor` was at or above
  * `refundSettledMinor` when it was read. On a legacy row whose figure sits below its marker, an arm
@@ -101,10 +153,11 @@ export const writeRefundedMinor = async (input: {
   /**
    * What this write is lowering to, for a lowering write only. Must be the row's
    * `refundSettledMinor`: the writer reads it and refuses a floor that disagrees, because a floor
-   * that is not the row's own is a figure copied from somewhere the claim does not hold.
+   * that is not the row's own is a figure copied from somewhere the claim does not hold. Pass the
+   * marker as `whole()` reads it - a row with no marker is `0`, not `null`.
    */
   atLeastMinor?: number | null;
-}): Promise<RefundedMinorWriteResult> => {
+} & RefundedMinorClaim): Promise<RefundedMinorWriteResult> => {
   const fresh = await input.tx.orders.findUnique({
     where: { id: input.orderId },
     select: { refundedMinor: true, refundSettledMinor: true },
@@ -219,12 +272,30 @@ export const writeRefundedMinor = async (input: {
     sameNumberAsRead("refundedMinor", fresh?.refundedMinor ?? null),
     sameNumberAsRead("refundSettledMinor", fresh?.refundSettledMinor ?? null),
   ];
+  // The caller's own figure claim, as a conjunct of the same `AND`. It is pinned the way the site
+  // pinned it (`sameNumberAsRead`, so an absent figure is the unset-or-null clause rather than a
+  // bare null that matches nothing on Mongo), and it is added before the caller's `where` so a
+  // caller cannot reach the write with a claim on the figure it did not state.
+  if (input.claimless !== true) {
+    const expected = input.expectMinor ?? null;
+    if (expected !== null && !Number.isFinite(Number(expected))) {
+      return {
+        ok: false,
+        reason: "claim_is_not_a_figure",
+        previousMinor,
+        settledMinor,
+        requestedMinor,
+      };
+    }
+    claim.push(sameNumberAsRead("refundedMinor", expected));
+  }
+
   const callerWhere = input.where ?? {};
   if (Object.keys(callerWhere).length > 0) {
     // Refused rather than merged. The writer pins what it read, so a caller's second clause on the
     // same column can only agree, which is redundant, or disagree, which makes a write that can
-    // never match and reads as a conflict nobody can clear. Three of the eleven sites carry
-    // `refundedMinor` in their where today and lose it when they are routed.
+    // never match and reads as a conflict nobody can clear. A caller with a claim on the figure
+    // passes `expectMinor` instead, which the writer turns into a conjunct of the same claim.
     const nested = Array.isArray(callerWhere.AND) ? callerWhere.AND : [];
     const named = ["refundedMinor", "refundSettledMinor"].filter(
       (field) =>

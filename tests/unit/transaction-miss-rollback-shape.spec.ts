@@ -90,6 +90,10 @@ const HELPER_BODIES = helperBodies();
 const HELPER_WRITES: Record<string, string[]> = {
   // order-refund-record.ts: the guarded decrement of the order's committed figure.
   releaseRefundedMinor: ["orders.updateMany"],
+  // refunded-minor-write.ts: the one writer of the order's committed refund figure. A site routed
+  // through it writes `orders` through this helper rather than through its own call, so the arm's
+  // own list loses that write and this map is what keeps it counted.
+  writeRefundedMinor: ["orders.updateMany"],
   // wallet-lock.ts: the serialization point, an upsert on the shop's lock row.
   bumpWalletLock: ["wallet_locks.upsert"],
   // order-events.ts: the guarded order write, then the event append after it matches.
@@ -224,7 +228,7 @@ const SITES: Site[] = [
       "order_cases.updateMany#1",
     ],
     reason:
-      "The decision moves the case row last, and four guarded order writes can have run before it: the lost-chargeback branch's reservation release, its notice re-arm and its status clear, and the refundedMinor increment recordRefundedMinor makes. Only the branch the row takes runs, so the set is the worst case over them, which is the right question for a return: it commits whatever ran. A miss throws CASE_MOVED, so the increment and the event above it and the ledger row beside it never commit over a case another decision owns.",
+      "The decision moves the case row last, and three guarded order writes can have run before it: the lost-chargeback branch's notice re-arm, its status clear, and the refundedMinor increment recordRefundedMinor makes. Only the branch the row takes runs, so the set is the worst case over them, which is the right question for a return: it commits whatever ran. A miss throws CASE_MOVED, so the increment and the event above it and the ledger row beside it never commit over a case another decision owns. The branch's reservation release is not in this list because it is not the arm's own call any more: it goes through writeRefundedMinor, which the helper map above resolves to the same orders write, so a return still commits it and the map is where that is counted.",
   },
   {
     file: "apps/order-service/src/controllers/order/reconciliation.ts",

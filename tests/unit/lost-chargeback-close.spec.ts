@@ -323,20 +323,26 @@ describe("closing a lost chargeback", () => {
     // The release asked for a holding state, not for the value it read. It writes the floored
     // figure as an absolute number rather than a decrement, so the where has to pin both
     // numbers it was priced from - the committed figure and the settled marker.
+    // The write is the chokepoint's now, so its claim is a list of conjuncts rather than one
+    // object: the status clause and the marker pin are one level in, and the figure is the
+    // `data` the writer hands to its own `updateMany`. This reads the list, so a release that
+    // lost either clause still reds.
     const release = db.orders.updateMany.mock.calls
       .map((c: any[]) => c[0])
-      .find((args: any) => args?.where?.refundStatus && typeof args.data?.refundedMinor === "number");
+      .find((args: any) => typeof args?.data?.refundedMinor === "number");
     expect(release).toBeDefined();
     expect(release.data.refundedMinor).toBe(0);
+    const claim = Array.isArray(release.where.AND) ? release.where.AND : [release.where];
     // An absent marker is pinned as the two-arm OR every optional column filter uses, so the
     // release cannot floor against a marker written between the read and the write.
-    expect(release.where.OR).toEqual([
-      { refundSettledMinor: null },
-      { refundSettledMinor: { isSet: false } },
-    ]);
-    expect(release.where.refundStatus).toEqual({
-      in: ["pending", "manual", "manual_pending", "unverified"],
+    expect(claim).toContainEqual({
+      OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }],
     });
+    expect(claim).toContainEqual({
+      refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] },
+    });
+    // And the figure it was priced from is still a conjunct of the same claim, not a comment.
+    expect(claim).toContainEqual({ refundedMinor: 10000 });
   });
 
   it("keeps the committed figure at money that already moved", async () => {

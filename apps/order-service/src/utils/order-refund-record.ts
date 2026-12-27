@@ -1463,24 +1463,31 @@ export const releaseRefundedMinor = async (input: {
   // case to be `manual_pending` before it releases, and the lost-chargeback close in
   // reconciliation.ts, whose reservation arm runs only on that state - so no caller needs a
   // state outside the set.
-  const written = await input.tx.orders.updateMany({
-    where: {
-      id: input.orderId,
-      refundedMinor: recorded,
-      ...sameNumberAsRead("refundSettledMinor", fresh?.refundSettledMinor),
-      refundStatus: reservationHoldingStatusClause(fresh?.refundStatus),
-    },
-    // An absolute write rather than a decrement, because the floor is a figure rather than an
-    // amount: the where above pins both numbers this was priced from, so two writers cannot
-    // race one correction.
-    data: { refundedMinor: nextTotal, updatedAt: new Date() },
+  // Routed through the one writer, which is where the figure's floor lives now. Required lazily
+  // rather than imported at the top: this module builds the Prisma client at load, and the writer
+  // imports `sameNumberAsRead` from here, so a top-level import would make the cycle resolve
+  // against a half-initialised module. Same pattern as `providerRefundWrite` in
+  // reconciliation-refund-write.ts.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { writeRefundedMinor } = require("./refunded-minor-write") as typeof import("./refunded-minor-write");
+  const written = await writeRefundedMinor({
+    tx: input.tx,
+    orderId: input.orderId,
+    // The figure this release was priced from, moved out of the where and into the writer's own
+    // claim; the marker it was floored against is the writer's pin, and `atLeastMinor` is that
+    // marker as `whole()` reads it.
+    expectMinor: recorded,
+    where: { refundStatus: reservationHoldingStatusClause(fresh?.refundStatus) },
+    value: nextTotal,
+    atLeastMinor: movedMinor,
+    data: { updatedAt: new Date() },
   });
   // A conflict can only be the status arm in practice. The figure arm compares an Int with the
   // integer it rounds to, so it misses only for a stored value that is not a whole number -
   // and through Prisma that row cannot be written at all: a raw insert of 3000.5 is data
   // corruption, not a state this app produces. That is why the caller's sentence names the
   // status the row carries and not the figure, and why the figure is not added to this return.
-  if (written?.count === 0) return { ok: false, reason: "conflict", refundStatus: fresh?.refundStatus ?? null };
+  if (!written.ok) return { ok: false, reason: "conflict", refundStatus: fresh?.refundStatus ?? null };
   // What actually came off, which is not always what the caller asked for: the floor above keeps
   // money that moved on the row, so a release larger than the difference between the reservation and
   // the marker releases only the difference. The log carries the movement for the same reason

@@ -82,6 +82,12 @@ const walk = (dir: string, out: string[] = []): string[] => {
 
 const WRITE_CALLS = new Set(["update", "updateMany", "create", "upsert"]);
 
+/** The one writer the sites are routed through. A call to it writes the column, so it is a site:
+ *  the figure is its `value`, and the claim it runs under is its `where`. Without this the walk
+ *  loses a site the moment the site is routed, and a population that shrinks silently is the
+ *  failure this scan exists to prevent - applied to the scan itself. */
+const CHOKEPOINT = "writeRefundedMinor";
+
 type Judgement = { lowering: boolean; expr: string; why?: string; node?: ts.Expression };
 
 const propertyOf = (object: ts.ObjectLiteralExpression, name: string) =>
@@ -326,6 +332,25 @@ const sitesInFile = (file: string, source: ts.SourceFile): Site[] => {
   const found: Site[] = [];
   const context = fileFunctions(source);
   const visit = (node: ts.Node) => {
+    if (
+      ts.isCallExpression(node) &&
+      (node.expression.getText().split(".").pop() ?? "") === CHOKEPOINT &&
+      node.arguments[0] &&
+      ts.isObjectLiteralExpression(node.arguments[0])
+    ) {
+      // The chokepoint takes the figure as `value` rather than as a `refundedMinor` property, and
+      // the expression it is given is the same one the site used to write directly - so it is
+      // judged by the same rules, and a site that moves into the writer keeps its place here.
+      const payload = node.arguments[0];
+      const figure = valueOf(payload, "value");
+      const whereValue = valueOf(payload, "where");
+      const where = whereValue ? resolveObject(whereValue, context, 0) : null;
+      if (figure) {
+        const judgement = judge(figure, context);
+        const line = source.getLineAndCharacterOfPosition(figure.getStart()).line + 1;
+        found.push({ file: relative(ROOT, file), line, scope: scopeOf(figure), where, judgement, context });
+      }
+    }
     if (
       ts.isCallExpression(node) &&
       WRITE_CALLS.has(node.expression.getText().split(".").pop() ?? "") &&

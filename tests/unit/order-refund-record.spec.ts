@@ -14,6 +14,17 @@ import {
 } from "../../apps/order-service/src/utils/order-refund-record";
 import { asTransactionClient, asTransactionHandle } from "../helpers/interactive-transaction-fixture";
 
+/** The where as the list of conjuncts the write runs under. The release is routed through the one
+ *  writer, which builds its claim as an `AND` of pins rather than one spread object - the same
+ *  clauses, one level in - so a case that read the object would stop pinning them and go green on
+ *  a write that lost its status clause. */
+const clausesOf = (where: any): any[] => {
+  if (!where || typeof where !== "object") return [];
+  const { AND, ...rest } = where as any;
+  const own = Object.keys(rest).length > 0 ? [rest] : [];
+  return Array.isArray(AND) ? [...own, ...AND.flatMap((clause: any) => clausesOf(clause))] : [where];
+};
+
 describe("orderTotalMinor", () => {
   // An absent total is not a total of zero: `Number(null)` is 0, so this used to price a row that
   // carried no figure as "this order charged nothing" - a claim about money made from a read that
@@ -63,7 +74,25 @@ describe("refundRecord", () => {
 });
 
 describe("releaseRefundedMinor", () => {
-  const txWith = (recorded: number, written = 1, settled: number | null = null) =>
+  /**
+   * A transaction whose row can differ between the site's read and the writer's.
+   *
+   * `releaseRefundedMinor` reads the row, prices the release from it, and hands the figure to the
+   * one writer, which reads the row again. In production those two reads are one transaction and
+   * one snapshot, so `rowAtWrite` exists only for the cases below - and it is the only way to see
+   * that the claim the site passes is doing any work: with the row moved under it, the write must
+   * match nothing and leave the row where it is, rather than land a figure priced from the stale
+   * read. Without it every read answers `recorded` and every write answers `written`, which is
+   * what the rest of this file wants.
+   */
+  const txWith = (
+    recorded: number,
+    written = 1,
+    settled: number | null = null,
+    rowAtWrite: { refundedMinor: number } | null = null,
+  ) => {
+    let reads = 0;
+    return (
     // A transaction handle rather than a type cast: the release now appends the movement it made,
     // and the event writer refuses a client that is not an interactive transaction. The log model
     // and the version answer are what that append needs; `stateVersion: 0` is the row these
@@ -75,14 +104,26 @@ describe("releaseRefundedMinor", () => {
         // It reads the settled marker too: the committed figure may not be released below money
         // that actually moved, and the marker is the record of that money.
         findUnique: jest.fn(async () => ({
-          refundedMinor: recorded,
+          refundedMinor: rowAtWrite && reads++ > 0 ? rowAtWrite.refundedMinor : recorded,
           refundStatus: "manual_pending",
           refundSettledMinor: settled,
           stateVersion: 0,
           stateProjection: null,
           lastEventAt: null,
         })),
-        updateMany: jest.fn(async () => ({ count: written })),
+        updateMany: jest.fn(async (args: any) => {
+          if (!rowAtWrite) return { count: written };
+          // The claim the site passed, read the way the engine reads it: a conjunct naming the
+          // figure has to match the row the write lands on, or the write matches nothing.
+          const claim = Array.isArray(args?.where?.AND) ? args.where.AND : [args?.where];
+          for (const clause of claim) {
+            if (clause && typeof clause === "object" && "refundedMinor" in clause) {
+              if (Number((clause as any).refundedMinor) !== Number(rowAtWrite.refundedMinor)) return { count: 0 };
+            }
+          }
+          Object.assign(rowAtWrite, args?.data ?? {});
+          return { count: 1 };
+        }),
       },
       order_events: {
         create: jest.fn(async (args: any) => args?.data ?? {}),
@@ -90,7 +131,38 @@ describe("releaseRefundedMinor", () => {
         findMany: jest.fn(async () => []),
       },
       $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
-    }));
+    }))
+    );
+  };
+
+  it("lands the release on the row it priced from, and the row is what says so", async () => {
+    // The claim this site passes is the figure it priced from, and this is the case that proves
+    // the claim is the one the row carries: a claim off by one piastre - `expectMinor: recorded - 1`
+    // - makes the write match nothing, the release answer conflict, and the row stay at 50.00.
+    // Asserting the return alone would not see it, because a refused release and a wrong claim
+    // return the same sentence; the row is the witness.
+    const rowAtWrite = { refundedMinor: 50_00 };
+    const tx = txWith(50_00, 1, null, rowAtWrite);
+
+    const result = await releaseRefundedMinor({ tx, orderId: "order-1", amountMinor: 5_00, discriminator: "case-decision:case-1:released", actorType: "admin" });
+
+    expect(result).toEqual({ ok: true, refundedTotal: 45_00, movementMinor: -5_00 });
+    expect(rowAtWrite.refundedMinor).toBe(45_00);
+  });
+
+  it("refuses when the row moved under the claim, and leaves it where it is", async () => {
+    // The reviewer's drive: the site read 50.00, the row is at 40.00 when the writer reads it, and
+    // the site asks for 5.00 back. With the claim in place the write matches nothing and the row
+    // stays at 40.00. Without it - `claimless: true` - the same drive writes 45.00 onto a row
+    // holding 40.00: a raise dressed as a release, priced from the stale read.
+    const rowAtWrite = { refundedMinor: 40_00 };
+    const tx = txWith(50_00, 1, null, rowAtWrite);
+
+    const result = await releaseRefundedMinor({ tx, orderId: "order-1", amountMinor: 5_00, discriminator: "case-decision:case-1:released", actorType: "admin" });
+
+    expect(result).toEqual({ ok: false, reason: "conflict", refundStatus: "manual_pending" });
+    expect(rowAtWrite.refundedMinor).toBe(40_00);
+  });
 
   it("takes the reservation back off the order", async () => {
     const tx = txWith(80_00);
@@ -101,17 +173,21 @@ describe("releaseRefundedMinor", () => {
     // The write moved from a decrement to an absolute figure when the floor landed: the result
     // is `max(recorded - amount, marker)`, and the where pins both figures it was priced from,
     // so a settle landing between the read and the write makes it match nothing.
-    expect(tx.orders.updateMany).toHaveBeenCalledWith({
-      // Row 2035: the write is a compare-and-set on the state it read as well as the figures,
-      // so a row the provider has refunded cannot be lowered.
-      where: {
-        id: "order-1",
-        refundedMinor: 80_00,
-        OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }],
-        refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] },
-      },
-      data: { refundedMinor: 50_00, updatedAt: expect.any(Date) },
-    });
+    // Row 2035: the write is a compare-and-set on the state it read as well as the figures, so a
+    // row the provider has refunded cannot be lowered. The claim is the writer's now, which builds
+    // it as a list of conjuncts: the same clauses, read as the list rather than as one object.
+    const call = tx.orders.updateMany.mock.calls
+      .map(([arg]: any[]) => arg)
+      .find((arg: any) => "refundedMinor" in (arg?.data ?? {}));
+    expect(call.data).toEqual({ refundedMinor: 50_00, updatedAt: expect.any(Date) });
+    expect(clausesOf(call.where)).toEqual(
+      expect.arrayContaining([
+        { id: "order-1" },
+        { refundedMinor: 80_00 },
+        { OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] },
+        { refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] } },
+      ]),
+    );
   });
 
   it("does not release below money that already moved", async () => {
@@ -124,15 +200,18 @@ describe("releaseRefundedMinor", () => {
     // 20.00 rise and the log records a commitment rather than a release. Signed, because a caller
     // that read only "how much came off" would have to guess the direction.
     expect(result).toEqual({ ok: true, refundedTotal: 100_00, movementMinor: 20_00 });
-    expect(tx.orders.updateMany).toHaveBeenCalledWith({
-      where: {
-        id: "order-1",
-        refundedMinor: 80_00,
-        refundSettledMinor: 100_00,
-        refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] },
-      },
-      data: { refundedMinor: 100_00, updatedAt: expect.any(Date) },
-    });
+    const call = tx.orders.updateMany.mock.calls
+      .map(([arg]: any[]) => arg)
+      .find((arg: any) => "refundedMinor" in (arg?.data ?? {}));
+    expect(call.data).toEqual({ refundedMinor: 100_00, updatedAt: expect.any(Date) });
+    expect(clausesOf(call.where)).toEqual(
+      expect.arrayContaining([
+        { id: "order-1" },
+        { refundedMinor: 80_00 },
+        { refundSettledMinor: 100_00 },
+        { refundStatus: { in: ["pending", "manual", "manual_pending", "unverified"] } },
+      ]),
+    );
   });
 
   it("does not take it twice", async () => {

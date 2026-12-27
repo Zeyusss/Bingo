@@ -1,16 +1,15 @@
 // The one writer of an order's committed refund figure, and the two refusals it exists for.
 //
-// The row's finding: eleven statements across five files write `refundedMinor`, five of them
-// lowering arithmetic and six absolute sets, and each absolute set is safe only because its own
-// `where` carries a claim. A claim about a clause is not a property of the figure, and the static
-// scan that was meant to read these writes cannot judge a value at all.
+// The row's finding: the column has many writers and no single one of them, and each site's safety
+// is a claim in its own `where`. A claim about a clause is not a property of the figure, and the
+// static scan that was meant to read these writes cannot judge a value at all.
 //
 // So the check moved to the write: a figure below the money that actually moved is refused with no
 // argument, and a figure below the row's own is refused unless the caller states the floor it is
 // lowering to and that floor is the settled marker this writer reads. The second rule is why a
-// permission bit would not do - five of the eleven writes lower legitimately, so a sixth site
-// copying one of them would inherit a flag without inheriting the reasoning. A floor has to match
-// the row, and a copied number does not.
+// permission bit would not do - several sites lower legitimately, so the next one copying any of
+// them would inherit a flag without inheriting the reasoning. A floor has to match the row, and a
+// copied number does not.
 jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: { orders: {}, order_events: {}, ledger_entries: {} } }));
 
 import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
@@ -49,6 +48,7 @@ describe("a lowering write of refundedMinor", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
     const result = await writeRefundedMinor({
+      claimless: true,
       tx: handle,
       orderId: "o1",
       where: CLAIM,
@@ -67,6 +67,7 @@ describe("a lowering write of refundedMinor", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
     const result = await writeRefundedMinor({
+      claimless: true,
       tx: handle,
       orderId: "o1",
       where: CLAIM,
@@ -96,6 +97,7 @@ describe("a lowering write of refundedMinor", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
     const result = await writeRefundedMinor({
+      claimless: true,
       tx: handle,
       orderId: "o1",
       where: CLAIM,
@@ -116,6 +118,7 @@ describe("a lowering write of refundedMinor", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
     const result = await writeRefundedMinor({
+      claimless: true,
       tx: handle,
       orderId: "o1",
       where: CLAIM,
@@ -133,6 +136,7 @@ describe("a write that does not lower the figure", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 10000, refundSettledMinor: 0 }));
 
     const result = await writeRefundedMinor({
+      claimless: true,
       tx: handle,
       orderId: "o1",
       where: CLAIM,
@@ -148,6 +152,7 @@ describe("a write that does not lower the figure", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 0 }));
 
     const refused = await writeRefundedMinor({
+      claimless: true,
       tx: handle,
       orderId: "o1",
       where: CLAIM,
@@ -157,6 +162,7 @@ describe("a write that does not lower the figure", () => {
     expect(writes).toEqual([]);
 
     const allowed = await writeRefundedMinor({
+      claimless: true,
       tx: handle,
       orderId: "o1",
       where: CLAIM,
@@ -175,6 +181,7 @@ describe("a row that moves between the read and the write", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }), 0);
 
     const result = await writeRefundedMinor({
+      claimless: true,
       tx: handle,
       orderId: "o1",
       where: CLAIM,
@@ -203,7 +210,7 @@ describe("a row that moves between the read and the write", () => {
     // the call's own argument, because the shape is the thing being pinned.
     const { handle } = transaction(row({ refundedMinor: null, refundSettledMinor: null }));
 
-    const result = await writeRefundedMinor({ tx: handle, orderId: "o1", value: 50000 });
+    const result = await writeRefundedMinor({ claimless: true, tx: handle, orderId: "o1", value: 50000 });
 
     expect(result).toMatchObject({ ok: true, previousMinor: 0, writtenMinor: 50000, lowered: false });
     expect(handle.orders.updateMany).toHaveBeenCalledWith({
@@ -224,6 +231,7 @@ describe("a row that moves between the read and the write", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 0 }));
 
     const result = await writeRefundedMinor({
+      claimless: true,
       tx: handle,
       orderId: "o1",
       where: { refundedMinor: 0, refundSettledMinor: 0 },
@@ -247,6 +255,7 @@ describe("a row that moves between the read and the write", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 0 }));
 
     const result = await writeRefundedMinor({
+      claimless: true,
       tx: handle,
       orderId: "o1",
       where: { AND: [{ refundedMinor: 0 }] },
@@ -270,6 +279,7 @@ describe("a row that moves between the read and the write", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
     const result = await writeRefundedMinor({
+      claimless: true,
       tx: handle,
       orderId: "o1",
       value: 20000,
@@ -290,7 +300,7 @@ describe("a row that moves between the read and the write", () => {
     // value-shaped rule passes them and the write lands a figure no rule judged. Refused by name.
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
-    const result = await writeRefundedMinor({ tx: handle, orderId: "o1", value: value as any });
+    const result = await writeRefundedMinor({ claimless: true, tx: handle, orderId: "o1", value: value as any });
 
     expect(result).toMatchObject({ ok: false, reason: "value_is_not_a_figure" });
     expect(writes).toEqual([]);
@@ -303,6 +313,7 @@ describe("a row that moves between the read and the write", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
     const result = await writeRefundedMinor({
+      claimless: true,
       tx: handle,
       orderId: "o1",
       value: 20000,
@@ -323,6 +334,7 @@ describe("a row that moves between the read and the write", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
     const result = await writeRefundedMinor({
+      claimless: true,
       tx: handle,
       orderId: "o1",
       value: 50000,
@@ -340,6 +352,7 @@ describe("a row that moves between the read and the write", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
     const result = await writeRefundedMinor({
+      claimless: true,
       tx: handle,
       orderId: "o1",
       value: 20000,
@@ -358,6 +371,7 @@ describe("a row that moves between the read and the write", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
     const result = await writeRefundedMinor({
+      claimless: true,
       tx: handle,
       orderId: "o1",
       value: 50000,
@@ -368,6 +382,7 @@ describe("a row that moves between the read and the write", () => {
 
     const cleared = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
     const clearedResult = await writeRefundedMinor({
+      claimless: true,
       tx: cleared.handle,
       orderId: "o1",
       value: 50000,
@@ -382,7 +397,7 @@ describe("a row that moves between the read and the write", () => {
     // the pins, so nothing in the object can override what the writer read.
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 0 }));
 
-    await writeRefundedMinor({ tx: handle, orderId: "o1", where: CLAIM, value: 50000 });
+    await writeRefundedMinor({ claimless: true, tx: handle, orderId: "o1", where: CLAIM, value: 50000 });
 
     expect(writes[0].where).toEqual({
       id: "o1",
@@ -398,9 +413,70 @@ describe("a row that moves between the read and the write", () => {
   it("refuses an order that is not there, having judged nothing", async () => {
     const { handle, writes } = transaction(null);
 
-    const result = await writeRefundedMinor({ tx: handle, orderId: "missing", value: 100, atLeastMinor: 0 });
+    const result = await writeRefundedMinor({ claimless: true, tx: handle, orderId: "missing", value: 100, atLeastMinor: 0 });
 
     expect(result).toEqual({ ok: false, reason: "order_missing" });
     expect(writes).toEqual([]);
   });
+
+describe("the figure the caller priced from", () => {
+  it("pins it in the same AND list, so the write lands only on the row the caller read", async () => {
+    const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 0 }));
+
+    const result = await writeRefundedMinor({
+      tx: handle,
+      orderId: "o1",
+      expectMinor: 40000,
+      value: 55000,
+    });
+
+    // The claim is a conjunct of the same list, not a second key beside it: a caller's clause can
+    // narrow this write and never replace the figures it was priced from. It is stated even when it
+    // repeats the writer's own read - the duplicate narrows nothing and hides nothing, and the
+    // alternative is a test on the value, which is the shape this file argues against.
+    expect(writes[0].where).toEqual({
+      id: "o1",
+      AND: [
+        sameNumberAsRead("refundedMinor", 50000),
+        sameNumberAsRead("refundSettledMinor", 0),
+        sameNumberAsRead("refundedMinor", 40000),
+      ],
+    });
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it("refuses a claim that is not a figure, rather than pinning NaN", async () => {
+    // `sameNumberAsRead` throws on a shape that is not a finite number, and a writer that throws
+    // answers 500 where the caller needs a refusal it can read.
+    const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 0 }));
+
+    const result = await writeRefundedMinor({
+      tx: handle,
+      orderId: "o1",
+      expectMinor: Number.NaN,
+      value: 50000,
+    });
+
+    expect(result).toMatchObject({ ok: false, reason: "claim_is_not_a_figure" });
+    expect(writes).toEqual([]);
+  });
+
+  it("pins an absent claim as the unset-or-null clause, the way the sites spelled it", async () => {
+    const { handle, writes } = transaction(row({ refundedMinor: null, refundSettledMinor: 0 }));
+
+    const result = await writeRefundedMinor({
+      tx: handle,
+      orderId: "o1",
+      expectMinor: null,
+      value: 5000,
+    });
+
+    expect(writes[0].where.AND).toEqual([
+      sameNumberAsRead("refundedMinor", null),
+      sameNumberAsRead("refundSettledMinor", 0),
+      sameNumberAsRead("refundedMinor", null),
+    ]);
+    expect(result).toMatchObject({ ok: true });
+  });
+});
 });
