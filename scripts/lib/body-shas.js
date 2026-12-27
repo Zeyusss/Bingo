@@ -9,18 +9,42 @@
 //
 // So the rule is the one that would have caught them, and nothing more:
 //
-//   - every sha token in a body is the head, the base, the tree, the patch-id, or sits on a
-//     reviewer's verdict line (`Reviewed-by:` / `Refused-by:` and its continuations), which
-//     names the head it signed - not always the head being merged - or on a `Superseded:` line,
-//     which names the thing a refusal was about and is not this head by definition;
+//   - every sha token in a body is the head, the base, the tree, the patch-id, or sits in a
+//     reviewer's verdict block (`Reviewed-by:` / `Refused-by:` and everything under it, up to the
+//     next heading, the next verdict or the `comment <id>` line that closes it), which names the head
+//     it signed - not always the head being merged - or on a `Superseded:` line, which names the thing
+//     a refusal was about and is not this head by definition;
+//   - a verdict's own `head`, `tree` and `patch-id` are still checked, because they are the three
+//     values a reader compares a signature against and excusing them would trade one hole for a
+//     bigger one: each must be a whole 40-character sha, and the head must resolve as a commit in
+//     the clone the check runs in. The tree is not resolved and the patch-id is not recomputed, on
+//     purpose - the head resolving plus the range's own patch-id already pin the content, so
+//     resolving the tree would only add a second way to fail on a clone that lacks the object, and
+//     a patch-id is not an object in the repository at all but a value computed from a diff, so the
+//     honest check of it is its shape. Recomputing it here would mean walking every verdict's range
+//     and would make the checker slow enough to be skipped, which is how a guard stops being one;
+//   - a sha inside a fenced block is excused only when that block is quoted evidence: the fence
+//     contains the command line that produced it, and that command names `--pull N` for a pull that
+//     is not this one. The exemption is keyed to a named other pull, never to the fence itself, so a
+//     fence with no command line - or one naming this pull - is checked like any other prose. That is
+//     what keeps the rule a claim about evidence rather than a hole: to use it, a person has to
+//     write a command line naming another pull, in the diff, where a reviewer reads it. It arrived
+//     on 27 Dec because the fix this checker needed could not be wired otherwise - a body showing a
+//     checker's own output would have failed the checker, and the first person to hit that turns the
+//     step off;
 //   - every `git diff --name-status <base>..<head>` line in the body ends at the current head.
 //
-// Both halves are bounded by what actually went wrong. The first version exempted everything
-// after the `### Signed` heading, and that heading sits near the end of every body this repo
+// Both halves are bounded by what actually went wrong. The first version exempted everything after
+// the `### Signed` heading, and that heading sits near the end of every body this repo
 // writes - so the exemption was the tail of the body, which is exactly where an edit lands when
 // it appends instead of replacing. A stale provenance line appended below the heading passed
-// the check that exists to refuse it. And the first version read only the first file-list line,
-// so a stale header below a correct one was invisible. Both shapes are fixtures now.
+// the check that exists to refuse it. The second version cut a verdict's exemption at the first
+// blank line, and that refused the shape both lanes wrote on 27 Dec: a signature followed by the
+// paragraphs saying what was measured and what could not be seen. Asking reviewers to collapse
+// their reasoning into one paragraph so a tool will pass makes the record worse to please an
+// instrument, so the block runs to the next heading or the next verdict and the three fields on
+// the verdict line are checked instead. The file-list rule reads every range rather than the
+// first, so a stale header below a correct one is caught too. Both shapes are fixtures now.
 //
 // A comment id is a bare number and a sha carries a letter, so the token test is a letter
 // rather than the length alone: without it every `comment 8074928676` would read as a stale sha.
@@ -36,8 +60,26 @@ const VERDICT_LINE = /^(Reviewed-by|Refused-by|Superseded):/i;
 const looksLikeSha = (token) => /[a-f]/.test(token);
 
 /**
- * The line indexes a reviewer's verdict occupies: a `Reviewed-by:` or `Refused-by:` line, plus
- * the lines that continue it, up to the next blank line, the next verdict or a heading.
+ * A line that closes a verdict: the `comment <id>` line this repo's bodies put under each signature.
+ *
+ * It is the block's other terminator, and the reason a body whose Signed section is the last thing in
+ * it is still checked: without it, everything under the last verdict would be excused to the end of
+ * the body, which is the tail the first version exempted by accident and the shape the fixture at
+ * the bottom of `body-shas-check.spec.ts` appends a stale provenance line into.
+ */
+const VERDICT_CLOSE = /^comment\s+\d+\s*$/;
+
+/**
+ * The line indexes a reviewer's verdict block occupies: a `Reviewed-by:` or `Refused-by:` line, plus
+ * every line under it, up to the next heading, the next verdict, or the `comment <id>` line that
+ * closes it.
+ *
+ * The block does not end at a blank line. It did until 27 Dec, and that refused the shape both
+ * lanes write: a signature, then the paragraphs recording what was measured and what could not be
+ * seen. The reasons are the part worth keeping, so they are excused with the line that introduced
+ * them, and what stops the excuse from swallowing the body is the heading and the closing comment
+ * line - every section after `### Signed` in this repo's bodies opens with one, and every signature
+ * is followed by one.
  */
 const verdictLines = (body) => {
   const lines = String(body ?? "").split("\n");
@@ -49,8 +91,9 @@ const verdictLines = (body) => {
       inVerdict = true;
       return;
     }
-    if (inVerdict && line.trim() !== "" && !/^#{1,6}\s/.test(line)) {
+    if (inVerdict && !/^#{1,6}\s/.test(line)) {
       out.add(index);
+      if (VERDICT_CLOSE.test(line)) inVerdict = false;
       return;
     }
     inVerdict = false;
@@ -58,10 +101,81 @@ const verdictLines = (body) => {
   return out;
 };
 
+/**
+ * The `head`, `tree` and `patch-id` a verdict line names, in the order they appear on it.
+ *
+ * Only the verdict line itself is read, never its block: a reviewer's later paragraph can name a
+ * superseded head or the head it signed, and neither is this line's own claim about what it read.
+ */
+const VERDICT_FIELD = /(?:^|[\s,(])(head|tree|patch-id)\s+`?([0-9a-f]{7,40})`?/gi;
+
+const verdictFields = (body) => {
+  const lines = String(body ?? "").split("\n");
+  const out = [];
+  lines.forEach((line, index) => {
+    if (!VERDICT_LINE.test(line)) return;
+    const fields = { line: index + 1, text: line };
+    VERDICT_FIELD.lastIndex = 0;
+    let match;
+    while ((match = VERDICT_FIELD.exec(line)) !== null) {
+      const key = match[1].toLowerCase() === "patch-id" ? "patchId" : match[1].toLowerCase();
+      if (!fields[key]) fields[key] = match[2];
+    }
+    if (fields.head || fields.tree || fields.patchId) out.push(fields);
+  });
+  return out;
+};
+
+/** A fence delimiter: three backticks, whatever follows them. */
+const FENCE = /^\s*```/;
+/** The flag that makes a fence quoted evidence: a command line naming the pull it ran against. */
+const PULL_FLAG = /--pull\s+(\d+)/;
+
+/**
+ * The line indexes a fenced block occupies, when that block is quoted evidence about another pull.
+ *
+ * Both conditions are required and both are about the block's own content: it has to carry the
+ * command that produced it, and that command has to name a `--pull` other than this body's pull. A
+ * fence with no command line, an unclosed fence, or a command naming this pull gets nothing - the
+ * shas in it are this body's claim and are checked. Keying the exemption to a named other pull is
+ * what stops it from being an exemption for fences.
+ */
+const quotedFences = (body, pull) => {
+  const lines = String(body ?? "").split("\n");
+  const out = new Set();
+  let start = -1;
+  let pulls = [];
+  const close = (endExclusive) => {
+    const other = pulls.find((named) => String(named) !== String(pull));
+    if (other !== undefined) {
+      for (let index = start; index < endExclusive; index += 1) out.add(index);
+    }
+  };
+  lines.forEach((line, index) => {
+    if (FENCE.test(line)) {
+      if (start === -1) {
+        start = index;
+        pulls = [];
+      } else {
+        close(index + 1);
+        start = -1;
+        pulls = [];
+      }
+      return;
+    }
+    if (start !== -1) {
+      const match = line.match(PULL_FLAG);
+      if (match) pulls.push(match[1]);
+    }
+  });
+  return out;
+};
+
 /** Every sha token in the body, with the line it sits on and whether a verdict line excuses it. */
-const shaTokens = (body) => {
+const shaTokens = (body, pull) => {
   const lines = String(body ?? "").split("\n");
   const verdict = verdictLines(body);
+  const quoted = quotedFences(body, pull);
   const out = [];
   lines.forEach((line, index) => {
     for (const match of line.matchAll(SHA_TOKEN)) {
@@ -72,6 +186,7 @@ const shaTokens = (body) => {
         line: index + 1,
         text: line,
         verdict: verdict.has(index),
+        quoted: quoted.has(index),
       });
     }
   });
@@ -94,16 +209,59 @@ const sameSha = (named, actual) =>
   (actual === named || String(actual).startsWith(named) || String(named).startsWith(actual));
 
 /**
+ * The three values a signature is read against, checked instead of excused.
+ *
+ * A verdict's own `head`, `tree` and `patch-id` used to be skipped with the rest of its line,
+ * because a reviewer may sign a head that is not the one being merged. Skipping them is the hole:
+ * a typo or a prefix in a signature's own sha then passes silently, and the block excusal above
+ * would have made that hole wider. So they are read here, and what each one is checked for follows
+ * from what it is - `head` is a commit and must exist in the clone, `tree` and `patch-id` are
+ * checked for shape only. Resolving the tree would add a second way to fail on a clone that lacks
+ * the object without telling a reader anything the head and the range's own patch-id do not already
+ * pin, and a patch-id is not an object in the repository at all - it is computed from a diff - so
+ * its honest check is that it is a whole sha and not a fragment.
+ *
+ * `resolves` is supplied by the caller because only the caller has git; the case drives this
+ * function with its own predicate.
+ */
+const verdictFieldProblems = (body, resolves) => {
+  const problems = [];
+  for (const field of verdictFields(body)) {
+    for (const [key, label] of [["head", "head"], ["tree", "tree"], ["patchId", "patch-id"]]) {
+      const value = field[key];
+      if (!value) continue;
+      if (!/^[0-9a-f]{40}$/.test(value)) {
+        problems.push({
+          kind: "VERDICT_FIELD_NOT_A_SHA",
+          line: field.line,
+          message: `line ${field.line} is a verdict whose ${label} is \`${value}\`: a signature names what it signed by a whole sha, and a prefix or a typo there is a value nobody can check`,
+        });
+        continue;
+      }
+      if (key === "head" && typeof resolves === "function" && !resolves(value, "commit")) {
+        problems.push({
+          kind: "VERDICT_HEAD_UNRESOLVED",
+          line: field.line,
+          message: `line ${field.line} is a verdict naming head \`${value}\`, which is not a commit in this clone - fetch it or re-sign`,
+        });
+      }
+    }
+  }
+  return problems;
+};
+
+/**
  * The two rules, as a list of problems. Empty means every sha in the body means something.
  *
  * `known` is the set a body may name: the head, the base, the tree and the patch-id.
  */
-const checkBodyShas = (body, known) => {
+const checkBodyShas = (body, known, options = {}) => {
   const problems = [];
   const allowed = [known.head, known.base, known.tree, known.patchId].filter(Boolean);
 
-  for (const token of shaTokens(body)) {
+  for (const token of shaTokens(body, options.pull)) {
     if (token.verdict) continue;
+    if (token.quoted) continue;
     if (allowed.some((value) => sameSha(token.token, value))) continue;
     problems.push({
       kind: "STALE_SHA",
@@ -122,7 +280,9 @@ const checkBodyShas = (body, known) => {
     });
   }
 
-  return { problems, ok: problems.length === 0, tokens: shaTokens(body), ranges };
+  problems.push(...verdictFieldProblems(body, options.resolves));
+
+  return { problems, ok: problems.length === 0, tokens: shaTokens(body, options.pull), ranges };
 };
 
-module.exports = { shaTokens, fileListRanges, checkBodyShas, verdictLines, looksLikeSha };
+module.exports = { shaTokens, fileListRanges, checkBodyShas, verdictLines, verdictFields, verdictFieldProblems, quotedFences, looksLikeSha };

@@ -11,6 +11,14 @@
 // `### Signed` heading, and that heading sits near the end of a body, so the exemption covered
 // the tail - where an appended edit lands. And it read only the first file-list line, so a stale
 // header below a correct one was invisible. Those two shapes are the last two cases here.
+//
+// The second version cut a verdict's exemption at the first blank line, and on 27 Dec that refused
+// the shape both lanes write: a signature, then the paragraphs recording what was measured and what
+// could not be seen. So a verdict's block now runs to the next heading or the next verdict, and the
+// three fields on the verdict line itself stopped being excused with it - each has to be a whole
+// sha, and the head has to resolve as a commit where the caller can check. The cases below hold
+// both halves: the paragraphs pass, a stray sha between sections still reds, and a signature whose
+// own head is a prefix or does not resolve is refused rather than skipped.
 const { checkBodyShas, shaTokens, fileListRanges } = require("../../scripts/lib/body-shas.js");
 
 const HEAD = "1125a21475928d977ea11d6f0bf95ff686f1db98";
@@ -125,5 +133,120 @@ describe("the body's shas", () => {
   it("finds every file-list range, and says nothing when there is none", () => {
     expect(fileListRanges(body())[0].head).toBe(HEAD.slice(0, 7));
     expect(fileListRanges("a body with no file list")).toEqual([]);
+  });
+
+  // The shape both lanes wrote on 27 Dec, and the reason the block rule changed: a signature, then
+  // the paragraphs saying what was measured and what could not be seen. A blank line between them
+  // is how a person writes it, and the old rule refused exactly that.
+  it("excuses a reviewer's later paragraphs, which is where the reasons live", () => {
+    const { ok } = checkBodyShas(
+      body({
+        money:
+          `Reviewed-by: money and security reviewer 2, head ${HEAD}, tree ${TREE}, patch-id ${PATCH}, range ${BASE}..${HEAD}\n\n` +
+          `**This head supersedes \`8b28dfa20fe812bab56ebaf8ba4909b4f4c9f81e\`.** The rebase left the three files byte-identical, and the earlier line at that head is superseded by this one.`,
+      }),
+      known,
+    );
+    expect(ok).toBe(true);
+  });
+
+  it("still reds a stale sha in the prose between sections, because a heading ends the block", () => {
+    // The excused block ends at the next heading. Without that, the block would be the tail of the
+    // body - which is where an appended edit lands, and the failure the first version was written
+    // for.
+    const { ok } = checkBodyShas(
+      `${body()}\n\n## Head\n\nhead \`8b28dfa20fe812bab56ebaf8ba4909b4f4c9f81e\`, tree ${TREE}, patch-id ${PATCH}.\n`,
+      known,
+    );
+    expect(ok).toBe(false);
+  });
+
+  it("still reds a stale file-list head inside a verdict block", () => {
+    const { ok } = checkBodyShas(
+      body({ money: `Reviewed-by: money and security reviewer 2, head ${HEAD}\n\nFiles changed, \`git diff --name-status ${BASE}..8b28dfa2\`:` }),
+      known,
+    );
+    expect(ok).toBe(false);
+  });
+
+  // A verdict's own three values stopped being excused with the rest of its line. A prefix, or a
+  // sha the clone does not hold, is a signature nobody can check, and skipping it was the hole the
+  // block rule would otherwise have widened.
+  it("refuses a verdict whose own head is a prefix, because a signature names the object exactly", () => {
+    const { ok, problems } = checkBodyShas(
+      body({ money: `Reviewed-by: money and security reviewer 2, head ${HEAD.slice(0, 7)}, tree ${TREE}, patch-id ${PATCH}` }),
+      known,
+    );
+    expect(ok).toBe(false);
+    expect(problems.map((p: any) => p.kind)).toContain("VERDICT_FIELD_NOT_A_SHA");
+  });
+
+  it("refuses a verdict whose own head is not a commit in the clone, when the caller can check", () => {
+    const resolves = (sha: string, kind: string) => kind === "commit" && sha === HEAD;
+    const missing = checkBodyShas(
+      body({ money: `Reviewed-by: money and security reviewer 2, head 8b28dfa20fe812bab56ebaf8ba4909b4f4c9f81e` }),
+      known,
+      { resolves },
+    );
+    expect(missing.ok).toBe(false);
+    expect(missing.problems.map((p: any) => p.kind)).toContain("VERDICT_HEAD_UNRESOLVED");
+
+    const present = checkBodyShas(body(), known, { resolves });
+    expect(present.ok).toBe(true);
+  });
+
+  // A fenced block is quoted evidence only when it carries the command that produced it AND that
+  // command names a pull other than this one. Three arms, and the third is the one that is easy to
+  // write by accident: a fence whose command names THIS pull is the body quoting itself, so its shas
+  // are this body's claim.
+  // The command goes inside the fence, because the rule is that the same fence carries the line that
+  // produced the output beside it.
+  const QUOTED = (command: string) =>
+    `${body()}\n\n\`\`\`\n${command}\ncheck-body-shas: pull #2835, head 8b28dfa2, base 610b38c0 - 40 sha token(s).\n\`\`\`\n`;
+
+  it("excuses a fenced block that carries the command naming another pull, because that is quoted evidence", () => {
+    const { ok } = checkBodyShas(QUOTED("$ node scripts/check-body-shas.mjs --pull 2835"), known, { pull: "2841" });
+    expect(ok).toBe(true);
+  });
+
+  it("does not excuse the same shas in a fence with no command line, because then they are this body's claim", () => {
+    const { ok } = checkBodyShas(QUOTED("The run printed:"), known, { pull: "2841" });
+    expect(ok).toBe(false);
+  });
+
+  it("does not excuse a fence whose command names this pull, because a body quoting itself is claiming", () => {
+    const { ok } = checkBodyShas(QUOTED("$ node scripts/check-body-shas.mjs --pull 2841"), known, { pull: "2841" });
+    expect(ok).toBe(false);
+  });
+
+  it("exempts nothing when the fence never closes, because the tail of a body is where an appended edit lands", () => {
+    // The first version's hole, in its other costume: a fence that runs to the end of the body would
+    // make the exemption the tail. An unclosed fence closes nothing, so nothing in it is excused.
+    const unclosed = `${body()}\n\n\`\`\`\n$ node scripts/check-body-shas.mjs --pull 2835\ncheck-body-shas: head 8b28dfa2, base 610b38c0.\n`;
+    const { ok } = checkBodyShas(unclosed, known, { pull: "2841" });
+    expect(ok).toBe(false);
+  });
+
+  it("keeps reading a file-list range inside a quoted fence, so the fence exemption is about shas only", () => {
+    // The two rules are separate on purpose: the sha rule excuses quoted evidence, and the file-list
+    // rule reads every range in the body whichever fence it sits in. A stale range in a quoted fence
+    // is still a stale range.
+    const fencedRange = `${body()}\n\n\`\`\`\n$ node scripts/check-body-shas.mjs --pull 2835\nFiles changed, \`git diff --name-status 610b38c0..8b28dfa2\`:\n\`\`\`\n`;
+    const { ok, problems } = checkBodyShas(fencedRange, known, { pull: "2841" });
+    expect(ok).toBe(false);
+    expect(problems.map((p: any) => p.kind)).toContain("STALE_FILE_LIST_HEAD");
+  });
+
+  it("asks nothing of the tree or the patch-id beyond their shape, because only one of them is an object", () => {
+    // The tree and the patch-id are whole shas or they are not, and that is the whole check: the head
+    // resolving plus the range's own patch-id already pin the content, and a patch-id is computed
+    // from a diff rather than stored, so there is nothing in git to resolve. The predicate below
+    // fails the case if the checker asks it about anything but a commit.
+    const resolves = (sha: string, kind: string) => {
+      expect(kind).toBe("commit");
+      return sha === HEAD;
+    };
+    const { ok } = checkBodyShas(body(), known, { resolves });
+    expect(ok).toBe(true);
   });
 });

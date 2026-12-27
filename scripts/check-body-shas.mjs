@@ -78,7 +78,25 @@ const patchId = execFileSync("bash", ["-lc", `git diff ${base}..${head} | git pa
 }).trim();
 
 const known = { head, base, tree, patchId };
-const { ok, problems, tokens, ranges } = checkBodyShas(pullRequest.body, known);
+
+// A verdict's own head is the one value a signature is checked against, so it has to be an object
+// this clone holds: a typo or a stale sha in a signature is a value nobody can check, and excusing
+// it with the rest of the block would be a hole. The tree and the patch-id are shape-checked inside
+// the rules instead - resolving the tree would add a second way to fail on a clone that lacks the
+// object without adding anything the head and the range's own patch-id do not already pin, and a
+// patch-id is computed from a diff rather than stored, so there is nothing in git to resolve.
+const resolves = (sha, kind) => {
+  try {
+    const type = execFileSync("git", ["cat-file", "-t", sha], { encoding: "utf8" }).trim();
+    return kind === "commit" ? type === "commit" : type === "tree";
+  } catch {
+    return false;
+  }
+};
+
+// `pull` is what makes a fence's `--pull` comparable: a quoted run about another pull is evidence,
+// and one naming this pull is the body quoting itself, which is a claim.
+const { ok, problems, tokens, ranges } = checkBodyShas(pullRequest.body, known, { resolves, pull });
 
 if (!ok) {
   for (const problem of problems) say(`check-body-shas: ${problem.kind} at line ${problem.line}: ${problem.message}`);
@@ -88,6 +106,6 @@ if (!ok) {
 
 say(
   `check-body-shas: pull #${pull}, head ${head.slice(0, 7)}, base ${base.slice(0, 7)} - ` +
-    `${tokens.length} sha token(s), every one of them the head, the base, the tree, the patch-id or on a reviewer's verdict line` +
+    `${tokens.length} sha token(s), every one of them the head, the base, the tree, the patch-id or in a reviewer's verdict block` +
     `${ranges.length ? `; ${ranges.length} file-list range(s), each ending at ${ranges[ranges.length - 1].head}` : "; no file-list range to check"}.`,
 );
