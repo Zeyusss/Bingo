@@ -127,13 +127,15 @@ const whole = (value: number | null | undefined): number => Math.max(0, Math.rou
  * lands only on a row that still carries what the caller priced from, and the site keeps the
  * protection it had instead of trading it for the writer's later read.
  *
- * It is required, and a caller with no figure claim says so with `claimless` rather than by
- * omitting it: a site that reads the figure and then lets the writer pin only its own later read
- * has lost the claim it was written under, and that is the defect this argument exists to prevent.
+ * It is required, and there is no second form: a site with no figure claim states `null`, which
+ * pins the absent-field pair. The opt-out that used to sit beside it (`claimless: true`) was a way
+ * to write the column claiming nothing at all, and a site that reads the figure and then lets the
+ * writer pin only its own later read has lost the claim it was written under - the defect this
+ * argument exists to prevent.
  */
-export type RefundedMinorClaim =
-  | { expectMinor: number | null; claimless?: never }
-  | { claimless: true; expectMinor?: never };
+export type RefundedMinorClaim = {
+  expectMinor: number | null;
+};
 
 /**
  * Write the committed refund figure on one order, refusing the two ways it can go wrong.
@@ -284,19 +286,17 @@ export const writeRefundedMinor = async (input: {
   // pinned it (`sameNumberAsRead`, so an absent figure is the unset-or-null clause rather than a
   // bare null that matches nothing on Mongo), and it is added before the caller's `where` so a
   // caller cannot reach the write with a claim on the figure it did not state.
-  if (input.claimless !== true) {
-    const expected = input.expectMinor ?? null;
-    if (expected !== null && !Number.isFinite(Number(expected))) {
-      return {
-        ok: false,
-        reason: "claim_is_not_a_figure",
-        previousMinor,
-        settledMinor,
-        requestedMinor,
-      };
-    }
-    claim.push(sameNumberAsRead("refundedMinor", expected));
+  const expected = input.expectMinor ?? null;
+  if (expected !== null && !Number.isFinite(Number(expected))) {
+    return {
+      ok: false,
+      reason: "claim_is_not_a_figure",
+      previousMinor,
+      settledMinor,
+      requestedMinor,
+    };
   }
+  claim.push(sameNumberAsRead("refundedMinor", expected));
 
   const callerWhere = input.where ?? {};
   if (Object.keys(callerWhere).length > 0) {

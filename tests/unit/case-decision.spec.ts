@@ -4801,9 +4801,11 @@ describe("a release never lowers a refunded row (row 2035)", () => {
 
   it("refuses the lost-chargeback release when the row moved under the claim, and leaves it where it is", async () => {
     // The reviewer's drive at this site: the transaction read 80.00 and priced the release from it,
-    // the row is at 60.00 when the writer reads it, and the write must match nothing. Without the
-    // claim - `claimless: true` - the same drive lands 0 on it, taking the reservation off a row
-    // that is not the one it was priced from. The row is the witness again.
+    // the row is at 60.00 when the writer reads it, and the write must match nothing. The weaker
+    // site the claim rules out claims the figure it finds instead of the one it priced from - a
+    // site passing 60.00 here lands 0 on a row that is not the one the release was priced from.
+    // There is no opt-out to express that with any more: the writer requires the claim. The row is
+    // the witness again.
     const lostAt = new Date("2026-12-07T09:00:00Z");
     const row = arrange(
       storedOrder({ refundedMinor: 80_00, refundStatus: "manual_pending", chargebackLostAt: lostAt, chargebackLostMinor: 80_00 }),

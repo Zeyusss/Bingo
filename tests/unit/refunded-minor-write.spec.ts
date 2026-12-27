@@ -48,7 +48,7 @@ describe("a lowering write of refundedMinor", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
     const result = await writeRefundedMinor({
-      claimless: true,
+      expectMinor: 50000,
       tx: handle,
       orderId: "o1",
       where: CLAIM,
@@ -67,7 +67,7 @@ describe("a lowering write of refundedMinor", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
     const result = await writeRefundedMinor({
-      claimless: true,
+      expectMinor: 50000,
       tx: handle,
       orderId: "o1",
       where: CLAIM,
@@ -86,6 +86,10 @@ describe("a lowering write of refundedMinor", () => {
       AND: [
         sameNumberAsRead("refundedMinor", 50000),
         sameNumberAsRead("refundSettledMinor", 10000),
+        // The claim the caller stated. On a row that did not move it is the same clause as the
+        // first pin, and it repeats rather than replaces: the arm is asserted because the shape is
+        // the thing being pinned, and a writer that dropped it would leave a site's claim unpinned.
+        sameNumberAsRead("refundedMinor", 50000),
         CLAIM,
       ],
     });
@@ -97,7 +101,7 @@ describe("a lowering write of refundedMinor", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
     const result = await writeRefundedMinor({
-      claimless: true,
+      expectMinor: 50000,
       tx: handle,
       orderId: "o1",
       where: CLAIM,
@@ -118,7 +122,7 @@ describe("a lowering write of refundedMinor", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
     const result = await writeRefundedMinor({
-      claimless: true,
+      expectMinor: 50000,
       tx: handle,
       orderId: "o1",
       where: CLAIM,
@@ -136,7 +140,7 @@ describe("a write that does not lower the figure", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 10000, refundSettledMinor: 0 }));
 
     const result = await writeRefundedMinor({
-      claimless: true,
+      expectMinor: 50000,
       tx: handle,
       orderId: "o1",
       where: CLAIM,
@@ -152,7 +156,7 @@ describe("a write that does not lower the figure", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 0 }));
 
     const refused = await writeRefundedMinor({
-      claimless: true,
+      expectMinor: 50000,
       tx: handle,
       orderId: "o1",
       where: CLAIM,
@@ -162,7 +166,7 @@ describe("a write that does not lower the figure", () => {
     expect(writes).toEqual([]);
 
     const allowed = await writeRefundedMinor({
-      claimless: true,
+      expectMinor: 50000,
       tx: handle,
       orderId: "o1",
       where: CLAIM,
@@ -181,7 +185,7 @@ describe("a row that moves between the read and the write", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }), 0);
 
     const result = await writeRefundedMinor({
-      claimless: true,
+      expectMinor: 50000,
       tx: handle,
       orderId: "o1",
       where: CLAIM,
@@ -198,6 +202,10 @@ describe("a row that moves between the read and the write", () => {
       AND: [
         sameNumberAsRead("refundedMinor", 50000),
         sameNumberAsRead("refundSettledMinor", 10000),
+        // The claim the caller stated. On a row that did not move it is the same clause as the
+        // first pin, and it repeats rather than replaces: the arm is asserted because the shape is
+        // the thing being pinned, and a writer that dropped it would leave a site's claim unpinned.
+        sameNumberAsRead("refundedMinor", 50000),
         CLAIM,
       ],
     });
@@ -210,13 +218,19 @@ describe("a row that moves between the read and the write", () => {
     // the call's own argument, because the shape is the thing being pinned.
     const { handle } = transaction(row({ refundedMinor: null, refundSettledMinor: null }));
 
-    const result = await writeRefundedMinor({ claimless: true, tx: handle, orderId: "o1", value: 50000 });
+    const result = await writeRefundedMinor({ expectMinor: null, tx: handle, orderId: "o1", value: 50000 });
 
     expect(result).toMatchObject({ ok: true, previousMinor: 0, writtenMinor: 50000, lowered: false });
     expect(handle.orders.updateMany).toHaveBeenCalledWith({
       where: {
         id: "o1",
-        AND: [sameNumberAsRead("refundedMinor", null), sameNumberAsRead("refundSettledMinor", null)],
+        // Both figures absent, and the caller's claim is the third absent arm: `null` is a claim
+        // like any other, and it is pinned the same way the writer pins what it read.
+        AND: [
+          sameNumberAsRead("refundedMinor", null),
+          sameNumberAsRead("refundSettledMinor", null),
+          sameNumberAsRead("refundedMinor", null),
+        ],
       },
       data: { refundedMinor: 50000 },
     });
@@ -231,7 +245,7 @@ describe("a row that moves between the read and the write", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 0 }));
 
     const result = await writeRefundedMinor({
-      claimless: true,
+      expectMinor: 50000,
       tx: handle,
       orderId: "o1",
       where: { refundedMinor: 0, refundSettledMinor: 0 },
@@ -255,7 +269,7 @@ describe("a row that moves between the read and the write", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 0 }));
 
     const result = await writeRefundedMinor({
-      claimless: true,
+      expectMinor: 50000,
       tx: handle,
       orderId: "o1",
       where: { AND: [{ refundedMinor: 0 }] },
@@ -279,7 +293,7 @@ describe("a row that moves between the read and the write", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
     const result = await writeRefundedMinor({
-      claimless: true,
+      expectMinor: 50000,
       tx: handle,
       orderId: "o1",
       value: 20000,
@@ -300,7 +314,7 @@ describe("a row that moves between the read and the write", () => {
     // value-shaped rule passes them and the write lands a figure no rule judged. Refused by name.
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
-    const result = await writeRefundedMinor({ claimless: true, tx: handle, orderId: "o1", value: value as any });
+    const result = await writeRefundedMinor({ expectMinor: 50000, tx: handle, orderId: "o1", value: value as any });
 
     expect(result).toMatchObject({ ok: false, reason: "value_is_not_a_figure" });
     expect(writes).toEqual([]);
@@ -313,7 +327,7 @@ describe("a row that moves between the read and the write", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
     const result = await writeRefundedMinor({
-      claimless: true,
+      expectMinor: 50000,
       tx: handle,
       orderId: "o1",
       value: 20000,
@@ -334,7 +348,7 @@ describe("a row that moves between the read and the write", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
     const result = await writeRefundedMinor({
-      claimless: true,
+      expectMinor: 50000,
       tx: handle,
       orderId: "o1",
       value: 50000,
@@ -352,7 +366,7 @@ describe("a row that moves between the read and the write", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
     const result = await writeRefundedMinor({
-      claimless: true,
+      expectMinor: 50000,
       tx: handle,
       orderId: "o1",
       value: 20000,
@@ -371,7 +385,7 @@ describe("a row that moves between the read and the write", () => {
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
 
     const result = await writeRefundedMinor({
-      claimless: true,
+      expectMinor: 50000,
       tx: handle,
       orderId: "o1",
       value: 50000,
@@ -382,7 +396,7 @@ describe("a row that moves between the read and the write", () => {
 
     const cleared = transaction(row({ refundedMinor: 50000, refundSettledMinor: 10000 }));
     const clearedResult = await writeRefundedMinor({
-      claimless: true,
+      expectMinor: 50000,
       tx: cleared.handle,
       orderId: "o1",
       value: 50000,
@@ -397,13 +411,14 @@ describe("a row that moves between the read and the write", () => {
     // the pins, so nothing in the object can override what the writer read.
     const { handle, writes } = transaction(row({ refundedMinor: 50000, refundSettledMinor: 0 }));
 
-    await writeRefundedMinor({ claimless: true, tx: handle, orderId: "o1", where: CLAIM, value: 50000 });
+    await writeRefundedMinor({ expectMinor: 50000, tx: handle, orderId: "o1", where: CLAIM, value: 50000 });
 
     expect(writes[0].where).toEqual({
       id: "o1",
       AND: [
         sameNumberAsRead("refundedMinor", 50000),
         sameNumberAsRead("refundSettledMinor", 0),
+        sameNumberAsRead("refundedMinor", 50000),
         CLAIM,
       ],
     });
@@ -413,7 +428,7 @@ describe("a row that moves between the read and the write", () => {
   it("refuses an order that is not there, having judged nothing", async () => {
     const { handle, writes } = transaction(null);
 
-    const result = await writeRefundedMinor({ claimless: true, tx: handle, orderId: "missing", value: 100, atLeastMinor: 0 });
+    const result = await writeRefundedMinor({ expectMinor: 50000, tx: handle, orderId: "missing", value: 100, atLeastMinor: 0 });
 
     expect(result).toEqual({ ok: false, reason: "order_missing" });
     expect(writes).toEqual([]);

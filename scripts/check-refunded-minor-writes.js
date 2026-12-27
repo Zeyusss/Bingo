@@ -19,13 +19,13 @@
 //        write. Each is allow-listed with the reason it is not routed; a new one is a finding.
 //
 //   RM2  a routed site that does not state what it priced from. `writeRefundedMinor` requires
-//        either `expectMinor` (the figure the caller's arithmetic was priced from, pinned as a
-//        conjunct of the same claim) or `claimless: true` (no claim at all). The type makes the
-//        choice mandatory for a TypeScript caller, and nothing else looks at it: a site that had a
-//        figure claim can write `claimless: true` and lose the pin its `where` carried, and the
-//        write still lands. So every call site must state a claim mode, and a `claimless` site must
-//        be listed below with the reason it has no claim to state. There is none in this tree: the
-//        list is empty, and that emptiness is the measurement, not an oversight.
+//        `expectMinor`: the figure the caller's arithmetic was priced from, pinned as a conjunct of
+//        the same claim, with `null` the form a site with no figure states. There is one form now;
+//        the opt-out beside it was removed from the writer's type because it let a site write the
+//        column claiming nothing at all. The type makes the argument mandatory for a TypeScript
+//        caller and nothing else looks at it - a site can state a figure that is not the one its
+//        `where` carried and the write still lands - so every call site is read here, and one with
+//        no `expectMinor` at all is a finding.
 //
 // What it cannot see, stated rather than left to be discovered:
 //  - a patch built in one file and spread into a write in another, which needs a resolver this
@@ -63,7 +63,7 @@ const RULE = "RM1";
 const CLAIM_RULE = "RM2";
 const FIELD = "refundedMinor";
 const WRITER = "writeRefundedMinor";
-const CLAIM_KEYS = ["expectMinor", "claimless"];
+const CLAIM_KEYS = ["expectMinor"];
 // The model this rule is scoped to. `order_cases` carries no such column, and the scope is stated
 // so that a future column of the same name on another model is out of scope by the rule rather than
 // by an entry.
@@ -199,11 +199,6 @@ const ALLOW = [
       "A hand-run repair tool rather than a request path: it recomputes the column from the ledger for the rows a person names, writes the figure its own `writeWhere(order)` guards on the row it read, and exits non-zero when a row moved. It is the site the writer's own header did not name until this census found it, and the header names it now; it cannot route without a transaction and a claim the script does not have.",
   },
 ];
-
-// A routed site that states no claim. Empty, and that is the census: `claimless: true` has no
-// production user today, so a site that reaches for it is a decision someone has to write down here
-// rather than a line that passes review as a detail.
-const CLAIMLESS_ALLOW = [];
 
 const unwrap = (node) => {
   let current = node;
@@ -437,10 +432,7 @@ function claimMode(call) {
       ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop) ? propKey(prop) : ts.isSpreadAssignment(prop) ? "<spread>" : ""
     );
     const stated = CLAIM_KEYS.filter((key) => keys.includes(key));
-    const claimless = value.properties.some(
-      (prop) => ts.isPropertyAssignment(prop) && propKey(prop) === "claimless" && unwrap(prop.initializer)?.kind === ts.SyntaxKind.TrueKeyword
-    );
-    return { keys, stated, claimless, spread: keys.includes("<spread>") };
+    return { keys, stated, spread: keys.includes("<spread>") };
   }
   return null;
 }
@@ -503,7 +495,7 @@ function scanFile(file, text) {
 // `realTree` is the caller's statement that this scan is the repository itself, not a fixture: the
 // positive control below is a statement about the real tree, so a scan of a fixture reports its own
 // count without being held to it.
-function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW, claimlessAllow = CLAIMLESS_ALLOW, realTree = false } = {}) {
+function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW, realTree = false } = {}) {
   const files = [];
   for (const root of roots) {
     const full = path.join(rootDir, root);
@@ -545,35 +537,19 @@ function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW, claimlessAl
     }
   }
 
-  // RM2. A call site states a claim mode, and a `claimless` one is a decision recorded below.
+  // RM2. Every call site states the figure it priced from. Read from the source rather than from the
+  // type, so a claim hidden in a spread or a variable is the finding too.
   for (const claim of claims) {
-    if (!claim.mode || claim.mode.stated.length === 0) {
-      claim.finding = "states no claim";
-    } else if (claim.mode.claimless) {
-      const entry = claimlessAllow.find(
-        (candidate) => candidate.file === claim.file && candidate.fn === claim.fn && candidate.stmt === claim.stmt
-      );
-      if (entry) claim.allow = entry;
-      else claim.finding = "claimless with no entry";
-    }
-  }
-  for (const entry of claimlessAllow) {
-    const hit = claims.some((claim) => claim.file === entry.file && claim.fn === entry.fn && claim.stmt === entry.stmt);
-    if (!hit) {
-      problems.push(
-        `claimless entry for ${entry.file} in ${entry.fn} matches no call site. The call has gone or its statement changed: re-read it and update the entry.`
-      );
-    }
+    if (!claim.mode || claim.mode.stated.length === 0) claim.finding = "states no claim";
   }
 
   // The positive control. A walk that read no write of the column found nothing because it looked
   // nowhere, not because the tree is clean - the same defect as an aggregate over a collection that
   // does not exist. It is a statement about the real tree, so a fixture scan reports its own count.
   const unstatedClaims = claims.filter((claim) => claim.finding === "states no claim");
-  const unlistedClaimless = claims.filter((claim) => claim.finding === "claimless with no entry");
   const emptyWalk = realTree && findings.length === 0;
 
-  return { findings, allow, problems, ignored, claims, unstatedClaims, unlistedClaimless, emptyWalk, realTree, files: files.length };
+  return { findings, allow, problems, ignored, claims, unstatedClaims, emptyWalk, realTree, files: files.length };
 }
 
 function report(result, { strict = false, json = false } = {}) {
@@ -589,7 +565,6 @@ function report(result, { strict = false, json = false } = {}) {
           ignored: result.ignored ?? [],
           claimSites: result.claims.length,
           unstatedClaims: result.unstatedClaims.length,
-          unlistedClaimless: result.unlistedClaimless.length,
           emptyWalk: result.emptyWalk,
           problems: result.problems,
           findings: result.findings,
@@ -612,11 +587,7 @@ function report(result, { strict = false, json = false } = {}) {
     for (const claim of result.claims) {
       const where = `${claim.file}:${claim.line} in ${claim.fn}`;
       if (claim.finding === "states no claim") {
-        console.log(`  NO CLAIM    ${where} calls ${WRITER} without expectMinor and without claimless`);
-      } else if (claim.finding === "claimless with no entry") {
-        console.log(`  CLAIMLESS   ${where} states claimless: true and no entry below records why`);
-      } else if (claim.allow) {
-        console.log(`  claimless-listed  ${where}`);
+        console.log(`  NO CLAIM    ${where} calls ${WRITER} without expectMinor`);
       } else {
         console.log(`  claiming    ${where} (${claim.mode.stated.join(", ")})`);
       }
@@ -633,7 +604,7 @@ function report(result, { strict = false, json = false } = {}) {
     console.log(
       `scope: ${result.realTree ? "real tree" : "not the real tree"}, ${result.files} file(s) read, ` +
         `${result.findings.length} statement(s) walked, ${result.claims.length} ${WRITER} call site(s), ` +
-        `${result.unstatedClaims.length} with no claim stated, ${result.unlistedClaimless.length} claimless without an entry`
+        `${result.unstatedClaims.length} with no claim stated`
     );
   }
   if (result.emptyWalk) {
@@ -643,7 +614,7 @@ function report(result, { strict = false, json = false } = {}) {
     return 1;
   }
   if (result.problems.length) return 1;
-  if (strict && (unlisted.length || result.unstatedClaims.length || result.unlistedClaimless.length)) return 1;
+  if (strict && (unlisted.length || result.unstatedClaims.length)) return 1;
   // A call site with no claim mode is a finding at any run, not only under --strict: the writer's
   // whole argument is that the claim is stated, and a site that states neither has silently taken
   // the weaker of the two behaviours.
@@ -656,7 +627,6 @@ module.exports = {
   scanFile,
   report,
   ALLOW,
-  CLAIMLESS_ALLOW,
   DEFAULT_ROOTS,
   FIELD,
   WRITER,

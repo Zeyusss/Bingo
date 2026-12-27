@@ -8,8 +8,8 @@
 //
 // The two doors are asserted separately, because they fail separately: a raw write of the column
 // outside the writer is RM1, and a routed site that states no claim is RM2. A census that only held
-// the first would leave `claimless: true` as the opt-out nothing guards, which is the row this cut
-// is for.
+// the first would leave a site writing the column without saying what it priced from, which is the
+// row this cut is for.
 //
 // The last cases are about the run rather than about a write: a walk that finds nothing exits 1
 // instead of passing on an empty set, an entry that matches no write fails, and the entries the real
@@ -24,7 +24,7 @@ const {
   scan,
   report,
   ALLOW,
-  CLAIMLESS_ALLOW,
+  CLAIM_KEYS,
   FIELD,
   WRITER,
   MODEL,
@@ -51,13 +51,12 @@ function materialise(name: string): string {
 
 function run(
   name: string,
-  options: { allow?: Record<string, unknown>[]; claimlessAllow?: Record<string, unknown>[]; realTree?: boolean } = {}
+  options: { allow?: Record<string, unknown>[]; realTree?: boolean } = {}
 ) {
   return scan({
     rootDir: materialise(name),
     roots: ["."],
     allow: options.allow ?? [],
-    claimlessAllow: options.claimlessAllow ?? [],
     realTree: options.realTree ?? false,
   });
 }
@@ -83,9 +82,10 @@ describe("the refunded-minor census", () => {
       expect(entry.file).toMatch(/^(apps|scripts)\//);
       expect(entry.reason.length).toBeGreaterThan(80);
     }
-    // The opt-out has no production user, and that emptiness is the measurement: a site that
-    // reaches for it has to be written down here rather than pass review as a detail.
-    expect(CLAIMLESS_ALLOW).toEqual([]);
+    // There is one claim form, and the opt-out that used to sit beside it is gone from the writer's
+    // type rather than allow-listed here: a list of sites that may claim nothing is a list of the
+    // defect the writer exists to stop.
+    expect(CLAIM_KEYS).toEqual(["expectMinor"]);
   });
 
   it("reports a figure written in the data of an orders write", () => {
@@ -141,28 +141,6 @@ describe("the refunded-minor census", () => {
     expect(report(result, { strict: true })).toBe(1);
   });
 
-  it("reports a claimless site with no entry, and allows it once the entry records why it has no claim", () => {
-    const result = run("claim-claimless");
-    expect(result.claims).toHaveLength(1);
-    expect(result.claims[0].mode.claimless).toBe(true);
-    expect(result.unlistedClaimless).toHaveLength(1);
-    expect(report(result, { strict: true })).toBe(1);
-
-    const listed = run("claim-claimless", {
-      claimlessAllow: [{ file: result.claims[0].file, fn: result.claims[0].fn, stmt: result.claims[0].stmt, reason: REASON }],
-    });
-    expect(listed.unlistedClaimless).toEqual([]);
-    expect(report(listed, { strict: true })).toBe(0);
-  });
-
-  it("fails on a claimless entry that matches no call site", () => {
-    const listed = run("claim-claimless", {
-      claimlessAllow: [{ file: "apps/nowhere.ts", fn: "gone", stmt: "a call that is not there", reason: REASON }],
-    });
-    expect(listed.problems).toHaveLength(1);
-    expect(listed.problems[0]).toContain("matches no call site");
-  });
-
   it("fails a walk that found nothing rather than passing on an empty set", () => {
     // The tree a broken root or a rename leaves behind: one file, no write of the column. A rule
     // that reported only problems would call this clean, which is the defect this case exists for.
@@ -183,7 +161,6 @@ describe("the refunded-minor census", () => {
     // routed site that stopped stating its claim would move this number.
     expect(result.claims).toHaveLength(2);
     expect(result.unstatedClaims).toEqual([]);
-    expect(result.unlistedClaimless).toEqual([]);
     for (const claim of result.claims) {
       expect(claim.mode.stated).toEqual(["expectMinor"]);
     }

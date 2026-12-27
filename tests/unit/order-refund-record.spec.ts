@@ -153,8 +153,10 @@ describe("releaseRefundedMinor", () => {
   it("refuses when the row moved under the claim, and leaves it where it is", async () => {
     // The reviewer's drive: the site read 50.00, the row is at 40.00 when the writer reads it, and
     // the site asks for 5.00 back. With the claim in place the write matches nothing and the row
-    // stays at 40.00. Without it - `claimless: true` - the same drive writes 45.00 onto a row
-    // holding 40.00: a raise dressed as a release, priced from the stale read.
+    // stays at 40.00. The weaker site the claim rules out is one claiming the figure it finds
+    // rather than the one it priced from: `expectMinor: 40_00` writes 45.00 onto a row holding
+    // 40.00, a raise dressed as a release. There is no opt-out to express it with any more - the
+    // writer requires the claim - so the claim is only as good as the figure the site puts in it.
     const rowAtWrite = { refundedMinor: 40_00 };
     const tx = txWith(50_00, 1, null, rowAtWrite);
 
