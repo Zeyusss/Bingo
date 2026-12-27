@@ -6767,7 +6767,18 @@ export const resolveDeliveryDispute = async (
             { refundedMinor: order.refundedMinor, refundSettledMinor: (order as any).refundSettledMinor },
             ({ refundedMinor, refundSettledMinor }) => ({
               refundStatus: refundOutcome,
-              refundedMinor: totalMinorForRecord,
+              // The figure, and the same omission the cancel route makes (`cancelOrder`'s record
+              // builder, in this file): a row a case decision has already committed past its total
+              // holds the money the provider actually paid, and restating the figure from the total
+              // would cut that down - the seller's net revenue then reading higher than the money
+              // that went back. Above the total there is nothing left to commit, and the status, the
+              // cap and the base still land. What that means for the queue depends on the arm this
+              // callback serves: `refundOutcome` is "refunded" or "manual" here, and only "manual" is
+              // one of `REFUND_QUEUE_LISTED_STATUSES`, so a hand refund is still listed and a
+              // refunded row's own status is not a listed one - other arms may still reach such a
+              // row, and this write claims nothing about them. Refusing instead would fail a
+              // delivery dispute the admin has already decided.
+              ...(refundedMinor > totalMinorForRecord ? {} : { refundedMinor: totalMinorForRecord }),
               refundNote:
                 refundOutcome === "manual"
                   ? refundMessage || "The payment provider did not send this refund."
