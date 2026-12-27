@@ -4697,15 +4697,41 @@ describe("a release never lowers a refunded row (row 2035)", () => {
     return undefined;
   };
 
+  // A figure clause as `sameNumberAsRead` builds it, read the way the engine reads it: a scalar for
+  // a figure the row holds, `null` for one it explicitly nulled, `{ isSet }` for the absent case,
+  // and `{ equals }` for a comparison the client builds itself. The double skipped all but the
+  // scalar until this cut, which made the marker pin invisible to every case in this file: the
+  // re-decision site reverted to its own write stayed green, because the double let a write land on
+  // a row the pin would have refused. A double that ignores a clause is weaker than it reads.
+  const holdsField = (row: any, field: string) =>
+    Object.prototype.hasOwnProperty.call(row ?? {}, field) && (row as any)[field] !== undefined;
+  const heldFigure = (row: any, field: string) => (holdsField(row, field) ? (row as any)[field] : null);
+  const honoursFigure = (clause: any, field: string, row: any): boolean => {
+    const spec = clause?.[field];
+    if (spec === undefined) return true;
+    if (spec === null) return heldFigure(row, field) === null;
+    if (typeof spec !== "object") return Number(spec) === Number(heldFigure(row, field) ?? 0);
+    if ("isSet" in spec) return spec.isSet === false ? !holdsField(row, field) : holdsField(row, field);
+    if ("equals" in spec) return Number(spec.equals) === Number(heldFigure(row, field) ?? 0);
+    if (Array.isArray(spec.in)) return spec.in.some((value: any) => Number(value) === Number(heldFigure(row, field) ?? 0));
+    return true;
+  };
+
   const honoursClause = (clause: any, row: any): boolean => {
     if (!clause || typeof clause !== "object") return true;
-    if (Array.isArray(clause.AND)) return clause.AND.every((inner: any) => honoursClause(inner, row));
+    if (Array.isArray(clause.AND) && !clause.AND.every((inner: any) => honoursClause(inner, row))) return false;
+    // `sameNumberAsRead` answers an absent figure with `{ OR: [...] }`, and skipping it made every
+    // absent-figure pin a no-op, which is the state this double was in until this cut. It is a set
+    // of alternatives *among* the clause's other keys, not instead of them: the release's where
+    // carries the absent-marker pair and the status list in one object, and returning on the OR
+    // alone would skip the status check - the first widening of this double let a refunded row
+    // through for exactly that reason, and a case in this file caught it.
+    if (Array.isArray(clause.OR) && !clause.OR.some((inner: any) => honoursClause(inner, row))) return false;
     const required = clause?.refundStatus?.in;
     if (Array.isArray(required) && !required.includes(row.refundStatus)) return false;
     if (typeof clause?.refundStatus === "string" && clause.refundStatus !== row.refundStatus) return false;
-    if (clause?.refundedMinor !== undefined && typeof clause.refundedMinor !== "object") {
-      if (Number(clause.refundedMinor) !== Number(row.refundedMinor)) return false;
-    }
+    if (!honoursFigure(clause, "refundedMinor", row)) return false;
+    if (!honoursFigure(clause, "refundSettledMinor", row)) return false;
     return true;
   };
 
@@ -4746,6 +4772,27 @@ describe("a release never lowers a refunded row (row 2035)", () => {
     expect(write.where.refundStatus.in).toEqual(["pending", "manual", "manual_pending", "unverified"]);
     expect(row.refundedMinor).toBe(80_000);
     expect(netRevenueOf(row)).toBe(before);
+  });
+
+  it("refuses the release when the row's marker moved under the pin, and leaves the figure where it was", async () => {
+    // The proof that this double reads the marker pin at all. The transaction read a row with no
+    // marker, so the pin is the unset-or-null pair; the row is at 50.00 when the write reaches it.
+    // A double that skipped `refundSettledMinor` and the OR it answers with would let the release
+    // land on that row - which is what the double did until this cut, and why the re-decision
+    // site reverted to its own write stayed green.
+    const row = arrange(storedOrder({ refundedMinor: 80_00, refundStatus: "manual_pending" }));
+    const rowAtWrite = { ...row, refundSettledMinor: 50_00 };
+    prisma.__tx.orders.findUnique.mockResolvedValue({ ...row });
+    prisma.__tx.orders.updateMany.mockImplementation(honouringWrite(rowAtWrite));
+
+    await expect(settleManualRefund({ caseId: "case-1", adminId: "admin-1" })).rejects.toThrow(
+      /no longer in the state the case recorded/,
+    );
+
+    // The row is the witness: the figure it holds is the one it held, not the one the release
+    // would have written.
+    expect(rowAtWrite.refundedMinor).toBe(80_00);
+    expect(rowAtWrite.refundSettledMinor).toBe(50_00);
   });
 
   // Each state the code says a reservation can sit in (case-release.ts:68), named one by one:
