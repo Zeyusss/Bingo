@@ -6,7 +6,6 @@
     "apps/admin-ui/src/utils/requestManager.ts": 1,
     "apps/seller-ui/src/app/(routes)/dashboard/all-products/page.tsx": 1,
     "apps/seller-ui/src/app/(routes)/dashboard/help-requests/page.tsx": 1,
-    "apps/seller-ui/src/app/(routes)/dashboard/inbox/page.tsx": 1,
     "apps/seller-ui/src/app/(routes)/dashboard/withdrawals/PayoutDestinationArchive.tsx": 1,
     "apps/seller-ui/src/shared/components/RichTextEditor.tsx": 1,
     "apps/seller-ui/src/shared/components/chats/chatinput.tsx": 1,
