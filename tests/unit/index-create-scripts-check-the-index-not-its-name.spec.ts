@@ -91,7 +91,7 @@ describe("what a script does about the index it found", () => {
   // of a branch: the script needs a MongoDB client, so the branch that returns 1 could only ever be
   // checked as source text - and a mutation making it unreachable left every case green.
   it("creates when nothing of that name is stored, and gives no code to exit with", () => {
-    const decision = decideExistingIndex(undefined, openCase);
+    const decision = decideExistingIndex(undefined, openCase, "order_cases");
     expect(decision.action).toBe("create");
     // null, not 0: a caller that exits on this by mistake must fail loudly rather than exit clean
     // over an index it never built.
@@ -99,7 +99,7 @@ describe("what a script does about the index it found", () => {
   });
 
   it("exits 0 when the stored index is the one the script builds", () => {
-    const decision = decideExistingIndex(openCase, openCase);
+    const decision = decideExistingIndex(openCase, openCase, "order_cases");
     expect(decision.action).toBe("done");
     expect(decision.code).toBe(0);
     expect(decision.message).toContain("already present");
@@ -107,7 +107,7 @@ describe("what a script does about the index it found", () => {
 
   it("exits 1 when the stored index has another predicate under the same name", () => {
     const stored = { ...openCase, partialFilterExpression: { status: { $in: ["open"] } } };
-    const decision = decideExistingIndex(stored, openCase);
+    const decision = decideExistingIndex(stored, openCase, "order_cases");
     expect(decision.action).toBe("refuse");
     expect(decision.code).toBe(1);
     expect(decision.message).toContain("not the index this script builds");
@@ -115,7 +115,7 @@ describe("what a script does about the index it found", () => {
   });
 
   it("exits 1 when the stored index has the name and no filter at all", () => {
-    const decision = decideExistingIndex({ key: { orderId: 1 }, name: openCase.name, unique: true }, openCase);
+    const decision = decideExistingIndex({ key: { orderId: 1 }, name: openCase.name, unique: true }, openCase, "order_cases");
     expect(decision.code).toBe(1);
     expect(decision.action).toBe("refuse");
   });
@@ -141,11 +141,12 @@ describe("the three scripts that checked a name", () => {
     // The comparison, and the refusal that goes with it. The help-request script asks the library
     // for the whole decision rather than calling the comparator itself, so that its refusal has an
     // exit a case can drive; either way the stored index is what gets compared.
-    expect(body).toMatch(/sameIndex\(\w+, wanted\)|decideExistingIndex\(existing, wanted\)/);
-    // The refusal's words come from the library either way: called here, or built inside the
-    // decision this script asks for.
-    expect(body).toMatch(/definitionMismatchMessage\(|decideExistingIndex\(/);
-    expect(body).toMatch(/return 1;/);
+    expect(body).toMatch(/decideExistingIndex\(\w+, wanted, \w+\)/);
+    // The refusal's words come from the library, and so does the exit: the script prints what it is
+    // told and returns the code it is given, in both the refusal and the done branch.
+    expect(body.match(/return decision\.code;/g)?.length).toBe(2);
+    expect(body).not.toContain("definitionMismatchMessage(");
+    expect(body).not.toContain("sameIndex(");
     // The name-only early return is gone: "already present" is now said only after the compare.
     expect(body).not.toMatch(/if \(\(await indexNames\(\)\)\.includes\(INDEX_NAME\)\)/);
     expect(body).not.toMatch(/present\.some\(\(index\) => index\.name === INDEX_NAME\)/);
@@ -161,6 +162,40 @@ describe("the three scripts that checked a name", () => {
     expect(body).toMatch(/indexes: \[\s*wanted,?\s*\]/);
     expect(body).toMatch(/partialFilterExpression: \{/);
   });
+
+  it("names the collection it actually builds in the refusal, not the one the decision was written for", () => {
+    // The decision was one script's when it was written, and it hardcoded `order_cases` in the
+    // refusal. Two of the three scripts build on other collections now, so the collection is an
+    // argument: a message naming the wrong one tells a person to drop an index on a collection the
+    // script never touched. Driven through the decision, then held to each script's own create.
+    const stored = { key: { shopId: 1 }, name: "withdrawal_requests_one_reference_per_shop", unique: true };
+    const wanted = {
+      key: { shopId: 1, payoutReference: 1 },
+      name: "withdrawal_requests_one_reference_per_shop",
+      unique: true,
+      partialFilterExpression: { payoutReference: { $gt: "" } },
+    };
+    const decision = decideExistingIndex(stored, wanted, "withdrawal_requests");
+    expect(decision.action).toBe("refuse");
+    expect(decision.message).toContain("exists on withdrawal_requests");
+    expect(decision.message).not.toContain("order_cases");
+    expect(decision.message).toContain('dropIndex("withdrawal_requests_one_reference_per_shop")');
+  });
+
+  it.each(["create-open-case-index.mjs", "create-withdrawal-reference-index.mjs"])(
+    "%s refuses on the collection it builds on (source pin)",
+    (name) => {
+      // One string, used twice: the collection the create sends and the collection the refusal
+      // names. Two literals would be an edit away from a message about another collection.
+      const body = code(read(name));
+      const built = body.match(/createIndexes: "([a-z_]+)"/);
+      const declared = body.match(/const COLLECTION = "([a-z_]+)";/);
+      expect(built).not.toBeNull();
+      expect(declared).not.toBeNull();
+      expect(declared![1]).toBe(built![1]);
+      expect(body).toMatch(/decideExistingIndex\(\w+, wanted, COLLECTION\)/);
+    },
+  );
 
   it("create-open-case-index.mjs takes its definition from the one declaration the boot check reads", () => {
     // The shape moved out of this script and into scripts/lib/index-definition.js when the order

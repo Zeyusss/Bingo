@@ -32,9 +32,10 @@
 // "Holds money" reads two places on purpose: the ORDER's refundOwedMinor above zero, or any
 // case's fundsFrozenAt set. There is no case-level refundOwedMinor.
 import { PrismaClient } from "@prisma/client";
-import { sameIndex, definitionMismatchMessage, OPEN_CASE_INDEX } from "./lib/index-definition.js";
+import { decideExistingIndex, OPEN_CASE_INDEX } from "./lib/index-definition.js";
 import { closeDuplicatesOnOrder, OPEN_STATUSES } from "./lib/open-case-duplicate-close.js";
 
+const COLLECTION = "order_cases";
 const INDEX_NAME = OPEN_CASE_INDEX.name;
 const prisma = new PrismaClient();
 
@@ -100,15 +101,18 @@ const main = async () => {
   // the wrong filter passes as the guard.
   const wanted = OPEN_CASE_INDEX;
   const present = (await listIndexes()).find((index) => String(index?.name ?? "") === INDEX_NAME);
-  if (present) {
-    // The name is not the guard. An index of this name with another predicate is the case this
-    // script used to report as done, and the collection was left without the constraint.
-    if (!sameIndex(present, wanted)) {
-      console.error(definitionMismatchMessage("order_cases", wanted, present));
-      return 1;
-    }
-    console.log(`${INDEX_NAME} is already present, and it is the index this script builds; nothing to do.`);
-    return 0;
+  // The name is not the guard. An index of this name with another predicate is the case this
+  // script used to report as done, and the collection was left without the constraint. The
+  // decision and the exit that goes with it come from the library, so a case can drive all three
+  // outcomes without a database; this function only prints and exits what it is told.
+  const decision = decideExistingIndex(present, wanted, COLLECTION);
+  if (decision.action === "refuse") {
+    console.error(decision.message);
+    return decision.code;
+  }
+  if (decision.action === "done") {
+    console.log(decision.message);
+    return decision.code;
   }
 
   // Collapse before create: a build refused over duplicates mid-deploy leaves the release half

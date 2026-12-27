@@ -97,7 +97,7 @@ const main = async () => {
   // be reported as done while the collection kept the constraint this script exists to remove.
   // The decision and the exit that goes with it come from the library, so a case can drive all
   // three outcomes without a database; this function only prints and exits what it is told.
-  const decision = decideExistingIndex(existing, wanted);
+  const decision = decideExistingIndex(existing, wanted, COLLECTION);
   if (decision.action === "refuse") {
     console.error(decision.message);
     return decision.code;

@@ -25,4 +25,5 @@ export declare const definitionMismatchMessage: (
 export declare const decideExistingIndex: (
   stored: { name?: string; key?: Record<string, number>; unique?: boolean; partialFilterExpression?: unknown } | null | undefined,
   expected: { name: string; key?: Record<string, number>; unique?: boolean; partialFilterExpression?: unknown },
+  collection: string,
 ) => { action: "create" | "done" | "refuse"; code: 0 | 1 | null; message: string };

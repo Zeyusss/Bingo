@@ -21,14 +21,14 @@
 // nothing.
 import { PrismaClient } from "@prisma/client";
 import {
-  sameIndex,
-  definitionMismatchMessage,
+  decideExistingIndex,
   WITHDRAWAL_REFERENCE_INDEX_NAME,
 } from "./lib/index-definition.js";
 
 // Not a literal here: the boot check that refuses to serve without this index looks for the same
 // name, and it reads it from the same module. Two copies of a name is one edit away from a service
 // that boots over a database this script never touched.
+const COLLECTION = "withdrawal_requests";
 const INDEX_NAME = WITHDRAWAL_REFERENCE_INDEX_NAME;
 const prisma = new PrismaClient();
 
@@ -100,15 +100,18 @@ const main = async () => {
     partialFilterExpression: { payoutReference: { $gt: "" } },
   };
   const present = (await listIndexes()).find((index) => String(index?.name ?? "") === INDEX_NAME);
-  if (present) {
-    // The name is not the guard: an index of this name over a different key or filter is the
-    // case this script used to report as done while the shop could collide on one reference.
-    if (!sameIndex(present, wanted)) {
-      console.error(definitionMismatchMessage("withdrawal_requests", wanted, present));
-      return 1;
-    }
-    console.log(`${INDEX_NAME} is already present, and it is the index this script builds; nothing to do.`);
-    return 0;
+  // The name is not the guard: an index of this name over a different key or filter is the case
+  // this script used to report as done while the shop could collide on one reference. The decision
+  // and the exit that goes with it come from the library, so a case can drive all three outcomes
+  // without a database; this function only prints and exits what it is told.
+  const decision = decideExistingIndex(present, wanted, COLLECTION);
+  if (decision.action === "refuse") {
+    console.error(decision.message);
+    return decision.code;
+  }
+  if (decision.action === "done") {
+    console.log(decision.message);
+    return decision.code;
   }
 
   try {

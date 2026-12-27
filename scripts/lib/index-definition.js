@@ -68,13 +68,19 @@ const definitionMismatchMessage = (collection, expected, stored) =>
  * `action` is "create" when nothing of that name is stored, which is not a refusal and has no code:
  * the caller goes on to build the index, and `code` is null so a caller that exits on it by mistake
  * fails loudly instead of exiting 0 over an index it never built.
+ *
+ * `collection` is a parameter rather than a constant because the refusal's message names it, and a
+ * message that names the wrong collection tells a person to drop an index on a collection this
+ * script never touched. It was hardcoded to `order_cases` while this was one script's decision;
+ * three scripts ask for the decision now and two of them build on other collections, so the name
+ * travels with the call and a case holds the message to it.
  */
-const decideExistingIndex = (stored, expected) => {
+const decideExistingIndex = (stored, expected, collection) => {
   if (!stored) return { action: "create", code: null, message: "" };
   if (sameIndex(stored, expected)) {
     return { action: "done", code: 0, message: `${expected.name} is already present, and it is the index this script builds; nothing to do.` };
   }
-  return { action: "refuse", code: 1, message: definitionMismatchMessage("order_cases", expected, stored) };
+  return { action: "refuse", code: 1, message: definitionMismatchMessage(collection, expected, stored) };
 };
 
 // The two indexes whose shape more than one reader has to agree on: the script that builds one,
