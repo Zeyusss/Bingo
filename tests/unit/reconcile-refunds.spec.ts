@@ -1363,6 +1363,14 @@ describe("a refund request the provider refuses", () => {
 
     expect(deps.logger.error.mock.calls.flat().join(" ")).toContain("a person has to send it");
     expect(deps.prisma.notifications.create).toHaveBeenCalled();
+    // The write this arm leaves is a listed row: `manual` is in REFUND_QUEUE_LISTED_STATUSES, and the
+    // stamp it writes beside the status is the fact the queue's sentence reads. A property of the
+    // writer, not of the filter - the queue's other arms can still hide a listed row.
+    const listed = require("../../apps/order-service/src/utils/refund-queue-statuses").REFUND_QUEUE_LISTED_STATUSES;
+    const manualWrite = statusWrites(deps).find((write: any) => write.data.refundStatus);
+    expect(manualWrite).toBeDefined();
+    expect(listed).toContain(manualWrite.data.refundStatus);
+    expect(manualWrite.data.refundProviderRefusedAt).toEqual(expect.any(Date));
   });
 });
 
@@ -1434,6 +1442,7 @@ describe("an unverified refund", () => {
     // Required here, not imported at the top: a top-level import of this module runs before the
     // mocks above are initialised, which is the hoisting trap this file's imports already sit below.
     const { PROVIDER_REFUSED_REFUND_NOTE } = require("../../apps/order-service/src/utils/settle-pending-refund");
+    const { REFUND_QUEUE_LISTED_STATUSES } = require("../../apps/order-service/src/utils/refund-queue-statuses");
 
     const result = await settlePendingRefund(makeOrder(), deps);
 
@@ -1448,15 +1457,19 @@ describe("an unverified refund", () => {
         refundNote: PROVIDER_REFUSED_REFUND_NOTE,
       },
     });
+    // The row this arm leaves is listed: `manual` is one of REFUND_QUEUE_LISTED_STATUSES, and the
+    // stamp beside it is what the queue's sentence reads. Asserted as the predicate, because "can be
+    // listed" is a property of the status a writer wrote, not of the queue's filter.
+    expect(REFUND_QUEUE_LISTED_STATUSES).toContain(handOver[0].data.refundStatus);
     // Not an unverified row: a refusal is a received answer, and the settle route's own guard is what
     // stops anyone paying it before the provider has been read.
     expect(statusWrites(deps).some((write: any) => write.data.refundStatus === "unverified")).toBe(false);
     expect(deps.prisma.order_events.create).not.toHaveBeenCalled();
     // And the buyer is told the sentence that says the provider refused, not the plain hand-over
-    // promise. The two arms share a title, so the title cannot tell them apart: `manual` and
-    // `manual_refused` differ in the message, and the plain promise is the one the provider has
-    // already said it will not keep.
-    expect(titles(deps)).toEqual(["We still owe you this refund"]);
+    // promise. The two arms no longer share a title either: "We still owe you this refund" is the
+    // claim the refused sentence disclaims, so the title says a person is needed and the message
+    // says what will not happen.
+    expect(titles(deps)).toEqual(["Your refund needs a person"]);
     const { HAND_REFUND_OWED_AFTER_PROVIDER_REFUSAL_SENTENCE, HAND_REFUND_OWED_SENTENCE } = require("../../packages/utils/refund-copy");
     // The copy builder prefixes the order's own line, so the sentence is contained rather than equal.
     expect(messages(deps)).toHaveLength(1);

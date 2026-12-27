@@ -12,6 +12,7 @@ import {
   settleReferenceState,
   providerSent,
   reasonStatesTheHandNote,
+  reasonStatesTheProviderNote,
   refundReason,
   settleActionLabel,
   lastAttemptLine,
@@ -130,7 +131,7 @@ const RefundsTable = ({
               {/* Not on a blocked row: the note is the order's own "it has to be sent
                   by hand", and a sentence inviting the transfer under the reason it
                   cannot happen is the same defect one line down. */}
-              {row.refundNote && !row.handPayoutBlocked && !reasonStatesTheHandNote(row) && (
+              {row.refundNote && !row.handPayoutBlocked && !reasonStatesTheHandNote(row) && !reasonStatesTheProviderNote(row) && (
                 <p className="mt-1 text-xs text-gray-500 break-words">{row.refundNote}</p>
               )}
             </div>

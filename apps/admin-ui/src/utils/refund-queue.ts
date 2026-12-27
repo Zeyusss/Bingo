@@ -342,6 +342,18 @@ export function reasonStatesTheHandNote(order: RefundQueueRow): boolean {
   return Boolean(order.refundNote) && Boolean(order.settleThroughCase) && providerSent(order);
 }
 
+/**
+ * Whether the reason above already says the provider fact.
+ *
+ * The same shape as `reasonStatesTheHandNote`, for the other sentence the row can carry twice: the
+ * reason prints `providerCheckNote` when there is one, so the note underneath it is either the same
+ * fact again or an instruction written for a row that is not this one - a hand refund's imperative
+ * under a sentence that says the provider has to be read first.
+ */
+export function reasonStatesTheProviderNote(order: RefundQueueRow): boolean {
+  return Boolean(order.providerCheckNote);
+}
+
 /** Why a refund needs a person, in words that say what has to happen. */
 export function refundReason(order: RefundQueueRow): string {
   // First, before any invitation: a row a chargeback already took back must not

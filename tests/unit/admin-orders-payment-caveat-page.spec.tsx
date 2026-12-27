@@ -47,13 +47,13 @@ const row = (id: string, extra: Record<string, any>) => ({
 });
 
 // The pill a refused row really carries. A refusal is written as `manual` plus the stamp, and the
-// reader that folds the two answers `manual_refused`, whose label is "Refund refused" - so the row
+// reader that folds the two answers `manual_refused`, whose label is "Refund blocked" - so the row
 // says nobody has paid this back yet and that the attempt was refused, and the line under it says
 // why. It read "Refund by hand" before the refused state had a label of its own; a fixture that
 // still said so would render a payload the server can no longer send, and would stay green through
 // the change that fixed the row.
 const REFUSED = row("6512a1b2c3d4e5f607182921", {
-  paymentWord: "Refund refused",
+  paymentWord: "Refund blocked",
   paymentCaveat: PROVIDER_REFUSED_REFUND_OPERATOR_LINE,
 });
 const NO_ATTEMPT = row("6512a1b2c3d4e5f607182922", { paymentCaveat: null });
@@ -91,7 +91,7 @@ it("prints the refusal under the pill on the refused row and nothing on the row 
 
   // The body rows are the ones carrying a payment pill; the header row carries none. The id is not
   // the handle here because the list prints the order's reference, not its id.
-  const pillTexts = ["Paid", "Refund refused", "Refund issued"];
+  const pillTexts = ["Paid", "Refund blocked", "Refund issued"];
   const pillRows = screen
     .getAllByRole("row")
     .filter((tr) =>
@@ -127,7 +127,7 @@ it("keeps the pill and the line agreeing on the refused row", async () => {
   // beneath says the same fact in the operator's words: nobody has paid this back, and the provider
   // will not.
   const pill = Array.from(refusedRow.querySelectorAll("span")).find(
-    (el) => el.textContent?.trim() === "Refund refused",
+    (el) => el.textContent?.trim() === "Refund blocked",
   );
   expect(pill).toBeTruthy();
   expect(String(pill!.className).split(/\s+/)).toContain("bg-amber-100");

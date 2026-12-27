@@ -637,7 +637,7 @@ describe("the buyer's block says the unattributable-refund fact", () => {
     // sum is how a buyer is told two things at once, which is the defect this block exists to stop.
     const withState = buyerMoneyBlockOf(
       row({ refundUnattributed: true, refundStatus: "failed", refundedMinor: 50000 }),
-      { kind: "refused", label: "Refund refused", line: REFUND_UNVERIFIED_SENTENCE, caveat: null } as RefundView,
+      { kind: "refused", label: "Refund blocked", line: REFUND_UNVERIFIED_SENTENCE, caveat: null } as RefundView,
     );
 
     expect(withState.sentence).toBe(REFUND_UNVERIFIED_SENTENCE);

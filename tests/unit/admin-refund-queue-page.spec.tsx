@@ -30,6 +30,7 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
 }));
 
 import RefundsNeedingAttentionPage from "../../apps/admin-ui/src/app/dashboard/refunds/page";
+import { PROVIDER_REFUSED_REFUND_OPERATOR_LINE } from "@packages/utils/operator-refund-copy";
 
 afterEach(cleanup);
 beforeEach(() => jest.clearAllMocks());
@@ -211,22 +212,23 @@ it("keeps the provider-check sentence on a person-priced card row, where the rou
   expect(panel.queryByText(/No provider check is available on this row/)).toBeNull();
 });
 
-// Property: on a row whose send the provider refused, the screen says what to do and offers no check.
+// Property: on a stamped row the screen says the provider refused, and offers no check.
 //
 // The server withholds `canConfirmProvider` on the refusal stamp (#2660's refundProviderRefusedAt)
-// and puts the send refusal in `providerCheckNote`, because the queue offers the hand payout on this
-// row: the sentence has to send a person to the provider's objection, not to the provider again.
+// and puts `PROVIDER_REFUSED_REFUND_OPERATOR_LINE` in `providerCheckNote`: one sentence for the
+// stamp, because nothing on the row says whether the provider refused the check or the send, and
+// the queue offers the hand payout on this row either way.
 // This case mounts that row as the server builds it and pins the screen's side - no check control,
 // and the note rendered as the row's reason. It mounts fixtures rather than driving the server, so it
 // cannot pin the server's choice of sentence; that is `admin-refund-queue.spec.ts`, which drives the
 // queue and mutates the arm.
-it("says the send was refused, and offers no check on that row", async () => {
-  // The queue's stamped row carries REFUND_PROVIDER_SEND_REFUSED_NOTE (processRefund.ts:194): the
-  // provider answered the refund request itself, so the sentence tells a person to read the
-  // objection before paying by hand. The check-refused sentence belongs to the routes that ask the
-  // provider first, and no longer reaches this row.
-  const sendRefusal =
-    "The refund itself was refused, so nothing went back from that attempt and the same request will be refused again. Read what the provider objected to before paying by hand: it is about the refund, not about the connection.";
+it("says the provider refused, and offers no check on that row", async () => {
+  // The queue's stamped row carries `PROVIDER_REFUSED_REFUND_OPERATOR_LINE`: it names both refusals
+  // and sends the person to the provider's dashboard before any money moves. The sentence this case
+  // used to inline was `REFUND_PROVIDER_SEND_REFUSED_NOTE`, deleted from `processRefund.ts` in this
+  // cut - it claimed a send on a stamp that may mean a check, so pinning it here would have kept a
+  // dead sentence green on a screen nothing can send it to.
+  const sendRefusal = PROVIDER_REFUSED_REFUND_OPERATOR_LINE;
   await mount([row({
     id: "provider-refused-1",
     orderNumber: "ORD-1044",
@@ -241,8 +243,10 @@ it("says the send was refused, and offers no check on that row", async () => {
 
   expect(screen.queryByRole("button", { name: "Check provider refund" })).toBeNull();
   // The reason is on the row rather than a control that vanished without saying why, and it is the
-  // sentence the server sends for this row rather than the check's.
-  expect(screen.getAllByText(/The refund itself was refused/).length).toBeGreaterThan(0);
+  // sentence the server sends for this row: the both-facts line, not the check's and not the dead
+  // send claim.
+  expect(screen.getAllByText(PROVIDER_REFUSED_REFUND_OPERATOR_LINE).length).toBeGreaterThan(0);
+  expect(screen.queryByText(/The refund itself was refused/)).toBeNull();
   expect(screen.queryByText(/refused the refund-state check/)).toBeNull();
 });
 
@@ -520,6 +524,28 @@ it("says the provider sent it and the hand payout is unfinished in one sentence 
   );
   expect(screen.queryByText(/A hand refund was started and has not been finished/)).toBeNull();
   expect(text).not.toContain("Record where the money went");
+});
+
+// The same rule for the other sentence the row can carry twice: when the reason prints the provider
+// fact, the note underneath it is either the same fact again or an instruction for a row that is not
+// this one - "record where the money went" under "check the provider before paying anything".
+it("withholds the note on a row whose reason already states the provider fact", async () => {
+  get.mockResolvedValue(payload([
+    row({
+      orderNumber: "ORD-7001",
+      refundStatus: "manual",
+      refundSettledMinor: 0,
+      refundOwedMinor: 20000,
+      canSettle: true,
+      providerCheckNote: PROVIDER_REFUSED_REFUND_OPERATOR_LINE,
+      refundNote: HAND_NOTE,
+    }),
+  ]));
+  render(React.createElement(RefundsNeedingAttentionPage));
+  await screen.findByText("ORD-7001");
+
+  expect(screen.getByText(PROVIDER_REFUSED_REFUND_OPERATOR_LINE)).toBeTruthy();
+  expect(screen.queryByText(/Record where the money went/)).toBeNull();
 });
 
 // The control: the same note on a row whose money is still owed and whose case has not decided it.

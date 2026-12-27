@@ -20,13 +20,17 @@ const card = (extra: Record<string, unknown> = {}) => ({
 });
 
 describe("a refund the provider refused", () => {
-  it("is its own state, and says the attempt was made and refused", () => {
+  it("is its own state, and claims neither a send nor that the money is owed", () => {
     const order = card({ refundProviderRefusedAt: new Date("2026-12-20T10:00:00Z") });
     expect(refundStatusOf(order)).toBe("manual_refused");
     const line = refundLineFor("manual_refused");
-    // The fact the old sentence could not carry.
+    // The facts the sentence has to carry, rather than the phrases it used to: the provider refused,
+    // the buyer is told a person checks before anything is paid, and it makes neither of the two
+    // claims the stamp cannot support - that a send was attempted, and that the money is still owed.
     expect(line).toMatch(/refused/i);
-    expect(line).toMatch(/by hand/i);
+    expect(line).toMatch(/nothing will be paid until a person has checked/i);
+    expect(line).not.toMatch(/tried to send|attempt|sent\b|sending\b|request to send/i);
+    expect(line).not.toMatch(/\bowe|\bowed|\bdue\b/i);
     // And it is not the ordinary hand-refund sentence, which reads as a choice.
     expect(line).not.toBe(HAND_REFUND_OWED_SENTENCE);
     // The label distinguishes the derived state from the two states where a person genuinely owes

@@ -621,6 +621,11 @@ describe("a card order cancelled for the buyer", () => {
       refundSettledBaseMinor: 0,
       refundProviderRefusedAt: expect.any(Date),
     });
+    // And the row it leaves is one the queue can list, which is a property of the status this writer
+    // wrote rather than of the filter: `manual` is a listed status and the stamp beside it is the fact
+    // the queue's sentence reads. This is the control - the arm the send reading is right about, so a
+    // fix that flattened both refusals into one sentence must not take this row out of the queue.
+    expect(REFUND_QUEUE_LISTED_STATUSES).toContain(refundRecordData().refundStatus);
   });
 
   // The arm a person actually acts on. The refunded arm's row is dropped by the status listing -

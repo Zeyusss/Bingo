@@ -127,7 +127,7 @@ const serve = (payload: any, orderCase: any, orderPayload: any) => {
 beforeEach(() => jest.clearAllMocks());
 afterEach(cleanup);
 
-it("tells the buyer the provider refused, and that the money is still owed", async () => {
+it("tells the buyer the provider refused, and claims neither a send nor that the money is owed", async () => {
   // The stamp is on the payload only because the buyer's projection carries it: this is the
   // assertion that a response which withholds it again takes this case down with it.
   expect(buyerPayload(refusedRow)).toHaveProperty("refundProviderRefusedAt", "2026-12-10T10:00:00Z");
@@ -137,8 +137,14 @@ it("tells the buyer the provider refused, and that the money is still owed", asy
   render(<CasePage />);
 
   await waitFor(() =>
-    expect(screen.getByText(/tried to send your refund back to your payment provider and it was refused/)).toBeTruthy()
+    expect(screen.getByText(/nothing will be paid until a person has checked/)).toBeTruthy()
   );
+  // The sentence this case used to assert is gone with the reading that produced it: on a stamp
+  // that may mean a check rather than a send, "tried to send your refund back ... and it was
+  // refused" claims an attempt nobody can point at. The case holds the replacement's shape rather
+  // than its words - the disclaimer is present, the send claim is not - so a copy edit that keeps
+  // both true passes and one that puts the claim back reds.
+  expect(screen.queryByText(/tried to send your refund back to your payment provider and it was refused/)).toBeNull();
   // The ordinary hand sentence would say the team pays these back "rather than through your
   // payment method", which reads as a choice; on this row it would be a second, wrong story.
   expect(screen.queryByText(/rather than through your payment method/)).toBeNull();

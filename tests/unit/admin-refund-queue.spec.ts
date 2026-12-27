@@ -100,10 +100,13 @@ import { refundedCashTitle, refundedSettledTitle } from "../../packages/utils/re
 import prisma from "@packages/libs/prisma";
 import { netRevenueOf, refundStillOwedMinor } from "@packages/utils/order-status";
 import { refundAlreadyIssued, refundStateAtProvider } from "../../apps/order-service/src/utils/processRefund";
-import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../apps/order-service/src/utils/case-decision";
+import {
+  ORDER_REFUND_UNATTRIBUTED_MESSAGE,
+  ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE,
+} from "../../apps/order-service/src/utils/case-decision";
+import { PROVIDER_REFUSED_REFUND_OPERATOR_LINE } from "@packages/utils/operator-refund-copy";
 import {
   REFUND_PROVIDER_REFUSED_NOTE,
-  REFUND_PROVIDER_SEND_REFUSED_NOTE,
   REFUND_PROVIDER_UNREAD_NOTE,
 } from "../../apps/order-service/src/utils/processRefund";
 import {
@@ -1554,6 +1557,7 @@ describe("which queue rows a person can settle", () => {
         refundedMinor: 30000,
         refundSettledMinor: 20000,
         refundUnattributedAt: new Date("2026-12-13T09:00:00Z"),
+        openCaseId: "case-1",
       }),
     ]);
     db.orders.count.mockResolvedValue(1);
@@ -1611,7 +1615,7 @@ describe("which queue rows a person can settle", () => {
     expect(body(res).orders[0].providerCheckNote).toBeNull();
   });
 
-  it("warns on a provider-refused row, in the refusal's own words, and keeps the button", async () => {
+  it("warns on a provider-refused row in words true of both refusals, and keeps the button", async () => {
     db.orders.findMany.mockResolvedValue([
       queueRow({
         refundStatus: "manual",
@@ -1626,13 +1630,13 @@ describe("which queue rows a person can settle", () => {
     const row = body(res).orders[0];
 
     expect(row.needsProviderCheck).toBe(true);
-    // The send's sentence, not the check's: the row offers the payout, so the words have to be the
-    // ones that send a person to read what the provider objected to. The check's sentence says
-    // nobody can say whether a refund exists, which argues with the button beside it.
-    expect(row.providerCheckNote).toBe(REFUND_PROVIDER_SEND_REFUSED_NOTE);
+    // One sentence, true of both refusals the stamp can mean: the provider answered and refused, and
+    // nothing on the row says whether it refused the refund or the check. Naming one of them told
+    // half the rows about a send that never happened.
+    expect(row.providerCheckNote).toBe(PROVIDER_REFUSED_REFUND_OPERATOR_LINE);
     expect(row.providerCheckNote).not.toBe(REFUND_PROVIDER_REFUSED_NOTE);
     expect(row.canSettle).toBe(true);
-    expect(refundReason(row as any)).toBe(REFUND_PROVIDER_SEND_REFUSED_NOTE);
+    expect(refundReason(row as any)).toBe(PROVIDER_REFUSED_REFUND_OPERATOR_LINE);
   });
 
   it("warns on a row nobody could read, in words that do not claim the provider refused", async () => {
@@ -1654,6 +1658,28 @@ describe("which queue rows a person can settle", () => {
     expect(row.providerCheckNote).not.toBe(REFUND_PROVIDER_REFUSED_NOTE);
   });
 
+  it("sends a drift row with no case to the provider, instead of naming a screen it does not have", async () => {
+    // `openCaseId` is null on a row whose mark predates a case, and the shared sentence's exit -
+    // "clear the unattributed refund on the order's case" - names a screen that person cannot reach.
+    // The provider half is the only way out there, so the row says that and no more.
+    db.orders.findMany.mockResolvedValue([
+      queueRow({
+        refundStatus: "manual",
+        refundOwedMinor: 50000,
+        refundedMinor: 50000,
+        refundUnattributedAt: new Date("2026-12-13T09:00:00Z"),
+        openCaseId: null,
+      }),
+    ]);
+    db.orders.count.mockResolvedValue(1);
+
+    const row = body(await call()).orders[0];
+
+    expect(row.providerCheckNote).toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE);
+    expect(row.providerCheckNote).not.toContain("on the order's case");
+    expect(row.openCaseId).toBeNull();
+  });
+
   it("says both sentences when a row carries two of the three facts, action first", async () => {
     db.orders.findMany.mockResolvedValue([
       queueRow({
@@ -1661,6 +1687,7 @@ describe("which queue rows a person can settle", () => {
         refundOwedMinor: 50000,
         refundedMinor: 50000,
         refundUnattributedAt: new Date("2026-12-13T09:00:00Z"),
+        openCaseId: "case-1",
         refundProviderRefusedAt: new Date("2026-12-19T09:00:00Z"),
       }),
     ]);
@@ -1669,11 +1696,13 @@ describe("which queue rows a person can settle", () => {
     const row = body(await call()).orders[0];
 
     expect(row.needsProviderCheck).toBe(true);
+    // The fact that governs the controls first: on a drift-marked row the queue offers no settle
+    // control, so its sentence cannot sit under one about paying by hand.
     expect(row.providerCheckNote).toBe(
-      `${REFUND_PROVIDER_SEND_REFUSED_NOTE} ${ORDER_REFUND_UNATTRIBUTED_MESSAGE}`,
+      `${ORDER_REFUND_UNATTRIBUTED_MESSAGE} ${PROVIDER_REFUSED_REFUND_OPERATOR_LINE}`,
     );
     expect(refundReason(row as any)).toBe(
-      `${REFUND_PROVIDER_SEND_REFUSED_NOTE} ${ORDER_REFUND_UNATTRIBUTED_MESSAGE}`,
+      `${ORDER_REFUND_UNATTRIBUTED_MESSAGE} ${PROVIDER_REFUSED_REFUND_OPERATOR_LINE}`,
     );
   });
 

@@ -56,7 +56,7 @@ it("draws the refusal under the refund word on a refused row", async () => {
     order({ refundStatus: "manual_refused", paymentCaveat: PROVIDER_REFUSED_REFUND_OPERATOR_LINE }),
   );
 
-  expect(await screen.findByText("Refund refused")).toBeTruthy();
+  expect(await screen.findByText("Refund blocked")).toBeTruthy();
 
   const line = await screen.findByText(PROVIDER_REFUSED_REFUND_OPERATOR_LINE);
   expect(line).toBeTruthy();
@@ -74,7 +74,7 @@ it("draws nothing on a hand refund the provider never refused", async () => {
 
   expect(await screen.findByText("Refund by hand")).toBeTruthy();
   expect(screen.queryByText(PROVIDER_REFUSED_REFUND_OPERATOR_LINE)).toBeNull();
-  expect(screen.queryByText("Refund refused")).toBeNull();
+  expect(screen.queryByText("Refund blocked")).toBeNull();
 });
 
 it("draws nothing once the refused row has been settled", async () => {

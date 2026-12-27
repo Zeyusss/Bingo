@@ -278,7 +278,10 @@ it("tells the buyer the provider refused, not that the refund is still being con
   const deps = makeDeps();
   await settlePendingRefund(order() as any, deps as any);
 
-  expect(titles(deps)).toContain("We still owe you this refund");
+  // Not "We still owe you this refund": on a refused read nobody knows whether the money has
+  // already gone back, and the sentence below disclaims exactly that claim. The title is the one
+  // true of both facts, and it is the same word the order list prints for this row.
+  expect(titles(deps)).toContain("Your refund needs a person");
   expect(messages(deps).join("\n")).toContain(HAND_REFUND_OWED_AFTER_PROVIDER_REFUSAL_SENTENCE);
   // The sentence that was false here: the provider answered, and no sweep asks again.
   expect(messages(deps).join("\n")).not.toContain(REFUND_PENDING_SENTENCE);

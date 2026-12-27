@@ -1,7 +1,7 @@
 // One refund, one word, on the card and in the list.
 //
 // The row was filed because the admin order detail printed "Order status: Refund by hand" 72px above
-// a "Refund:" row that said "Refund refused" for the same fact, and the orders list said "Refund
+// a "Refund:" row that said "Refund blocked" for the same fact, and the orders list said "Refund
 // refused" too. The list derives the state with `refundStatusOf`, whose `manual_refused` arm reads
 // the refusal stamp; the headline was built from a projection that carried the `refundFailed` flag
 // but not the stamp, so it stopped at `manual` and printed the by-hand word.
@@ -34,7 +34,7 @@ describe("the refund word on the card and in the list", () => {
 
     // The word itself, so agreement on the wrong word cannot pass: the attempt was made and refused,
     // and that is the news on this row.
-    expect(listWord(order)).toBe("Refund refused");
+    expect(listWord(order)).toBe("Refund blocked");
     expect(cardWord(order)).toBe(listWord(order));
   });
 

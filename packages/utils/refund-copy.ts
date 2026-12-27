@@ -277,14 +277,27 @@ export const HAND_REFUND_SETTLED_SENTENCE =
  * in both: it did not come through the payment method.
  */
 /**
- * The provider refused to send this refund, and a person will pay it back instead.
+ * The provider refused something about this refund, and a person is checking before anything is paid.
  *
- * The refusal is the news: the buyer asked for their money and an automatic attempt was made and
- * turned down. Without it the same situation reads as a decision somebody made on their behalf.
- * The second half promises no date, because the hand payout has none.
+ * One sentence for two facts, because the stamp behind this state cannot tell them apart: the
+ * provider can refuse the refund itself, and it can refuse to answer whether a refund already
+ * exists. On the first, nothing went back and nothing will from an automatic attempt. On the second,
+ * nobody knows whether any of the money has already gone back, so a sentence promising the buyer the
+ * money is still owed would be a promise the record cannot keep - and one saying a send was attempted
+ * would describe an attempt that never happened.
+ *
+ * So it says the one thing true on both: our request was refused, nothing automatic will send it,
+ * and nothing is paid until a person has checked. No date, and no claim about whether the money has
+ * moved, for the same reason the hand-payout sentence gives none.
+ *
+ * "A person is checking" is not what it says, on purpose. The row sits in a queue and nothing
+ * guarantees anyone opens it today, so a sentence in the present continuous promises work the
+ * platform does not schedule. "Nothing will be paid until a person has checked" is true the moment
+ * the row is written, and it is the half the buyer with money already back needs: nothing further
+ * will be sent.
  */
 export const HAND_REFUND_OWED_AFTER_PROVIDER_REFUSAL_SENTENCE =
-  "We tried to send your refund back to your payment provider and it was refused, so our team will pay the money back to you by hand instead. It is still owed to you.";
+  "The provider refused our request, so nothing automatic will send it. We cannot yet confirm whether a refund has already gone back; nothing will be paid until a person has checked, and if the money has reached you we will not pay it twice.";
 
 export const HAND_REFUND_OWED_SENTENCE =
   "The money is still owed to you. Our team pays these back by hand rather than through your payment method.";
@@ -571,6 +584,20 @@ export const UNVERIFIED_CASE_HOLD =
 export const WITH_OUR_TEAM_LABEL = "With our team";
 export const HELD_FOR_YOUR_CASE_LABEL = "Held for your case";
 
+// The admin word and the buyer word are the same constant, and that is safe only because the two
+// surfaces print different amounts of the row. The admin orders list prints `paymentCaveat` under
+// the word (`apps/admin-ui/src/app/dashboard/orders/page.tsx:408` - the server's operator line, true
+// of both refusals) and the buyer's list prints the word alone:
+// `apps/user-ui/src/shared/components/tables/orders-table.tsx:85` says "The label alone is a
+// complete statement", and that is the rule the buyer's side is built on. So a word added here has
+// to be true with nothing under it, and has to sort the row correctly when a line does follow it.
+//
+// It also has to be chosen against the words already in this function, not on its own: an earlier
+// candidate for the refused state was "Refund on hold", which is true of both facts and wrong
+// beside "Refund pending" three lines up - a buyer with two orders would have had two words for
+// waiting and no way to tell them apart - and "checking" was unavailable for the same reason
+// against the `unverified` word. A new word is read next to the existing ones.
+
 /** A short label, for the order list. */
 export const refundLabelFor = (state: RefundState): string => {
   if (state === "refunded") return "Refund issued";
@@ -582,7 +609,15 @@ export const refundLabelFor = (state: RefundState): string => {
   // provider refusal alike, and the one state with something different to say - the attempt was
   // made and refused - kept the same phrase. A sentence the buyer has to open the order to read is a
   // sentence most buyers will not read.
-  if (state === "manual_refused") return "Refund refused";
+  // "Refund blocked", not "Refund refused": nothing was refused about the refund. Our request to
+  // read the provider was, and on the other fact behind this stamp nothing was sent at all.
+  //
+  // Not "on hold" either: `pending` above already says "Refund pending", and a buyer with two orders
+  // would read two words that both mean waiting with no way to tell which one is moving - on a
+  // refund that is the whole question. On the admin list "on hold" reads as someone is already
+  // dealing with it, and the point of the refused bucket is that nobody is. "Blocked" is true of
+  // both facts, threatens nothing the platform cannot do, and collides with no other word here.
+  if (state === "manual_refused") return "Refund blocked";
   if (state === "manual_settled") return "Refund paid by hand";
   if (state === "failed") return "Refund failed";
   if (state === "disputed") return "Payment disputed";

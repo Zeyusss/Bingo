@@ -536,6 +536,17 @@ export const setFundsFrozen = async (input: {
 export const ORDER_REFUND_UNATTRIBUTED_MESSAGE =
   "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Clear the unattributed refund on the order's case, which is what ends this state, or settle it at the payment provider.";
 
+/**
+ * The same state on an order with no case behind it.
+ *
+ * `openCaseId` is null on a row whose mark predates a case, so the sentence above sends a person to
+ * a screen that does not exist for that row. The provider half is the only way out there, and it is
+ * the half that still stands: nothing on the order says how much of the refund belongs to it, and a
+ * person reading the provider's dashboard is what ends that.
+ */
+export const ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE =
+  "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Settle it at the payment provider: this order has no case to clear the mark on.";
+
 
 /**
  * The event id a hand-settled refund's shop-side reversal is written under.

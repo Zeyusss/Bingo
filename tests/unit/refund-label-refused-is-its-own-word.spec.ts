@@ -18,7 +18,9 @@ describe("the refund label a buyer scans", () => {
     expect(refused).not.toBe(queued);
     // The two hand states stay one word with each other: they are the same fact about the money.
     expect(queued).toBe(hand);
-    expect(refused).toMatch(/refus/i);
+    // No assertion on the refused word's own text: this case used to require `/refus/i`, which is
+    // the word the cut removed because nothing was refused about the refund - the request to read
+    // the provider was. What the case promises, distinctness from the other two, is above.
   });
 
   it("gives the admin screen a word for the derived state rather than the raw value", () => {

@@ -1,9 +1,10 @@
 // A buyer on a hand-paid card refund read the same refusal twice, one sentence under the other.
 //
 // On a card order whose provider refused the refund and whose money a person is now paying back,
-// the view's line is the refusal: "We tried to send your refund back to your payment provider and
-// it was refused, so our team will pay the money back to you by hand instead. It is still owed to
-// you." The view also carried a caveat, because `failureCaveat` attaches one whenever
+// the view's line is the refusal: the sentence `HAND_REFUND_OWED_AFTER_PROVIDER_REFUSAL_SENTENCE`
+// returns, which says the provider refused our request about the refund and that nothing is paid
+// until a person has checked - one wording for both facts the stamp can mean. The view also
+// carried a caveat, because `failureCaveat` attaches one whenever
 // `order.refundFailed` is true and the status is neither `failed` nor `disputed` - and the caveat
 // it attaches is the `failed` arm's sentence, which now ends by naming the contact page rather than
 // promising that the team will settle it with the buyer directly (that promise is the other row,
@@ -43,6 +44,32 @@ const failedRow = (refundStatus: string) => ({
   refundStatus,
   refundProviderRefusedAt: null,
   state: { moneyState: refundStatus, status: "Paid" },
+});
+
+// The stamp behind `manual_refused` is written by both refusals - the refund itself and the check
+// that would say whether one already exists - so the sentence it selects must not claim either fact.
+// This pins the property rather than the wording, because the wording will change and the property
+// is what a buyer is promised.
+it("claims neither a send attempt nor that the money is owed, because one stamp carries both refusals", () => {
+  const sentence = HAND_REFUND_OWED_AFTER_PROVIDER_REFUSAL_SENTENCE;
+  // The negatives name the claims rather than two historical strings: a plain "We sent the refund"
+  // and "We still owe you this refund" both passed the narrower patterns, which is how a case made
+  // only of negatives holds nothing. `sent`, `sending` and `request to send` are the send claim in
+  // the shapes a copy edit writes; `owe`, `owed` and `due` are the owed claim's, `due` because "the
+  // refund is due to you" says it without the word `owe`.
+  expect(sentence).not.toMatch(/tried to send|attempt|sent\b|sending\b|request to send/i);
+  expect(sentence).not.toMatch(/\bowe|\bowed|\bdue\b/i);
+  // And one positive, because a sentence that simply never uses those words satisfies every
+  // negative: the disclaimer the two facts require - that nobody can say whether the money has
+  // already gone back - has to be there for the sentence to pass.
+  expect(sentence).toMatch(/cannot yet confirm|nobody can say/i);
+  expect(sentence).toMatch(/refused/i);
+  // "A person has checked" is a condition, not a promise that someone is at it now: the row waits in
+  // a queue, and nothing schedules anyone to open it. Either wording satisfies this - what the case
+  // holds is that the sentence sends the buyer to a check before anything is paid.
+  expect(sentence).toMatch(/person has checked|a person checks/i);
+  // Nothing is paid until that check, and the buyer with money already back is told so plainly.
+  expect(sentence).toMatch(/nothing will be paid until/i);
 });
 
 describe("the refund caveat beside a line that already says the failure", () => {

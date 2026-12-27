@@ -21,7 +21,10 @@ import {
 import { cancelledAfterPaymentStampWhere } from "../../utils/cancelled-after-payment";
 import { refundOnRecordRefusal } from "../../utils/order-cancel-refund-on-record";
 import { refundPromiseKey } from "@packages/utils/refund-promise-key";
-import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../utils/case-decision";
+import {
+  ORDER_REFUND_UNATTRIBUTED_MESSAGE,
+  ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE,
+} from "../../utils/case-decision";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { appendCloseRefundUnverifiedIn, hasProviderRefundRefusal, refundUnverifiedTransition } from "../../utils/order-refund-record";
 import { closeReleasesStock, noteProviderRefundOwnedElsewhere, providerCloseNeedsNoRefundRecord, rowCarriesSomeoneElsesRecord, rowTheClaimMet } from "../../utils/provider-refund-owned-elsewhere";
@@ -90,7 +93,7 @@ import { EMPTY_BUYER_SUPPORT, type BuyerOrderSupport } from "@packages/utils/ord
 import { caseRefundCloseReasonOf } from "@packages/utils/case-refund-close-reason";
 import { REFUND_STATES } from "@packages/utils/refund-copy";
 import { refundWordInsteadOfPaid } from "@packages/utils/refund-status";
-import { operatorRefundCaveatOf } from "@packages/utils/operator-refund-copy";
+import { operatorRefundCaveatOf, PROVIDER_REFUSED_REFUND_OPERATOR_LINE } from "@packages/utils/operator-refund-copy";
 import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
 import { recordRefusalForQueue } from "../../utils/reconciliation-money";
 import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError, handlePaidOrderCannotComplete, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
@@ -154,7 +157,6 @@ import {
 } from "../../utils/refund-allocation";
 import type { RefundIssuedAnswer } from "../../utils/processRefund";
 import {
-  REFUND_PROVIDER_SEND_REFUSED_NOTE,
   REFUND_PROVIDER_UNREAD_NOTE,
 } from "../../utils/processRefund";
 import {
@@ -5581,7 +5583,7 @@ export const getOrderDetails = async (
         ...(audience === "admin" ? { paymentCaveat: operatorRefundCaveatOf(order) } : {}),
         // The word above that line, for the same row. A refusal is written as `manual` plus the
         // stamp, so the column answers "Refund by hand" for a refund the provider refused - while
-        // the admin orders list already answers "Refund refused" for the same order, because its
+        // the admin orders list already answers "Refund blocked" for the same order, because its
         // pill is chosen by the reader that folds the two facts. One order read two ways on two
         // screens is the defect; this sends the derived answer so the detail prints what the list
         // prints, and the page's own reader turns it into the word.
@@ -8321,17 +8323,28 @@ export const getRefundsNeedingAttention = async (
         // rather than a list: the screen prints it as the row's reason, and a list would change the
         // payload shape for a field that has one reader.
         providerCheckNote: [
-          // The stamp is a send the provider answered with a refusal, not the check: the queue
-          // offers the hand payout on this row, so the sentence has to be the one that tells a
-          // person to read what the provider objected to rather than the one that says nobody can
-          // say whether a refund exists. The check refusal keeps its own sentence for the routes
-          // that ask the provider first (`processRefund.ts`), where no payout is offered.
+          // The fact that governs the controls first. On a drift-marked row the queue offers no
+          // settle control at all, so its sentence cannot sit under one that tells a person what to
+          // do before paying by hand. And the instruction to clear the mark "on the order's case"
+          // is only true where there is a case: `openCaseId` is null on a row whose mark predates
+          // one, and that screen does not exist for the person reading the row.
+          driftUnattributed
+            ? order.openCaseId
+              ? ORDER_REFUND_UNATTRIBUTED_MESSAGE
+              : ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE
+            : null,
+          // Then the provider. One sentence for the stamp, true of both refusals the column
+          // carries: it is written when the provider refuses the refund-state CHECK and when it
+          // refuses the SEND, and nothing on the row says which. `operator-refund-copy.ts:38-45`
+          // made the same call on the same column - the line names both and sends the person to the
+          // dashboard, because that is the only wording true on both. Choosing one, as this arm did,
+          // told a check-refused row about a send that never happened and dropped the clause that
+          // says nobody can tell whether a refund already exists.
           providerRefused
-            ? REFUND_PROVIDER_SEND_REFUSED_NOTE
+            ? PROVIDER_REFUSED_REFUND_OPERATOR_LINE
             : providerUnread
               ? REFUND_PROVIDER_UNREAD_NOTE
               : null,
-          driftUnattributed ? ORDER_REFUND_UNATTRIBUTED_MESSAGE : null,
         ]
           .filter(Boolean)
           .join(" ") || null,

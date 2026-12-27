@@ -113,7 +113,7 @@ it("says the provider refused the refund on the admin page, from the module that
   expect(payload.paymentCaveat).toBe(PROVIDER_REFUSED_REFUND_OPERATOR_LINE);
   // And the word above the line is the one the admin list's pill already prints for this row. A
   // refusal is written as `manual` plus the stamp, so a payload carrying the column alone answered
-  // "Refund by hand" here while the list answered "Refund refused" for the same order - two words
+  // "Refund by hand" here while the list answered "Refund blocked" for the same order - two words
   // for one refund on two screens. The detail sends the derived answer now, and this is the caller
   // that proves it: a case that passed `manual_refused` to the reader by hand proved the reader and
   // nothing about what the route sends.

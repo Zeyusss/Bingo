@@ -841,6 +841,13 @@ describe("cancelOrder", () => {
     expect(claimed.refundNote).toEqual(expect.any(String));
     expect(refundStillOwedMinor(claimed)).toBe(10000);
     expect(refundOwedReading(claimed)).toEqual({ kind: "priced", owedMinor: 10000 });
+    // Measured here rather than assumed: this arm leaves the row at `pending`, not `manual`, so the
+    // queue's status listing does not include it - `pending` is listed only by the stuck-attempts arm,
+    // and this fixture is at zero attempts. So the refusal stamp this arm writes can sit on a row the
+    // queue never shows, which is a different defect from the sentence and is not this cut's.
+    const { REFUND_QUEUE_LISTED_STATUSES } = require("../../apps/order-service/src/utils/refund-queue-statuses");
+    expect(claimed.refundStatus).toBe("pending");
+    expect(REFUND_QUEUE_LISTED_STATUSES).not.toContain(claimed.refundStatus);
   });
 
   it("aborts the whole undo when the stock cannot be taken back, and says the order stays cancelled", async () => {

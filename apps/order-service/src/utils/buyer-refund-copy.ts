@@ -351,9 +351,11 @@ export const buyerRefundCopy: Record<
     // The sentence the product already has for this state, from the module that owns the words - the
     // same one the buyer's screens show when they derive `manual_refused` from the stamp and the status.
     // A hand-over notification using the manual arm's promise would tell a buyer we will arrange the
-    // refund with them, when the provider has already said it will not send it. The money is still owed
-    // either way, so the title is the manual one.
-    title: "We still owe you this refund",
+    // refund with them, when the provider has already said it will not send it. The title is not the
+    // manual one either: "We still owe you this refund" is the claim the message below disclaims,
+    // because on a refused read nobody knows whether the money has already gone back. The title says
+    // what is true of both facts - it is on hold - and matches the word the order list prints.
+    title: "Your refund needs a person",
     message: `${openingClause(options)}. ${HAND_REFUND_OWED_AFTER_PROVIDER_REFUSAL_SENTENCE}`,
   }),
 
