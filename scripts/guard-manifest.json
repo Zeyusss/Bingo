@@ -601,6 +601,14 @@
       "kind": "library",
       "why": "The types for lib/aggregate-reply.js, written beside it because the library is plain JavaScript imported from an .mjs check and from a .ts spec, and a declaration is what lets the spec call the reader without a cast. Types only: no runtime code, and the audit's walk sees it as a file in scripts/ that the register has to account for."
     },
+    "lib/index-create-error.js": {
+      "kind": "library",
+      "why": "Which sentence a failed index create owes the operator: a stale index under another name, carrying the old index's own name when the server gives it, or anything else. Imported by scripts/create-withdrawal-reference-index.mjs and required by tests/unit/create-withdrawal-reference-index-sentence.spec.ts, which drives the recorded P2010 reply and a connectivity failure - the script builds a Prisma client at load and calls main() at import, so the branch cannot be driven through the script itself."
+    },
+    "lib/index-create-error.d.ts": {
+      "kind": "library",
+      "why": "The types for lib/index-create-error.js, written beside it because the library is plain JavaScript imported from an .mjs runner and from a .ts spec. The spec imports the module with no extension and no cast, so this declaration is what its call compiles against, and the results it holds are typed `IndexCreateFailure` from it, so a drifted return shape reds `tsc -p tests/tsconfig.specs.json`. Types only: no runtime code, and the audit's walk sees it as a file in scripts/ that the register has to account for."
+    },
     "lib/index-definition.js": {
       "kind": "library",
       "why": "The index two runners create, declared once: the name, the columns, the uniqueness, the partial filter that makes the index apply only to the rows it is about, and whether it is sparse. Imported by scripts/create-open-case-index.mjs, scripts/create-withdrawal-reference-index.mjs and scripts/create-email-normalised-index.mjs, so the runners cannot describe the same index differently - and by the two boot checks that refuse to start without those indexes (apps/order-service/src/utils/open-case-index.ts, apps/auth-service/src/utils/email-normalised-index.ts), so a check cannot accept a shape its script would refuse to call done. Also read by tests/unit/create-scripts-check-the-index-not-its-name.spec.ts."

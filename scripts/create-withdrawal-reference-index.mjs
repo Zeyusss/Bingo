@@ -24,6 +24,7 @@ import {
   decideExistingIndex,
   WITHDRAWAL_REFERENCE_INDEX_NAME,
 } from "./lib/index-definition.js";
+import { classifyIndexCreateFailure } from "./lib/index-create-error.js";
 
 // Not a literal here: the boot check that refuses to serve without this index looks for the same
 // name, and it reads it from the same module. Two copies of a name is one edit away from a service
@@ -149,6 +150,30 @@ const main = async () => {
       console.error("node scripts/check-shared-payout-references.mjs prints the rows of each group -");
       console.error("because deleting a row removes the record of money that moved.");
       return 1;
+    }
+    // A rename leaves the old index in place, and the server refuses to create a second index on
+    // the same key under a new name: Error code 85, IndexOptionsConflict. Through Prisma that
+    // arrives as P2010 with the server's own sentence inside it, and it used to fall through to
+    // the outer catch, which printed "could not read the database" - so an operator checked
+    // connectivity and credentials while the cause was the old index sitting on the collection.
+    // Nothing failed to be read here, and the sentence has to say so. Which failure this is comes
+    // from `scripts/lib/index-create-error.js`, so the branch is pinned by a case that needs no
+    // database rather than by this script, which nothing can import.
+    const failure = classifyIndexCreateFailure(message);
+    if (failure.kind === "stale-index") {
+      const oldName = failure.oldName;
+      console.error(
+        oldName
+          ? `Refused: withdrawal_requests already carries an index on the same key under the name ${oldName}.`
+          : "Refused: withdrawal_requests already carries an index on the same key under another name, and the server did not name it.",
+      );
+      console.error(
+        `The server will not create ${INDEX_NAME} beside it. Drop ${oldName ?? "the old index"}, or rename INDEX_NAME back to it, and run this again.`,
+      );
+      console.error("Nothing changed: the index this script builds is not on the collection.");
+      // The same code the outer catch used: 2 means nothing was measured, and this run measured
+      // exactly one thing - the old index is there under a name this script does not build.
+      return 2;
     }
     throw error;
   }
