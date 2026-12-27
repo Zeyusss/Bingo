@@ -85,21 +85,51 @@ const panelSurface = (): { base: Rgb; alpha: number } => {
   return { base: tailwindGray(found[1]), alpha: Number(found[2]) / 100 };
 };
 
-// The page behind the panel, from the wrapper the order page renders: a gradient, so there are two
-// ends and the panel sits somewhere between them. Both ends are measured; the assertion is on both,
-// because which end applies depends on where on the page the reader has scrolled.
-const backdropEnds = (): { from: Rgb; to: Rgb } => {
+// The page behind the panel: a gradient, so there are two ends and the panel sits somewhere between
+// them. Both ends are measured; the assertion is on both, because which end applies depends on where
+// on the page the reader has scrolled.
+//
+// WHICH gradient, though, is the whole of this helper. The order page paints more than one: the
+// loading, error and not-found wrappers each return their own `from-gray-900 to-gray-800`, and the
+// page the panel is actually drawn on is `from-gray-950 to-gray-900` on the wrapper that contains
+// `<main>`. Reading the first `from-gray-*` in the file therefore measured the loading wrapper - a
+// surface the panel is never drawn on - and it passed, because 900-to-800 is the *tighter* pair:
+// composited over gray-800 the panel is rgb(31,41,55) and the rule is 3.04:1, a margin of 0.04, so
+// the case was conservative by accident and a later lightening of the real wrapper would have been
+// invisible to it. The wrapper read here is the last `bg-gradient-to-br` above `<main>`, and the
+// case below pins that it is not the first one in the file.
+type Backdrop = { from: Rgb; to: Rgb; at: number; firstAt: number };
+
+const backdrop = (): Backdrop => {
   const text = read(PAGE);
-  const from = /from-gray-(\d{2,3})/.exec(text);
-  const to = /to-gray-(\d{2,3})/.exec(text);
-  if (!from || !to) throw new Error("the order page no longer paints a gray gradient behind the panel");
-  return { from: tailwindGray(from[1]), to: tailwindGray(to[1]) };
+  const mainAt = text.indexOf("<main");
+  if (mainAt === -1) {
+    throw new Error("the order page no longer renders a <main> for the panel to sit in");
+  }
+
+  const before = text.slice(0, mainAt);
+  const marks = [...before.matchAll(/bg-gradient-to-br/g)].map((match) => match.index ?? -1);
+  const at = marks[marks.length - 1];
+  if (at === undefined || at < 0) {
+    throw new Error("the order page paints no bg-gradient-to-br wrapper above <main>");
+  }
+
+  // The opening tag the class sits in, read whole, so the from/to are this wrapper's own rather
+  // than whichever gradient happens to be nearest in the file.
+  const tag = before.slice(before.lastIndexOf("<", at), before.indexOf(">", at));
+  const from = /from-gray-(\d{2,3})/.exec(tag);
+  const to = /to-gray-(\d{2,3})/.exec(tag);
+  if (!from || !to) {
+    throw new Error("the wrapper above <main> no longer paints a from-gray/to-gray gradient");
+  }
+
+  return { from: tailwindGray(from[1]), to: tailwindGray(to[1]), at, firstAt: marks[0] ?? -1 };
 };
 
 describe("the divider token against the surface it is drawn on", () => {
   it("clears 3:1 at both ends of the page gradient", () => {
     const { base, alpha } = panelSurface();
-    const ends = backdropEnds();
+    const ends = backdrop();
     const rule = divider();
 
     for (const [name, back] of [["dark end", ends.from], ["light end", ends.to]] as const) {
@@ -117,6 +147,16 @@ describe("the divider token against the surface it is drawn on", () => {
       }
       expect(ratio).toBeGreaterThanOrEqual(3);
     }
+  });
+
+  it("measures the wrapper <main> sits in, not the first gradient in the file", () => {
+    const { at, firstAt } = backdrop();
+
+    // The page paints an earlier gradient - the loading, error and not-found wrappers - and that is
+    // what this case used to measure. Reading the first match again would put `at` back on it, so
+    // the assertion is that the wrapper read is a later one, not that some colour is some value.
+    expect(firstAt).toBeGreaterThan(-1);
+    expect(firstAt).toBeLessThan(at);
   });
 
   it("is the token the tailwind config names, so the class exists at all", () => {

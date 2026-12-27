@@ -13,7 +13,7 @@
      The panel is bg-gray-800/80 over the order page's gradient, so the composited surface is not
      gray-800 at full strength: 80% of #1f2937 over #030712 is rgb(25, 34, 48), and over the
      gradient's other end (#111827) it is rgb(28, 38, 52). gray-500 is 3.31:1 on the darker of the
-     two and 3.17:1 on the lighter, so it clears on both without being pinned to one end.
+     two and 3.16:1 on the lighter, so it clears on both without being pinned to one end.
      Measured on the rendered pixels in Chromium, not computed from the class names. */
   --divider-on-dark: #6b7280;
   --input-border: #E5E5E5;
