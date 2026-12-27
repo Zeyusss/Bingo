@@ -5,12 +5,11 @@ import {
   NET_MONEY_SELECT,
   atRiskOf,
   connectedAccountLossOf,
-  reportedRevenueOf,
+  reportedRevenueOfBothHomes,
   netSaleOrderWhere,
   saleOrderWhere,
-  revenueOf,
+  revenueOfBothHomes,
 } from "@packages/utils/order-status";
-import { moneyStateOfStoredRow } from "@packages/utils/order-state";
 import { readPaymentDrifts, withPaymentDrift } from "@packages/utils/payment-drift";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
 import { earningsTotalsOf } from "@packages/utils/order-money";
@@ -27,9 +26,33 @@ import {
 } from "@packages/utils/order-headline-for-order";
 import { ORDER_HEADLINE_UNAVAILABLE } from "@packages/utils/order-headline";
 import { readOrderLog } from "@packages/utils/order-log-rows";
-import { orderStateForScreen, projectionIsCurrent, type StoredOrderEvent } from "@packages/utils/order-state";
+import {
+  orderStateForScreen,
+  projectionIsCurrent,
+  refundUnattributedOf,
+  type StoredOrderEvent,
+} from "@packages/utils/order-state";
 import { conversionFieldOf, isConversionFailure } from "@packages/utils/conversion-failure";
 import { stringKeyedOrderIds, withShopScope } from "@packages/utils/shop-scoped-orders";
+
+/**
+ * A row's own state, from the snapshot the money select carries.
+ *
+ * Two facts this file prices live in two homes - the refund state and the unattributed mark - and
+ * the readers that price them have to see both. `events` is empty because these lists never fold a
+ * log: the snapshot is what the writers left on the row, and `orderStateForScreen` answers from the
+ * log only when the snapshot cannot prove it is current, which for a list means "the columns are
+ * all there is", exactly where these readers were before the snapshot existed.
+ */
+const stateOfRow = (order: { stateProjection?: unknown; stateVersion?: unknown }) =>
+  orderStateForScreen(order.stateProjection, order.stateVersion, []);
+
+/** The unattributed mark as the rest of the money code reads it: the column, then the fold. */
+const markedUnattributed = (order: {
+  refundUnattributedAt?: Date | string | null;
+  stateProjection?: unknown;
+  stateVersion?: unknown;
+}) => refundUnattributedOf({ refundUnattributedAt: order.refundUnattributedAt ?? null, state: stateOfRow(order) });
 
 const COUNTRY_COORDS: Record<string, { lat: number; lng: number }> = {
   USA: { lat: 37.7749, lng: -122.4194 },
@@ -194,7 +217,7 @@ export async function fetchShopRevenueData(
     if (point) {
       revenueByLabel.set(
         point.label,
-        (revenueByLabel.get(point.label) || 0) + revenueOf(order, moneyStateOfStoredRow(order)),
+        (revenueByLabel.get(point.label) || 0) + revenueOfBothHomes(order, stateOfRow(order)),
       );
     }
   }
@@ -497,7 +520,7 @@ export async function fetchShopStats(sellerId: string) {
   // something. Counting every Paid row made the numerator disagree with the
   // revenue next to it, and with the clamp gone that disagreement prints as an
   // overstated rate rather than hiding in a capped score.
-  const totalOrders = revenueRows.filter((order) => revenueOf(order, moneyStateOfStoredRow(order)) > 0).length;
+  const totalOrders = revenueRows.filter((order) => revenueOfBothHomes(order, stateOfRow(order)) > 0).length;
 
   // Paid orders over unique signed-in visitors, and no clamp.
   //
@@ -518,7 +541,7 @@ export async function fetchShopStats(sellerId: string) {
     select: { ratings: true },
   });
 
-  const totalRevenue = revenueRows.reduce((sum, order) => sum + reportedRevenueOf(order, moneyStateOfStoredRow(order)), 0);
+  const totalRevenue = revenueRows.reduce((sum, order) => sum + reportedRevenueOfBothHomes(order, stateOfRow(order)), 0);
   // The refunds behind the gap between what the shop took and what it kept. The
   // card leads with the net figure, which is what the seller is paid on; this is
   // the cause of it being lower than the money that passed through, and the card
@@ -531,7 +554,7 @@ export async function fetchShopStats(sellerId: string) {
   // the other way. A lost chargeback printed as a refund tells a seller they paid
   // out money the bank took.
   const grossTotal = revenueRows.reduce((sum, order) => sum + Number(order.total ?? 0), 0);
-  const netTotal = revenueRows.reduce((sum, order) => sum + revenueOf(order, moneyStateOfStoredRow(order)), 0);
+  const netTotal = revenueRows.reduce((sum, order) => sum + revenueOfBothHomes(order, stateOfRow(order)), 0);
   const refundsTotal = grossTotal - netTotal;
   const lossesTotal = netTotal - totalRevenue;
   // The money in open chargebacks, reported beside the revenue rather than
@@ -1136,11 +1159,11 @@ export async function fetchShopTopSellingProducts(
     // Left out and reported as unattributed instead: netRevenueOf refuses to call
     // such an order revenue at all, so total minus it would read as a refund of
     // the whole order, which is a worse claim than leaving it out of the figure.
-    if (order.refundUnattributedAt && order.refundedMinor == null) return sum;
-    return sum + (Number(order.total ?? 0) - revenueOf(order, moneyStateOfStoredRow(order)));
+    if (markedUnattributed(order) && order.refundedMinor == null) return sum;
+    return sum + (Number(order.total ?? 0) - revenueOfBothHomes(order, stateOfRow(order)));
   }, 0);
   const refundsUnattributed = [...ordersOfTheLines.values()].some(
-    (order) => Boolean(order?.refundUnattributedAt) && order?.refundedMinor == null,
+    (order) => Boolean(order) && markedUnattributed(order!) && order!.refundedMinor == null,
   );
 
   // A line's share of one of its order's figures, as a fraction of the order's
@@ -1176,7 +1199,7 @@ export async function fetchShopTopSellingProducts(
     }, 0);
     const revenue = items.reduce((sum, item) => {
       const line = (item.price || 0) * (item.quantity || 0);
-      return sum + line * shareOfOrder(item, (order) => revenueOf(order, moneyStateOfStoredRow(order)));
+      return sum + line * shareOfOrder(item, (order) => revenueOfBothHomes(order, stateOfRow(order)));
     }, 0);
 
     return {

@@ -392,6 +392,22 @@
       "why": "spread, destructured whole, or passed whole to a call",
       "count": 1,
       "reason": "The input is handed whole to a call, is spread, or is destructured whole, and the callee's body is outside this walk; scripts/lib/unread-input-fields.js names the callee surface unread."
+    },
+    {
+      "file": "packages/utils/order-status.ts",
+      "fn": "revenueOfBothHomes",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The wrapper reads two named fields in its own condition - `order.refundUnattributedAt` and `order.refundedMinor`, through `markOnlyInTheFold` - and hands the row whole to `revenueOf`, whose surface this walk cannot follow. The exemption is for the delegate the walk cannot see, not for the wrapper's own reads."
+    },
+    {
+      "file": "packages/utils/order-status.ts",
+      "fn": "reportedRevenueOfBothHomes",
+      "parameter": "order",
+      "why": "spread, destructured whole, or passed whole to a call",
+      "count": 1,
+      "reason": "The wrapper reads two named fields in its own condition - `order.refundUnattributedAt` and `order.refundedMinor`, through `markOnlyInTheFold` - and hands the row whole to `reportedRevenueOf`, whose surface this walk cannot follow. The exemption is for the delegate the walk cannot see, not for the wrapper's own reads."
     }
   ]
 }

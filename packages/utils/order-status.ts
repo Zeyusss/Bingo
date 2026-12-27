@@ -16,6 +16,7 @@
 //                  that sweep has not run yet
 import type { RefundState } from "./refund-copy";
 import { isRefundState, stateOf } from "./refund-in-flight";
+import { refundUnattributedOf } from "./order-state";
 
 export const ORDER_STATUSES = [
   "pending_payment",
@@ -398,6 +399,48 @@ export const revenueOf = (
   return columnPricesARefund ? priced : 0;
 };
 
+/**
+ * The unattributed mark standing in the log and not in the column, on a row with no committed
+ * figure - the one state `netRevenueOf`'s own guard cannot see, because it is handed the column.
+ *
+ * `refundedMinor === null` is the same condition that guard applies, restated here rather than
+ * approximated: a row that committed part of a refund keeps what it kept, mark or no mark, and
+ * zeroing it would move a figure the column already prices correctly.
+ */
+const markOnlyInTheFold = (
+  order: { refundUnattributedAt: Date | string | null; refundedMinor: number | null },
+  state: { unattributedAt?: string | null } | null | undefined,
+): boolean =>
+  !order.refundUnattributedAt &&
+  refundUnattributedOf({ refundUnattributedAt: order.refundUnattributedAt, state }) &&
+  (order.refundedMinor ?? null) === null;
+
+/**
+ * `revenueOf` with the unattributed mark read from both of its homes.
+ *
+ * `revenueOf` prices the mark from the column, because a reader holding columns and nothing else
+ * cannot do better. A screen that also holds the row's fold snapshot can: the fold expresses the
+ * mark (`unattributedAt`), so a mark that stands in the log while the column is null would price as
+ * clean revenue and overstate by the order's whole total. No writer produces that state today -
+ * nothing appends `refund_unattributed` without the column, and the only writer that clears the
+ * column appends `refund_attributed` with it - so this closes the shape before a future writer
+ * opens it, rather than repairing a figure that is wrong now.
+ *
+ * The rule between the two homes is `refundUnattributedOf`'s, read there rather than restated: the
+ * column wins, the fold may add, and the fold may never take a mark away. A row whose column
+ * carries the mark is priced by `revenueOf` itself, unchanged.
+ */
+export const revenueOfBothHomes = (
+  order: {
+    total: number | null;
+    refundedMinor: number | null;
+    refundStatus: string | null;
+    refundUnattributedAt: Date | string | null;
+    refundSettledMinor: number | null;
+  },
+  state: { moneyState?: string | null; unattributedAt?: string | null } | null | undefined,
+): number => (markOnlyInTheFold(order, state) ? 0 : revenueOf(order, state?.moneyState ?? null));
+
 export const reportedRevenueOf = (order: {
   // Required for the same reason as netRevenueOf's: this passes the whole object to a function
   // that reads every one of these fields, so an optional field here would let a select that
@@ -433,6 +476,20 @@ export const reportedRevenueOf = (order: {
   const lost = Math.max(0, Math.round(Number(order.chargebackLostMinor ?? 0))) / 100;
   return Math.max(0, priced - lost);
 };
+
+/** The same read for the figure reported after the bank's loss, which is `revenueOf` less that loss. */
+export const reportedRevenueOfBothHomes = (
+  order: {
+    total: number | null;
+    refundedMinor: number | null;
+    refundStatus: string | null;
+    refundUnattributedAt: Date | string | null;
+    refundSettledMinor: number | null;
+    chargebackLostMinor?: number | null;
+  },
+  state: { moneyState?: string | null; unattributedAt?: string | null } | null | undefined,
+): number =>
+  markOnlyInTheFold(order, state) ? 0 : reportedRevenueOf(order, state?.moneyState ?? null);
 
 /**
  * The recorded loss that came out of the seller's own connected account, in EGP.
