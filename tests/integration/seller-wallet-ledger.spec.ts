@@ -533,9 +533,20 @@ describe("the balance the seller reads", () => {
 
   it("does not hold a release that has not happened yet, so nothing is taken off twice", async () => {
     const fresh = await makeShop();
-    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-12-20T10:00:00Z" });
+    // Relative dates, because this case's whole claim is "not yet released" and the release is
+    // measured against the real clock: `heldMinorForShop` takes `Date.now()` and skips an earning
+    // whose `availableAt` is still ahead, and `availableAt` is the delivery plus
+    // `DEFAULT_RELEASE_DELAY_DAYS` (7). A hardcoded delivery therefore stops being "not yet" on
+    // the day its own window matures, and nothing about the suite changes that day - this fixture
+    // delivered 2026-12-20, its release fell due at 2026-12-27T10:00Z, and the flows lane went red
+    // from that minute (passing at 09:39Z on one head and failing at 10:07Z on the next, same
+    // base). Two days back puts the release five days out, so the expectation is true whenever
+    // this runs, and the delivery stays in the past - a future delivery is a state the product
+    // cannot produce, so a fixture using one would be lying about the shape it tests.
+    const deliveredAt = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    const orderId = await makeOrder({ shopId: fresh.shopId, deliveredAt: deliveredAt.toISOString() });
     await syncSellerLedgerForOrder(orderId);
-    await setOrder(orderId, { fundsFrozenAt: new Date("2026-12-07T10:00:00Z") });
+    await setOrder(orderId, { fundsFrozenAt: new Date(Date.now() - 24 * 60 * 60 * 1000) });
     expect(await heldMinorForShop(fresh.shopId)).toBe(0);
   });
 
