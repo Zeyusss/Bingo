@@ -21,7 +21,13 @@ const TopBar = () => {
               the shop's currency instead of offering a choice that changes
               nothing. */}
           <div className="flex items-center gap-2">
-            <Image src={EgpIcon} alt={CURRENCY} width={20} height={14} />
+            {/* A square box for a square canvas. The asset's viewBox is 36x36 with the flag drawn
+                36x26 inside it, so `width={20} height={20}` draws the flag at 20x14.4 - the size
+                the `width={20} height={14}` this replaces was reaching for - while a 20x14 box made
+                the SVG fit uniformly to 14x14 (`preserveAspectRatio="xMidYMid meet"`) and drew
+                the flag at 14x10, 6px narrower than the width it asked for. Next warned on the
+                mismatch between the 20:14 box and the 1:1 intrinsic size. */}
+            <Image src={EgpIcon} alt={CURRENCY} width={20} height={20} />
             <span className="font-medium">{CURRENCY}</span>
           </div>
 
@@ -46,12 +52,18 @@ const TopBar = () => {
             href="/contact"
             className="flex items-center gap-2 hover:text-orange-500 transition-colors font-medium"
           >
+            {/* No `quality` prop, and the absence is the fix: next.config declares no
+                `images.qualities`, so Next 16's default list of [75] is the only value the
+                optimizer will serve without a build warning, and this header asked for 100. It is
+                a 65x22 badge rendered through `object-contain`, where 100 is indistinguishable
+                from 75 and costs bytes; the prop was asking for a quality the app never
+                configured. If this art is ever rendered large enough for 100 to matter, the value
+                goes into `images.qualities` in the same cut rather than into this component alone. */}
             <Image
               src={ExpertsImage}
               alt="Experts"
               width={65}
               height={22}
-              quality={100}
               preload
               className="object-contain"
             />

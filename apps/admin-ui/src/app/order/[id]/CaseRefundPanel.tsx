@@ -1587,7 +1587,7 @@ export default function CaseRefundPanel({
         {/* What the buyer photographed. The links are signed and expire: a reader gets a
             link, never a handle on the object. */}
         {photos.length > 0 && (
-          <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
+          <div className="mt-2 mb-5 border-t border-divider-on-dark pt-5">
             <h3 className="text-sm font-semibold text-gray-200 mb-2">What the buyer photographed</h3>
             <div className="flex flex-wrap gap-3">
               {photos.map((photo, index) => (
@@ -1614,7 +1614,7 @@ export default function CaseRefundPanel({
         {/* The case's own log. The route has always returned it and nothing drew it, so
             an admin was told to "read what passed between the buyer and the seller" by a
             notice, and handed a screen that showed neither. */}
-        <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
+        <div className="mt-2 mb-5 border-t border-divider-on-dark pt-5">
           <h3 className="text-sm font-semibold text-gray-200 mb-2">What has happened on this case</h3>
           {events.length === 0 ? (
             // Row 1311's remaining half: an empty stream used to render nothing at all, so a case
@@ -1664,7 +1664,7 @@ export default function CaseRefundPanel({
             open - a decided case has its own control, reopen, and offering a second
             decision here would be a button that always refuses. */}
         {!row.decidedAt && (
-          <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
+          <div className="mt-2 mb-5 border-t border-divider-on-dark pt-5">
             <h3 className="text-sm font-semibold text-gray-200 mb-2">
               Close this case without paying the buyer
             </h3>
@@ -1738,7 +1738,7 @@ export default function CaseRefundPanel({
             route will decide, so a decided case gets reopen and never a second
             decision. */}
         {refundableCase && (
-          <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
+          <div className="mt-2 mb-5 border-t border-divider-on-dark pt-5">
             <h3 className="text-sm font-semibold text-gray-200 mb-2">Refund the buyer</h3>
             {nothingToRefundSentence !== null ? (
               <p className="text-sm text-gray-400" role="status">
@@ -1782,7 +1782,7 @@ export default function CaseRefundPanel({
                     picked lines have left comes back as the route's own sentence with its
                     cap, and the picks and the amount stay where they are. */}
                 {lines.length > 0 && (
-                  <div className="border-t border-gray-700 pt-4">
+                  <div className="border-t border-divider-on-dark pt-4">
                     <h4 className="text-sm font-semibold text-gray-200 mb-2">
                       Refund the lines that came back
                     </h4>
@@ -1905,7 +1905,7 @@ export default function CaseRefundPanel({
 
                 {/* The whole remainder, second: it takes everything left on the order in one
                     decision, which is the largest sum this screen can move. */}
-                <div className="mt-5 border-t border-gray-700 pt-4">
+                <div className="mt-5 border-t border-divider-on-dark pt-4">
                   <h4 className="text-sm font-semibold text-gray-200 mb-2">
                     Refund the rest of the order
                   </h4>
@@ -2000,7 +2000,7 @@ export default function CaseRefundPanel({
             record, and the sentence says what the click does and does not do rather than asking
             whether the person is sure. */}
         {orderRefundOwedMinor !== null && orderRefundOwedMinor !== undefined && (
-          <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
+          <div className="mt-2 mb-5 border-t border-divider-on-dark pt-5">
             <h3 className="text-sm font-semibold text-gray-200 mb-2">The amount this order still owes</h3>
             <p className="text-sm text-gray-300 mb-3">
               The order records{' '}
@@ -2055,14 +2055,14 @@ export default function CaseRefundPanel({
         )}
 
         {refreshFailed ? (
-          <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
+          <div className="mt-2 mb-5 border-t border-divider-on-dark pt-5">
             <p className="text-sm text-amber-300" role="status">
               The case could not be re-read after the payout was recorded, so the figures above may be
               out of date until the page is reloaded.
             </p>
           </div>
         ) : row.decidedAt && reopen && (
-          <div className="mt-2 mb-5 border-t border-gray-700 pt-5">
+          <div className="mt-2 mb-5 border-t border-divider-on-dark pt-5">
             <h3 className="text-sm font-semibold text-gray-200 mb-2">This case is decided</h3>
             {reopen && !reopen.available ? (
               // The route's own sentence and nothing else: it already says the case cannot be

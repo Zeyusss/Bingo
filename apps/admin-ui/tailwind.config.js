@@ -25,6 +25,13 @@ module.exports = {
   ],
   theme: {
     extend: {
+      colors: {
+        // A rule that separates two blocks, named for the job rather than for the grey. Its value
+        // and its measurements live in src/styles/root.css with the rest of the tokens, and the
+        // case in tests/unit/case-panel-divider-token.spec.ts re-measures it against the panel it
+        // is drawn on, so a surface that changes colour cannot leave the rule under 3:1 quietly.
+        'divider-on-dark': 'var(--divider-on-dark)',
+      },
       fontFamily:{
         Poppins : ["var(--font-poppins)"]
       },

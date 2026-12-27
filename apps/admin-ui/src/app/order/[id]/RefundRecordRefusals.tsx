@@ -35,7 +35,7 @@ export default function RefundRecordRefusals({ refusals }: { refusals?: RefundRe
     // Its own block, not a second line under the refund word: the caveat above is amber and 11px
     // too, and set flush it read as the same sentence running on. The rule and the label separate
     // the two, and red rather than amber says this one is a record that has to be written by hand.
-    <div className="mt-2 border-t border-gray-700 pt-2 space-y-1" data-testid="refund-record-refusals">
+    <div className="mt-2 border-t border-divider-on-dark pt-2 space-y-1" data-testid="refund-record-refusals">
       {/* The label carries the "this is a different event" work in words, because the card's own
           amber sentence says the provider refused a refund and this one says the provider sent one.
           Both are true - they are different events - but a rule and a small title left an admin to
