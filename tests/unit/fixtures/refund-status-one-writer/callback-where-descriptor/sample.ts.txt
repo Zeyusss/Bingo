@@ -1,0 +1,4 @@
+export const findEach = async (client: any, rows: any[]) => {
+  const filters = rows.map((row) => ({ where: { refundStatus: "refunded" } }));
+  for (const filter of filters) await client.orders.updateMany(filter);
+};

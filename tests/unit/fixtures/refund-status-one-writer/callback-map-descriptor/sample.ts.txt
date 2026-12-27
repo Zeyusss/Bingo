@@ -1,0 +1,4 @@
+export const bulkRefund = async (client: any, rows: any[]) => {
+  const projections = rows.map((row) => ({ where: { id: row.id }, data: { refundStatus: "refunded" } }));
+  for (const projection of projections) await client.orders.updateMany(projection);
+};

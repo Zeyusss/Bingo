@@ -95,6 +95,92 @@ describe("the refund-status check", () => {
     expect(result.findings[0].fn).toBe("providerRefundWrite");
   });
 
+  // The two shapes this census could not see, and the count that says so.
+  //
+  // A callback handed to a call is neither a view nor a write this walk can follow: the callee
+  // builds the write's `data` from the literal, so the column lands in a statement that names no
+  // column. The run printed "0 unlisted" over both of these until they were counted.
+  it("counts a literal returned to a call as its callback, rather than excusing it as a view", () => {
+    const result = run("callback-inline");
+    expect(result.findings).toEqual([]);
+    expect(result.ignored).toEqual([]);
+    expect(result.callbackWrites).toHaveLength(1);
+    expect(result.callbackWrites[0].callee).toBe("recordRefundOnOrder");
+  });
+
+  it("counts a builder handed to a call by name, including a shorthand property inside it", () => {
+    const result = run("callback-named-builder");
+    expect(result.findings).toEqual([]);
+    expect(result.callbackWrites).toHaveLength(2);
+    for (const site of result.callbackWrites) expect(site.callee).toBe("recordRefundOnOrder");
+    expect(result.callbackWrites.map((site: { line: number }) => site.line).sort()).toEqual([4, 6]);
+  });
+
+  it("fails a strict run when the callback count moves off the number recorded", () => {
+    const result = scan({ rootDir: materialise("callback-inline"), roots: ["."], allow: [], realTree: true });
+    expect(report(result, { strict: true })).toBe(1);
+  });
+
+  // The probe the money reviewer ran against the first head: a `map` that builds write descriptors,
+  // consumed by `updateMany`. Excusing every collection callback would call this clean, which is the
+  // same shape as a bulk rewrite of the allow-listed sites.
+  it("counts a map callback that builds write descriptors rather than excusing it as a report", () => {
+    const result = run("callback-map-descriptor");
+    expect(result.findings).toEqual([]);
+    expect(result.ignored).toEqual([]);
+    expect(result.callbackWrites).toHaveLength(1);
+    expect(result.callbackWrites[0].callee).toBe("map");
+  });
+
+  // The descriptor rule is a set, so each key in it needs a fixture that carries only that key.
+  // With only the `{ where, data }` probe, `DESCRIPTOR_KEYS` could shrink to ["where"] and stay green.
+  it("counts a map callback whose literal carries only the data key", () => {
+    const result = run("callback-data-descriptor");
+    expect(result.findings).toEqual([]);
+    expect(result.ignored).toEqual([]);
+    expect(result.callbackWrites).toHaveLength(1);
+    expect(result.callbackWrites[0].callee).toBe("map");
+  });
+
+  it("counts a map callback whose literal carries only the where key", () => {
+    const result = run("callback-where-descriptor");
+    expect(result.findings).toEqual([]);
+    expect(result.ignored).toEqual([]);
+    expect(result.callbackWrites).toHaveLength(1);
+    expect(result.callbackWrites[0].callee).toBe("map");
+  });
+
+  it("counts a map callback whose literal carries only the update key", () => {
+    const result = run("callback-update-descriptor");
+    expect(result.findings).toEqual([]);
+    expect(result.ignored).toEqual([]);
+    expect(result.callbackWrites).toHaveLength(1);
+    expect(result.callbackWrites[0].callee).toBe("map");
+  });
+
+  it("counts a map callback whose literal carries only the create key", () => {
+    const result = run("callback-create-descriptor");
+    expect(result.findings).toEqual([]);
+    expect(result.ignored).toEqual([]);
+    expect(result.callbackWrites).toHaveLength(1);
+    expect(result.callbackWrites[0].callee).toBe("map");
+  });
+
+  it("counts a map callback whose literal carries only the $set key", () => {
+    const result = run("callback-set-descriptor");
+    expect(result.findings).toEqual([]);
+    expect(result.ignored).toEqual([]);
+    expect(result.callbackWrites).toHaveLength(1);
+    expect(result.callbackWrites[0].callee).toBe("map");
+  });
+
+  it("still excuses a map callback whose literal carries no descriptor key, which builds a query arm", () => {
+    const result = run("out-of-scope-map-callback");
+    expect(result.findings).toEqual([]);
+    expect(result.callbackWrites).toEqual([]);
+    expect(result.ignored).toHaveLength(1);
+  });
+
   it("does not report a write to order_cases, which is a different column with the same name", () => {
     const result = run("out-of-scope-case-column");
     expect(result.findings).toEqual([]);

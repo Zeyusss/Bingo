@@ -1,0 +1,4 @@
+export const refundEach = async (client: any, rows: any[]) => {
+  const updates = rows.map((row) => ({ data: { refundStatus: "refunded" } }));
+  for (const update of updates) await client.orders.updateMany(update);
+};

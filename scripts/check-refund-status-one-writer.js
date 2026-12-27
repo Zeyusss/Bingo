@@ -28,6 +28,14 @@
 //        `update`, `u`, `$set`, `$inc`, `updates`, `$unset`), or it is bound to a variable
 //        that reaches such a call in the same file, passed or spread.
 //
+// A callback handed to a call is neither of those. `recordRefundOnOrder(id, figures, (f) => ({
+// refundStatus, ... }))` builds the write's `data` from what the callback returns, so the column
+// lands in a statement that names no column at all. That shape is counted and printed rather than
+// resolved (`CALLBACK_WRITES_UNRESOLVED`), and a strict run fails when the count moves. Four literal
+// sites today, over the two call sites the row named: the provider-refund door's inline arrow, and
+// the three return arms of the cancel route's `refundRecord` builder - one of them a shorthand
+// property, `return { refundStatus }`, which this walk did not visit at all before this line.
+//
 // A select (`refundStatus: true`) is a read. A returned object that spreads a row
 // (`{ ...subject, refundStatus: "refunded" }`) is a view of that row, and a returned where
 // clause is a query: neither writes, and flagging them is how a check teaches the next
@@ -42,6 +50,7 @@
 //  - a write through a helper that takes the field as an argument and builds the data
 //    object itself: the assignment is in the helper, which this reads, but the decision to
 //    write is not visible here.
+//  - a callback the callee writes: counted and printed, not resolved (see above).
 //  - an aliased model handle: `calleeModel` reads the receiver's own name, so
 //    `prisma.orders.update(...)` resolves to "orders" and a `const o = prisma.orders;
 //    o.update({ data: { refundStatus } })` resolves to "o" and is skipped. Nothing does that
@@ -187,7 +196,52 @@ const SPREAD_PATCH_BUILDERS = new Set([
 // cannot see into. A cut that adds one is a site to read, not a number to bump.
 const SPREAD_PATCHES_UNRESOLVED = 1;
 
+// The writes this census cannot follow through a callback, and the count it expects to find.
+//
+// `recordRefundOnOrder` takes its data as a callback: the caller writes `({ figures }) => ({
+// refundStatus: ... })` and the function builds `const projection = { where, data: data(figures) }`
+// and writes THAT. None of the three statement shapes this walk accepts reaches it - the literal is
+// an arrow's body, so it reads as a returned view, and the write it lands in names `projection`
+// rather than the column. Two call sites write `refundStatus` this way (the provider-refund door and
+// the refund-record builder), and before this line the run printed "0 unlisted" over a population
+// that did not include them.
+//
+// Like the spread count, this is the number rather than a resolver: every callback handed to a call
+// whose literal names the column is counted and printed, and a strict run fails when the count moves
+// off the number recorded here, so a cut that adds one has to be read rather than absorbed.
+const CALLBACK_WRITES_UNRESOLVED = 4;
+
 const OPERATORS = /^(decrement|increment|set|multiply|divide|push)$/;
+
+// The keys that make an object a write descriptor rather than an element of a query: `updateMany`
+// and `$transaction` take `{ where, data }` directly, so a literal carrying one of these inside a
+// collection callback is a write that callback produced, not a report row.
+const DESCRIPTOR_KEYS = new Set(["where", "data", "update", "create", "$set"]);
+
+const carriesDescriptorKey = (literal) =>
+  Boolean(
+    literal &&
+      ts.isObjectLiteralExpression(literal) &&
+      literal.properties.some((prop) => ts.isPropertyAssignment(prop) && DESCRIPTOR_KEYS.has(propKey(prop)))
+  );
+
+// The calls that take a callback and hand back a collection or a verdict rather than writing it.
+// A literal carrying the column inside one of these is an element of a query or a report.
+const COLLECTION_CALLEES = new Set([
+  "map",
+  "flatMap",
+  "filter",
+  "forEach",
+  "some",
+  "every",
+  "reduce",
+  "reduceRight",
+  "sort",
+  "find",
+  "findIndex",
+  "findLast",
+  "join",
+]);
 
 const ALLOW = [
   
@@ -587,7 +641,10 @@ function returnedFromArrow(prop) {
 // returned where clause is a query (disputeStampSweepWhere), and a returned result object
 // that copies a value off a row is a report (releaseRefundedMinor). None of those write,
 // and a rule that flagged them would be a rule people learn to work around.
-function returnedVerdict(prop) {
+// The callee that takes a named builder, remembered so the report names where the literal goes.
+const callbackCallees = new WeakMap();
+
+function returnedVerdict(prop, source) {
   // The outermost object literal the property sits in, found by climbing until a statement
   // or a call stops the climb. A property inside a call's argument is not returned even when
   // the call's own result is (`return tx.orders.updateMany({ data: ... })`), which is the
@@ -628,6 +685,45 @@ function returnedVerdict(prop) {
   }
   const returnedAs = Boolean(parent && ts.isReturnStatement(parent)) || inArrowBody;
   if (!returnedAs) return null;
+  // A literal returned by a function the caller hands to a CALL is not a view. A view is read by
+  // the caller that built it; this object is handed to a callee, and what the callee does with it
+  // decides whether the column is written. `recordRefundOnOrder`'s callers pass
+  // `(figures) => ({ refundStatus, ... })` and that function builds the write's `data` from it, so
+  // the column does land - through a parameter this statement-level walk cannot follow. It is
+  // reported as unwalked (CALLBACK_WRITES_UNRESOLVED) rather than excused as a view, because
+  // excusing it is what made "0 unlisted" a statement about the statements the walk happened to
+  // read.
+  const ownerFn = (() => {
+    let up = outer.parent;
+    while (up && !ts.isFunctionLike(up)) up = up.parent;
+    return up ?? null;
+  })();
+  if (ownerFn && ts.isCallExpression(ownerFn.parent) && ownerFn.parent.arguments.some((arg) => unwrap(arg) === ownerFn)) {
+    // A collection helper returns a collection or a verdict, so a literal carrying the column
+    // inside one is an element of a query or a report - the same out-of-scope shape the returned
+    // view above is. `refundStateAllowsCancelWhere`'s `.map` builds OR arms and the repair script's
+    // `.map` builds a report row; neither writes. Everything else a callback is handed to is a
+    // callee that may build a write from it, which is `recordRefundOnOrder`'s shape.
+    if (COLLECTION_CALLEES.has(calleeName(ownerFn.parent))) {
+      // A collection helper hands back a collection or a verdict, so a literal carrying the column
+      // inside one is an element of a query or a report - the OR arms `cancel-refusal.ts` builds
+      // and the report row the repair script builds. The exception is a literal that is itself a
+      // write descriptor: `rows.map((row) => ({ where: { id: row.id }, data: { refundStatus:
+      // "refunded" } }))` followed by `updateMany(projection)` is a bulk rewrite of the allow-listed
+      // sites, and excusing it because a `map` produced it would be the same clean count over an
+      // unexamined population this row exists to stop.
+      return carriesDescriptorKey(outer) ? "callback into a call" : "returned view or query";
+    }
+    return "callback into a call";
+  }
+  // The same shape one indirection out: a builder defined in this file and handed to a call by
+  // name. `orders.ts` passes its `refundRecord` builder straight to `recordRefundOnOrder`, which
+  // builds the write's `data` from the literal it returns - the column lands in a write, and the
+  // statement that carries the literal names no write at all.
+  if (ownerFn && passedToACallByName(source, functionNameOf(ownerFn))) {
+    callbackCallees.set(prop, passedToACallByName(source, functionNameOf(ownerFn)));
+    return "callback into a call";
+  }
   let viaKey = false;
   let current = prop.parent;
   while (current && current !== outer) {
@@ -635,6 +731,42 @@ function returnedVerdict(prop) {
     current = current.parent;
   }
   return viaKey ? "returned write descriptor" : "returned view or query";
+}
+
+// The name a function is defined under, when it is defined here under one.
+function functionNameOf(fnNode) {
+  if (!fnNode) return "";
+  if (ts.isFunctionDeclaration(fnNode) && fnNode.name) return fnNode.name.text;
+  const parent = fnNode.parent;
+  if (parent && ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) return parent.name.text;
+  if (parent && ts.isPropertyAssignment(parent)) return propKey(parent);
+  return "";
+}
+
+// Is this function handed to a call by NAME - `recordRefundOnOrder(id, figures, refundRecord)`?
+// The inline arrow and the named builder are the same shape to the callee: it calls the function
+// and builds the write's `data` from what comes back. Calls that only collect a result (map and
+// its family) are not writes and are skipped here for the same reason they are skipped above.
+function passedToACallByName(source, name) {
+  if (!name) return "";
+  let found = "";
+  const visit = (node) => {
+    if (found) return;
+    if (
+      ts.isCallExpression(node) &&
+      !COLLECTION_CALLEES.has(calleeName(node)) &&
+      node.arguments.some((arg) => {
+        const value = unwrap(arg);
+        return Boolean(value && ts.isIdentifier(value) && value.text === name);
+      })
+    ) {
+      found = calleeName(node);
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
 }
 
 // Does this property assignment write the column where it stands?
@@ -876,6 +1008,7 @@ function scanFile(file, text, options = {}) {
   const findings = [];
   const ignored = [];
   const spreads = [];
+  const callbackWrites = [];
   // A `data` object carrying a patch-builder spread and not naming the column: the statement says
   // nothing about `refundStatus` and this walk cannot see inside the builder, so it is counted and
   // printed rather than resolved. Deliberately not scoped to a recognised write call: four of the
@@ -910,11 +1043,53 @@ function scanFile(file, text, options = {}) {
   };
   const visit = (node) => {
     if (ts.isPropertyAssignment(node)) noteSpread(node);
+    // A shorthand property is the same column with the value left to the identifier's name:
+    // `return { refundStatus, ... }` in the cancel route's record builder. This walk read only
+    // PropertyAssignment, so the builder that puts the column on every cancelled row was invisible
+    // to it - the second of the two sites this census was blind to. Only the returned-literal
+    // verdicts are computed for it: a shorthand has no initializer, so the statement-level shapes
+    // have nothing to read.
+    if (ts.isShorthandPropertyAssignment(node) && node.name.text === FIELD) {
+      const howShorthand = returnedVerdict(node, source);
+      if (howShorthand === "callback into a call") {
+        const ownerFn = (() => {
+          let up = node.parent;
+          while (up && !ts.isFunctionLike(up)) up = up.parent;
+          return up ?? null;
+        })();
+        const call = ownerFn && ts.isCallExpression(ownerFn.parent) ? ownerFn.parent : null;
+        callbackWrites.push({
+          file,
+          fn: enclosingFnName(node),
+          line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+          callee: call ? calleeName(call) : callbackCallees.get(node) ?? functionNameOf(ownerFn),
+        });
+      } else if (howShorthand === "returned view or query") {
+        ignored.push({ file, fn: enclosingFnName(node), line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1 });
+      }
+    }
     if (ts.isPropertyAssignment(node) && propKey(node) === FIELD) {
       const value = node.initializer;
       const isSelect = value && value.kind === ts.SyntaxKind.TrueKeyword;
       if (!isSelect) {
-        let how = returnedVerdict(node);
+        let how = returnedVerdict(node, source);
+        // A callback handed to a call is neither a view nor a statement this walk can follow:
+        // counted and printed, and a strict run fails when the count moves.
+        if (how === "callback into a call") {
+          const ownerFn = (() => {
+            let up = node.parent;
+            while (up && !ts.isFunctionLike(up)) up = up.parent;
+            return up ?? null;
+          })();
+          const call = ownerFn && ts.isCallExpression(ownerFn.parent) ? ownerFn.parent : null;
+          callbackWrites.push({
+            file,
+            fn: enclosingFnName(node),
+            line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+            callee: call ? calleeName(call) : callbackCallees.get(node) ?? "",
+          });
+          how = null;
+        }
         // A returned view, query or result is not a write: recorded as such and not
         // reported, so the count of ignored shapes is visible without being a finding.
         if (how === "returned view or query") {
@@ -951,7 +1126,7 @@ function scanFile(file, text, options = {}) {
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return { findings, ignored, spreads };
+  return { findings, ignored, spreads, callbackWrites };
 }
 
 // ---------------------------------------------------------------------------
@@ -972,6 +1147,7 @@ function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW, realTree = 
   const findings = [];
   const ignored = [];
   const spreads = [];
+  const callbackWrites = [];
   for (const file of files.sort()) {
     const text = fs.readFileSync(file, "utf8");
     if (!text.includes(FIELD)) continue;
@@ -979,6 +1155,7 @@ function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW, realTree = 
     for (const finding of scanned.findings) findings.push(finding);
     for (const shape of scanned.ignored) ignored.push(shape);
     for (const spread of scanned.spreads ?? []) spreads.push(spread);
+    for (const callback of scanned.callbackWrites ?? []) callbackWrites.push(callback);
   }
 
   const problems = [];
@@ -1023,7 +1200,7 @@ function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW, realTree = 
   // Whether this walk covered the tree itself or a fixture of it. The spread count is a statement
   // about the real tree - the number recorded beside SPREAD_PATCH_BUILDERS names its sites - so a
   // scan of a fixture reports its own count without being held to that baseline.
-  return { findings, allow, problems, ignored, spreads, stampFindings, realTree, files: files.length };
+  return { findings, allow, problems, ignored, spreads, callbackWrites, stampFindings, realTree, files: files.length };
 }
 
 // Resolve an imported binding to the file that declares it, one hop, by the specifier the
@@ -1156,6 +1333,18 @@ function report(result, { strict = false, json = false } = {}) {
     for (const spread of spreads) {
       console.log(`  unwalked  ${spread.file}:${spread.line} in ${spread.fn} (...${spread.builder}(...))`);
     }
+    const callbacks = result.callbackWrites ?? [];
+    console.log(
+      `refundStatus writes handed to a call as a callback: ${callbacks.length} found, ${CALLBACK_WRITES_UNRESOLVED} recorded` +
+        (callbacks.length
+          ? ` - the callee builds the write's data from this literal, and a statement-level walk cannot follow it`
+          : "")
+    );
+    for (const callback of callbacks) {
+      console.log(
+        `  unwalked  ${callback.file}:${callback.line} in ${callback.fn} (returned to ${callback.callee || "a call"} as its callback)`
+      );
+    }
   }
   if (result.problems.length) return 1;
   if (strict && unlisted.length) return 1;
@@ -1168,6 +1357,16 @@ function report(result, { strict = false, json = false } = {}) {
   // Only a scan can answer this: a caller that hands in its own result object has no spread count,
   // and reading that absence as "zero unwalked spreads" would fail every such caller for a fact it
   // never measured. The scan always sets it, including when it is empty.
+  // The same hand-off for the callback shape: a callback that arrives or goes away is a change to
+  // what this census can see, and the count it printed a moment ago is the only thing that says so.
+  if (strict && result.realTree === true && (result.callbackWrites ?? []).length !== CALLBACK_WRITES_UNRESOLVED) {
+    console.log(
+      `  PROBLEM  ${(result.callbackWrites ?? []).length} callback write(s) unresolved against ${CALLBACK_WRITES_UNRESOLVED} recorded. ` +
+        `Read the site(s) above and update CALLBACK_WRITES_UNRESOLVED: a callback that lands the column in a write this census ` +
+        `cannot follow is a write of orders.refundStatus it did not check, and the count is the only place that is said.`
+    );
+    return 1;
+  }
   if (strict && result.realTree === true && spreads.length !== SPREAD_PATCHES_UNRESOLVED) {
     console.log(
       `  PROBLEM  ${spreads.length} spread patch(es) unresolved against ${SPREAD_PATCHES_UNRESOLVED} recorded. ` +

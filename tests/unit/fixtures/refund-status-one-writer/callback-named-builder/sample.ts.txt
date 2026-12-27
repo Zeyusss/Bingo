@@ -1,0 +1,9 @@
+export const cancelTheOrder = async (orderId: string, refundStatus: string) => {
+  const refundRecord = (figures: any) => {
+    if (!figures) {
+      return { refundStatus: "pending" };
+    }
+    return { refundStatus };
+  };
+  return recordRefundOnOrder(orderId, { refundedMinor: 0 }, refundRecord);
+};

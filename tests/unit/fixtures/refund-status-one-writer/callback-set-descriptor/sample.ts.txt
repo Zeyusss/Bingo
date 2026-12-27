@@ -1,0 +1,4 @@
+export const refundEach = async (client: any, rows: any[]) => {
+  const writes = rows.map((row) => ({ $set: { refundStatus: "refunded" } }));
+  for (const write of writes) await client.orders.updateMany(write);
+};

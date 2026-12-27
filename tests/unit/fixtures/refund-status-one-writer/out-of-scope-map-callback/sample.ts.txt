@@ -1,0 +1,5 @@
+const STATES = ["refunded", "manual"];
+
+export const allowedWhere = () => ({
+  OR: STATES.map((state) => ({ refundStatus: state })),
+});

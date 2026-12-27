@@ -1,0 +1,5 @@
+export const recordTheRefund = async (orderId: string, client: any) =>
+  recordRefundOnOrder(orderId, { refundedMinor: 0 }, (figures: any) => ({
+    refundStatus: "refunded",
+    refundedMinor: figures.refundedMinor,
+  }));
