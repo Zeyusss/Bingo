@@ -2983,6 +2983,9 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
         return null;
       },
       write: async (tx: Prisma.TransactionClient, refundedTotal: number) => {
+        // Read inside the transaction and returned to the caller, so the line the route logs after
+        // the commit names what this clear actually did rather than what an attempt intended.
+        let siblingStampsCleared = 0;
         const event = await tx.case_events.create({
           data: {
             caseId: orderCase.id,
@@ -3135,6 +3138,41 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
               { code: "CASE_ORDER_GONE" },
             );
           }
+          // The order column is a copy of the payment's fact (`packages/utils/payment-drift.ts`), and
+          // this route is the writer that ends that fact: the payment row above is cleared, so every
+          // copy on its other orders is stale the moment this transaction commits. Stale copies are
+          // not harmless. `case-decision.ts:1159` and the hand-payout route at `orders.ts:8727` both
+          // refuse a payout while the column is set, before either asks the payment, so a copy left
+          // behind keeps refusing a sibling's payout on a payment that reads cleared, and
+          // `product-line-totals.ts:216` keeps counting that order as touched. The stamp's own writer
+          // fans out to every live order on the payment (`orders.ts:3841`), which is why the copies
+          // exist and why clearing the one order a person named is not the end of them.
+          //
+          // Only the flag goes. The figure this clear recorded stays on the one order the person
+          // named: the amount is what they asserted about that order, and fanning it out would be a
+          // different claim - it would put the same money on several orders' refunded totals.
+          //
+          // The count is read and reported, not asserted. How many orders a payment carries is not
+          // fixed and the ordinary payment has one, so a zero here is the normal case rather than a
+          // miss; the miss that has to roll this transaction back is the order this route clears, and
+          // `cleared` above is that guard.
+          const siblingStamps = await tx.orders.updateMany({
+            where: {
+              paymentIntentId: order.paymentIntentId,
+              // The writer's own filter (`orders.ts:3841`), including this conjunct. It is
+              // unreachable for the same reason it is there: the only writer that soft-deletes an
+              // order clears its payment reference first, so a deleted row cannot be found by the
+              // payment. It stays so a writer that does not exist yet cannot leave a copy behind.
+              isDeleted: false,
+              // `not: null`, not `isSet` - the clear writes an explicit null, and `isSet` matches it,
+              // so a payment this route had already cleared would report every order on it as a
+              // sibling still to clear (product-line-totals.ts:212-215, same correction, same reason).
+              refundUnattributedAt: { not: null },
+            },
+            // `updatedAt` moves with the flag, as it does on the write that set it: the row changed.
+            data: { refundUnattributedAt: null, updatedAt: now },
+          });
+          siblingStampsCleared = siblingStamps?.count ?? 0;
         }
         // The marker, and the status when the clear reaches the total. This route was the
         // only writer that recorded money and left the refund status untouched as well as
@@ -3421,6 +3459,7 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
             refundEventId: `case-clear:${event.id}`,
           });
         }
+        return { siblingStampsCleared };
       },
     });
 
@@ -3428,6 +3467,13 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
       if (outcome.message) return sendApiError(res, 409, outcome.message);
       return sendApiError(res, outcome.reason === "conflict" ? 409 : 400, refundedMinorRefusal(outcome));
     }
+    // Reported, not answered: the response keeps the shape every caller already reads, and the count
+    // of sibling stamps this clear ended goes where the other counts on this route go - a line a
+    // person can find afterwards. A zero is the ordinary single-order payment and is worth printing
+    // for the same reason the rest is: it tells "no siblings" from "the write was never reached".
+    await logger.info(
+      `Unattributed refund cleared on order ${order.id} (payment ${order.paymentIntentId ?? "none"}): ${outcome.result.siblingStampsCleared} other order stamp(s) on the payment cleared with it.`,
+    );
     return res.status(200).json({
       cleared: true,
       amountMinor,

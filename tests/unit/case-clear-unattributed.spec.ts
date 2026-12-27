@@ -42,11 +42,18 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   syncSellerLedgerInTransaction: jest.fn(async () => ({ written: [], refusals: [], dropped: null })),
 }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
-jest.mock("@packages/libs/logs/structured-logger", () => ({
-  createLogger: () => ({ info: jest.fn(), error: jest.fn(), debug: jest.fn() }),
-}));
+jest.mock("@packages/libs/logs/structured-logger", () => {
+  // One `info` for every logger this module builds, so a case can read the line that reports how
+  // many sibling stamps went with a clear. Nothing here asserts on the other levels.
+  const info = jest.fn();
+  return { createLogger: () => ({ info, error: jest.fn(), debug: jest.fn() }), __info: info };
+});
 
 import prisma from "@packages/libs/prisma";
+// The line the route logs after the commit, reachable because the mock above hands every logger the
+// same `info`. Read through the module rather than imported by name: the name is the mock's, not the
+// real module's.
+const logInfo: jest.Mock = (require("@packages/libs/logs/structured-logger") as any).__info;
 import { clearUnattributedRefund } from "../../apps/order-service/src/controllers/order";
 import { syncSellerLedgerInTransaction } from "../../apps/order-service/src/utils/seller-ledger-write";
 import {
@@ -1354,5 +1361,74 @@ describe("a drift that lives only on the payment", () => {
 
     expect(res.status).toHaveBeenCalledWith(409);
     expect(tx.payment_drifts.updateMany).not.toHaveBeenCalled();
+  });
+});
+
+// The stamp is a copy of the payment's fact (`packages/utils/payment-drift.ts`), and the queue hides
+// the copies while the payment row speaks for them. Once the payment is cleared the row stops
+// speaking, so a copy left standing is a payment that reads clear with two money routes still
+// refusing on it: `case-decision.ts:1159` and the hand-payout route at `orders.ts:8727`.
+describe("the copies of the payment's fact on its other orders", () => {
+  const clearOnDriftedPayment = async (siblingCount: number) => {
+    const paymentOrder = { ...marked, paymentIntentId: "pi_drift_1", refundUnattributedAt: null };
+    db.orders.findUnique.mockResolvedValue({ ...paymentOrder });
+    db.payment_drifts.findUnique.mockResolvedValue({
+      paymentIntentId: "pi_drift_1",
+      clearedAt: null,
+      providerMinor: 200_00,
+      recordedMinor: 0,
+    });
+    tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 0,
+      refundUnattributedAt: null,
+      refundSettledMinor: 0,
+      refundStatus: "manual_pending",
+    });
+    tx.payment_drifts.findUnique.mockResolvedValue({ clearedAt: null, providerMinor: 200_00, recordedMinor: 0 });
+    tx.payment_drifts.updateMany.mockResolvedValue({ count: 1 });
+    // The order's own mark first, then the copies on the payment. The count answers what the
+    // fixture says the payment carries, which is the number the route reports.
+    // Answered by the write's own `where` rather than by call order: this route writes the orders
+    // model several times (the refunded figure, the mark, the settled marker), and a queue of return
+    // values would make this case depend on that order instead of on the write it is about.
+    tx.orders.updateMany.mockImplementation(async (args: any) => {
+      const where = args?.where ?? {};
+      return { count: where.paymentIntentId && where.refundUnattributedAt ? siblingCount : 1 };
+    });
+    tx.case_events.create.mockResolvedValue({});
+    return run({ amountMinor: 50_00 });
+  };
+
+  it("clears the copies on the payment, because the fact they copy has ended", async () => {
+    const res = await clearOnDriftedPayment(3);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    // The second write on the orders model is the siblings, and its shape is the stamp writer's own
+    // (`orders.ts:3841`) read backwards: the same payment, the same live-order filter, and only a
+    // stamp that is actually there.
+    // Selected by its own `where` rather than by position: the marker write lands after it.
+    const siblings = tx.orders.updateMany.mock.calls
+      .map(([args]: any[]) => args)
+      .find((args: any) => args?.where?.paymentIntentId === "pi_drift_1");
+    expect(siblings).toEqual({
+      where: { paymentIntentId: "pi_drift_1", isDeleted: false, refundUnattributedAt: { not: null } },
+      data: { refundUnattributedAt: null, updatedAt: expect.any(Date) },
+    });
+    // Only the flag goes: the figure the person recorded stays on the order they named, and a copy of
+    // it on a sibling would be the same money counted on several orders.
+    expect(siblings.data).not.toHaveProperty("refundedMinor");
+    expect(siblings.data).not.toHaveProperty("refundOwedMinor");
+    expect(siblings.data).not.toHaveProperty("refundSettledMinor");
+    expect(logInfo).toHaveBeenCalledWith(expect.stringContaining("3 other order stamp(s)"));
+  });
+
+  it("answers the clear when the payment has no other order on it", async () => {
+    // A zero is the ordinary single-order payment, not a miss. Asserting this count would refuse a
+    // clear that did everything the person asked, which is why it is reported instead.
+    const res = await clearOnDriftedPayment(0);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith({ cleared: true, amountMinor: 50_00, refundedMinor: 50_00 });
+    expect(logInfo).toHaveBeenCalledWith(expect.stringContaining("0 other order stamp(s)"));
   });
 });
