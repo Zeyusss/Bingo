@@ -5,10 +5,12 @@
 // sweep over fixture trees so each tier is held on its own, because a sweep that reads only hrefs
 // misses the config field that reached a click, and one that silently skips computed destinations
 // reports a green that means less than it looks.
+import { execFileSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
-const { sweep } = require("../../scripts/check-route-targets.js") as {
+const { sweep, CENSUS_FLOOR } = require("../../scripts/check-route-targets.js") as {
+  CENSUS_FLOOR: { apps: number; files: number; judged: number };
   sweep: (root: string) => {
     findings: Array<{ file: string; line: number; target: string; verdict: string; tier: string }>;
     counts: Record<string, number>;
@@ -98,13 +100,65 @@ describe("the route-target sweep", () => {
     expect(counts.external).toBe(1);
   });
 
+
+  it("judges a single-quoted literal, which the router reads the same as a double-quoted one", () => {
+    // The four site patterns read `"` only, so `router.push('/dashboard/orderz')` was counted as a
+    // computed destination and printed under "cannot see" - the row's own defect class one quote
+    // character away from the check that exists to catch it.
+    const root = fixture("admin-ui", ["page.tsx", "cart/page.tsx"], {
+      "nav.tsx": "export const A = (router) => router.push('/cart');\nexport const B = (router) => router.push('/orderz');\n",
+    });
+    const { findings, counts } = sweep(root);
+    expect(findings).toEqual([
+      { file: path.join("apps", "admin-ui", "src", "nav.tsx"), line: 2, target: "/orderz", verdict: "missing", tier: "literal" },
+    ]);
+    expect(counts.literal).toBe(2);
+    expect(counts.computed).toBe(0);
+  });
+
+  it("does not count a quoted destination the literal tier has already judged", () => {
+    // The computed pattern's `\s*` backtracked to zero width, so its lookahead tested the space
+    // rather than the quote: a double-quoted `window.location.href = "/cart"` was judged as a
+    // literal and counted as a computed destination in the same run.
+    const root = fixture("admin-ui", ["page.tsx", "cart/page.tsx"], {
+      "nav.tsx": 'export const F = () => { window.location.href = "/cart"; };\n',
+    });
+    const { findings, counts } = sweep(root);
+    expect(findings).toEqual([]);
+    expect(counts.literal).toBe(1);
+    expect(counts.computed).toBe(0);
+  });
+
+  it("refuses to pass when the census falls below the floor, naming what fell", () => {
+    // A fixture root is a tree this check can see one app and two controls in: enough to be a real
+    // measurement, far below what this repository has. The zero check alone would pass it.
+    const root = fixture("admin-ui", ["page.tsx", "cart/page.tsx"], {
+      "nav.tsx": 'export const A = () => <a href="/cart">c</a>;\n',
+    });
+    const script = path.join(ROOT, "scripts", "check-route-targets.js");
+    let status: number | undefined;
+    let output = "";
+    try {
+      execFileSync(process.execPath, [script, "--root", root], { encoding: "utf8" });
+    } catch (e: any) {
+      status = e.status;
+      output = String(e.stdout ?? "");
+    }
+    expect(status).toBe(3);
+    expect(output).toContain("fell below the floor");
+    expect(output).toContain(`judged controls 1 < ${CENSUS_FLOOR.judged}`);
+  });
+
   it("finds every control in this repository resolving, and says how many it could not judge", () => {
     const { findings, counts, apps } = sweep(ROOT);
     expect(findings).toEqual([]);
     expect(apps).toBe(3);
     // The census is the point of the run as much as the findings: a green that hid how much it did
     // not read would be the check this tree keeps filing.
-    expect(counts.computed).toBeGreaterThan(40);
-    expect(counts.literal + counts.shape + counts.config).toBeGreaterThan(200);
+    expect(counts.computed).toBeGreaterThan(0);
+    // The floor the script itself refuses to pass under, asserted here as well so the two cannot
+    // drift: the CLI exits 3 below it, and this case reds if the repository's own census does.
+    expect(apps).toBeGreaterThanOrEqual(CENSUS_FLOOR.apps);
+    expect(counts.literal + counts.shape + counts.config).toBeGreaterThanOrEqual(CENSUS_FLOOR.judged);
   });
 });

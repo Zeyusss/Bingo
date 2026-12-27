@@ -13,7 +13,8 @@
 //
 // What it reads, and what it refuses to read:
 //   - a literal in-app path in `href="/…"`, `router.push|replace("/…")`, `window.location.href =
-//     "/…"` and `redirect|permanentRedirect("/…")`;
+//     "/…"` and `redirect|permanentRedirect("/…")`, in either quote - a single-quoted literal is the
+//     same destination to the router and was invisible to a pattern that read only `"`;
 //   - a template with a static leading `/`, judged on its shape: each `${…}` is one segment, so
 //     `/product/${slug}` resolves in an app with `/product/[slug]` and is a finding in one without;
 //   - a config field that a component renders as a destination - `actionLink: "/…"`,
@@ -24,14 +25,16 @@
 // checked": a destination built at runtime (`href={expr}`, `router.push(expr)`), a destination that
 // leaves the app (an absolute URL, `//host`, `mailto:`, `tel:`) and a relative one
 // (`undefined/signup`, which is rooted at the page it sits on). The census line prints those numbers
-// on every run, passing or failing.
+// on every run, passing or failing, and the run refuses to pass below a floor: a pattern that stops
+// matching prints a smaller census and would otherwise be a green run that judges less than it did
+// yesterday.
 //
 // It judges a control in a file nothing imports: a dead file's dead link is still dead, and the fix
 // is deleting the file rather than exempting it. An import graph would answer a question that
 // changes nothing about whether the link works.
 //
 // Usage: node scripts/check-route-targets.js [--root <dir>]
-// Exit: 0 clean, 1 a control that does not resolve, 2 measured nothing.
+// Exit: 0 clean, 1 a control that does not resolve, 2 measured nothing, 3 below the census floor.
 
 const fs = require("node:fs");
 const path = require("node:path");
@@ -48,10 +51,12 @@ const SOURCE = /\.(tsx|ts)$/;
 
 /** A control site: the text that names a destination, and how much this check trusts it. */
 const SITES = [
-  { tier: "literal", re: /href\s*=\s*"(\/[^"]*)"/g },
-  { tier: "literal", re: /router\.(?:push|replace)\(\s*"(\/[^"]*)"/g },
-  { tier: "literal", re: /window\.location\.href\s*=\s*"(\/[^"]*)"/g },
-  { tier: "literal", re: /(?:redirect|permanentRedirect)\(\s*"(\/[^"]*)"/g },
+  // Not `window.location.href`, which the next pattern reads: one destination counted by two
+  // patterns is a census that overstates what was judged.
+  { tier: "literal", re: /(?<![.\w])href\s*=\s*["'](\/[^"']*)["']/g },
+  { tier: "literal", re: /router\.(?:push|replace)\(\s*["'](\/[^"']*)["']/g },
+  { tier: "literal", re: /window\.location\.href\s*=\s*["'](\/[^"']*)["']/g },
+  { tier: "literal", re: /(?:redirect|permanentRedirect)\(\s*["'](\/[^"']*)["']/g },
   { tier: "shape", re: /href\s*=\s*\{\s*`(\/[^`]*)`\s*\}/g },
   { tier: "shape", re: /router\.(?:push|replace)\(\s*`(\/[^`]*)`/g },
   // A destination built on an interpolated base - `${NEXT_PUBLIC_USER_UI_LINK}/product/${slug}` -
@@ -65,9 +70,23 @@ const SITES = [
 /** Destinations this check cannot judge, counted so the run says how much it did not read. */
 const COMPUTED = [
   { tier: "computed", re: /href\s*=\s*\{(?!\s*[`"])[^}]*\}/g },
-  { tier: "computed", re: /router\.(?:push|replace)\(\s*(?!["`])[^)]*\)/g },
-  { tier: "computed", re: /window\.location\.href\s*=\s*(?!["'`])[^;]*/g },
+  { tier: "computed", re: /router\.(?:push|replace)\((?!\s*["'`])[^)]*\)/g },
+  { tier: "computed", re: /window\.location\.href\s*=(?!\s*["'`])[^;]*/g },
 ];
+
+/**
+ * What the census may not fall below on this tree.
+ *
+ * The zero check in `main` catches a run that measures nothing. Between "nothing" and "everything"
+ * a pattern can break and keep the run green: a tier that stops matching prints a smaller number
+ * and exits 0, which is the shape this register keeps filing. So the numbers are pinned as a floor
+ * rather than an equality - a route added or a dead file deleted moves the census without reding
+ * anything, while a tier that stops matching cannot hide behind a plausible smaller figure.
+ *
+ * Measured on this tree at 245 judged (179 literal, 62 shaped, 4 config), 358 source files and 3
+ * apps; the floors sit below those with room for ordinary churn.
+ */
+const CENSUS_FLOOR = { apps: 3, files: 300, judged: 220 };
 
 const sourceFiles = (dir, out = []) => {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -147,6 +166,18 @@ const main = () => {
     );
     process.exit(2);
   }
+  const below = [
+    apps < CENSUS_FLOOR.apps ? `apps ${apps} < ${CENSUS_FLOOR.apps}` : null,
+    files < CENSUS_FLOOR.files ? `source files ${files} < ${CENSUS_FLOOR.files}` : null,
+    read < CENSUS_FLOOR.judged ? `judged controls ${read} < ${CENSUS_FLOOR.judged}` : null,
+  ].filter((entry) => entry !== null);
+  if (below.length > 0) {
+    console.log(
+      `route targets: the census fell below the floor this check may not go under - ${below.join(", ")}. ` +
+        "A scan that stops seeing controls is not a clean run.",
+    );
+    process.exit(3);
+  }
   for (const finding of findings) {
     const why =
       finding.verdict === "not-a-page"
@@ -163,4 +194,4 @@ const main = () => {
 
 if (require.main === module) main();
 
-module.exports = { sweep };
+module.exports = { sweep, CENSUS_FLOOR };
