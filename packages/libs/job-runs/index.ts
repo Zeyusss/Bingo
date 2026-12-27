@@ -472,12 +472,22 @@ export const jobRunOverdue = (input: {
     : none;
 };
 
-export type JobSpec = { name: string; expression: string };
+export type JobSpec = {
+  name: string;
+  expression: string;
+  // What the expression means in words, read by scheduleJob from the same call that
+  // registered the cron (packages/libs/job-schedule-label). Null when the expression is a
+  // shape that has no sentence yet, which the tree's own scan refuses.
+  label?: string | null;
+};
 
 export type RegisteredJobEntry = {
   service: string;
   id: string;
   expression: string;
+  // Null on a payload published by a build that did not carry labels yet: the page then
+  // prints the expression rather than a sentence nobody wrote.
+  label: string | null;
 };
 
 /**
@@ -511,7 +521,12 @@ export const getJobRegistry = async (): Promise<RegisteredJobEntry[]> => {
       }
       for (const spec of Array.isArray(specs) ? specs : []) {
         if (!spec?.name) continue;
-        out.push({ service, id: spec.name, expression: String(spec.expression ?? "") });
+        out.push({
+          service,
+          id: spec.name,
+          expression: String(spec.expression ?? ""),
+          label: typeof spec.label === "string" ? spec.label : null,
+        });
       }
     }
     return out;

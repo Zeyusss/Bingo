@@ -1,0 +1,17 @@
+// A job added tomorrow, for tests/unit/cron-schedule-label.spec.ts. Deliberately not a
+// schedule the page can describe: a list of hours is a sentence with an "and" in it, and the
+// describer has no arm for one. The spec materialises this tree (the .txt suffix keeps every
+// other scanner out of it) and expects the walk to name this file rather than pass it.
+//
+// It is a fixture rather than a case over the describer alone because the half that has to
+// work is the walk: a new file at a new path, read by nothing that knew about it.
+import { scheduleJob } from "@packages/libs/lifecycle";
+
+export const newHourlyPairJob = scheduleJob(
+  "new-hourly-pair",
+  "0 3,15 * * *",
+  async () => {
+    // no body: the schedule is the subject
+  },
+  { timezone: "UTC" },
+);

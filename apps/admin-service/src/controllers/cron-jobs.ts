@@ -17,137 +17,131 @@ import { pathParam } from "@packages/middleware/params";
 // filed under "Undescribed". A job that shows as a raw id is a missing paragraph
 // someone will write; a job that shows as nothing is a job that vanished, which
 // is the failure this page existed to prevent.
+//
+// The schedule and the words for it are NOT here. They were, as a hand-typed
+// `frequency` beside each entry, and nothing compared that string with the expression the
+// service registers: the page read "Every 3 days at 2:00 PM UTC" for a job running
+// `0 14 */2 * *`, and a schedule change left the label describing the schedule it used to
+// have (row 1457). Both now come from the registration - see the row built below and
+// packages/libs/job-schedule-label.
 type JobDisplay = {
   name: string;
   description: string;
-  frequency: string;
   category: string;
+  // The one sentence that is not a reading of a cron expression, for an id that is not on a
+  // schedule at all. Kept here because there is no expression for it to be derived from, and
+  // the tree's scan requires that no id with a registration carries one (a hand-typed label
+  // on a scheduled job is the defect this file is recovering from).
+  frequency?: string;
 };
 
-const JOB_DISPLAY: Record<string, JobDisplay> = {
+// Exported so the guard reads this map rather than a copy of it: the scan in
+// tests/unit/cron-schedule-label.spec.ts holds every id it carries against the registrations
+// in the tree, and a copy would agree with itself while the page drifted.
+export const JOB_DISPLAY: Record<string, JobDisplay> = {
   // order-service
   order_mark_abandoned: {
     name: "Abandoned Order Sweep",
     description: "Marks unpaid orders abandoned and restores the stock they held",
-    frequency: "Every 15 minutes",
     category: "Order Lifecycle",
   },
   order_recovery_emails: {
     name: "Abandoned Order Recovery Emails",
     description: "Emails buyers whose order was abandoned before payment",
-    frequency: "Every 30 minutes",
     category: "Email Marketing",
   },
   order_events_replay: {
     name: "Order State Replay",
     description:
       "Folds every order's event log and fails the run when a status column disagrees with it",
-    frequency: "Daily at 03:00 UTC",
     category: "Order Lifecycle",
   },
   case_photo_sweep: {
     name: "Case Photo Retention Sweep",
     description:
       "Deletes case photos past retention and objects no case row references, holding any case whose order has an open chargeback",
-    frequency: "Daily at 03:00 Cairo",
     category: "Data Retention",
   },
   order_confirm_delivered: {
     name: "Delivered Receipt Confirmation",
     description: "Confirms orders the carrier reports delivered and opens the review window",
-    frequency: "Hourly at :17",
     category: "Order Lifecycle",
   },
   order_reconcile_refunds: {
     name: "Refund Reconciliation",
     description: "Reconciles refunds against Stripe and finishes any left half-applied",
-    frequency: "Every 30 minutes",
     category: "Payments",
   },
   order_cleanup_abandoned: {
     name: "Abandoned Order Cleanup",
     description: "Deletes abandoned orders older than the retention window",
-    frequency: "Daily at 03:00",
     category: "Database Maintenance",
   },
   order_refresh_ratings: {
     name: "Stale Rating Refresh",
     description: "Recomputes product and shop ratings that changed since their last refresh",
-    frequency: "Every 15 minutes",
     category: "Catalogue",
   },
   order_reconcile_coupon_usage: {
     name: "Coupon Usage Reconciliation",
     description: "Rebuilds coupon usage counts from the orders that actually used them",
-    frequency: "Hourly at :23",
     category: "Payments",
   },
   order_reconcile_reserved_stock: {
     name: "Reserved Stock Reconciliation",
     description: "Releases stock reserved by orders that never completed",
-    frequency: "Hourly at :41",
     category: "Catalogue",
   },
   order_card_delivery: {
     name: "Paid Card Undelivered Follow-up",
     description: "Finds orders paid by card with no delivery and escalates them",
-    frequency: "Hourly at :37",
     category: "Payments",
   },
   case_sweep: {
     name: "Case Sweep",
     description: "Advances open buyer cases whose waiting period has passed",
-    frequency: "Every 15 minutes",
     category: "Support",
   },
   reconciliation_sweep: {
     name: "Payment Reconciliation Sweep",
     description: "Compares recorded payments with the provider and reports the differences",
-    frequency: "Hourly",
     category: "Payments",
   },
   order_notifications: {
     name: "Order Notifications",
     description: "Sends the order status notifications queued since the last run",
-    frequency: "Every 2 minutes",
     category: "Email Marketing",
   },
   // product-service
   abandoned_cart_daily_reminder: {
     name: "Abandoned Cart Daily Reminders",
     description: "Send daily reminder emails for recently abandoned carts",
-    frequency: "Daily at 10:00 AM UTC",
     category: "Email Marketing",
   },
   abandoned_cart_followup_reminder: {
     name: "Abandoned Cart Follow-up Reminders",
     description: "Send follow-up reminder emails every 2 days for abandoned carts",
-    frequency: "Every 2 days at 2:00 PM UTC",
     category: "Email Marketing",
   },
   abandoned_cart_weekly_cleanup: {
     name: "Abandoned Cart Weekly Cleanup",
     description: "Clean up abandoned carts and cart items older than 7 days",
-    frequency: "Weekly on Sunday at 3:00 AM UTC",
     category: "Database Maintenance",
   },
   abandoned_cart_monthly_cleanup: {
     name: "Abandoned Cart Monthly Deep Cleanup",
     description: "Deep cleanup of carts, cart items and orphaned records older than 30 days",
-    frequency: "Monthly on the 1st at 4:00 AM UTC",
     category: "Database Maintenance",
   },
   product_deletion_cleanup: {
     name: "Product Deletion Cleanup",
     description: "Permanently delete products marked for deletion after the grace period",
-    frequency: "Every hour",
     category: "Database Maintenance",
   },
   // seller-service
   shop_deletion_processing: {
     name: "Shop Deletion Processing",
     description: "Process shop deletions and block associated sellers after the grace period",
-    frequency: "Every hour",
     category: "Account Management",
   },
   // order-service, both from the same job files as the case sweep: they register
@@ -156,13 +150,11 @@ const JOB_DISPLAY: Record<string, JobDisplay> = {
   help_notify_sweep: {
     name: "Help Request Notifications",
     description: "Tells sellers about new buyer help requests that are waiting for an answer",
-    frequency: "Every 10 minutes",
     category: "Support",
   },
   seller_ledger_repair: {
     name: "Seller Ledger Repair",
     description: "Rewrites seller ledger rows the order record can derive after a write failed",
-    frequency: "Every 30 minutes",
     category: "Payments",
   },
   // chatting-service. Not a schedule: the chat message consumer records this run
@@ -313,9 +305,12 @@ const buildCronJobs = async (): Promise<CronJobRow[]> => {
           id,
           name: display?.name ?? id,
           description: display?.description ?? "No description recorded for this job id yet.",
-          // The schedule is the expression the service registered, not a copy.
+          // The schedule is the expression the service registered, not a copy, and the words
+          // for it travelled from the same call that registered it. A registry payload from a
+          // build that predates that label still has the expression, which is true even where
+          // it is not plain language, so it is the fallback rather than a blank cell.
           schedule: entry?.expression ?? "",
-          frequency: display?.frequency ?? "",
+          frequency: entry ? entry.label ?? entry.expression : display?.frequency ?? "",
           service: entry?.service ?? UNREGISTERED,
           category: display?.category ?? UNDESCRIBED,
           isActive: Boolean(entry),

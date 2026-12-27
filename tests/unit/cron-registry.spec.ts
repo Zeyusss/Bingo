@@ -80,13 +80,17 @@ beforeEach(() => {
 describe("the published job registry", () => {
   it("round-trips what a service registered", async () => {
     await publishJobRegistry("order-service", [
-      { name: "reconciliation_sweep", expression: "0 * * * *" },
+      { name: "reconciliation_sweep", expression: "0 * * * *", label: "Hourly" },
       { name: "order_card_delivery", expression: "37 * * * *" },
     ]);
 
+    // The label is the sentence scheduleJob derived from the expression, and it travels with
+    // the entry so the dashboard prints the registration's own words rather than a table's
+    // (row 1457). An entry published without one reads as null, which is what the page falls
+    // back to the expression for.
     expect(await getJobRegistry()).toEqual([
-      { service: "order-service", id: "reconciliation_sweep", expression: "0 * * * *" },
-      { service: "order-service", id: "order_card_delivery", expression: "37 * * * *" },
+      { service: "order-service", id: "reconciliation_sweep", expression: "0 * * * *", label: "Hourly" },
+      { service: "order-service", id: "order_card_delivery", expression: "37 * * * *", label: null },
     ]);
   });
 
@@ -119,6 +123,7 @@ describe("what a service publishes", () => {
       expect(registeredJobSpecs()).toContainEqual({
         name: "probe-job",
         expression: "*/5 * * * *",
+        label: "Every 5 minutes",
       });
     } finally {
       task.stop();

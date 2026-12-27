@@ -2,6 +2,7 @@ import type { Server } from "http";
 import cron, { type ScheduledTask } from "node-cron";
 import { flushLogs } from "@packages/libs/logs/send-logs";
 import { clearJobStart, recordJobStart, refreshJobStart, runningHeartbeatOf } from "@packages/libs/job-runs";
+import { describeSchedule } from "@packages/libs/job-schedule-label";
 
 // How long a deploy gives in-flight work to finish before the process exits.
 //
@@ -16,7 +17,15 @@ const DEFAULT_DRAIN_MS = 20_000;
 const LOG_FLUSH_MS = 3_000;
 const POLL_MS = 50;
 
-type RegisteredJob = { task?: ScheduledTask; running: number; expression: string };
+type RegisteredJob = {
+  task?: ScheduledTask;
+  running: number;
+  expression: string;
+  // The expression in words, read at the moment the cron was registered with the zone it was
+  // registered on. Kept beside the expression rather than in the dashboard's own table, so the
+  // sentence a reader sees is about the schedule this process is actually running.
+  label: string | null;
+};
 
 // Every cron this process owns, by name, with how many of its runs are in
 // flight. Filled by scheduleJob, which every job file uses instead of calling
@@ -125,7 +134,7 @@ export const scheduleJob = (
     );
   }
 
-  const job: RegisteredJob = { running: 0, expression };
+  const job: RegisteredJob = { running: 0, expression, label: describeSchedule(expression, zone) };
 
   const tracked = async (context?: unknown) => {
     job.running += 1;
@@ -172,12 +181,17 @@ export const runningJobs = (): string[] =>
 export const registeredJobs = (): string[] => [...jobs.keys()];
 
 /**
- * Every job this process has registered, with the schedule it runs on. The
- * schedule is kept from the same call that registered it, so it cannot say
- * something the cron does not.
+ * Every job this process has registered, with the schedule it runs on and what that
+ * schedule means in words. Both are kept from the same call that registered the cron, so
+ * neither can say something the cron does not - the dashboard prints this label instead of
+ * keeping its own copy of the sentence (row 1457's map, which nothing compared).
  */
-export const registeredJobSpecs = (): { name: string; expression: string }[] =>
-  [...jobs.entries()].map(([name, job]) => ({ name, expression: job.expression }));
+export const registeredJobSpecs = (): { name: string; expression: string; label: string | null }[] =>
+  [...jobs.entries()].map(([name, job]) => ({
+    name,
+    expression: job.expression,
+    label: job.label,
+  }));
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
