@@ -6767,7 +6767,14 @@ export const resolveDeliveryDispute = async (
             { refundedMinor: order.refundedMinor, refundSettledMinor: (order as any).refundSettledMinor },
             ({ refundedMinor, refundSettledMinor }) => ({
               refundStatus: refundOutcome,
-              refundedMinor: totalMinorForRecord,
+              // The figure, and the same omission the cancel route makes (`cancelOrder`, the record
+              // builder at :10741): a row a case decision has already committed past its total holds
+              // the money the provider actually paid, and restating the figure from the total would
+              // cut that down - the seller's net revenue then reading higher than the money that
+              // went back. Above the total there is nothing left to commit, and the status, the cap
+              // and the base still land, so the row leaves the queue and the refund is recorded.
+              // Refusing instead would fail a delivery dispute the admin has already decided.
+              ...(refundedMinor > totalMinorForRecord ? {} : { refundedMinor: totalMinorForRecord }),
               refundNote:
                 refundOutcome === "manual"
                   ? refundMessage || "The payment provider did not send this refund."

@@ -152,6 +152,48 @@ describe("resolveDeliveryDispute", () => {
     expect(String(data.refundNote)).toMatch(/payment provider/i);
   });
 
+  it("writes no figure on a row committed past its total, and still records the refund", async () => {
+    // A case recorded what the provider actually paid, so the column sits above the order's total:
+    // 350.00 committed on a 300.00 order. There is nothing left to commit, and writing the total
+    // here would cut the column down to it - the seller's net revenue then reading higher than the
+    // money that went back. The rest of the record still lands, so the refund is recorded and the
+    // row leaves the queue.
+    const { res } = await run("cancel-refund", {
+      ...disputed,
+      status: "Paid",
+      total: 300,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_over_committed",
+      refundedMinor: 35_000,
+      refundSettledMinor: 25_000,
+    });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const data = refundRecordData();
+    expect(data).toBeDefined();
+    expect(data).not.toHaveProperty("refundedMinor");
+    expect(data.refundStatus).toBe("refunded");
+  });
+
+  it("still writes the total on a row that has not been committed past it", async () => {
+    // The control, and the reason the omission above is a condition rather than a deletion: on a
+    // row with 100.00 of a 300.00 order committed, this record is what commits the rest.
+    const { res } = await run("cancel-refund", {
+      ...disputed,
+      status: "Paid",
+      total: 300,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_part_committed",
+      refundedMinor: 10_000,
+      refundSettledMinor: 0,
+    });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const data = refundRecordData();
+    expect(data).toBeDefined();
+    expect(data.refundedMinor).toBe(30_000);
+  });
+
   it("pays the seller when the admin rules the delivery stood", async () => {
     const { res } = await run("delivered");
 
