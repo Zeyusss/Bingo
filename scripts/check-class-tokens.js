@@ -61,6 +61,12 @@ const CLASS_SITES = [
   /className={"([^"]*)"}/g,
   /\bclass="([^"]*)"/g,
   /\bclass='([^']*)'/g,
+  // A class list held in an object rather than on an element: `toastOptions: { className: "" }`,
+  // and the admin withdrawals queue's status map, whose whole value is class strings. 22 sites at
+  // the tree this was written against, and a malformed token in one of them was invisible until the
+  // object-key position was read.
+  /className:\s*"([^"]*)"/g,
+  /className:\s*'([^']*)'/g,
 ];
 
 // A class list is also written as `className={cn(...)}` or `className={clsx(...)}`, and a nested call

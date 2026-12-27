@@ -25,6 +25,7 @@ import { convertToWebP } from "packages/utils/convertToWebP";
 import { formatEgp } from "@packages/utils/currency";
 import { SLUG_FIELD_RULE } from "apps/seller-ui/src/shared/validation/slug-field";
 import { toastErrorOnce } from "apps/seller-ui/src/utils/error-toast";
+import { LAYER } from "@packages/utils/layers";
 
 interface UploadedImage {
   fileId: string;
@@ -891,7 +892,7 @@ const Page = () => {
 
         {/* Image Enhancement Modal */}
         {openImageModal && (
-          <div className="fixed top-0 left-0 w-full h-full bg-black bg-opacity-60 z-50 flex items-center justify-center px-4">
+          <div className="fixed top-0 left-0 w-full h-full bg-black bg-opacity-60 flex items-center justify-center px-4" style={{ zIndex: LAYER.modal }}>
             <div className="bg-white rounded-2xl border border-orange-100 p-6 shadow-lg w-full max-w-lg">
               <div className="flex justify-between items-center mb-4">
                 <h2 className="text-lg font-semibold text-gray-900 font-[Poppins]">

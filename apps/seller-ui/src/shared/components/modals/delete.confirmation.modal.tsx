@@ -2,6 +2,7 @@ import { X, AlertTriangle, Trash2, Package, RotateCcw } from 'lucide-react';
 import React, { useState } from 'react';
 import { Button } from "packages/ui";
 import { formatEgp } from "@packages/utils/currency";
+import { LAYER } from "@packages/utils/layers";
 
 interface DeleteConfirmationModalProps {
   product: any;
@@ -40,7 +41,7 @@ const DeleteConfirmationModal: React.FC<DeleteConfirmationModalProps> = ({
   const isRestore = product?.isDeleted;
 
   return (
-    <div className='fixed top-0 left-0 w-full h-full bg-black bg-opacity-50 flex items-center justify-center z-50'>
+    <div className='fixed top-0 left-0 w-full h-full bg-black bg-opacity-50 flex items-center justify-center' style={{ zIndex: LAYER.modal }}>
       <div className='bg-white rounded-xl max-w-md w-full mx-4 shadow-2xl overflow-hidden'>
         {/* Header */}
         <div className={`flex justify-between items-center px-6 py-4 border-b border-gray-200 ${isRestore ? 'bg-green-50' : 'bg-red-50'}`}>

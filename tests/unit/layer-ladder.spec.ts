@@ -50,6 +50,11 @@ it("is a ladder: every named layer is above the one before it", () => {
   // And the rungs that carry a rule rather than only an order.
   expect(LAYER.backdrop).toBeLessThan(LAYER.drawer);
   expect(LAYER.drawer).toBeLessThan(LAYER.modal);
+  // The re-authentication prompt answers a refusal on a money route, and it is opened from the axios
+  // interceptor, so it can appear over the modal that triggered it: it has to clear `modal` and stay
+  // under `toast`, which is the layer a failure message arrives on.
+  expect(LAYER.modal).toBeLessThan(LAYER.prompt);
+  expect(LAYER.prompt).toBeLessThan(LAYER.toast);
   expect(LAYER.modal).toBeLessThan(LAYER.toast);
   expect(LAYER.toast).toBeLessThan(LAYER.tooltip);
 });

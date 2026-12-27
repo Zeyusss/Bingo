@@ -6,11 +6,19 @@
 // must be ordered against each other are ordered by whichever number was typed later. The migration
 // that put eleven of them on rungs was done by hand, and this is the half that stops it un-finishing.
 //
-// What counts as an overlay: a class string carrying `fixed inset-0`, which is the shape every
-// full-viewport surface in this tree uses - a modal, a drawer, a sheet, a scrim. Inside one of those
-// a numeric z is a finding. Outside one it is not this check's business: a badge, a dropdown, a
-// decorative wash and a hover tooltip all live inside their own stacking context, and the row that
-// asked for this check put them out of scope by name.
+// What counts as an overlay: a full-viewport surface, in either of the two spellings this tree
+// writes one - `fixed inset-0`, and `fixed top-0 left-0 w-full h-full`, which is the same surface as
+// four utilities instead of one. The second is the spelling this check missed until #2879: seven
+// surfaces carried it, six of them tying their own app's sidebar and winning by DOM order and the
+// seventh painting under the sidebar with no z at all, and the guard reported a tree with none of
+// them in it. Inside a surface, a numeric z or no rung at all is a finding. Outside one it is not
+// this check's business: a badge, a dropdown, a decorative wash and a hover tooltip all live inside
+// their own stacking context, and the row that asked for this check put them out of scope by name.
+//
+// The ancestor rule is a window over text, not a JSX parse: a surface with no rung is excused by a
+// rung-carrying surface up to twelve lines above it, and only if that one is indented less than it,
+// so a sibling no longer excuses it. What that leaves is in scripts/guard-manifest.json, which names
+// a third spelling, a surface nested deeper than the window, and a deeper-indented non-ancestor.
 //
 // Comments are skipped. layers.ts's own header quotes the numbers it replaced, and a scan that reds
 // on its own documentation is a scan someone disables.
@@ -22,15 +30,27 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const ROOT = path.join(__dirname, "..");
-const SELF = "scripts/check-z-ladder.js";
 const ROOTS = ["apps", "packages"];
 const SKIP_DIRS = new Set(["node_modules", ".next", "dist", "build", "coverage", ".git"]);
 const LADDER = "packages/utils/layers.ts";
 const EXT = new Set([".tsx", ".ts", ".jsx", ".js"]);
 
-const OVERLAY = /fixed\s+inset-0/;
+// Two spellings of a full-viewport surface in this tree. `fixed inset-0` is the common one; the
+// product and delete modals were written `fixed top-0 left-0 w-full h-full`, which is the same
+// surface with four utilities instead of one, and a guard that knows only the first shape reports a
+// tree with none of them in it.
+const OVERLAY_SHAPES = [/fixed\s+inset-0\b/, /fixed\s+top-0\s+left-0\s+w-full\s+h-full/];
+const overlayShape = (line) => OVERLAY_SHAPES.map((shape) => line.match(shape)).find(Boolean);
+const isOverlay = (line) => Boolean(overlayShape(line));
 const NUMERIC_CLASS = /\bz-\[?\d+\]?\b/;
 const NUMERIC_STYLE = /\bzIndex:\s*\d+/;
+// A rung written as a style prop, on this line or in the tag that follows it.
+const RUNG = /zIndex:\s*(?:\{\s*)?LAYER\./;
+// How far back to look for an enclosing overlay that carries a rung. An inner scrim inside a modal
+// is the case: admin-ui's shared/components/ui/modal.tsx has the rung on its parent at :19 and none
+// on the scrim at :20, deliberately, because the parent is the surface. A window rather than a
+// parse: this reads a text file, not JSX, and the register entry says so.
+const ANCESTOR_WINDOW = 12;
 
 const walk = (dir, out) => {
   let entries;
@@ -65,12 +85,44 @@ const scan = () => {
     const rel = path.relative(ROOT, file).split(path.sep).join("/");
     if (rel === LADDER) continue;
     const lines = fs.readFileSync(file, "utf8").split("\n");
+    // The element's opening tag, read to its closing `>`, so a rung written below the className on a
+    // multi-line element is still this element's rung.
+    const tagHasRung = (index) => {
+      for (let at = index; at < Math.min(lines.length, index + 10); at += 1) {
+        if (RUNG.test(lines[at])) return true;
+        if (at > index && lines[at].includes(">")) return false;
+      }
+      return false;
+    };
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index];
-      if (isComment(line) || !OVERLAY.test(line)) continue;
+      if (isComment(line) || !isOverlay(line)) continue;
       overlays += 1;
       if (NUMERIC_CLASS.test(line) || NUMERIC_STYLE.test(line)) {
-        findings.push({ file: rel, line: index + 1, text: line.trim() });
+        findings.push({ file: rel, line: index + 1, text: line.trim(), kind: "numeric", shape: overlayShape(line)[0] });
+        continue;
+      }
+      // A surface with no rung at all is the other half: it stacks by DOM order and by whatever
+      // ancestor it happens to sit in, which is how delete.discount-codes.tsx went unnoticed while
+      // every other surface in the tree was being counted.
+      if (tagHasRung(index)) continue;
+      // An enclosing surface, not merely an earlier one: the candidate has to be indented less than
+      // the surface it is supposed to contain, which is what separates a scrim inside a modal from a
+      // sibling modal that happens to sit a few lines above it in the file. Indentation is the only
+      // nesting signal a text read has, so this is a heuristic and the register says so - but a
+      // sibling at the same depth no longer excuses a surface with no rung of its own.
+      const depth = lines[index].length - lines[index].trimStart().length;
+      let enclosed = false;
+      for (let back = index - 1; back >= Math.max(0, index - ANCESTOR_WINDOW); back -= 1) {
+        if (!isOverlay(lines[back]) || !tagHasRung(back)) continue;
+        const outer = lines[back].length - lines[back].trimStart().length;
+        if (outer < depth) {
+          enclosed = true;
+          break;
+        }
+      }
+      if (!enclosed) {
+        findings.push({ file: rel, line: index + 1, text: line.trim(), kind: "no-rung", shape: overlayShape(line)[0] });
       }
     }
   }
@@ -87,16 +139,18 @@ const main = () => {
   if (findings.length) {
     console.error("check-z-ladder: an overlay stacks by a number rather than a rung.");
     for (const finding of findings) {
-      console.error(`  ${finding.file}:${finding.line}  ${finding.text}`);
+      const what = finding.kind === "no-rung" ? "no rung" : "numeric z";
+      console.error(`  ${finding.file}:${finding.line}  [${what}]  (${finding.shape})  ${finding.text}`);
     }
     console.error(
-      `check-z-ladder: ${findings.length} finding(s) across ${overlays} fixed inset-0 surface(s). ` +
+      `check-z-ladder: ${findings.length} finding(s) across ${overlays} full-viewport surface(s). ` +
         `A surface that stacks reads LAYER from ${LADDER}: style={{ zIndex: LAYER.modal }}. ` +
-        `If the surface is not an overlay, it should not carry fixed inset-0.`,
+        `The shape named on each finding is the one that makes that line a full-viewport surface; ` +
+        `a surface that is not an overlay should not carry either of them.`,
     );
     return 1;
   }
-  console.log(`check-z-ladder: ${overlays} fixed inset-0 surface(s), every one on a rung.`);
+  console.log(`check-z-ladder: ${overlays} full-viewport surface(s), every one on a rung.`);
   return 0;
 };
 

@@ -2,6 +2,7 @@ import { X, ExternalLink, Calendar, DollarSign, Package, Star, User, Tag, Image 
 import React from 'react';
 import { Button } from "packages/ui";
 import { formatEgp } from "@/utils/format-currency";
+import { LAYER } from "@packages/utils/layers";
 
 interface ViewProductModalProps {
   product: any;
@@ -38,7 +39,7 @@ const ViewProductModal: React.FC<ViewProductModalProps> = ({
   const stockStatus = getStockStatus(product.stock);
 
   return (
-    <div className='fixed top-0 left-0 w-full h-full bg-black bg-opacity-50 flex items-center justify-center z-50'>
+    <div className='fixed top-0 left-0 w-full h-full bg-black bg-opacity-50 flex items-center justify-center' style={{ zIndex: LAYER.modal }}>
       <div className='bg-white rounded-xl max-w-5xl w-full mx-4 max-h-[95vh] overflow-hidden shadow-2xl'>
         {/* Header */}
         <div className='flex justify-between items-center px-6 py-4 border-b border-gray-200 bg-gray-50'>

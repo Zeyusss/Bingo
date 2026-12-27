@@ -1,6 +1,7 @@
 import { X, Save, Package, DollarSign, FileText, Hash, Layers, AlertCircle, ChevronDown } from 'lucide-react';
 import React, { useState, useEffect } from 'react';
 import { Button, Input } from "packages/ui";
+import { LAYER } from "@packages/utils/layers";
 
 
 interface EditProductModalProps {
@@ -149,7 +150,7 @@ const EditProductModal: React.FC<EditProductModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className='fixed top-0 left-0 w-full h-full bg-black bg-opacity-50 flex items-center justify-center z-50'>
+    <div className='fixed top-0 left-0 w-full h-full bg-black bg-opacity-50 flex items-center justify-center' style={{ zIndex: LAYER.modal }}>
       <div className='bg-white rounded-xl max-w-5xl w-full mx-4 max-h-[95vh] overflow-hidden shadow-2xl'>
         {/* Header */}
         <div className='flex justify-between items-center px-6 py-4 border-b border-gray-200 bg-gray-50'>
