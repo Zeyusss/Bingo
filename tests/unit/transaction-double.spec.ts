@@ -1,6 +1,7 @@
 // The helper's own proof: each behaviour below fails loudly, and the permissive
 // mode records instead of throwing so a suite can migrate before it asserts.
-import { MODELS, transactionDouble } from "../helpers/transaction-double";
+import { MODELS, transactionDouble, type RecordedWrite } from "../helpers/transaction-double";
+import { recordOrderEvent } from "../../apps/order-service/src/utils/order-events";
 
 const client = () => {
   const written: string[] = [];
@@ -27,6 +28,48 @@ const client = () => {
   };
   base.$transaction = jest.fn();
   return base;
+};
+
+// The fixture the real writer needs: a row at version 0 with no log, and a raw command that
+// answers the post-image `advanceVersion` demands. A double that answers `{ ok: 1 }` here is
+// refused by the writer itself, which is what its reply check exists for.
+const writerClient = () => {
+  const base = client();
+  base.orders.findUnique = jest.fn(async () => ({ stateVersion: 0, stateProjection: null, lastEventAt: null }));
+  base.orders.updateMany = jest.fn(async () => ({ count: 1 }));
+  base.order_events.findUnique = jest.fn(async () => null);
+  base.order_events.findMany = jest.fn(async () => []);
+  base.order_events.create = jest.fn(async (a: { data?: unknown }) => a?.data ?? {});
+  base.$runCommandRaw = jest.fn(async () => ({ value: { stateVersion: 1 } }));
+  return base;
+};
+
+const projection = { where: { id: "o1", status: "Placed" }, data: { status: "Cancelled" } };
+const event = { orderId: "o1", kind: "cancelled" as const, actorType: "buyer" as const, discriminator: "spec" };
+
+// The operators a write's `data` names, read the way the double reads them: a key whose value
+// is an object carrying a Prisma operator. A raw command carries no `data` and therefore no
+// typed operator, which is the whole reason the version write was invisible to a declaration.
+const operatorsOf = (write: RecordedWrite): string[] => {
+  const data = write.args?.[0]?.data;
+  if (!data || typeof data !== "object") return [];
+  const found = new Set<string>();
+  for (const value of Object.values(data)) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    for (const key of Object.keys(value as Record<string, unknown>)) {
+      if (["increment", "decrement", "multiply", "divide", "set", "push", "unset"].includes(key)) found.add(key);
+    }
+  }
+  return [...found];
+};
+
+const observedOperators = (writes: RecordedWrite[]) => {
+  const per: Record<string, Set<string>> = {};
+  for (const write of writes) {
+    per[write.model] = per[write.model] ?? new Set<string>();
+    for (const operator of operatorsOf(write)) per[write.model].add(operator);
+  }
+  return per;
 };
 
 describe("a write that escapes the transaction", () => {
@@ -373,25 +416,50 @@ describe("a bundle", () => {
     expect(Object.keys(MODELS.orderEvents).sort()).toEqual(["order_events", "orders"]);
   });
 
-  it("drives the writer's two calls: a null read, then a create, inside one transaction", async () => {
-    const db = client();
-    db.orders.findUnique = jest.fn(async () => null);
-    const double = transactionDouble(db, { models: MODELS.orderEvents });
-
-    const appended = await double.$transaction(async (t: any) => {
-      const last = await t.orders.findUnique({ where: { id: "o1" }, select: { seq: true } });
-      expect(last).toBeNull();
-      return t.order_events.create({ data: { orderId: "o1", seq: 1, kind: "status" } });
-    });
-
-    // The create received the row the writer built, its own answer is what the callback
-    // returns, and it is the only write on the transaction: the read is not a write.
-    expect(db.order_events.create).toHaveBeenCalledWith({ data: { orderId: "o1", seq: 1, kind: "status" } });
-    expect(appended).toEqual({ id: "x" });
-    expect(double.runs()).toBe(1);
+  it("drives the writer it is named for, through both of its arms, and holds the declaration to what the double saw", async () => {
+    // The arm every append takes: read the row, claim it, move the version on the server,
+    // append the event row.
+    const normal = writerClient();
+    const double = transactionDouble(normal, { models: MODELS.orderEvents });
+    const appended = await double.$transaction((t: any) => recordOrderEvent(t, event, projection));
+    expect(appended).toEqual({ count: 1, seq: 1 });
     expect(double.unmodelled).toHaveLength(0);
     expect(double.escapes).toHaveLength(0);
-    expect(double.writes.map((w) => `${w.model}.${w.kind}@${w.where}`)).toEqual(["order_events.create@tx"]);
+    expect(double.runs()).toBe(1);
+    expect(double.writes.map((w) => `${w.model}.${w.kind}@${w.where}`)).toEqual([
+      "orders.updateMany@tx",
+      "orders.update@tx",
+      "order_events.create@tx",
+    ]);
+
+    // The heal arm: a row whose log already carries a number past its version. It is the arm
+    // that writes a typed operator, and the one nothing drove before this case - the bundle
+    // said `orders: []` and the double refused the write here, in strict mode, with a
+    // sentence about a write the real writer makes.
+    const healing = writerClient();
+    healing.order_events.findMany = jest.fn(async () => [{ seq: 5 }]);
+    const heals = transactionDouble(healing, { models: MODELS.orderEvents });
+    await heals.$transaction((t: any) => recordOrderEvent(t, event, projection));
+    expect(heals.unmodelled).toHaveLength(0);
+    expect(
+      heals.writes.some((w) => w.model === "orders" && (w.args?.[0]?.data?.stateVersion?.set ?? null) === 7),
+    ).toBe(true);
+
+    // Both directions, because the two failures are different. An operator the double saw and
+    // the bundle does not declare is a write the double refuses today. A declared operator the
+    // writer never uses is the drift this row was opened for: it names a write production does
+    // not make, and it survives every green because nothing compares the two.
+    const observed = observedOperators([...double.writes, ...heals.writes]);
+    for (const [model, declared] of Object.entries(MODELS.orderEvents)) {
+      const seen = [...(observed[model] ?? [])].sort();
+      expect(seen.filter((operator) => !declared.includes(operator))).toEqual([]);
+      expect(declared.filter((operator) => !seen.includes(operator))).toEqual([]);
+    }
+    // And the observation is not empty: the bundle names two models, and the heal arm is the
+    // arm that makes `orders` declare an operator at all. A case that observed nothing would
+    // satisfy both comparisons above.
+    expect(Object.keys(MODELS.orderEvents).sort()).toEqual(["order_events", "orders"]);
+    expect([...(observed.orders ?? [])].sort()).toEqual(["set"]);
   });
 
   it("fails the same way when the client lacks one of the bundle's models", () => {

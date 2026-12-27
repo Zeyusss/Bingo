@@ -225,12 +225,16 @@ export const MODELS: Record<string, Record<string, string[]>> = {
   /**
    * The order-events writer: it reads the order's last sequence number, then appends
    * one event row. `create` writes plain fields, so order_events declares no operator.
-   * `orders` is read and its claim is a plain update, so it declares none either: the
-   * version is raised by a raw `findAndModify` pipeline now, which no typed operator
-   * describes, and a bundle that still said "increment" was naming a write the writer
-   * does not make - the kind of entry a fixture trusts and then models wrongly.
+   * `orders` is read, and its claim writes one: the heal arm sets `stateVersion`
+   * absolutely (`{ set: seq }`, because the number comes from the log rather than from
+   * the row), so `set` is declared. The version is otherwise raised by a raw
+   * `findAndModify` pipeline, which no typed operator describes - that is why the entry
+   * said `[]`, and `[]` was wrong in the direction that bites: the double refused the
+   * heal arm's write in strict mode, so a spec that drove the heal with this bundle threw
+   * a refusal about a write the real writer makes. A declaration that is missing an
+   * operator does not merely read stale, it makes the double lie about production.
    */
-  orderEvents: { order_events: [], orders: [] },
+  orderEvents: { order_events: [], orders: ["set"] },
 };
 
 export type TransactionDouble = {
