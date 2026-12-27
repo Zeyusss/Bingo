@@ -10,6 +10,8 @@ export default function Page() {
       </div>
 
       
+      <h1 className="text-3xl font-bold text-gray-700 text-center mb-6">Off-Platform</h1>
+
       <div className="w-[90%] mx-auto space-y-6">
         <p className="text-gray-500 ">
           At Bingo, we are deeply committed to keeping our community safe. As

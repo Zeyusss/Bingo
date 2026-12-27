@@ -2,20 +2,26 @@
 
 import React from "react";
 import { ShieldCheck, FileText, Users, ShoppingBag, AlertCircle, Gavel } from "lucide-react";
+import { POLICY_PAGES } from "apps/user-ui/src/shared/configs/policy-pages";
 
 export default function Page() {
-  const policies = [
-    { title: "Prohibited Items", href: "/policies/prohibites", icon: AlertCircle },
-    { title: "Intellectual Property Policy", href: "/policies/intellectual", icon: FileText },
-    { title: "Off-Platform", href: "/policies/off-platform", icon: ShieldCheck },
-    { title: "Content Moderation", href: "/policies/content-policy", icon: FileText },
-    { title: "Handmade Policy", href: "/policies/handmade", icon: Users },
-    { title: "Community Policy", href: "/policies/commuinty", icon: Users },
-    { title: "Buyer Policy", href: "/policies/buyer-policy", icon: ShoppingBag },
-    { title: "Cases Policy", href: "/policies/cases", icon: Gavel },
-    { title: "Discrimination and Hateful Content Policy", href: "/policies/discrimination", icon: AlertCircle },
-    { title: "Seller Policy", href: "/policies/seller-policy", icon: ShieldCheck },
-  ];
+  const icons: Record<string, typeof AlertCircle> = {
+    prohibites: AlertCircle,
+    intellectual: FileText,
+    "off-platform": ShieldCheck,
+    "content-policy": FileText,
+    handmade: Users,
+    commuinty: Users,
+    "buyer-policy": ShoppingBag,
+    cases: Gavel,
+    discrimination: AlertCircle,
+    "seller-policy": ShieldCheck,
+  };
+  const policies = POLICY_PAGES.map((page) => ({
+    title: page.title,
+    href: `/policies/${page.slug}`,
+    icon: icons[page.slug] ?? FileText,
+  }));
 
   return (
     <div>

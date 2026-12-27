@@ -22,7 +22,7 @@ export default function Home() {
  <div> <p className="text-gray-500 text-[16px] ml-4"><span className="text-white"></span></p></div>
 </div>
 <section className="pb-[100px]">
-    <h1 className="text-2xl font-bold mb-4 text-gray-700">Handmade</h1>
+    <h1 className="text-2xl font-bold mb-4 text-gray-700">Handmade Policy</h1>
   <p className="text-gray-500 text-[16px] ml-4">This policy is a part of our Terms of Use. By listing handmade items for sale through Bingo, you’re agreeing to this policy and our Terms of Use.</p>
   <br/>
   <ul className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-8">

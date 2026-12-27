@@ -27,7 +27,7 @@ export default function Home() {
  {/* </div> */}
 
 <section className="pb-[80px]">
-   <h1 className="text-gray-700 font-bold text-[32px]">Intellectual policies</h1> 
+   <h1 className="text-gray-700 font-bold text-[32px]">Intellectual Property Policy</h1> 
 
    <p className="text-gray-500 text-[16px] ml-4">As a venue for artists, designers, and makers, Bingo takes intellectual property rights very seriously. We comply with intellectual property laws and industry best practices in order to maintain the integrity of our creative marketplace. This Intellectual Property Policy explains how we address allegations of infringement, how authorized parties can submit reports of infringement regarding content on our marketplace, and how Bingo sellers can respond when their listings or shops are affected by a report.</p><br />
 <strong className="text-gray-700 ml-4  font-bold text-[18px]">This policy is a part of our Terms of Use.</strong><br />

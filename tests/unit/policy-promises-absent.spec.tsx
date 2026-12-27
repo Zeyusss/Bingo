@@ -23,6 +23,7 @@
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "fs";
 import * as ts from "typescript";
 import { join } from "path";
+import { POLICY_PAGES } from "../../apps/user-ui/src/shared/configs/policy-pages";
 import { tmpdir } from "os";
 import React from "react";
 import { render } from "@testing-library/react";
@@ -371,8 +372,10 @@ describe("the policies index", () => {
     // A card whose page was deleted is a 404 behind a promise, which is the same defect as a
     // sentence with no code behind it. The merged "Sellers and Refunds" page left one behind for
     // exactly as long as it took to write this.
-    const index = readFileSync(join(POLICIES, "page.tsx"), "utf8");
-    const hrefs = Array.from(index.matchAll(/href:\s*"(\/policies\/[a-z-]+)"/g)).map((m) => m[1]);
+    // The index renders its cards from POLICY_PAGES, so the list is what to read: the hrefs are no
+    // longer literals in the page, and reading the page's source for them would pass on a card list
+    // that had drifted from the list the pages themselves are checked against.
+    const hrefs = POLICY_PAGES.map((page) => `/policies/${page.slug}`);
     expect(hrefs.length).toBeGreaterThan(5);
     const missing = hrefs.filter((href) => {
       const slug = href.replace("/policies/", "");

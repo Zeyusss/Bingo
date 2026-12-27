@@ -19,6 +19,7 @@ export default function Home() {
 
      
       <main className={`${POLICY_BODY_OFFSET} p-8 space-y-10 scroll-smooth`}>
+        <h1 className="text-3xl font-bold text-gray-700">Seller Policy</h1>
      <div className="bg-[url('/assets/polices_homepage.webp')] bg-cover bg-center w-[100%] h-96 rounded-lg shadow-lg mb-8 flex flex-col items-start justify-center gap-10">
   <p className="text-[80px] text-white font-bold drop-shadow-lg ml-20"></p>
 
@@ -29,41 +30,6 @@ export default function Home() {
     <p className="text-gray-700 text-[16px] ml-4">
     This policy is a part of our Terms of Use. By opening a Bingo shop, you’re agreeing to this policy and our Terms of Use:
   </p>
-  <ol className="list-decimal pl-5 space-y-1 text-gray-700 mt-2 ml-8 ">
-    <li className="text-[18px] text-gray-700 text-semibold">Selling Basics
-      <ol className="list-[lower-alpha] pl-5 space-y-1 text-gray-500 mt-2 ml-6">
-        <li>What can be sold on Bingo</li>
-        <li>What can't be sold on Bingo</li>
-        <li>Managing your Bingo shop</li>
-        <li>Seller Standards</li>
-        <li>Selling Fees</li>
-      </ol>
-    </li>
-    <li className="text-[18px] text-gray-700 text-semibold">Being a Member of the Bingo Community
-      <ol className="list-[lower-alpha] pl-5 space-y-1 text-gray-500 mt-2 ml-6">
-        <li>Creating and Uploading Content</li>
-        <li>Privacy and Protecting Personal Information</li>
-        <li>Communication Standards
-          <ol className="list-decimal pl-5 space-y-1 text-gray-500 mt-2 ml-6">
-            <li>Messages</li>
-        <li>Forums/Teams</li>
-        <li>Communicating Cancellations</li>
-          </ol>
-        </li>
-        
-      </ol>
-    </li>
-    <li className="text-[18px] text-gray-700 text-semibold">Feedback, Cases, and Your Success
-      <ol className="list-[lower-alpha] pl-5 space-y-1 text-gray-500 mt-2 ml-6">
-        <li>Reviews</li>
-        <li>Bingo’s Case System</li>
-        <li>Who pays for a refund</li>
-        <li>Your Seller Account and Bingo’s Terms</li>
-      
-      </ol>
-    </li>
-    
-  </ol>
     
 </section>
 {/* section1 */}
@@ -71,7 +37,7 @@ export default function Home() {
           <h2 className="text-2xl font-bold mb-4 text-gray-700">Selling Basics</h2>
         <strong  className=" mb-4 text-gray-500" >Keeping in mind these basic requirements will set you up for success on Bingo.</strong>
       
-     <strong><h1 className="text-gray-700 text-[18px]">a-What can be sold on Bingo</h1></strong>
+     <h3 className="text-gray-700 text-[18px] font-semibold">a-What can be sold on Bingo</h3>
     <p className=" mb-4 text-gray-500">
         Bingo is a unique marketplace. Buyers come here to purchase items that they might not find anywhere else. Everything listed for sale on Bingo must be handmade, vintage, or a craft supply.
       Handmade items are items that are made and/or designed by you, the seller. Read our full Handmade Policy.
@@ -91,12 +57,12 @@ export default function Home() {
 <p className=" mb-4 text-gray-500 ml-4">Craft Supplies are tools, ingredients, or materials whose primary purpose is for use in the creation of an item or special occasion. Craft supplies may be handmade, commercial, or vintage. Party supplies may also be sold as craft supplies.</p>
 <p className=" mb-4 text-gray-500 ml-4">We encourage you to be transparent about how your craft supplies were made and where your materials come from. You can disclose whether your items have social or environmental attributes, such as organic or recycled. You can also select the location of manufacture.</p>
   
-  <strong><h1 className="text-gray-700 text-[18px]">b-What Can't be Sold on Bingo</h1></strong>
+  <h3 className="text-gray-700 text-[18px] font-semibold">b-What Can't be Sold on Bingo</h3>
   <p className=" mb-4 text-gray-500 ml-4">Even if they otherwise meet our marketplace criteria, prohibited items, services, and items that violate our intellectual property policies are not allowed to be sold on Bingo. All listings must offer an item for sale (which includes digitally delivered items, and can also include reserved listings). You may not create a Bingo listing for the purpose of sharing a referral code, posting a want ad, or similar activity that does not offer a physical or digital item for sale.
   Reselling is not allowed in the handmade category on Bingo. Reselling refers to listing an item as handmade when you were not involved in designing or making that item.
   Keep in mind that members or, in some cases third parties, may flag listings that appear to violate our policies for Bingo's review. Bingo may remove any listings that violate our policies. Note that listing fees are non-refundable. Bingo may also suspend or terminate your account for any violations and you'll still have to pay any outstanding fees on your Bingo statement. You can find more information in our Fees & Payments Policy.
   If you are raising money on behalf of a charity, you must obtain that charity’s consent.</p>
-  <strong><h1 className="text-gray-700 text-[18px]">c-Managing your Bingo Shop</h1></strong>
+  <h3 className="text-gray-700 text-[18px] font-semibold">c-Managing your Bingo Shop</h3>
  <p className=" mb-4 text-gray-500 ml-4"> Your shop represents you and your business to the Bingo community. It’s important that you, your items and your shop are honestly and accurately represented.
   </p>
   <strong  className="text-gray-700 " >By selling on Bingo, you agree that you will:</strong>
@@ -110,7 +76,7 @@ export default function Home() {
   <li>Not create duplicate shops or take any other action (such as manipulating clicks, carts or sales) for the purpose of shilling, manipulating search or circumventing Bingo's policies.</li>
   <li>Not coordinate pricing with other sellers.</li>
 </ol>
-<strong><h1 className="text-gray-700 text-[18px]">Seller Standards</h1></strong>
+<h3 className="text-gray-700 text-[18px] font-semibold">Seller Standards</h3>
 <p className=" mb-4 text-gray-500 ml-4">By listing a product for sale on Bingo you understand and agree that you are responsible for complying with all applicable laws and regulations for the products you list for sale, including any required labels and warnings. Bingo assumes no responsibility for the accuracy, labeling, or content of your listings.
 </p>
 <strong  className="text-gray-700 ">Meeting Service Level Standards</strong>
@@ -124,7 +90,7 @@ export default function Home() {
   <li>Resolve disagreements or order issues directly with the buyer. In the unlikely event that you can’t reach a resolution, Bingo can help through our case system.</li>
   <li>If you are unable to complete an order, you must notify the buyer and cancel the order.</li>
 </ol>
-<strong><h1 className="text-gray-700 text-[18px]">e-Selling Fees</h1></strong>
+<h3 className="text-gray-700 text-[18px] font-semibold">e-Selling Fees</h3>
 <p className=" mb-4 text-gray-500 ml-4">Sellers may be charged for using some of Bingo’s services. There are fees associated with listing, selling, advertising, and certain other Bingo products and features. 
 
 </p>

@@ -27,7 +27,7 @@ export default function Home() {
 
 </div>
 <section>
-  <h1 className="text-gray-700 font-bold text-[22px]">Cases policies</h1>
+  <h1 className="text-gray-700 font-bold text-[22px]">Cases Policy</h1>
   <ol className="list-decimal pl-5 space-y-1 text-gray-700 mt-2  ">
          <li>Opening a Case</li>
           <li>Case Eligibility</li> 
@@ -72,7 +72,7 @@ Here are a couple of things to keep in mind:
 </ol><br />
            {/* Not a programme: Bingo decides the case and refunds, which the sentences under this heading
     describe correctly. The name promised a coverage scheme that does not exist. */}
-           <strong> <h1 className="text-gray-700 text-[18px]  text-semibold">How Bingo decides a case</h1></strong> 
+           <h3 className="text-gray-700 text-[18px] font-semibold">How Bingo decides a case</h3> 
   <p className="text-gray-500 ml-2" >
   In many cases, order issues can be resolved directly with the seller, or items can be returned according to the seller’s return policy. 
   However, we believe that you should always get the item you ordered, or get your money back, so when those expectations aren’t met, Bingo will step in to support you.
@@ -83,10 +83,10 @@ Here are a couple of things to keep in mind:
   
 
 <div>
-  <h1 className="text-gray-700 text-[18px]  text-semibold">
+  <h3 className="text-gray-700 text-[18px] font-semibold">
   Orders That Don’t Meet Program Standards
-</h1>
-<strong><h1 className="text-gray-700 text-[18px]  font-bold">A. Items Delivered on Time</h1></strong>
+</h3>
+<h3 className="text-gray-700 text-[18px] font-bold">A. Items Delivered on Time</h3>
 
 <h4  className="text-gray-500 ml-2">Processing and Delivery Requirements</h4>
 <p className="text-gray-500 ml-2">Items must be shipped within the seller’s stated processing times and delivered to the address provided by the buyer at the time of purchase on Bingo. Updates to processing times or shipping address through informal channels will not qualify.</p>
@@ -96,9 +96,9 @@ Here are a couple of things to keep in mind:
 
 <strong> <h4  className="text-gray-700 ml-2 text-[18px]">Exceptions</h4></strong> 
 <p  className="text-gray-500 ml-4">Items delayed due to events outside the seller’s control, such as carrier strikes, natural disasters, war, or similar force majeure events, as determined by Bingo, do not qualify for a case through Bingo.</p>
-<strong><h1 className="text-gray-700 text-[18px]  font-bold">B. Undamaged Items and Packaging</h1></strong>
+<h3 className="text-gray-700 text-[18px] font-bold">B. Undamaged Items and Packaging</h3>
 <p className="text-gray-500 text-[16px] ml-4">Items arrive undamaged, and are packaged to withstand handling in transit.</p>
- <strong><h1 className="text-gray-700 text-[18px]  font-bold">C. Items Match the Listing Description</h1></strong>
+ <h3 className="text-gray-700 text-[18px] font-bold">C. Items Match the Listing Description</h3>
 <p className="text-gray-500 text-[16px] ml-4">Items received should not be significantly different from the listing description or photos. We may ask the buyer to provide us with documentation to demonstrate that the item is significantly different. Here are a few examples of qualifying scenarios:</p><br />
  <ul className="list-disc pl-5 text-gray-500 ml-4">
   <li>The item received is a different color, model, version, or size.</li>
@@ -119,7 +119,7 @@ Here are a couple of things to keep in mind:
       order service covers a refund on a seller's behalf: there is no protection state, and every
       refund path writes a reversal against the seller's own earning row. So the page says what the
       ledger does. */}
-  <strong><h1 className="text-gray-700 text-[18px]  font-bold">What a refund costs a seller</h1></strong>
+  <h3 className="text-gray-700 text-[18px] font-bold">What a refund costs a seller</h3>
   <p  className="text-gray-500 ml-4">Bingo does not run a seller protection programme. When a case is decided in the buyer&apos;s favour, Bingo refunds the buyer and the amount is taken off the seller&apos;s balance for that order, including the original shipping. Meeting the shipping and listing steps on the seller policy page does not change who pays; it only makes a case less likely to be decided against the shop.</p>
 </div>
      
