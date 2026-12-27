@@ -641,6 +641,15 @@ jobs:
       - name: Every overlay reads a rung of the ladder
         run: node scripts/check-z-ladder.js
 
+      # A class string may carry a bracket-arbitrary value - z-[60], max-h-[90vh], font-[Work
+      # Sans] - and a token whose bracket does not close is not a class at all: Tailwind emits
+      # nothing for it, the browser ignores it, and the element loses whatever the token was meant
+      # to do without anything going red. The ladder's own guard cannot see that shape, because it
+      # reads a line for `fixed inset-0` and `fixed inset-0]` contains it. So the arm lives here,
+      # where the subject is class syntax rather than the ladder.
+      - name: Every class token's bracket closes
+        run: node scripts/check-class-tokens.js
+
       # #2452 renamed scripts/purge-case-photos.mjs and a spec that read the old name as text
       # stopped the suite from loading - in CI, at the merge, with nothing pointing at the spec.
       # The affected-set selector cannot see it: its closure runs over apps/ and packages/ and
