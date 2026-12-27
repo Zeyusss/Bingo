@@ -161,6 +161,47 @@ describe("the cases queue", () => {
     expect(screen.getByText("No case is waiting on a decision.")).toBeTruthy();
   });
 
+  it("prints no count and no page number while the read has not answered", async () => {
+    // A pending read. The table says it is reading, and the footer must say nothing about how many
+    // cases are waiting: `total` is zero until an answer writes it, so a zero here is a claim about
+    // money decisions over a queue nobody has read. The panel's own read answers, so the only
+    // reading state on the page is the queue's.
+    getMock.mockImplementation((url: string) =>
+      String(url).startsWith("/order/api/cases/unreadable")
+        ? Promise.resolve({ data: { incidents: [], pagination: { page: 1, limit: 20, total: 0, totalPages: 1 } } })
+        : new Promise(() => {}),
+    );
+    render(React.createElement(CasesQueuePage));
+    await waitFor(() => expect(screen.getByText("Reading the queue...")).toBeTruthy());
+
+    expect(screen.queryByText(/cases waiting$/)).toBeNull();
+    expect(screen.queryByText(/^Page \d+ of \d+$/)).toBeNull();
+  });
+
+  it("gives a failed read its own state, with no count and no page number", async () => {
+    getMock.mockRejectedValue({ response: { data: { message: "The cases could not be listed." } } });
+    render(React.createElement(CasesQueuePage));
+    await waitFor(() => expect(screen.getByText("The queue could not be read")).toBeTruthy());
+
+    expect(screen.getAllByText("The cases could not be listed.").length).toBeGreaterThanOrEqual(1);
+    // The reading sentence is gone with the read, and nothing claims a count. The table is gone
+    // too: a failed read has no rows to head, and the assertions below would pass over an empty
+    // table that was still drawn, which is the shape this cut replaced.
+    expect(screen.queryByText("Reading the queue...")).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText(/cases waiting$/)).toBeNull();
+    expect(screen.queryByText(/^Page \d+ of \d+$/)).toBeNull();
+  });
+
+  it("prints the count and the page number once the read answers", async () => {
+    // The other direction: the gate must not hide a count it has earned.
+    respondWith([awaitingSeller, openCase]);
+    await mount();
+
+    expect(screen.getByText("2 cases waiting")).toBeTruthy();
+    expect(screen.getByText("Page 1 of 1")).toBeTruthy();
+  });
+
   it("prints the route's own words when the read fails", async () => {
     getMock.mockRejectedValue({ response: { data: { message: "The cases could not be listed." } } });
     await mount();

@@ -128,6 +128,19 @@ const CasesQueuePage = () => {
     void load(page);
   }, [load, page]);
 
+  // What this read has told the page, in the three answers axios can produce: a request in
+  // flight, a request that failed, and an answer. There is no fourth, which is why
+  // `readStateOf` (packages/utils/query-read-state) does not fit here - it asks a react-query
+  // result for `status` and `fetchStatus`, and a page holding a `loading` boolean and an
+  // `error` string has neither to give it. The predicate is the right rule; the shape is not
+  // this page's, and fabricating a `fetchStatus` to reach it would be inventing a state the
+  // request cannot be in.
+  //
+  // The distinction is what the count below was missing: `total` starts at zero and is only
+  // written by an answer, so printing it while reading or after a failure states a fact the
+  // read has not earned.
+  const readState: "reading" | "failed" | "answered" = loading ? "reading" : error ? "failed" : "answered";
+
   return (
     <div className="p-6">
       <div className="flex items-start justify-between gap-4">
@@ -147,7 +160,7 @@ const CasesQueuePage = () => {
         </button>
       </div>
 
-      {!loading && !error && unreadable.length > 0 ? (
+      {readState === "answered" && unreadable.length > 0 ? (
         // Above the table, because it is a fact about this page of the queue and not an appendix to
         // it: a record left out of the list with nothing said is a case nobody decides, and the
         // empty state below must not be able to claim the queue is clean while this is non-empty.
@@ -171,7 +184,21 @@ const CasesQueuePage = () => {
         </section>
       ) : null}
 
-      {!loading && !error && rows.length === 0 && unreadable.length === 0 ? (
+      {readState === "failed" ? (
+        // Its own state rather than a row inside the table. A failed read has no rows, no count
+        // and no page, and a sentence printed inside an empty table's body reads as an empty
+        // queue that happens to carry a message - which is what an operator saw before this:
+        // "Reading the queue..." or a red line, with "0 cases waiting" and "Page 1 of 1"
+        // underneath a list that was never read.
+        <section className="mt-6 rounded-xl border border-red-200 bg-red-50 px-4 py-3">
+          <h2 className="text-sm font-semibold text-red-900">The queue could not be read</h2>
+          <p className="mt-1 text-sm text-red-900">{error}</p>
+          <p className="mt-1 text-sm text-red-900">
+            No count is shown, because nothing was read: how many cases are waiting is unknown from
+            this page until a read answers.
+          </p>
+        </section>
+      ) : readState === "answered" && rows.length === 0 && unreadable.length === 0 ? (
         <div className="mt-6 rounded-xl border border-gray-200 bg-white px-6 py-12 text-center text-sm text-gray-600">
           No case is waiting on a decision.
         </div>
@@ -191,17 +218,10 @@ const CasesQueuePage = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {loading && (
+                {readState === "reading" && (
                   <tr>
                     <td colSpan={7} className="px-4 py-8 text-center text-gray-500">
                       Reading the queue...
-                    </td>
-                  </tr>
-                )}
-                {!loading && error && (
-                  <tr>
-                    <td colSpan={7} className="px-4 py-8 text-center text-red-600">
-                      {error}
                     </td>
                   </tr>
                 )}
@@ -212,8 +232,7 @@ const CasesQueuePage = () => {
                     </td>
                   </tr>
                 )}
-                {!loading &&
-                  !error &&
+                {readState === "answered" &&
                   rows.map((row) => (
                     <tr key={row.id}>
                       <td className="px-4 py-3">
@@ -280,6 +299,11 @@ const CasesQueuePage = () => {
             </table>
           </div>
 
+          {/* The count and the page number are claims about the queue, so they render on the same
+              term the empty sentence does: an answer. `total` is zero until one arrives, and a zero
+              printed over a read that has not answered is a claim about money decisions nobody
+              made. */}
+          {readState === "answered" ? (
           <div className="mt-4 flex items-center justify-between text-sm text-gray-600">
             <span>
               {total} case{total === 1 ? "" : "s"} waiting
@@ -304,6 +328,7 @@ const CasesQueuePage = () => {
               </button>
             </div>
           </div>
+          ) : null}
         </>
       )}
 
