@@ -23,6 +23,18 @@ const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
 // handle that was the plain client would still pass every case in this file, because the plain
 // client's mock has no order_events model to write to. So the real writer stays real and a spy
 // records the client it was handed.
+// The chokepoint, doubled the way the order-events writer is: the real writer stays real and a spy
+// records the claim each site hands it. A case that asserts the row alone cannot tell a routed write
+// from a site that writes the row itself - the unrouted write leaves the same row for these inputs -
+// so the call is the only witness that says which one happened.
+jest.mock("../../apps/order-service/src/utils/refunded-minor-write", () => {
+  const actual = jest.requireActual("../../apps/order-service/src/utils/refunded-minor-write");
+  return {
+    ...actual,
+    writeRefundedMinor: jest.fn((...args: any[]) => (actual.writeRefundedMinor as any)(...args)),
+  };
+});
+
 jest.mock("../../apps/order-service/src/utils/order-events", () => {
   const actual = jest.requireActual("../../apps/order-service/src/utils/order-events");
   return {
@@ -4907,6 +4919,76 @@ describe("a release never lowers a refunded row (row 2035)", () => {
     // Nothing was lowered: the figure the readers price is where it was.
     expect(refundedInside.refundedMinor).toBe(30_00);
     expect(prisma.__tx.orders.updateMany.mock.calls.every((c: any[]) => holdingClauseIn(c[0]?.where))).toBe(true);
+  });
+
+  it("routes both lowering sites through the chokepoint, with the claim each passes", async () => {
+    // The routing is one-sided in the suite: reverting order-refund-record.ts to its own write reds
+    // five cases, and reverting the re-decision site reds none, because the unrouted write leaves
+    // the same row for the inputs those cases use. So the call itself has to be the witness. This
+    // case drives each site and asserts the writer was reached with the claim that site priced from.
+    //
+    // What it proves is the call is made, not that the writer does anything with it: the writer is
+    // real underneath the spy, but a case cannot tell a writer that honours the claim from one that
+    // ignores it. The behavioural cases in this describe are what cover the writer's own arms.
+    const writer = require("../../apps/order-service/src/utils/refunded-minor-write");
+
+    // Site 1: the re-decision's release, inside decideCase.
+    writer.writeRefundedMinor.mockClear();
+    const lostAt = new Date("2026-12-07T09:00:00Z");
+    // The store is what the decision reads; nothing in this case asserts on the row itself, so the
+    // call is not bound. The claim the site hands the writer is the witness this case needs.
+    arrange(
+      storedOrder({ refundedMinor: 80_00, refundStatus: "manual_pending", chargebackLostAt: lostAt, chargebackLostMinor: 80_00 }),
+    );
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "open",
+      refundStatus: "manual_pending",
+      decisionAmountMinor: 80_00,
+    });
+
+    const decided = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(decided).toMatchObject({ ok: true });
+    expect(writer.writeRefundedMinor).toHaveBeenCalledTimes(1);
+    const site1 = writer.writeRefundedMinor.mock.calls[0][0];
+    // The claim the site's own where made: the figure the release was priced from, and the state a
+    // reservation sits in.
+    expect(site1.expectMinor).toBe(80_00);
+    expect(site1.atLeastMinor).toBe(0);
+    expect(site1.value).toBe(0);
+    expect(holdingClauseIn(site1.where)).toEqual(["pending", "manual", "manual_pending", "unverified"]);
+
+    // Site 2: the helper both lowering paths share, driven directly. The handle has to be an
+    // interactive transaction - the helper appends the movement it made, and the event writer refuses
+    // a client that is not one. The raw-command double counts the version moves site 1 made, so it
+    // starts this drive where a fresh order would.
+    writer.writeRefundedMinor.mockClear();
+    resetRawCommandDoubles();
+    const helperRow = {
+      id: ORDER_ID,
+      refundedMinor: 80_000,
+      refundStatus: "manual_pending",
+      stateVersion: 0,
+      stateProjection: null,
+      lastEventAt: null,
+    };
+    prisma.__tx.orders.findUnique.mockResolvedValue({ ...helperRow });
+    prisma.__tx.orders.updateMany.mockImplementation(honouringWrite(helperRow));
+
+    const released = await releaseRefundedMinor({
+      tx: asTransactionHandle(prisma.__tx),
+      orderId: helperRow.id,
+      amountMinor: 8_000,
+      discriminator: "case-decision:case-1:released",
+      actorType: "admin",
+    });
+
+    expect(released).toMatchObject({ ok: true });
+    expect(writer.writeRefundedMinor).toHaveBeenCalledTimes(1);
+    const site2 = writer.writeRefundedMinor.mock.calls[0][0];
+    expect(site2.expectMinor).toBe(80_000);
+    expect(site2.value).toBe(72_000);
   });
 
   it("refuses the helper's release on a refunded row too, so the helper is not the way round it", async () => {
