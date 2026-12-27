@@ -1,5 +1,5 @@
 "use client";
-import React, { useCallback, useEffect, useRef, useState, Suspense } from "react";
+import { useCallback, useEffect, useRef, useState, Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import Image from "next/image";
 import ChatInput from "apps/seller-ui/src/shared/components/chats/chatinput";
@@ -1100,6 +1100,7 @@ const ChatPageInner = () => {
                 <div
                   ref={messageContainerRef}
                   onScroll={handleThreadScroll}
+                  data-testid="inbox-message-list"
                   className="flex-1 overflow-y-auto p-6 space-y-4 bg-slate-50"
                 >
                   {hasMore && (

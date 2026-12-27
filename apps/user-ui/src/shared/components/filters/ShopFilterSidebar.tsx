@@ -126,6 +126,7 @@ const ShopFilterSidebar: React.FC<ShopFilterSidebarProps> = ({
                   // The pill is the only place this panel states the count, and it clamps at
                   // "99+" to fit the shape, so the label carries the number the picture rounds.
                   aria-label={`${activeFiltersCount} filters applied`}
+                  data-testid="filter-count-pill"
                   className="bg-blue-600 text-white text-xs font-semibold rounded-full h-5 min-w-5 px-0.5 flex items-center justify-center"
                 >
                   {activeFiltersCount > 99 ? "99+" : activeFiltersCount}

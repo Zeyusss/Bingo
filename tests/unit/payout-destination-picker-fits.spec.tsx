@@ -77,15 +77,9 @@ const renderPage = async () => {
   return screen.findByPlaceholderText("0.00");
 };
 
-/** The nearest ancestor whose className carries the grid that pairs the fields. */
-const nearestGrid = (node: Element): HTMLElement | null => {
-  let at: Element | null = node.parentElement;
-  while (at) {
-    if (typeof at.className === "string" && at.className.includes("lg:grid-cols-2")) return at as HTMLElement;
-    at = at.parentElement;
-  }
-  return null;
-};
+/** The grid that pairs the fields, found by its handle rather than by its breakpoint class. */
+const nearestGrid = (node: Element): HTMLElement | null =>
+  node.closest('[data-testid="payout-destination-grid"]') as HTMLElement | null;
 
 afterEach(() => {
   cleanup();

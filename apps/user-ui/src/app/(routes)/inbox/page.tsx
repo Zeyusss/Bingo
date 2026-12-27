@@ -1134,6 +1134,7 @@ const Page = () => {
                   // behaviour is this page's rather than a default nobody wrote
                   // down - do not set it to none.
                   style={{ overflowAnchor: "auto" }}
+                  data-testid="inbox-message-list"
                   className="flex-1 overflow-y-auto p-6 space-y-4 bg-slate-50"
                 >
                   {hasMore && (

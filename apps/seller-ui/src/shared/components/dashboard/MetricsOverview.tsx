@@ -283,6 +283,10 @@ export const MetricsOverview: React.FC<{ wallet: WalletReading }> = ({ wallet })
             notes={metric.notes}
             icon={metric.icon}
             isLoading={isLoading}
+            // The earnings card is the one a browser check and the money-figures case
+            // both point at; the title here is this file's own string, so the handle
+            // moves with it rather than drifting onto a neighbour.
+            testId={metric.title === "Your earnings" ? "earnings-card" : undefined}
           />
         ))}
       </div>

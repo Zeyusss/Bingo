@@ -19,7 +19,8 @@ jest.mock("apps/user-ui/src/store", () => ({
 
 import FloatingCartButton from "../../apps/user-ui/src/shared/components/cart/FloatingCartButton";
 
-const badge = (container: HTMLElement) => container.querySelector(".bg-red-500") as HTMLElement;
+const badge = (container: HTMLElement) =>
+  container.querySelector('[data-testid="cart-count-badge"]') as HTMLElement;
 
 beforeEach(() => {
   items.length = 0;

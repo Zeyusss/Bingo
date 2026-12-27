@@ -1046,7 +1046,7 @@ describe("row 306: paging back does not move the list under the reader", () => {
   const giveTheThreadALayout = () => {
     const container = screen
       .getByText("Load Previous Messages")
-      .closest(".overflow-y-auto") as HTMLElement;
+      .closest('[data-testid="inbox-message-list"]') as HTMLElement;
     let scrollTop = 0;
     Object.defineProperty(container, "scrollHeight", {
       configurable: true,
@@ -1069,7 +1069,7 @@ describe("row 306: paging back does not move the list under the reader", () => {
       configurable: true,
       get(this: HTMLElement) {
         if (!this.hasAttribute?.("data-message-id")) return 0;
-        const box = this.closest(".overflow-y-auto");
+        const box = this.closest('[data-testid="inbox-message-list"]');
         if (!box) return 0;
         const rows = Array.from(box.querySelectorAll("[data-message-id]"));
         return Math.max(0, rows.indexOf(this)) * 100;
@@ -1276,7 +1276,7 @@ describe("row 341: an arriving message moves the seller's list only when they ar
   const giveTheThreadALayout = () => {
     const container = screen
       .getByText("Load Previous Messages")
-      .closest(".overflow-y-auto") as HTMLElement;
+      .closest('[data-testid="inbox-message-list"]') as HTMLElement;
     let scrollTop = 0;
     Object.defineProperty(container, "scrollHeight", {
       configurable: true,
@@ -1297,7 +1297,7 @@ describe("row 341: an arriving message moves the seller's list only when they ar
       configurable: true,
       get(this: HTMLElement) {
         if (!this.hasAttribute?.("data-message-id")) return 0;
-        const box = this.closest(".overflow-y-auto");
+        const box = this.closest('[data-testid="inbox-message-list"]');
         if (!box) return 0;
         const rows = Array.from(box.querySelectorAll("[data-message-id]"));
         return Math.max(0, rows.indexOf(this)) * 100;

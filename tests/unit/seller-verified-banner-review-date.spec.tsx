@@ -143,7 +143,7 @@ describe("the dashboard bell's unread badge", () => {
     const { container } = renderDashboard();
 
     await screen.findByText("Submitted:");
-    const badge = container.querySelector(".bg-red-500") as HTMLElement;
+    const badge = container.querySelector('[data-testid="dashboard-unread-badge"]') as HTMLElement;
     expect(badge).not.toBeNull();
     expect((badge.textContent || "").trim()).toBe("3");
     const tokens = badge.className.split(/\s+/);

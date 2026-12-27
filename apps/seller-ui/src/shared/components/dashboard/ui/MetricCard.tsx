@@ -20,6 +20,10 @@ interface MetricCardProps {
   icon?: React.ReactNode;
   isLoading?: boolean;
   className?: string;
+  // The handle on the card itself, for a measurement that needs the box rather than
+  // the figure inside it. MetricCard spreads nothing onto its Card, so the handle has
+  // to be named here; Card then spreads it onto the div.
+  testId?: string;
 }
 
 // "1,270,000.00 EGP" splits into a figure that must stay on one line and a unit that may
@@ -42,10 +46,11 @@ export const MetricCard: React.FC<MetricCardProps> = ({
   icon,
   isLoading,
   className,
+  testId,
 }) => {
   if (isLoading) {
     return (
-      <Card className={cn("bg-white border border-gray-200", className)}>
+      <Card data-testid={testId} className={cn("bg-white border border-gray-200", className)}>
         <CardHeader className="pb-3">
           <div className="flex items-center justify-between">
             <Skeleton className="h-4 w-24" />
@@ -62,6 +67,7 @@ export const MetricCard: React.FC<MetricCardProps> = ({
 
   return (
     <Card
+      data-testid={testId}
       className={cn(
         "bg-white border border-gray-200 hover:shadow-md transition-all duration-200",
         className

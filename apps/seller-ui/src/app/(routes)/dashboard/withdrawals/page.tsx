@@ -1772,7 +1772,7 @@ const WithdrawalsPage = () => {
             the picker is the field that has to fit a name and a mask. The account name sits under
             it until there is room for both, and from lg the pair is side by side as before, which
             keeps the 1280 layout identical. */}
-        <div className="mt-5 grid gap-4 lg:grid-cols-2">
+        <div data-testid="payout-destination-grid" className="mt-5 grid gap-4 lg:grid-cols-2">
           {/* One cell for the picker and every line about it: a state span that is a grid item
               takes a cell of its own and pushes the links and the amount one place along. */}
           <div className="block lg:col-span-2">

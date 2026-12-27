@@ -56,7 +56,7 @@ it("prints no earnings figure when the read sent none, on an absent field or a p
   render(React.createElement(MetricsOverview, { wallet: { state: "reading" } as any }));
   // The card itself, not the page: MetricCard splits a value into figure and unit, so "0.00 EGP"
   // is never one node and a query for it would pass while the card printed a zero.
-  const absentCard = screen.getByText("Your earnings").closest(".rounded-xl")!;
+  const absentCard = screen.getByText("Your earnings").closest('[data-testid="earnings-card"]')!;
   expect(within(absentCard as HTMLElement).getByText(MISSING)).toBeTruthy();
   // The figure node of a zeroed card would be exactly "0.00"; the description's "270,000.00" is a
   // different node, which is why this asks for the figure rather than for a substring.
@@ -68,7 +68,7 @@ it("prints no earnings figure when the read sent none, on an absent field or a p
   // would miss.
   statsHook.mockReturnValue({ data: undefined, isLoading: false, error: null });
   render(React.createElement(MetricsOverview, { wallet: { state: "reading" } as any }));
-  const pausedCard = screen.getByText("Your earnings").closest(".rounded-xl")!;
+  const pausedCard = screen.getByText("Your earnings").closest('[data-testid="earnings-card"]')!;
   expect(within(pausedCard as HTMLElement).getByText(MISSING)).toBeTruthy();
   expect(within(pausedCard as HTMLElement).queryByText("0.00")).toBeNull();
   cleanup();

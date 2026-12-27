@@ -44,11 +44,12 @@ describe("the filter count pill", () => {
     currentQuery = `country=${COUNTRIES.join(",")}`;
     const { container } = render(<ShopsPage />);
 
-    // The blue class alone is four elements on this page: the two pills, the rating slider's thumb
-    // and the Apply Filters button. The pills are the ones whose text is a count.
-    const pills = (Array.from(container.querySelectorAll(".bg-blue-600")) as HTMLElement[]).filter(
-      (el) => /^\d+\+?$/.test((el.textContent || "").trim()),
-    );
+    // Both pills carry the handle: the toolbar button's and the panel's. The class alone
+    // is four elements on this page - the two pills, the rating slider's thumb and the
+    // Apply Filters button - so a measurement that used it had to guess from the text.
+    const pills = Array.from(
+      container.querySelectorAll('[data-testid="filter-count-pill"]'),
+    ) as HTMLElement[];
     // Both pills are up, so the assertion below cannot pass by finding none of them.
     expect(pills).toHaveLength(2);
     const printed = pills.map((pill) => (pill.textContent || "").trim());
@@ -82,9 +83,9 @@ describe("the filter count pill", () => {
   it("still prints a two-digit count as the number, on both pills", async () => {
     currentQuery = `country=${COUNTRIES.slice(0, 12).join(",")}`;
     const { container } = render(<ShopsPage />);
-    const pills = (Array.from(container.querySelectorAll(".bg-blue-600")) as HTMLElement[]).filter(
-      (el) => /^\d+\+?$/.test((el.textContent || "").trim()),
-    );
+    const pills = Array.from(
+      container.querySelectorAll('[data-testid="filter-count-pill"]'),
+    ) as HTMLElement[];
     expect(pills.map((pill) => (pill.textContent || "").trim())).toContain("12");
   });
 });
