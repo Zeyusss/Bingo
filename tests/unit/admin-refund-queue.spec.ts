@@ -1418,6 +1418,46 @@ describe("which queue rows a person can settle", () => {
     ).toBe(true);
   });
 
+  it("keeps a stamped order whose own refund is still pending, because the payment's row cannot say it", async () => {
+    // Row todo-01MAVDYE83TQY3149DHQX6JVP7, second residue. The collapse is right for the drift: one
+    // payment, one row, and listing every stamped order on it put N copies of one fact on page one.
+    // It is wrong for an order-level state the payment's row does not carry. `pending` at zero
+    // attempts is listed by no other arm - the queue's listed states are manual, manual_pending and
+    // unverified, and the pending arm above needs the stuck threshold - so hiding it here hid it
+    // everywhere: a person opening the payment's representative row never learned that one of its
+    // orders was waiting on a refund.
+    db.payment_drifts.findMany
+      .mockImplementationOnce(() => Promise.resolve([{ paymentIntentId: "pi-drifted" }]))
+      .mockImplementationOnce(() => Promise.resolve([{ paymentIntentId: "pi-drifted" }]));
+    db.order_cases.findMany.mockResolvedValue([]);
+    db.orders.findMany
+      .mockImplementationOnce(() =>
+        Promise.resolve([{ id: "order-a", paymentIntentId: "pi-drifted" }]),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve([
+          queueRow({ id: "order-a", refundStatus: "refunded", paymentIntentId: "pi-drifted" }),
+          queueRow({ id: "order-b", refundStatus: "pending", paymentIntentId: "pi-drifted" }),
+        ]),
+      );
+    db.orders.count.mockResolvedValue(2);
+
+    await call();
+
+    const where = db.orders.findMany.mock.calls[1][0].where;
+    const stampArm = (where.OR as Record<string, any>[]).find(
+      (clause) => "refundUnattributedAt" in clause,
+    );
+    // The exact shape, not the presence of a clause: the exception is the pending status and
+    // nothing wider. A blanket widening of the exclusion would put every stamped order on a
+    // drifted payment back in the queue, which is the double count row 1682 removed.
+    const arms = stampArm!.OR as Record<string, any>[];
+    expect(arms).toHaveLength(3);
+    expect(arms[0]).toEqual({ paymentIntentId: { notIn: ["pi-drifted"] } });
+    expect(arms[1]).toEqual({ refundStatus: "pending" });
+    expect(arms[2]).toEqual({ paymentIntentId: { isSet: false } });
+  });
+
   it("keeps the payment's other stamped orders out of the queue after its drift row is cleared", async () => {
     // The state the first version of this cut got wrong, and the reason the exclusion is built from
     // every payment_drifts row rather than the uncleared ones. A person clears the payment's row -

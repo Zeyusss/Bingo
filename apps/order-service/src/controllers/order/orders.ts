@@ -7976,6 +7976,16 @@ export const getRefundsNeedingAttention = async (
           // without saying so.
           OR: [
             { paymentIntentId: { notIn: paymentsWithAnyDriftRow } },
+            // The exception, and the one fact this arm cannot leave to the payment's row: this
+            // order's own refund is recorded and has not settled. The payment's row says the
+            // provider moved money nothing can place; this says a refund on THIS order is in
+            // flight, which is a different statement, and no other arm lists it at zero attempts -
+            // the queue's listed states are manual, manual_pending and unverified
+            // (`REFUND_QUEUE_LISTED_STATUSES`), and the pending arm above needs the stuck
+            // threshold. Before this clause the row's only listing was this arm, so the collapse
+            // took a state off every screen: a person opening the payment's representative row
+            // never learned that one of its orders was waiting on a refund.
+            { refundStatus: "pending" },
             { paymentIntentId: { isSet: false } },
           ],
           // The row the record cannot place, whatever its refund status: that is what this arm
