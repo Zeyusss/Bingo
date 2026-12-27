@@ -419,6 +419,28 @@ jobs:
       # run its postinstall here.
       - run: npx prisma generate
 
+      # The generate above exits 0 whether or not the artifact `@prisma/client` requires
+      # lands where it looks for it, and this job asserted nothing about the result: a run
+      # with no client was discovered by the first spec that imports it, which is why the
+      # red at c3e019ed read as a spec failure rather than as a workspace missing a file.
+      # This is the post-condition the step above never had.
+      #
+      # What it is not: a fix for that red. The red was a fault of one runner's workspace -
+      # the same head passed the same run earlier, and the typecheck job in the failing run
+      # generated the client and asserted it itself and passed. This makes the next
+      # occurrence name this step instead of a spec.
+      #
+      # The generate is not moved: an assert names the cause, a move hides it. The path is
+      # the one the typecheck job proves is load-bearing, so the two jobs assert the same
+      # artifact. Whether the client was built from THIS schema is typecheck's canary
+      # (`shopReviws`), not this step's: a stale client has this file too.
+      - name: The Prisma client is generated where @prisma/client looks for it
+        run: |
+          test -f node_modules/.prisma/client/index.d.ts || {
+            echo "::error::npx prisma generate printed success but node_modules/.prisma/client/index.d.ts is missing, so every spec that imports @prisma/client fails at module load. The generate step above wrote nothing; re-run it, and if it still writes nothing the runner's node_modules is the fault rather than this tree."
+            exit 1
+          }
+
       # A money-path input field can be declared, filled by every call site, and read by
       # nothing, and the compiler cannot see it: removing a field is safe because a reader of
       # a field that is gone is a compile error, but a field nobody reads is free of any
