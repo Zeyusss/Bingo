@@ -676,7 +676,7 @@ describe("a provider that could not be read leaves the decision unpayable by han
       refunded: false,
       pending: false,
       manual: true,
-      manualReason: "provider-refused",
+      manualReason: "provider-unreadable-permanent",
       message: "The payment provider refused the refund-state check.",
     }));
 

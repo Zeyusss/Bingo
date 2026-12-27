@@ -6684,11 +6684,11 @@ export const resolveDeliveryDispute = async (
         refundOutcome = result?.refunded ? "refunded" : result?.pending ? "pending" : "manual";
         refundAccepted = Boolean(result?.pending);
         refundMessage = result?.message;
-        // A refused CHECK, not a refused send: `provider-refused` is written by the pre-flight
-        // `refunds.list` read answering permanently - a refused key, an invalid request. Nothing
-        // was sent on this arm. It stays as a writer because the fact is real (the provider would
-        // not even be asked), but the arm the column's own comment describes - an attempt made, an
-        // answer given, no money sent - arrives as a throw and is read in the catch below.
+        // A refused CHECK, not a refused send: `provider-unreadable-permanent` is written by the
+        // pre-flight `refunds.list` read answering permanently - a refused key, an invalid request.
+        // Nothing was sent on this arm. It stays as a writer because the fact is real (the provider
+        // would not even be asked), but the arm the column's own comment describes - an attempt
+        // made, an answer given, no money sent - arrives as a throw and is read in the catch below.
       } catch (refundError) {
         logger.error(`Dispute refund failed for order ${order.id}: ${(refundError as Error)?.message}`);
         // The send's own refusal is a throw, not a result, so the `manualReason` read above never
@@ -7745,9 +7745,10 @@ export const REFUND_QUEUE_LISTED_AFTER_LOSS_NOTE =
  * What an order says when the provider answered the send itself and refused it.
  *
  * Both doors that send a refund write this sentence, and it is the only sentence either may use to
- * say an attempt was made and answered: the read refusal (`manualReason: "provider-refused"`, the
- * pre-flight `refunds.list` read failing permanently) asked nothing, so a person checking with the
- * provider is its next step rather than sending the money another way. The reason that selects this
+ * say an attempt was made and answered: the permanent read failure (`manualReason:
+ * "provider-unreadable-permanent"`, the pre-flight `refunds.list` read failing in a way asking
+ * again cannot change) asked nothing, so a person checking with the provider is its next step
+ * rather than sending the money another way. The reason that selects this
  * sentence is typed in `processRefund.ts`; the words live here, with the two writers.
  */
 export const PROVIDER_REFUSED_SEND_NOTE =
@@ -9871,9 +9872,9 @@ export const cancelOrder = async (
     let refundResult;
     // Whether the provider answered that it will not send this refund. Two writers feed it, and
     // they are different facts: the send's refusal arrives as a throw carrying `providerRefusal`
-    // (read in the catch below), while `manualReason: "provider-refused"` on a returned result is
-    // the pre-flight `refunds.list` read answering permanently - a refused check, not a refused
-    // send, where nothing was attempted at all.
+    // (read in the catch below), while `manualReason: "provider-unreadable-permanent"` on a
+    // returned result is the pre-flight `refunds.list` read answering permanently - a refused
+    // check, not a refused send, where nothing was attempted at all.
     let refundRefusedByProvider = false;
     try {
       refundResult = nothingWasPaid
@@ -10539,10 +10540,10 @@ export const cancelOrder = async (
     // buyer be told an automatic attempt was made and failed: the other `manual` arms either asked
     // nothing (`no-provider`) or asked and heard nothing back (`provider-unreadable`), and this door
     // has no case behind it, so `refundFailed` had nothing to read the fact from before.
-    // The send's answer only. A returned `manualReason: "provider-refused"` is the pre-flight
-    // `refunds.list` read answering permanently - a refused check, where no attempt was sent - so
-    // it writes a manual row that says the check was refused, and no stamp. Only the send's own
-    // refusal means an attempt was made and answered.
+    // The send's answer only. A returned `manualReason: "provider-unreadable-permanent"` is the
+    // pre-flight `refunds.list` read answering permanently - a refused check, where no attempt was
+    // sent - so it writes a manual row that says the check was refused, and no stamp. Only the
+    // send's own refusal means an attempt was made and answered.
     refundRefusedByProvider =
       refundRefusedByProvider || refundResult?.manualReason === "provider-refused-send";
     const refundStatus = lossRecorded

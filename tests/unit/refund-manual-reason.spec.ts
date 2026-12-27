@@ -59,12 +59,12 @@ describe("why a refund is manual", () => {
     expect(mockRefunds.create).not.toHaveBeenCalled();
   });
 
-  it("says provider-refused when the check was refused, and tells the person to look before sending", async () => {
+  it("names the permanent read failure without claiming a refusal, and tells the person to look before sending", async () => {
     mockRefunds.list.mockRejectedValue(Object.assign(new Error("stripe 400"), { statusCode: 400 }));
 
     const result = await processRefund(order());
 
-    expect(result.manualReason).toBe("provider-refused");
+    expect(result.manualReason).toBe("provider-unreadable-permanent");
     expect(result.manual).toBe(true);
     expect(mayBeAskedAgain(result.manualReason)).toBe(false);
     expect(mockRefunds.create).not.toHaveBeenCalled();
@@ -87,6 +87,27 @@ describe("why a refund is manual", () => {
 
     expect(unread.manualReason).not.toBe(answered.manualReason);
     expect(unread.manual).toBe(answered.manual);
+  });
+
+  it("cannot be reached from a real send refusal, and the send's word cannot be reached from a read failure", async () => {
+    // The two facts arrive on different channels. A provider refusing a send is a throw carrying
+    // `providerRefusal` and it returns no reason at all; the read failing permanently is a returned
+    // result with its own reason. A word covering both would put one label on "nobody asked" and
+    // "asked and answered no", which is the distinction this field exists to carry.
+    mockRefunds.list.mockResolvedValue({ data: [] });
+    mockRefunds.create.mockResolvedValue({ id: "re_1", status: "failed" });
+
+    await expect(processRefund(order())).rejects.toMatchObject({ providerRefusal: "failed" });
+
+    mockRefunds.create.mockReset();
+    mockRefunds.create.mockResolvedValue({ id: "re_1", status: "succeeded" });
+    mockRefunds.list.mockRejectedValue(Object.assign(new Error("stripe 400"), { statusCode: 400 }));
+
+    const read = await processRefund(order());
+
+    expect(read.manualReason).toBe("provider-unreadable-permanent");
+    expect(read.manualReason).not.toBe("provider-refused-send");
+    expect(mockRefunds.create).not.toHaveBeenCalled();
   });
 
   it("says no-provider for the arms no provider will ever see, and that one is not a retry either", async () => {

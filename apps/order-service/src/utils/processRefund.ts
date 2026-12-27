@@ -113,25 +113,29 @@ const refundIsLive = (refund: { status?: string | null }) =>
 /**
  * Why a person has to finish this refund, when the answer is `manual`.
  *
- * `manual` is one boolean over five different facts, and two of them are not the
- * same instruction. `provider-unreadable` means nobody read the provider: the money
- * may already be back, so the next step is to ask again, never to settle by hand.
- * The other four mean the provider answered: the money is owed and a person has to
- * send it. Both write `refundStatus: "manual"` today, which is why two orders that
- * differ in exactly that way are identical in every column, and why the one field
+ * `manual` is one boolean over six different facts, and they are not all the same
+ * instruction. `provider-unreadable` means nobody read the provider: the money may
+ * already be back, so the next step is to ask again, never to settle by hand.
+ * `provider-unreadable-permanent` is that same read failing where asking again
+ * cannot change the answer, so a person looks at the provider before sending
+ * anything. The other four mean the provider answered, or there was nothing to ask:
+ * the money is owed and a person has to send it. All of them write
+ * `refundStatus: "manual"` today, which is why two orders
+ * that differ in exactly that way are identical in every column, and why the one field
  * that separates them is `refundNote`, a sentence the sweep overwrites on the next
  * failed attempt. A sentence another writer rewrites cannot carry a fact, so the
  * fact travels here, typed, and the caller writes it into the row.
  */
 export type RefundManualReason =
   | "provider-unreadable"
-  | "provider-refused"
+  | "provider-unreadable-permanent"
   /**
-   * The provider answered a refund *request* and refused it. Distinct from `provider-refused`,
-   * which is the pre-flight read failing: nothing was asked on that one, so a person checking with
-   * the provider is the next step, while here the provider has already said no and the money has to
-   * be sent another way. Two manual outcomes, two instructions, and the state alone cannot tell
-   * them apart - which is why the reason is typed rather than left to the note.
+   * The provider answered a refund *request* and refused it. Distinct from
+   * `provider-unreadable-permanent`, which is the pre-flight read failing in a way asking again
+   * cannot change: nothing was asked on that one, so a person checking with the provider is the
+   * next step, while here the provider has already said no and the money has to be sent another
+   * way. Two manual outcomes, two instructions, and the state alone cannot tell them apart - which
+   * is why the reason is typed rather than left to the note.
    */
   | "provider-refused-send"
   | "provider-partial"
@@ -149,7 +153,7 @@ export type AmountRefusal = "not-positive" | "not-whole" | "unreadable";
 
 export const REFUND_MANUAL_REASONS: readonly RefundManualReason[] = [
   "provider-unreadable",
-  "provider-refused",
+  "provider-unreadable-permanent",
   "provider-refused-send",
   "provider-partial",
   "provider-unattributable",
@@ -390,10 +394,10 @@ export const processRefund = async (
         refunded: false,
         pending: false,
         manual: true,
-        // Not "provider-refused": nothing was asked and nothing answered. The
-        // caller writes this as its own state, because "ask again" and "settle it
-        // by hand" are different instructions and one of them can pay a buyer
-        // twice.
+        // Not "provider-unreadable-permanent": nothing was asked and nothing
+        // answered. The caller writes this as its own state, because "ask again"
+        // and "settle it by hand" are different instructions and one of them can
+        // pay a buyer twice.
         manualReason: "provider-unreadable",
         message:
           "The payment provider could not be read, so no refund was sent; a person has to check the provider and settle it.",
@@ -408,7 +412,7 @@ export const processRefund = async (
         manual: true,
         manualReason:
           already === "provider-refused"
-            ? "provider-refused"
+            ? "provider-unreadable-permanent"
             : already === "partial"
               ? "provider-partial"
               : "provider-unattributable",

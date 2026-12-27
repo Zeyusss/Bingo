@@ -687,7 +687,7 @@ it("keeps the hand-refund promise on a manual arm the door did not read", async 
     refunded: false,
     pending: false,
     manual: true,
-    manualReason: "provider-refused",
+    manualReason: "provider-unreadable-permanent",
     message: "The provider refused the refund.",
   });
 

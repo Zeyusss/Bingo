@@ -251,7 +251,7 @@ describe("handPayableWithoutRead", () => {
     expect(handPayableWithoutRead("no-provider")).toBe(true);
     expect(handPayableWithoutRead("provider-refused-send")).toBe(true);
     expect(handPayableWithoutRead("provider-unreadable")).toBe(false);
-    expect(handPayableWithoutRead("provider-refused")).toBe(false);
+    expect(handPayableWithoutRead("provider-unreadable-permanent")).toBe(false);
     expect(handPayableWithoutRead("provider-partial")).toBe(false);
     expect(handPayableWithoutRead("provider-unattributable")).toBe(false);
   });

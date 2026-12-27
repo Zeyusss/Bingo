@@ -59,7 +59,8 @@ export type RefundResult = {
    *
    * Two answers are `manual` and they carry opposite instructions: `provider-unreadable` means
    * nobody read the provider, so it has to be asked again before anyone pays by hand, and
-   * `provider-refused` means the read itself was refused, so a refund may already exist. This
+   * `provider-unreadable-permanent` means the read failed in a way asking again cannot change, so a
+   * refund may already exist. This
    * field used to stop at the wrapper, so the case path stored `manual_pending` for both and
    * offered a hand payout with nothing read.
    */
@@ -75,8 +76,9 @@ export type RefundResult = {
  * `no-provider` has nothing to read, and `provider-refused-send` means the provider answered a
  * refund request and said no, so the money has to move another way: those two are the hand-payout
  * route. Every other reason leaves the provider's state unknown or already holding money -
- * `provider-unreadable` (nobody read it), `provider-refused` (the read itself was refused, so a
- * refund may already exist), `provider-partial` and `provider-unattributable` - and paying any of
+ * `provider-unreadable` (nobody read it), `provider-unreadable-permanent` (the read failed in a way
+ * asking again cannot change, so a refund may already exist), `provider-partial` and
+ * `provider-unattributable` - and paying any of
  * them by hand is how a buyer is paid twice for one order.
  *
  * A result that carries no reason at all is refused rather than paid. That is not the cash case any

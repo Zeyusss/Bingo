@@ -586,7 +586,7 @@ describe("a card order cancelled for the buyer", () => {
       refunded: false,
       pending: false,
       manual: true,
-      manualReason: "provider-refused",
+      manualReason: "provider-unreadable-permanent",
       message: refusedCheck,
     });
     await run("cancel-refund", card);

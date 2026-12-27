@@ -563,7 +563,8 @@ describe("a cancel on an order that has already had money back", () => {
   });
 
   // The other half of the same distinction, and the case that reds on the old shared reason: a
-  // refused CHECK is not a refused send. `provider-refused` is the pre-flight `refunds.list` read
+  // refused CHECK is not a refused send. `provider-unreadable-permanent` is the pre-flight
+  // `refunds.list` read
   // failing permanently - nothing was asked to be sent - so the row is a hand refund that says the
   // check was refused, and it carries no stamp. The stamp means an attempt was made and answered,
   // and it is what lets the buyer be told one was.
@@ -574,7 +575,7 @@ describe("a cancel on an order that has already had money back", () => {
       refunded: false,
       pending: false,
       manual: true,
-      manualReason: "provider-refused",
+      manualReason: "provider-unreadable-permanent",
       message: refusedCheck,
     });
     const res = await runCancel(paidCardOrder);
