@@ -48,6 +48,18 @@ export const LAYER = {
   drawer: 50,
   /** A modal dialog: above a drawer, because a drawer can open one. */
   modal: 60,
+  /**
+   * A prompt that answers a refusal, and must be readable over whatever asked for it.
+   *
+   * The re-authentication prompt is opened from the axios interceptor when a money route answers
+   * 403 REAUTH_REQUIRED, so it arrives while whatever screen the seller was using is still open -
+   * a settings modal, an upload, a discount code. It is also mounted at the app root, before the
+   * page, so at `modal` it ties with the modal that triggered it and loses on DOM order. A prompt
+   * nobody can see is a worse defect than a number somebody typed, which is why this rung exists
+   * rather than the prompt reusing `modal`: the tie is the mechanism this module removes, and it
+   * would be strange to keep one here.
+   */
+  prompt: 65,
   /** A toast. Above every panel, so a failure is never covered by the surface that caused it. */
   toast: 70,
   /** A tooltip. The top, because it is transient and must be readable wherever it lands. */
@@ -67,6 +79,7 @@ export const LAYER_ORDER = [
   "backdrop",
   "drawer",
   "modal",
+  "prompt",
   "toast",
   "tooltip",
 ] as const satisfies readonly LayerName[];

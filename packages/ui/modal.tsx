@@ -2,6 +2,7 @@ import { lockBodyScroll } from "@packages/utils/body-scroll-lock"
 import * as React from "react"
 import { cn } from "../utils/cn"
 import { X } from "lucide-react"
+import { LAYER } from "@packages/utils/layers";
 
 interface ModalProps {
   isOpen: boolean
@@ -55,7 +56,7 @@ const Modal: React.FC<ModalProps> = ({
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
+    <div className="fixed inset-0 flex items-center justify-center" style={{ zIndex: LAYER.modal }}>
       {/* Backdrop */}
       <div 
         className="absolute inset-0 bg-black/50 backdrop-blur-sm"

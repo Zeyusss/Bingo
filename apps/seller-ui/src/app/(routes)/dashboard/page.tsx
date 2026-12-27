@@ -29,6 +29,7 @@ import { SELLER_WALLET_QUERY_KEY, fetchSellerWallet } from "../../../shared/util
 import enhancedAxiosInstance from "../../../utils/axiosInstance";
 import { useRouter } from "next/navigation";
 import { formatDay } from "@packages/utils/date";
+import { LAYER } from "@packages/utils/layers";
 
 // Notifications Component
 function NotificationsPanel({
@@ -87,7 +88,7 @@ function NotificationsPanel({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-start justify-end">
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-start justify-end" style={{ zIndex: LAYER.drawer }}>
       <div className="bg-white w-96 h-full shadow-2xl transform transition-transform duration-300">
         <div className="p-6 border-b border-gray-200">
           <div className="flex items-center justify-between">

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { ChevronDown, Phone } from 'lucide-react';
+import { LAYER } from "@packages/utils/layers";
 import { 
   COUNTRY_CODES, 
   normalizePhoneNumber, 
@@ -194,7 +195,8 @@ const PhoneNumberInput: React.FC<PhoneNumberInputProps> = ({
         {/* Click outside to close dropdown */}
         {showDropdown && (
           <div
-            className="fixed inset-0 z-40"
+            className="fixed inset-0"
+            style={{ zIndex: LAYER.backdrop }}
             onClick={() => setShowDropdown(false)}
           />
         )}

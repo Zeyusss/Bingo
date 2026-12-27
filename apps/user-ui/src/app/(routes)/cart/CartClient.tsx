@@ -12,6 +12,7 @@ import React, { useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import PaymentMethodsPanel from "../../../shared/components/cart/PaymentMethodsPanel";
 import InterestedInCard from "./InterestedInCard";
+import { LAYER } from "@packages/utils/layers";
 import ShippingAddressSection from "apps/user-ui/src/shared/components/shippingAddress";
 import Footer from "apps/user-ui/src/shared/components/homepage/Footer";
 import { formatEgp } from "@packages/utils/currency";
@@ -824,7 +825,10 @@ const CartPage = ({ cashEnabled }: { cashEnabled: boolean }) => {
 
         {/* Address modal */}
         {showAddressModal && (
-          <div className="fixed inset-0 z-[60] bg-black bg-opacity-40 flex items-center justify-center">
+          <div
+            className="fixed inset-0 bg-black bg-opacity-40 flex items-center justify-center"
+            style={{ zIndex: LAYER.modal }}
+          >
             <div className="bg-white w-full max-w-3xl rounded-lg shadow-lg overflow-y-auto max-h-[90vh] p-4 relative">
               <button
                 onClick={() => setShowAddressModal(false)}

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef } from 'react';
+import { LAYER } from "@packages/utils/layers";
 import { X, Search } from 'lucide-react';
 import { useEscapeToClose } from '../../../hooks/useEscapeToClose';
 import { Range } from "react-range";
@@ -139,10 +140,11 @@ const FilterSidebar: React.FC<FilterSidebarProps> = ({
     <>
       <div
         data-testid="catalogue-filter-backdrop"
-        className={`fixed inset-0 bg-black bg-opacity-50 z-40 transition-opacity duration-300 ${
+        className={`fixed inset-0 bg-black bg-opacity-50 transition-opacity duration-300 ${
           isOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
         onClick={onClose}
+        style={{ zIndex: LAYER.backdrop }}
       />
 
       {/* 500px is wider than a phone: at 390 the panel covered the whole viewport, which put its
@@ -159,7 +161,8 @@ const FilterSidebar: React.FC<FilterSidebarProps> = ({
         data-testid="catalogue-filter-panel"
         role="dialog"
         aria-label="Filters"
-        className={`fixed top-0 left-0 h-full w-[500px] max-w-[85vw] bg-white shadow-2xl z-50 transform transition-transform duration-300 ease-in-out ${
+        style={{ zIndex: LAYER.drawer }}
+        className={`fixed top-0 left-0 h-full w-[500px] max-w-[85vw] bg-white shadow-2xl transform transition-transform duration-300 ease-in-out ${
           isOpen ? 'translate-x-0' : '-translate-x-full'
         } overflow-y-auto`}
       >

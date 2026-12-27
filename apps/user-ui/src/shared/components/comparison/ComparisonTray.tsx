@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { LAYER } from "@packages/utils/layers";
 import { X, Eye, ShoppingCart, Heart } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useComparisonStore } from '../../../store/comparisonStore';
@@ -91,7 +92,7 @@ const ComparisonTray: React.FC<ComparisonTrayProps> = ({ className = "" }) => {
   };
 
   return (
-    <div className={`fixed bottom-4 left-4 z-40 ${className}`}>
+    <div className={`fixed bottom-4 left-4 ${className}`} style={{ zIndex: LAYER.sheet }}>
       {/* Mobile responsive positioning */}
       <style jsx>{`
         @media (max-width: 640px) {

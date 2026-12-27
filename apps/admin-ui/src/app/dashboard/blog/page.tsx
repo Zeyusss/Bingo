@@ -13,6 +13,7 @@ import { Eye, X, Check, XCircle, AlertTriangle, Trash2 } from "lucide-react";
 import SafeHtml from "packages/ui/components/safe-html";
 import { authorStateOf } from "../../../shared/author-state";
 import { formatDay, formatMoment } from "@packages/utils/date";
+import { LAYER } from "@packages/utils/layers";
 
 const AdminBlogReviewPage = () => {
   const [activeTab, setActiveTab] = useState<"blogs" | "reports">("blogs");
@@ -303,7 +304,7 @@ const AdminBlogReviewPage = () => {
 
       {/* Blog View Modal */}
       {selectedBlog && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4" style={{ zIndex: LAYER.modal }}>
           <div className="bg-white rounded-lg shadow-xl w-full max-w-4xl max-h-[90vh] flex flex-col">
             <div className="flex justify-between items-center border-b p-4 sticky top-0 bg-white z-10">
               <h2 className="text-xl font-bold text-gray-800">
@@ -596,7 +597,7 @@ const AdminBlogReviewPage = () => {
 
       {/* Report Details Modal */}
       {selectedReport && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center" style={{ zIndex: LAYER.modal }}>
           <div className="bg-white rounded-lg shadow-lg max-w-2xl w-full mx-4 max-h-[90vh] overflow-hidden">
             <div className="flex items-center justify-between p-6 border-b">
               <h2 className="text-xl font-bold text-gray-800">

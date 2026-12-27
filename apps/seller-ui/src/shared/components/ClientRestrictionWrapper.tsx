@@ -1,5 +1,6 @@
 "use client";
 import React, { useEffect, useState } from "react";
+import { LAYER } from "@packages/utils/layers";
 import { useRouter } from "next/navigation";
 import useSeller from "../../hooks/useSeller";
 import axiosInstance from "../../utils/axiosInstance";
@@ -33,7 +34,10 @@ const ClientRestrictionWrapper = ({
 
   if (showModal) {
     return (
-      <div className="fixed inset-0 flex items-center justify-center z-50 bg-black bg-opacity-40">
+      <div
+        className="fixed inset-0 flex items-center justify-center bg-black bg-opacity-40"
+        style={{ zIndex: LAYER.modal }}
+      >
         <div className="bg-white rounded-lg shadow-lg p-6 max-w-sm w-full">
           <h2 className="text-lg font-semibold mb-2">Account Restricted</h2>
           <p className="mb-4">

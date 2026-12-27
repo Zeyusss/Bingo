@@ -22,6 +22,7 @@ import {
 } from "@packages/utils/discount-code";
 import { formatDay } from "@packages/utils/date";
 import { toastErrorOnce } from "apps/seller-ui/src/utils/error-toast";
+import { LAYER } from "@packages/utils/layers";
 
 const Page = () => {
   const [showModal, setShowModal] = useState(false);
@@ -298,7 +299,7 @@ const Page = () => {
 
         {/* Enhanced Modal */}
         {showModal && (
-          <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4" style={{ zIndex: LAYER.modal }}>
             <div className="bg-white rounded-2xl w-full max-w-lg border border-gray-200 shadow-2xl animate-in fade-in-0 zoom-in-95 duration-300">
               <div className="flex items-center justify-between p-6 border-b border-gray-200">
                 <div className="flex items-center space-x-3">

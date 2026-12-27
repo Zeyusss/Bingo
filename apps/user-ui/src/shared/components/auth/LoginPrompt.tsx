@@ -1,6 +1,7 @@
 "use client";
 
 import { ShoppingCart, Heart, User, MessageCircle } from "lucide-react";
+import { LAYER } from "@packages/utils/layers";
 import Link from "next/link";
 
 interface LoginPromptProps {
@@ -13,7 +14,10 @@ export default function LoginPrompt({ action, onClose }: LoginPromptProps) {
   const Icon = action === "cart" ? ShoppingCart : action === "wishlist" ? Heart : MessageCircle;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50">
+    <div
+      className="fixed inset-0 flex items-center justify-center bg-black bg-opacity-50"
+      style={{ zIndex: LAYER.modal }}
+    >
       <div className="bg-white rounded-lg p-8 max-w-md mx-4 text-center shadow-xl">
         <div className="mb-6">
           <div className="mx-auto w-16 h-16 bg-orange-100 rounded-full flex items-center justify-center mb-4">

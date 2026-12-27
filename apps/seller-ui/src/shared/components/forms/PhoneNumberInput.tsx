@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from 'react';
+import { LAYER } from "@packages/utils/layers";
 import { ChevronDown, Phone } from 'lucide-react';
 
 // Country codes with their dial codes and common formats
@@ -358,7 +359,8 @@ const PhoneNumberInput: React.FC<PhoneNumberInputProps> = ({
 
         {showDropdown && (
           <div
-            className="fixed inset-0 z-40"
+            className="fixed inset-0"
+            style={{ zIndex: LAYER.backdrop }}
             onClick={() => setShowDropdown(false)}
           />
         )}

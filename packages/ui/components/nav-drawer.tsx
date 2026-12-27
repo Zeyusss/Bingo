@@ -15,6 +15,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { lockBodyScroll } from "@packages/utils/body-scroll-lock";
+import { LAYER } from "@packages/utils/layers";
 
 // The width the drawer stops being a drawer at, and it is 768 rather than the 560 the first cut
 // used. Measured at the old boundary: at 559 the drawer was in charge and the content column was
@@ -181,7 +182,8 @@ export const NavDrawer = ({ children, id, label = "Navigation" }: NavDrawerProps
         <div
           aria-hidden="true"
           onClick={close}
-          className="md:hidden fixed inset-0 z-40 bg-black/40"
+          className="md:hidden fixed inset-0 bg-black/40"
+          style={{ zIndex: LAYER.backdrop }}
         />
       ) : null}
 

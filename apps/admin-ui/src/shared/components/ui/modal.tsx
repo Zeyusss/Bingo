@@ -1,4 +1,5 @@
 import * as React from "react";
+import { LAYER } from "@packages/utils/layers";
 
 interface ModalProps {
   open: boolean;
@@ -14,7 +15,7 @@ const Modal = ({ open, onOpenChange, children }: ModalProps) => {
   if (!open) return null;
   
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
+    <div className="fixed inset-0 flex items-center justify-center" style={{ zIndex: LAYER.modal }}>
       <div 
         className="fixed inset-0 bg-black/50" 
         onClick={() => onOpenChange(false)}

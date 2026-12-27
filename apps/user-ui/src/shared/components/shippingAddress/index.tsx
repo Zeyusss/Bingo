@@ -6,6 +6,7 @@ import { Plus, X, MapPin, Edit, Trash2 } from "lucide-react";
 import Link from "next/link";
 import React, { useRef, useState } from "react";
 import { useForm } from "react-hook-form";
+import { LAYER } from "@packages/utils/layers";
 
 // Row 1475. What a buyer reads when one of the address writes fails without an
 // answer to repeat. Three cases, because the screen can tell them apart and used to
@@ -398,7 +399,7 @@ const ShippingAddressSection: React.FC<ShippingAddressSectionProps> = ({
       </div>
 
       {showModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex justify-center items-center z-50 p-4">
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex justify-center items-center p-4" style={{ zIndex: LAYER.modal }}>
           <div className="bg-white w-full max-w-lg rounded-xl shadow-2xl relative max-h-[90vh] overflow-y-auto">
             <button
               onClick={() => { setShowModal(false); setEditAddress(null); setEditError(null); }}

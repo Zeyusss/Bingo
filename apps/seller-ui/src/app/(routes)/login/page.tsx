@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import React, { useState } from "react";
 import { useForm } from "react-hook-form";
 import useSeller from "../../../hooks/useSeller";
+import { LAYER } from "@packages/utils/layers";
 
 type FormData = {
   email: string;
@@ -267,7 +268,7 @@ const Login = () => {
 
       {/* Restricted Account Modal */}
       {showRestrictedModal && (
-        <div className="fixed inset-0 flex items-center justify-center z-50 bg-black bg-opacity-50 p-4">
+        <div className="fixed inset-0 flex items-center justify-center bg-black bg-opacity-50 p-4" style={{ zIndex: LAYER.modal }}>
           <div className="bg-white rounded-2xl shadow-2xl p-6 max-w-md w-full">
             <div className="text-center mb-6">
               <div className="w-16 h-16 bg-red-100 rounded-full flex items-center justify-center mx-auto mb-4">

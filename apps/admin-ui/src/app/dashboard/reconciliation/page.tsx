@@ -41,6 +41,7 @@ import { AlertTriangle, ChevronLeft, ChevronRight, Copy, RefreshCw } from "lucid
 import { useAdminStepUp, withStepUp } from "../../../utils/adminStepUp";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { CONFIRM_UNKNOWN_MESSAGE } from "../../../utils/write-outcome";
+import { LAYER } from "@packages/utils/layers";
 
 const PAGE_SIZE = 20;
 
@@ -1145,7 +1146,7 @@ const ReconciliationQueuePage = () => {
           here, so a wrong figure is corrected in front of the person who typed it.
           Cancelling closes the panel and sends nothing. */}
       {chargeback && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/60 p-4">
+        <div className="fixed inset-0 flex items-center justify-center bg-gray-900/60 p-4" style={{ zIndex: LAYER.modal }}>
           <div
             role="dialog"
             aria-modal="true"

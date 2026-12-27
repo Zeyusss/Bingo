@@ -10,6 +10,7 @@
 // long as the request that checks it, clearing the field on a failure as well as on
 // success, so a wrong password is retyped rather than sitting in state.
 import React, { useEffect, useState } from "react";
+import { LAYER } from "@packages/utils/layers";
 import axios from "axios";
 import { Lock } from "lucide-react";
 import { withCsrfRetry } from "@packages/libs/auth/csrf-client";
@@ -113,7 +114,7 @@ const ReauthPrompt = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4">
+    <div className="fixed inset-0 flex items-center justify-center bg-black/50 p-4" style={{ zIndex: LAYER.prompt }}>
       <div
         role="dialog"
         aria-modal="true"

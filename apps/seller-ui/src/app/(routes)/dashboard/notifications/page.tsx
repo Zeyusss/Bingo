@@ -22,6 +22,7 @@ import {
 import enhancedAxiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import { toastErrorOnce } from "apps/seller-ui/src/utils/error-toast";
 import { formatMoment } from "@packages/utils/date";
+import { LAYER } from "@packages/utils/layers";
 
 interface Notification {
   id: string;
@@ -464,7 +465,7 @@ export default function SellerNotificationsPage() {
 
       {/* Help Modal */}
       {showHelpModal && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4" style={{ zIndex: LAYER.modal }}>
           <div className="bg-white rounded-xl max-w-2xl w-full max-h-[80vh] overflow-y-auto">
             <div className="p-6 border-b border-gray-200">
               <div className="flex items-center justify-between">

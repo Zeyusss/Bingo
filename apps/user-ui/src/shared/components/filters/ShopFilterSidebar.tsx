@@ -2,6 +2,7 @@
 
 import type { CategoryOption } from "@packages/libs/validation/categories";
 import React, { useEffect, useRef } from 'react';
+import { LAYER } from "@packages/utils/layers";
 import { X, Search, MapPin, Star } from 'lucide-react';
 import { useEscapeToClose } from '../../../hooks/useEscapeToClose';
 import { Range } from "react-range";
@@ -81,7 +82,10 @@ const ShopFilterSidebar: React.FC<ShopFilterSidebarProps> = ({
   return (
     <>
       {isOpen && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 z-40 transition-opacity duration-300" />
+        <div
+          className="fixed inset-0 bg-black bg-opacity-50 transition-opacity duration-300"
+          style={{ zIndex: LAYER.backdrop }}
+        />
       )}
 
       {/* 320px fits a 390 phone with a strip of backdrop to spare, which is why this panel never
@@ -102,10 +106,11 @@ const ShopFilterSidebar: React.FC<ShopFilterSidebarProps> = ({
         ref={sidebarRef}
         data-testid="shop-filter-panel"
         aria-hidden={!isOpen}
-        className={`fixed top-0 left-0 h-full w-80 max-w-[85vw] bg-white shadow-2xl z-50 transform ${
+        className={`fixed top-0 left-0 h-full w-80 max-w-[85vw] bg-white shadow-2xl transform ${
           isOpen ? 'translate-x-0 visible' : '-translate-x-full invisible'
         }`}
         style={{
+          zIndex: LAYER.drawer,
           // The slide is the transform; visibility is the tab-order half, and it must not flip in
           // the same commit as the class change - a 300ms slide on an element that is already
           // invisible is a panel that slides in and vanishes out. Delayed on close by the slide's

@@ -621,6 +621,26 @@ jobs:
       - name: Class assertions do not pass on a class they do not name
         run: node scripts/check-class-contains.js --fail-on-hazard
 
+      # The ladder in packages/utils/layers.ts orders every surface that stacks, and it is worth
+      # nothing if the next overlay is written with `z-50` in its class string: the surface then
+      # stacks by a number somebody typed, and two surfaces that must be ordered against each other
+      # are ordered by whichever number was typed later. That is the defect the ladder replaced -
+      # the toast lost to the mobile drawer's tab strip at the same 9999 and covered 23 of its 38
+      # pixels. The migration that put the tree's overlays on rungs was done by hand in
+      # thirty-five files, and this is the half that stops it un-finishing.
+      #
+      # What counts as an overlay is a class string carrying `fixed inset-0`, which is the shape
+      # every full-viewport surface here uses. Inside one, a numeric z class or a numeric `zIndex:`
+      # is a finding. Outside one it is not this check's business: a badge, a dropdown, a
+      # decorative wash and a hover tooltip each live inside their own stacking context, and the
+      # row that asked for this check put them out of scope by name. Comments are skipped, because
+      # layers.ts's own header quotes the numbers it replaced.
+      #
+      # Every run prints the number of overlay surfaces it read, so a check that has stopped
+      # finding them shows up as a number rather than as a quiet pass.
+      - name: Every overlay reads a rung of the ladder
+        run: node scripts/check-z-ladder.js
+
       # #2452 renamed scripts/purge-case-photos.mjs and a spec that read the old name as text
       # stopped the suite from loading - in CI, at the merge, with nothing pointing at the spec.
       # The affected-set selector cannot see it: its closure runs over apps/ and packages/ and

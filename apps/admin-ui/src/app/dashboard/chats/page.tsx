@@ -8,6 +8,7 @@ import { messageBody, UNSHOWABLE } from "@packages/utils/message-content";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "packages/ui";
 import { formatMoment } from "@packages/utils/date";
+import { LAYER } from "@packages/utils/layers";
 
 type Chat = {
   conversationId: string;
@@ -157,7 +158,7 @@ const ChatsPage = () => {
       </div>
 
       {open && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50" role="dialog" aria-label="Conversation">
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center" style={{ zIndex: LAYER.modal }} role="dialog" aria-label="Conversation">
           <div className="bg-white rounded-xl max-w-2xl w-full mx-4 max-h-[85vh] flex flex-col shadow-2xl">
             <div className="flex justify-between items-center px-5 py-3 border-b">
               <div>

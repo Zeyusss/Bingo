@@ -12,6 +12,7 @@ import AbandonmentFunnel from "./AbandonmentFunnel";
 import { formatEgp } from "@/utils/format-currency";
 import { MISSING_AMOUNT } from "@packages/utils/currency";
 import { formatMoment } from "@packages/utils/date";
+import { LAYER } from "@packages/utils/layers";
 
 interface AbandonedCartItem {
   id: string;
@@ -550,7 +551,7 @@ export default function AbandonedCartsPage() {
 
      
       {selectedCart && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50">
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4" style={{ zIndex: LAYER.modal }}>
           <div className="bg-white rounded-xl shadow-xl max-w-2xl w-full max-h-[90vh] overflow-hidden">
             <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
               <h3 className="text-lg font-semibold text-gray-900">Cart Details</h3>

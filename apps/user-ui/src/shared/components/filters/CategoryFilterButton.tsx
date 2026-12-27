@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useEffect } from "react";
+import { LAYER } from "@packages/utils/layers";
 import { Filter, X, Search, ChevronDown, ChevronUp } from "lucide-react";
 import { lockBodyScroll } from "@packages/utils/body-scroll-lock";
 
@@ -81,7 +82,10 @@ const CategoryFilterButton: React.FC<CategoryFilterButtonProps> = ({
       </button>
 
       {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black bg-opacity-50 backdrop-blur-sm">
+        <div
+          className="fixed inset-0 flex items-end justify-center bg-black bg-opacity-50 backdrop-blur-sm"
+          style={{ zIndex: LAYER.drawer }}
+        >
           <div
             ref={modalRef}
             className="w-full max-w-lg bg-white rounded-t-2xl shadow-2xl transform transition-transform duration-300 ease-out animate-slide-up max-h-[80vh] overflow-hidden"

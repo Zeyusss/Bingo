@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useCallback } from "react";
 import { toast, Toaster, ToastOptions } from "react-hot-toast";
+import { LAYER } from "@packages/utils/layers";
 import { setToastFunction } from "../../../utils/axiosInstance";
 
 interface ToastContextType {
@@ -151,7 +152,13 @@ export const ToastProvider: React.FC<ToastProviderProps> = ({ children }) => {
         reverseOrder={false}
         gutter={8}
         containerClassName=""
-        containerStyle={narrow ? { bottom: 20 } : { top: 20, right: 20 }}
+        // The library defaults this container to 9999, which put a toast above the ladder's
+        // top rung - a failure notice over a tooltip it was meant to sit under. user-ui names
+        // the rung the same way; the two other apps were the ones still on the default.
+        containerStyle={{
+          ...(narrow ? { bottom: 20 } : { top: 20, right: 20 }),
+          zIndex: LAYER.toast,
+        }}
         toastOptions={{
           className: "",
           duration: 4000,

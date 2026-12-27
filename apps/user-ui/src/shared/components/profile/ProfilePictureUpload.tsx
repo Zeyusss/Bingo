@@ -4,6 +4,7 @@ import { X, Upload, Loader2, Camera, AlertTriangle, CheckCircle } from "lucide-r
 import axiosInstance from "../../../utils/axiosInstance";
 import { convertToWebP } from "packages/utils/convertToWebP";
 import Image from "next/image";
+import { LAYER } from "@packages/utils/layers";
 
 interface ProfilePictureUploadProps {
   isOpen: boolean;
@@ -149,7 +150,7 @@ const ProfilePictureUpload = ({
   };
 
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4" style={{ zIndex: LAYER.modal }}>
       <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between p-6 border-b border-gray-200">
           <h2 className="text-xl font-bold text-gray-900">Change Profile Picture</h2>
