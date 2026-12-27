@@ -17,6 +17,11 @@ import { LAYER, setDrawerOpen } from "@packages/utils/layers";
 //
 // The subset and its order are an editorial choice; the vocabulary is not. A slug that is not in
 // CATEGORY_OPTIONS is caught by mobile-drawer-categories.spec.tsx rather than shipped.
+//
+// Editorial means chosen, not unexamined, so every canonical category is accounted for: it is in the
+// drawer, or it is in PHONE_DRAWER_EXCLUSIONS with the reason it is out. A category that is in
+// neither is a finding, and so is an exclusion for a category the vocabulary no longer has - so the
+// next person to add one has to decide rather than inherit an omission nobody can see.
 export const CATEGORY_SLUGS = [
   "jewelry",
   "clothing",
@@ -27,7 +32,36 @@ export const CATEGORY_SLUGS = [
   "ceramics",
   "furniture",
   "knitting",
+  // Added when the exclusion list was written: each of these is a kind of goods the nine above
+  // already carry a peer of, so leaving them out was an omission rather than a judgement.
+  "craft_supplies",
+  "beauty",
+  "stationery",
+  "vintage",
+  "candles",
+  "bath",
+  "leather",
+  "pet_supplies",
+  "calligraphy",
+  "metalwork",
+  "glass",
+  "food",
+  "plants",
+  "digital",
 ] as const;
+
+/**
+ * The canonical categories the phone drawer does not carry, each with why.
+ *
+ * The rule, so the next exclusion can be judged rather than argued: a category is out only when it
+ * is not a kind of goods. How something ships is a fact about the product and belongs on the
+ * product, never on the navigation - if Bingo lists Food, a buyer on a phone has to be able to reach
+ * Food, and hiding the category would not make the food ship better.
+ */
+export const PHONE_DRAWER_EXCLUSIONS: Record<string, string> = {
+  seasonal: "a shelf that rotates with the season, where the drawer is the list that does not",
+  weddings: "an occasion a buyer shops for, where every other entry is a kind of goods",
+};
 
 const categories = CATEGORY_SLUGS.flatMap((slug) => {
   const option = CATEGORY_OPTIONS.find((entry) => entry.value === slug);

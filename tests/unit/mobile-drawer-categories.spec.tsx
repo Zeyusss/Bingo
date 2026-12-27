@@ -22,7 +22,7 @@ import {
   CATEGORY_OPTIONS,
   resolveCategoryValues,
 } from "@packages/libs/validation/categories";
-import SidebarMobile, { CATEGORY_SLUGS } from "../../apps/user-ui/src/shared/widgets/SidebarMobile";
+import SidebarMobile, { CATEGORY_SLUGS, PHONE_DRAWER_EXCLUSIONS } from "../../apps/user-ui/src/shared/widgets/SidebarMobile";
 
 const CANONICAL_LABELS = new Set(CATEGORY_OPTIONS.map((option) => option.label));
 
@@ -107,4 +107,29 @@ it("sends the slug, so the URL does not depend on the label being understood", (
   expect(push).toHaveBeenCalledWith(
     `/products?categories=${encodeURIComponent(CATEGORY_SLUGS[0])}`,
   );
+});
+
+// The subset is editorial, and an editorial choice has to be a decision rather than an omission: a
+// canonical category is either in the drawer or out by name with a reason. Both directions are held,
+// because either one alone leaves a gap a reader cannot see - unaccounted lets a new category vanish
+// from the phone silently, and an unheld exclusion list lets a stale line sit there for a category
+// that no longer exists.
+it("leaves no canonical category unaccounted for, so the next one is added or excluded by name", () => {
+  const accounted = new Set<string>([...CATEGORY_SLUGS, ...Object.keys(PHONE_DRAWER_EXCLUSIONS)]);
+  const unaccounted = CATEGORY_OPTIONS.map((option) => option.value).filter((value) => !accounted.has(value));
+  expect(unaccounted).toEqual([]);
+});
+
+it("refuses an exclusion for a category the vocabulary does not have", () => {
+  const known = new Set(CATEGORY_OPTIONS.map((option) => option.value));
+  const stale = Object.keys(PHONE_DRAWER_EXCLUSIONS).filter((slug) => !known.has(slug));
+  expect(stale).toEqual([]);
+});
+
+it("carries a reason on every exclusion, and puts no category in both lists", () => {
+  for (const [slug, why] of Object.entries(PHONE_DRAWER_EXCLUSIONS)) {
+    // A bare slug is not a decision; the reason is what makes the omission chosen rather than lost.
+    expect({ slug, hasReason: typeof why === "string" && why.trim().length > 10 }).toEqual({ slug, hasReason: true });
+  }
+  expect(CATEGORY_SLUGS.filter((slug) => slug in PHONE_DRAWER_EXCLUSIONS)).toEqual([]);
 });
