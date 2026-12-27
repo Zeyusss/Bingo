@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Every write of the order's committed refund figure is a known write, and every routed site says
-// what it priced from.
+// Every write of the committed refund figure this census can see is a known write, and every routed
+// site says what it priced from.
 //
 // `orders.refundedMinor` is money COMMITTED to a refund: it rises when a decision or a payout
 // reserves an amount, and it falls when a reservation comes back off. `refunded-minor-write.ts` is
@@ -32,7 +32,13 @@
 //    check does not have. `recordRefundOnOrder` in orders.ts is the one helper this walks into, by
 //    name, because two sites hand it a callback that returns the patch and the decision to write is
 //    in that callback; a second helper of that shape is a site this census would miss, which is why
-//    the helper set is a list and not a pattern.
+//    the helper set is a list and not a pattern. The shape is live in this tree at two statements,
+//    both spreading `providerRefundWrite`'s descriptor into their own `data`:
+//    `utils/order-expiry-decision.ts:947` (its data built at :756 from the descriptor at :737) and
+//    `controllers/order/reconciliation.ts:336` in `clearReconciliation` (descriptor at :237). The
+//    column reaches both through a spread of a property rather than an assignment, so neither is
+//    among the fourteen below and neither can be: they are named here, and deliberately not
+//    allow-listed, because an entry is a claim this walk checks and it cannot reach these.
 //  - a write through a helper that takes the field and builds the data object itself: the
 //    assignment is in the helper, which this reads, but the decision to write is not visible here.
 //  - an aliased model handle (`const o = prisma.orders; o.update({ data: { refundedMinor } })`),
