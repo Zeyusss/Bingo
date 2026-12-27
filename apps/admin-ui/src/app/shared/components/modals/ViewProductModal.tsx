@@ -4,6 +4,26 @@ import { Button } from "packages/ui";
 import { formatEgp } from "@/utils/format-currency";
 import { LAYER } from "@packages/utils/layers";
 
+/**
+ * The product's tags, as a list.
+ *
+ * The column is `String[]` in the schema and every writer normalises to an array before it stores
+ * (the admin update route splits a comma-separated request at products.ts:411-415), so the shape
+ * that reaches this modal from the products list is an array. This used to call `product.tags.split`
+ * on the raw value: on an array that throws `split is not a function` on mount, and React aborts the
+ * render, so the whole admin page went to "Something went wrong" and the modal never appeared - a
+ * crash that looks exactly like an unwired button, which is why it survived.
+ *
+ * Anything that is not a list draws no chips rather than throwing. That is not a second supported
+ * shape - no writer stores a string, and the one call site passes the raw row - it is the branch
+ * that makes the crash impossible, and it is reachable: the prop is typed `any`, so a value nobody
+ * expected is exactly how a stored array met a `.split` here in the first place.
+ */
+const tagsOf = (value: unknown): string[] => {
+  if (!Array.isArray(value)) return [];
+  return value.filter((tag): tag is string => typeof tag === "string" && tag.trim() !== "");
+};
+
 interface ViewProductModalProps {
   product: any;
   isOpen: boolean;
@@ -16,6 +36,8 @@ const ViewProductModal: React.FC<ViewProductModalProps> = ({
   onClose
 }) => {
   if (!isOpen || !product) return null;
+
+  const tags = tagsOf(product.tags);
 
   const handleGoToProductPage = () => {
     const productUrl = `${process.env.NEXT_PUBLIC_USER_UI_LINK}/product/${product.slug}`;
@@ -158,15 +180,15 @@ const ViewProductModal: React.FC<ViewProductModalProps> = ({
                 </div>
               </div>
 
-              {product.tags && (
+              {tags.length > 0 && (
                 <div className="bg-gray-50 p-4 rounded-lg">
                   <h4 className="font-semibold text-gray-900 mb-3 flex items-center">
                     <Tag className="h-5 w-5 mr-2" />Tags
                   </h4>
                   <div className="flex flex-wrap gap-2">
-                    {product.tags.split(',').map((tag: string, index: number) => (
+                    {tags.map((tag: string, index: number) => (
                       <span key={index} className="bg-blue-100 text-blue-800 px-3 py-1 rounded-full text-sm font-medium">
-                        {tag.trim()}
+                        {tag}
                       </span>
                     ))}
                   </div>
