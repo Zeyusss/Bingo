@@ -21,7 +21,16 @@ jest.mock("apps/seller-ui/src/utils/reauth-prompt", () => ({
   reauthWasDeclined: jest.fn(() => false),
 }));
 
-import { render, cleanup, fireEvent, waitFor, screen } from "@testing-library/react";
+// The toast is the surface that outlives the form, so it is the one this suite has to be able to
+// see. Mocked at the module rather than through a provider: the provider needs a mounted tree, and
+// the case below is precisely the one where there is no tree.
+jest.mock("react-hot-toast", () => ({
+  __esModule: true,
+  toast: { error: jest.fn(), success: jest.fn() },
+}));
+
+import { render, cleanup, fireEvent, waitFor, screen, act } from "@testing-library/react";
+import { toast } from "react-hot-toast";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import { reauthWasDeclined } from "apps/seller-ui/src/utils/reauth-prompt";
 import { PayoutDestinationForm } from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/PayoutDestinationForm";
@@ -85,14 +94,18 @@ describe("adding a payout destination", () => {
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
   });
 
-  it("shows the server's sentence when the request is refused for a reason the client cannot see", async () => {
+  it("reports the server's sentence by toast when the request is refused for a reason the client cannot see", async () => {
+    // The toast, not the inline: the page's two mutations on this screen report a failed write the
+    // same way, and this is the arm that has to survive the form being gone. The inline block is
+    // kept for the pre-request refusal and for the declined prompt, which never become a write.
     http.post.mockRejectedValueOnce({ response: { status: 409, data: { message: "Another destination became the default first." } } });
     const onSaved = jest.fn();
     render(<PayoutDestinationForm onSaved={onSaved} />);
     fill({ identifier: "01012345678" });
     submit();
 
-    expect((await screen.findByRole("alert")).textContent).toBe("Another destination became the default first.");
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Another destination became the default first."));
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(onSaved).not.toHaveBeenCalled();
   });
 
@@ -125,6 +138,36 @@ describe("adding a payout destination", () => {
     });
     // One request, no retry loop behind a declined prompt, and nothing reported as saved.
     expect(http.post).toHaveBeenCalledTimes(1);
+    expect(onSaved).not.toHaveBeenCalled();
+    // And no toast: the prompt has just closed on this screen, and a toast saying it was dismissed
+    // is the "page that is stuck" shape the page's own mutations guard against. The inline is the
+    // only surface for this arm.
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  // The defect this case exists for: the refusal is answered after the form is gone.
+  //
+  // The seller submits, the route refuses with a password prompt in front of it, and they navigate
+  // away before answering. The catch used to run `setError` on a component that no longer exists,
+  // so the sentence was written where nobody reads it - and the interceptor only speaks for 429 and
+  // 5xx, so a 400 or a 409 reached nobody at all. The toast is the only surface left.
+  //
+  // The declined arm is deliberately not covered here: it keeps its inline sentence and does not
+  // toast, so after an unmount it loses its sentence, and that is accepted - the seller dismissed
+  // it themselves, no money moved, and they find out by coming back to no new destination. The
+  // mounted declined case above is where that sentence is pinned.
+  it("toasts the server's sentence when the refusal arrives after the form is unmounted", async () => {
+    let fail: (reason: unknown) => void = () => {};
+    http.post.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; }));
+    const onSaved = jest.fn();
+    const view = render(<PayoutDestinationForm onSaved={onSaved} />);
+    fill({ identifier: "01012345678" });
+    submit();
+    // The request is in flight and the seller has left the page.
+    view.unmount();
+    await act(async () => { fail({ response: { status: 409, data: { message: "Another destination became the default first." } } }); });
+
+    expect(toast.error).toHaveBeenCalledWith("Another destination became the default first.");
     expect(onSaved).not.toHaveBeenCalled();
   });
 });

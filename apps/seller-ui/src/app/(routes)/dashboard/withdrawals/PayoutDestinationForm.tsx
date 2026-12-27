@@ -17,8 +17,10 @@
 // a create that asks to be the default can be cleared by a concurrent one, so the body is true
 // when it is sent and stale immediately after.
 import React, { useEffect, useId, useMemo, useRef, useState } from "react";
+import { toast } from "react-hot-toast";
 import axiosInstance from "../../../../utils/axiosInstance";
 import { reauthWasDeclined } from "../../../../utils/reauth-prompt";
+import { errorToastText } from "../../../../utils/error-toast";
 import {
   DESTINATION_COOLING_MINUTES,
   destinationCapabilities,
@@ -138,19 +140,31 @@ export const PayoutDestinationForm = ({ onSaved, onCancel }: PayoutDestinationFo
       // Not the 201 body: the caller re-reads the list.
       onSaved();
     } catch (caught: any) {
-      // A declined prompt is an answer, not a failure: the seller dismissed it and no
-      // destination was saved. Silence here left the form exactly as it was with no sentence,
-      // which is indistinguishable from a Save button that does nothing - so the form says
-      // which of the two happened, in the terms of what the seller was doing. It does not
-      // describe the mechanics: the prompt exists because a request was refused, and what the
-      // seller needs is what happened to their destination.
+      // Two arms, two surfaces, and the split is the one the page's own mutations use.
+      //
+      // A declined prompt is answered on this screen and only on this screen: the prompt has just
+      // closed in front of the seller, and a toast saying it was dismissed would be the "page that
+      // is stuck" shape the page's `reauthWasDeclined` guards exist to prevent. The sentence sits
+      // inline beside the Save button the seller has to press again, which is where it is useful -
+      // and it keeps its exact words, because it exists to stop a button that does nothing.
       if (reauthWasDeclined(caught)) {
         setError(
           "Nothing was saved: the password prompt was dismissed. Save the destination again when you can enter the password.",
         );
-      } else {
-        setError(caught?.response?.data?.message ?? "This destination could not be saved.");
+        return;
       }
+      // A server refusal reports through the toast, because it is the arm that has to survive the
+      // form being gone. `setError` writes component state, and this refusal most often arrives
+      // after the seller was sent to the password prompt and navigated away: that state belongs to
+      // an unmounted component and nobody reads it. The interceptor is no help - it speaks for 429
+      // and 5xx - so a 400, a 409, or a 403 that is not REAUTH_REQUIRED reached nobody at all, and
+      // on a payout destination that is a seller believing their money route is set when it is not.
+      //
+      // `errorToastText` is the helper the page's two mutations already report through: the route's
+      // own sentence, or the caller's fallback, and null when the interceptor has already toasted
+      // this answer - so a 429 or a 5xx is said once rather than twice (row 1850).
+      const sentence = errorToastText(caught, "This destination could not be saved.");
+      if (sentence) toast.error(sentence);
     } finally {
       inFlight.current = false;
       setBusy(false);
