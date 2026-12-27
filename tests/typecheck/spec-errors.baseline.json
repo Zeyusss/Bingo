@@ -81,20 +81,6 @@
       "count": 1
     },
     {
-      "file": "tests/unit/inbox-parity.spec.tsx",
-      "line": 1399,
-      "code": "TS2322",
-      "message": "Type '{ a: number; }' is not assignable to type 'string'.",
-      "count": 1
-    },
-    {
-      "file": "tests/unit/inbox-parity.spec.tsx",
-      "line": 113,
-      "code": "TS2339",
-      "message": "Property 'messages' does not exist on type '{ messages: any[]; hasMore: boolean; nextCursor: string | null; } | { conversations: { unreadCount: number; conversationId: string; lastMessage: string; seller: { id: string; name: string; isOnline: boolean; lastSeenAt: null; }; user: { ...; }; }[]; }'.",
-      "count": 1
-    },
-    {
       "file": "tests/unit/kafka-analytics-drift.spec.ts",
       "line": 219,
       "code": "TS2345",

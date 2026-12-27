@@ -109,7 +109,12 @@ const client = {
         notify();
         return;
       }
-      const res = await get("/chatting/api/get-messages/c1?page=1");
+      // The mock's return is a union of both endpoints' shapes, and this branch is the
+      // messages one - narrowed here rather than by widening the mock, so a case that
+      // reads conversations still gets the compiler's help on its own shape.
+      const res = (await get("/chatting/api/get-messages/c1?page=1")) as {
+        data: { messages: typeof all };
+      };
       setData(key, [...res.data.messages].reverse());
       return;
     }
@@ -1412,6 +1417,13 @@ describe("row 341: an arriving message moves the seller's list only when they ar
 describe("row 119: a stored body that is not text", () => {
   it("renders the rest of the thread instead of taking the page down", async () => {
     const original = all[0];
+    // The object in a string field is the point, not a slip: this is the row the read
+    // returned with a body that is not text, which the message type says cannot happen
+    // and a raw write still makes possible. So the type is wrong on purpose here, and
+    // the directive keeps it an assertion at the site - if the row type ever starts
+    // allowing an object, the compiler reports this directive as unused and the case
+    // has to be looked at again rather than quietly going on passing.
+    // @ts-expect-error a stored body that is not text, which is the row this asserts against
     all[0] = { ...original, content: { a: 1 } };
     try {
       render(<BuyerInbox />);
