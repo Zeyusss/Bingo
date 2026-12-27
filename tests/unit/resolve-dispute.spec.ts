@@ -61,7 +61,11 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 }));
 
 import prisma from "@packages/libs/prisma";
-import { resolveDeliveryDispute, PROVIDER_REFUSED_SEND_NOTE } from "../../apps/order-service/src/controllers/order/orders";
+import {
+  resolveDeliveryDispute,
+  PROVIDER_REFUSED_SEND_NOTE,
+  REFUND_QUEUE_LISTED_STATUSES,
+} from "../../apps/order-service/src/controllers/order/orders";
 import { MANUAL_REFUND_PROMISE_BUYER, REFUND_WAITING_TIME } from "../../apps/order-service/src/utils/buyer-refund-copy";
 import { HAND_REFUND_OWED_SENTENCE } from "../../packages/utils/refund-copy";
 import { refundLine } from "../../apps/user-ui/src/shared/refund-status";
@@ -617,6 +621,30 @@ describe("a card order cancelled for the buyer", () => {
       refundSettledBaseMinor: 0,
       refundProviderRefusedAt: expect.any(Date),
     });
+  });
+
+  // The arm a person actually acts on. The refunded arm's row is dropped by the status listing -
+  // `refunded` is not one of REFUND_QUEUE_LISTED_STATUSES - so nothing there needs a case about
+  // being listed. This one does: the manual row is the hand refund a person sends, and two things
+  // have to hold for it to reach them, the status the listing selects on and the cap they pay.
+  // Asserted as the predicate and the figure, not as the sentence beside them.
+  it("leaves the hand refund listed by the status arm, carrying the cap a person pays", async () => {
+    mockProcessRefund.mockRejectedValue(
+      Object.assign(new Error("Stripe answered refund failed for order o1; the money was not returned."), {
+        providerRefusal: "failed",
+      }),
+    );
+    await run("cancel-refund", card);
+
+    const written = refundRecordData();
+    // The queue's status arm selects `in: [...REFUND_QUEUE_LISTED_STATUSES]`, so this asks that
+    // predicate rather than quoting the list: dropping `manual` from it would take the row off the
+    // queue while every other case in this file stayed green.
+    expect(REFUND_QUEUE_LISTED_STATUSES).toContain(written.refundStatus);
+    // And the cap is the figure a person pays, priced from this row's own numbers - the order's
+    // total less what already went back. This order has nothing back, so the whole total is owed.
+    expect(written.refundOwedMinor).toBe(Math.max(0, card.total * 100 - 0));
+    expect(written.refundOwedSource).toBe("cap");
   });
 
   // The other half of the same distinction: a refused CHECK is the pre-flight `refunds.list` read
