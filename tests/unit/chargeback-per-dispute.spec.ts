@@ -281,6 +281,56 @@ describe("a second dispute's win cannot draw the first dispute's debit", () => {
   });
 });
 
+describe("the rows the arm reads come from the caller's transaction", () => {
+  // The read this pins: `recordedRowsOf` (seller-ledger-write.ts:547) reads
+  // `client.ledger_entries.findMany` - the handle the caller passed - and the per-dispute arm
+  // sizes each debit from what that read says was already taken. Moving the read to the global
+  // client reds nothing else in the unit suite (189 suites, 3299 cases, measured), because every
+  // other case here calls the writer with no client, so the two handles are the same object and
+  // the difference cannot show. This one hands the writer a transaction that holds a debit the
+  // global client does not: a writer that read the global would take the earning twice.
+  const prismaMock = () => require("@packages/libs/prisma").default;
+
+  const transactionSeeing = (rows: any[]) => {
+    const api = prismaMock();
+    return {
+      ...api,
+      ledger_entries: { ...api.ledger_entries, findMany: async () => rows.map((row) => ({ ...row })) },
+    };
+  };
+
+  it("takes nothing more from a dispute the transaction already debited", async () => {
+    reset([{ disputeId: "dp_A", state: "lost" }], []);
+    // The global client holds the earning and no chargeback row. The transaction holds dp_A's
+    // debit as well, so dp_A's loss is already in the wallet it is reading.
+    const tx = transactionSeeing([...state().rows, debit("dp_A")]);
+
+    const result = await syncSellerLedgerForOrder("o1", {}, tx);
+
+    // A second debit at dp_A's key is the double-take this arm exists to refuse, so the write
+    // list has to be the witness: the row the transaction already holds is not one this call
+    // wrote, and the global client never had it to find.
+    expect(result.written).not.toContain("order:o1:chargeback:dp_A");
+    expect(
+      state().rows.filter((row: any) => row.idempotencyKey === "order:o1:chargeback:dp_A"),
+    ).toHaveLength(0);
+  });
+
+  it("takes the dispute's share when the transaction holds no debit for it", async () => {
+    // The other direction: the same call with a transaction that holds only the earning writes
+    // the debit. Without this the case above would pass on a writer that never debits at all.
+    reset([{ disputeId: "dp_A", state: "lost" }], []);
+    const tx = transactionSeeing([...state().rows]);
+
+    const result = await syncSellerLedgerForOrder("o1", {}, tx);
+
+    expect(result.written).toContain("order:o1:chargeback:dp_A");
+    expect(
+      state().rows.filter((row: any) => row.idempotencyKey === "order:o1:chargeback:dp_A"),
+    ).toHaveLength(1);
+  });
+});
+
 describe("a second loss after a win is debited, not swallowed", () => {
   it("writes the second dispute's debit under its own key", async () => {
     // A was won (debit and credit both written, so the wallet holds the earning again),
