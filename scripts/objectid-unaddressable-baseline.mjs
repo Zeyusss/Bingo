@@ -84,6 +84,25 @@ export const verdict = ({ rows, baseline }) => {
   };
 };
 
+/**
+ * The exit code a run ends on, from the two kinds of failure it can have - and they are not one
+ * count.
+ *
+ * A reference column holding a string is a row to repair, and a run that found one measured
+ * everything it set out to measure: exit 1. A residue arm that could not decide - an unaddressable
+ * row this database has and the baseline does not record, or a baseline that cannot be read - is a
+ * run whose answer is incomplete, and calling that "rows to repair" sent a person to go and fix rows
+ * when the file that decides which rows are accepted was the problem. Exit 2 is the code this module
+ * already answers for that (`verdict().code`, and the migration's own unaddressable arm); the guard
+ * used to fold it into its finding count.
+ *
+ * Residue wins when both are present: a run cannot say the reference columns are clean while a row it
+ * cannot address is unaccounted for, and a 1 would read as the smaller problem. Both are printed
+ * either way - the code picks the first sentence a person reads, not which facts they get.
+ */
+export const exitCodeFor = ({ findings = 0, residue = 0 } = {}) =>
+  residue > 0 ? 2 : findings > 0 ? 1 : 0;
+
 /** What a person reads, in the same words wherever it is printed. */
 export const verdictLines = ({ unknown, notSeen, code }, baselineFile) => {
   const lines = [];

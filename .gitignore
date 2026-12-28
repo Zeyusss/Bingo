@@ -80,3 +80,5 @@ eslint-stderr.txt
 eslint-stdout.txt
 tests/tsconfig.specs.one.json
 tests/tsconfig.changed-specs.tmp.json
+# The ObjectId gate's record, written by scripts/objectid-gate.mjs and uploaded from the workflow.
+artifacts/

@@ -65,7 +65,7 @@
 // directionally: more than recorded is a finding named by id, fewer is printed and not failed.
 import fs from "node:fs";
 import { PrismaClient } from "@prisma/client";
-import { DEFAULT_BASELINE, readBaseline, verdict, verdictLines } from "./objectid-unaddressable-baseline.mjs";
+import { DEFAULT_BASELINE, exitCodeFor, readBaseline, verdict, verdictLines } from "./objectid-unaddressable-baseline.mjs";
 import { firstBatch, singleCount } from "./lib/aggregate-reply.js";
 
 const prisma = new PrismaClient();
@@ -272,6 +272,9 @@ const main = async () => {
   }
 
   let failed = 0;
+  // A run that could not decide, which is a different code from a run that found rows: see
+  // exitCodeFor in objectid-unaddressable-baseline.mjs.
+  let residue = 0;
 
   // The table against the schema it describes, before any database. An entry whose column the schema
   // no longer declares is a row nobody maintains, and it is the one check the table can make about
@@ -335,27 +338,41 @@ const main = async () => {
     }
     if (acceptanceBearing) {
       // One entry per row id, compared one directionally against the same file the migration uses:
-      // a row that is recorded is accepted and says so, a row that is not is a finding named by id.
-      // A read or a baseline that fails here is counted as a finding rather than thrown out of the
-      // loop, because the count above already measured this column and exit 2 would deny it.
+      // a row that is recorded is accepted and says so, a row that is not is residue, not a finding.
+      // A read or a baseline that fails here is residue too. Both are 2 rather than 1 because neither
+      // is a statement about the columns: an unrecorded row means the baseline no longer describes
+      // this database, and a comparison that could not run means nothing was decided - while a 1
+      // says "rows to repair", which a person can act on. The count above is unaffected either way;
+      // it was already printed, and the code is chosen once at the end from both counts.
       try {
         const outcome = verdict({ rows: await idRows(collection, label), baseline: readBaseline() });
         for (const line of verdictLines(outcome, DEFAULT_BASELINE)) console.error(`  ${line}`);
-        if (outcome.code === 2) failed += 1;
+        // 2, not a finding: this row is unaddressable and the baseline does not record it, so the
+        // run cannot say which rows are accepted - that is a different answer from a column holding
+        // strings a person can repair, and it is the code the comparison itself returns.
+        if (outcome.code === 2) residue += 1;
       } catch (error) {
         const reason = String(error?.message ?? error).split("\n").map((line) => line.trim()).filter(Boolean)[0] ?? String(error);
         console.error(`  the rows could not be compared with ${DEFAULT_BASELINE} (${reason.slice(0, 200)}); read them by hand with this filter: ${column}`);
-        failed += 1;
+        residue += 1;
       }
     }
   }
 
-  if (failed === 0) {
-    console.log(`Every column in this table holds ObjectIds, apart from the rows recorded in ${DEFAULT_BASELINE}, so no read that filters on one is missing a row.`);
-    return 0;
+  // Both counts are printed whatever the code, and the code is decided once: a person reading an
+  // exit 2 must still see the columns it found, and a person reading an exit 1 must not be told the
+  // run was clean about the baseline.
+  if (residue > 0) {
+    console.error(`This database holds residue the baseline ${DEFAULT_BASELINE} does not account for (${residue} of the ${COLUMNS.length} columns), so the run cannot say which unaddressable rows are accepted. Record the row with its reason, or fix it, and run again.`);
   }
-  console.error(`${failed} of ${COLUMNS.length} columns hold rows that are not ObjectIds and are not accepted in ${DEFAULT_BASELINE}. Each row is either scratch data to delete or a write path this app does not have.`);
-  return 1;
+  if (failed === 0 && residue === 0) {
+    console.log(`Every column in this table holds ObjectIds, apart from the rows recorded in ${DEFAULT_BASELINE}, so no read that filters on one is missing a row.`);
+    return exitCodeFor({ findings: failed, residue });
+  }
+  if (failed > 0) {
+    console.error(`${failed} of ${COLUMNS.length} columns hold rows that are not ObjectIds and are not accepted in ${DEFAULT_BASELINE}. Each row is either scratch data to delete or a write path this app does not have.`);
+  }
+  return exitCodeFor({ findings: failed, residue });
 };
 
 main()

@@ -100,6 +100,43 @@ const classify = (values: unknown[]) => {
   return JSON.parse(out);
 };
 
+describe("the code a run ends on", () => {
+  // Two kinds of failure, and they are not one count. A reference column holding a string is a row to
+  // repair; an unaddressable row the baseline does not record, or a baseline that cannot be read, is a
+  // run whose answer is incomplete. check-objectid-columns.mjs used to fold the second into the first,
+  // so a gate could not tell "there are rows" from "this file no longer describes this database" -
+  // and a deploy that reads the code has to be able to.
+  const exitCodeFor = (input: unknown) => {
+    const program = `import { exitCodeFor } from ${JSON.stringify(pathToFileURL(SCRIPT).href)};
+      console.log(exitCodeFor(JSON.parse(process.argv[1])));`;
+    const out = execFileSync(process.execPath, ["--input-type=module", "-e", program, JSON.stringify(input)], {
+      encoding: "utf8",
+    });
+    return Number(out.trim());
+  };
+
+  it("answers 0 for a run that found nothing and could not decide nothing", () => {
+    expect(exitCodeFor({ findings: 0, residue: 0 })).toBe(0);
+    expect(exitCodeFor({})).toBe(0);
+  });
+
+  it("answers 1 for findings, which is a run that measured everything it set out to", () => {
+    expect(exitCodeFor({ findings: 1, residue: 0 })).toBe(1);
+    expect(exitCodeFor({ findings: 4, residue: 0 })).toBe(1);
+  });
+
+  it("answers 2 for residue, which is a run that could not decide", () => {
+    expect(exitCodeFor({ findings: 0, residue: 1 })).toBe(2);
+  });
+
+  it("answers 2 when both are present, because a 1 would read as the smaller problem", () => {
+    // The run cannot say the reference columns are clean while a row it cannot address is
+    // unaccounted for: the baseline is the file that decides which rows are accepted, and it is the
+    // one that needs a person first.
+    expect(exitCodeFor({ findings: 3, residue: 1 })).toBe(2);
+  });
+});
+
 describe("what counts as addressable", () => {
   it("treats an ObjectId reply as addressable and a string of 24 hex characters as not", () => {
     expect(classify([{ $oid: ACCEPTED }, ACCEPTED, SECOND, null])).toEqual([true, false, false, false]);

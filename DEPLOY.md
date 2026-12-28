@@ -234,16 +234,36 @@ The unique indexes below fail to build if old data already breaks them. Run this
 
 10. Every column declared `@db.ObjectId`, checked for rows that are not one. Prisma converts a 24-hex string to an ObjectId on write and refuses anything else with P2023, so no writer in this tree can store a string in one of these columns - and a string that is there anyway was written outside the app, by a hand-seeded demo row, a restore or a one-off script. It is invisible to every read that filters on that column, because the filter carries an ObjectId and MongoDB compares types as well as values: the read answers cleanly while missing the row, and both answers look the same from the code. Run it before a deploy and again before a restore:
 
-       node scripts/check-objectid-columns.mjs      # must exit 0; otherwise it names each column and the rows in it
+       OBJECTID_GATE_DATABASE_URL='mongodb://reader@replica:27017/bingo' \
+         node scripts/objectid-gate.mjs --out artifacts --label production-replica
 
-   Exit 2 means it could not read the database at all, which is not a clean answer - a pre-check that cannot see the data must not report clean.
+       node scripts/check-objectid-columns.mjs      # the guard alone: same answer, nothing left behind
+
+   That is the guard with a record around it: it runs `scripts/check-objectid-columns.mjs` read-only
+   against the database the variable names, writes `artifacts/objectid-gate-<time>.log` and `.json`
+   (exit code, commit, host and database name - never the credentials), and exits with the guard's
+   own code. Run the guard directly and you get the same answer with nothing left behind, which is
+   why the deploy path names the runner. The same thing is available by hand as a workflow:
+   `ObjectId gate` in Actions, `workflow_dispatch` only, against the `OBJECTID_GATE_DATABASE_URL`
+   secret - it never runs on a pull request, because a database CI creates cannot hold the shape.
+
+   The codes, and they are three answers rather than two:
+
+       0  every column holds ObjectIds, apart from the rows the baseline records
+       1  a column holds rows that are not ObjectIds - each one is scratch data to delete or a write
+          path this app does not have, and the run names the column, the value and the rows
+       2  the run could not decide: it could not read the database at all, the baseline could not be
+          read, or this database holds an unaddressable row the baseline does not record. A pre-check
+          that cannot see the data must not report clean, and one whose baseline no longer describes
+          the database it is pointed at has not answered either.
 
    A row whose own `_id` is not an ObjectId is the one shape the schema cannot take back: nothing can address that
    row by one, so the repair is delete, reinsert and rewrite every row that refers to it. Those two columns are
    therefore accepted by row id rather than failed on sight - the guard compares them against
-   `scripts/objectid-unaddressable.baseline.json`, the same file the migration reads, and exits 1 only for a row
-   that is not recorded there. A recorded row this database has never seen is printed and does not fail. The seven
-   reference columns are not affected by that: a string in one of them is still a plain failure.
+   `scripts/objectid-unaddressable.baseline.json`, the same file the migration reads, and exits 2 for a row
+   that is not recorded there: a new unaddressable row means the file no longer describes this database, which is
+   a different answer from rows to repair. A recorded row this database has never seen is printed and does not
+   fail. The reference columns are not affected by that: a string in one of them is still a plain failure, exit 1.
 
    After any hand-seed or restore, run it before the next deploy - that is the moment a row arrives that no writer in this app produced.
 

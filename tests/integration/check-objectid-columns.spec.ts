@@ -33,6 +33,9 @@ const MALFORMED_USER_ID = "e2e-objectid-guard-plain-user";
 const WELL_FORMED_ORDER_ID = "0123456789abcdef01234567";
 const MALFORMED_CASE_ID = "0123456789abcdef01234570";
 const WELL_FORMED_CASE_ID = "0123456789abcdef01234571";
+// A row whose own `_id` is not an ObjectId, which is the one shape no update can repair: it is the
+// residue arm's fixture, and the baseline is the file that decides whether such a row is accepted.
+const UNADDRESSABLE_CASE_ID = "e2e-objectid-guard-unaddressable-id";
 
 const runGuard = () =>
   spawnSync(process.execPath, ["scripts/check-objectid-columns.mjs"], {
@@ -76,6 +79,32 @@ const removeCases = () =>
         limit: 0,
       },
     ],
+  });
+
+// An `_id` that is a plain string cannot be reached by a typed delete any more than by a typed
+// read, so this row is written and removed through the raw command on `_id` alone.
+const insertUnaddressableCase = () =>
+  prisma.$runCommandRaw({
+    insert: "order_cases",
+    documents: [
+      {
+        _id: UNADDRESSABLE_CASE_ID,
+        orderId: { $oid: WELL_FORMED_ORDER_ID },
+        helpRequestId: { $oid: WELL_FORMED_ORDER_ID },
+        userId: { $oid: WELL_FORMED_ORDER_ID },
+        shopId: { $oid: WELL_FORMED_ORDER_ID },
+        status: "open",
+        type: "other",
+        openedAt: { $date: "2026-12-13T00:00:00.000Z" },
+        updatedAt: { $date: "2026-12-13T00:00:00.000Z" },
+      },
+    ],
+  });
+
+const removeUnaddressableCase = () =>
+  prisma.$runCommandRaw({
+    delete: "order_cases",
+    deletes: [{ q: { _id: UNADDRESSABLE_CASE_ID }, limit: 0 }],
   });
 
 // The guard's table membership is not asserted here any more. It moved to the unit suite when the
@@ -126,6 +155,28 @@ describe("the ObjectId guard", () => {
     expect(run.stderr).toContain(MALFORMED_ORDER_ID);
     await removeCases();
     expect(runGuard().status).toBe(baseline);
+  });
+
+  it("answers 2, not 1, for an unaddressable row the baseline does not record", async () => {
+    // The residue arm, and the reason the code is 2 rather than a finding: a reference column holding
+    // a string is a row to repair, while a row whose own `_id` is a string and that the baseline does
+    // not record means the file no longer describes this database. Folding the two into one count
+    // made the exit code unable to say which had happened - the guard reported "rows to repair" for a
+    // database it could not decide about.
+    await removeUnaddressableCase();
+    try {
+      await insertUnaddressableCase();
+      const run = runGuard();
+      expect(run.status).toBe(2);
+      expect(run.stderr).toContain(UNADDRESSABLE_CASE_ID);
+      expect(run.stderr).toContain("objectid-unaddressable.baseline.json");
+    } finally {
+      await removeUnaddressableCase();
+    }
+    // And the residue is gone once the row is: the code cannot be 2 for a database this case has
+    // cleaned up, so the case cannot pass on a row it left behind. Whatever the reference columns
+    // answer on this database - 0 or 1 - is not this case's business.
+    expect(runGuard().status).not.toBe(2);
   });
 
   it("reds a case whose user id is a plain string, which the table did not look at before", async () => {

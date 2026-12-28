@@ -1,0 +1,75 @@
+# The ObjectId gate, run by hand against a database where the shape it looks for can exist.
+#
+# Not a pull-request check, and that is the decision this workflow exists under. `ci.yml` starts no
+# database, and the e2e lanes seed through Prisma, which refuses a non-ObjectId with P2023 - so the
+# only condition this gate looks for cannot exist on a database CI creates, and wiring it into a merge
+# path would add exactly the green-that-cannot-fail the family it belongs to is about. What was
+# missing instead is a run against a real database that leaves something behind: `DEPLOY.md` names the
+# script as a step and nothing enforced it, so a deploy that ran it and one that skipped it looked the
+# same afterwards.
+#
+# So: workflow_dispatch only, one required secret, and the artifact is the point. `scripts/objectid-gate.mjs`
+# refuses in a sentence naming OBJECTID_GATE_DATABASE_URL rather than letting Prisma answer with
+# `Invalid prisma.$runCommandRaw()`, records the run whether it was refused or measured, and exits with
+# the guard's own code - 0 clean, 1 findings, 2 an unrecorded unaddressable row or an unreadable
+# baseline, and 2 for a refusal of its own.
+#
+# The artifact upload is `if: always()`, because the run that failed is the one whose record matters:
+# a gate whose evidence only exists when it passes is the same defect one layer out.
+name: ObjectId gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      database:
+        # A choice rather than free text: this value is spliced nowhere, but it is still recorded in
+        # the artifact, and a label a person types is a label two runs can spell differently.
+        description: Which database this run is against.
+        type: choice
+        options:
+          - staging
+          - production-replica
+        required: true
+        default: staging
+      reason:
+        description: Why this run is being made. Recorded in the artifact, so a later reader has it.
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  objectid-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      # The guard reads through Prisma, so the client has to exist. No database is started here, and
+      # nothing in this job writes: the connection string points at a database this repository does
+      # not own.
+      - run: npm ci --legacy-peer-deps
+
+      - run: npx prisma generate
+
+      - name: Run the ObjectId gate
+        # Every input reaches the script through the environment and is quoted on the command line,
+        # never spliced into the shell by the expression: a quote in a dispatch field would otherwise
+        # be bash rather than text.
+        env:
+          OBJECTID_GATE_DATABASE_URL: ${{ secrets.OBJECTID_GATE_DATABASE_URL }}
+          LABEL: ${{ inputs.database }}
+          REASON: ${{ inputs.reason }}
+        run: node scripts/objectid-gate.mjs --out artifacts --label "$LABEL" --reason "$REASON"
+
+      - name: Upload the gate's record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: objectid-gate
+          path: artifacts/
+          if-no-files-found: error
