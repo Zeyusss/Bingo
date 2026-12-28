@@ -80,7 +80,13 @@ export const resetJobRunRecordHealth = (): void => {
  * and logged rather than swallowed, so "the job ran and we could not record it"
  * stops looking like "the job never ran" (row 402).
  */
-export const recordJobRun = async (jobId: string, run: JobRun): Promise<void> => {
+export const recordJobRun = async (rawJobId: string, run: JobRun): Promise<void> => {
+  // The id a run lands under is the id a reader asks for. A job scheduled as `seller-ledger-repair`
+  // that records under the name its caller passed leaves a key `getLastRunOfSchedule` never reads,
+  // and the lookup then answers never_ran over a record that exists - the reassuring answer this
+  // module exists to remove. Canonicalising here is the stronger half of the fix: with one writer,
+  // there is no second spelling for a record to disagree with.
+  const jobId = canonicalJobId(rawJobId);
   try {
     const value = JSON.stringify(run);
     await redis.sadd(RECORDED_KEY, jobId);
@@ -220,7 +226,15 @@ export const getLastRunOfSchedule = async (scheduleId: string): Promise<JobRunLo
   try {
     const raw = await redis.get(lastKey(jobId));
     if (raw) return { state: "ran", jobId, run: JSON.parse(raw) as JobRun };
-    const recordedBefore = await redis.sismember(RECORDED_KEY, jobId);
+    // The other half: a record written before the write side canonicalised, or by a caller that still
+    // passes the schedule's own name, is under the spelling the schedule publishes. Reading only the
+    // canonical key answered never_ran over it, which is the same lie one layer further out. Both
+    // spellings are the same job, so both are read, and the answer still names the canonical id.
+    const spelledAsScheduled = scheduleId !== jobId ? await redis.get(lastKey(scheduleId)) : null;
+    if (spelledAsScheduled) return { state: "ran", jobId, run: JSON.parse(spelledAsScheduled) as JobRun };
+    const recordedBefore =
+      (await redis.sismember(RECORDED_KEY, jobId)) ||
+      (scheduleId !== jobId ? await redis.sismember(RECORDED_KEY, scheduleId) : 0);
     return recordedBefore ? { state: "record_missing", jobId } : { state: "never_ran", jobId };
   } catch (error) {
     return {
