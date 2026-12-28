@@ -23,6 +23,27 @@
 // possible, and it is why the count and the client digest are printed on every run - the step says
 // what it looked at, so a reader can see it is not the whole spec population.
 //
+// The baseline, and the decision this reverses.
+//
+// This step used to refuse the baseline on purpose (#2736): an error in a file the diff touched was
+// called the diff's, on the argument that a gate which tolerated debt was making a decision about
+// what CI accepts and it was not this step's to make. That held while the debt was small. It stopped
+// holding once 19 spec files carried recorded errors, every one of them a file this step claims the
+// moment a diff touches it: the refusal did not keep debt out of CI, it made the files that carry the
+// debt unrepairable. #2931 was blocked by four TS2339 in one of them, and the step beside it -
+// compiling the same file under the same pinned config - had already excused all four, because they
+// are recorded. Two instruments disagreeing about one file is not independence, it is a red nobody
+// can clear without editing the file's typing for reasons unrelated to the change.
+//
+// So this step reads the same baseline, through the same comparison (`compare`, from
+// typecheck-specs.js - not reimplemented, for the reason the changed-specs step gives: two copies of
+// a baseline comparison drift, and the drift is silent), and the debt is printed rather than blocked.
+// Three things keep that from being a blanket: the identity is file, code and message with a
+// recorded count, so a second occurrence of a recorded message in the same file is new and reds; a
+// message the baseline does not record is never excused, whatever else the file carries; and only
+// `added` is read, because in a narrowed run `fixed` is every entry for the specs this branch never
+// compiled - the whole-tree check owns that direction, against the tree it actually read.
+//
 // What it is not, each for a reason that was measured rather than assumed:
 //
 // - Not the whole specs project. `tsc -p tests/tsconfig.specs.json --noEmit` is rc 134, out of
@@ -62,13 +83,14 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
-const { parseErrors } = require("./typecheck-specs.js");
+const { parseErrors, normalise, compare } = require("./typecheck-specs.js");
 
 const ROOT = path.join(__dirname, "..");
 const CONFIG = "tests/tsconfig.specs.json";
 const TEMP_CONFIG = "tests/tsconfig.changed-tests.tmp.json";
 const CLIENT = "node_modules/.prisma/client/index.d.ts";
 const SCHEMA = "prisma/schema.prisma";
+const BASELINE = "tests/typecheck/spec-errors.baseline.json";
 
 /**
  * The two trees whose files are harness scripts run by the browser and E2E suites rather than
@@ -237,11 +259,30 @@ const listedFiles = (output) => {
  * carry debt this step did not create. Both halves are printed so a reader can tell the two apart
  * without re-running anything.
  */
-const verdict = (changed, errors) => {
+const verdict = (changed, errors, baseline) => {
   const claimed = new Set(changed);
-  const added = errors.filter((entry) => claimed.has(entry.file));
+  const scoped = errors.filter((entry) => claimed.has(entry.file));
   const elsewhere = errors.filter((entry) => !claimed.has(entry.file));
-  return { added, elsewhere };
+  const { added } = compare(scoped, baseline);
+  // Occurrences this run reproduced at the count the baseline records, or below it. They are debt
+  // the tree already carried, and they are printed rather than swallowed: an excused error nobody
+  // can see is how a baseline stops being a record and starts being a silence.
+  return { added, elsewhere, recorded: scoped.length - added.length };
+};
+
+/**
+ * The recorded spec errors, the same file the specs step compares against.
+ *
+ * A reader of six lines in each script rather than one shared one, deliberately: what must not be
+ * duplicated is the comparison, and that is imported. Two readers of one JSON file cannot disagree
+ * about what it says.
+ */
+const loadBaseline = () => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(ROOT, BASELINE), "utf8"));
+  } catch (error) {
+    throw new CannotRun(`could not read ${BASELINE}: ${error.message}`);
+  }
 };
 
 const argument = (name, fallback) => {
@@ -277,6 +318,7 @@ const main = () => {
   console.log(`typecheck-changed-tests: ${changed.length} changed file(s) under tests/, compiling them scoped to themselves`);
   for (const file of changed) console.log(`  ${file}`);
   console.log(`typecheck-changed-tests: measuring against ${describePrismaClient()}`);
+  console.log(`typecheck-changed-tests: comparing the errors it finds against ${BASELINE}, narrowed to the files this diff changed`);
 
   let result;
   try {
@@ -313,8 +355,22 @@ const main = () => {
     return 1;
   }
 
-  const errors = parseErrors(result.output);
-  const { added, elsewhere } = verdict(changed, errors);
+  // The messages are normalised before anything is keyed on them: tsc prints an absolute path when
+  // the module it cannot resolve sits outside the project, which puts the checkout directory inside
+  // the message and therefore inside the baseline key, so the same commit recorded in one worktree
+  // failed in another. The whole-tree step normalises for this reason; this one did not need to
+  // while it compared nothing.
+  const errors = parseErrors(result.output).map((error) => ({ ...error, message: normalise(error.message, ROOT) }));
+  let baseline;
+  try {
+    baseline = loadBaseline();
+  } catch (error) {
+    // A gate that cannot read the set it compares has nothing to compare, which is no result rather
+    // than a clean tree.
+    console.error(`typecheck-changed-tests: ${error.message}`);
+    return 1;
+  }
+  const { added, elsewhere, recorded } = verdict(changed, errors, baseline);
 
   console.log(`typecheck-changed-tests: measured ${measured.length} of ${changed.length} changed file(s), ${listed.size} file(s) in the program`);
   if (elsewhere.length > 0) {
@@ -324,19 +380,26 @@ const main = () => {
     for (const entry of elsewhere) console.log(`  ${entry.file}  ${entry.code} ${entry.message}`);
   }
 
+  if (recorded > 0) {
+    // The half of the comparison that used to be a block. It is printed with its count so a reader
+    // sees the debt rather than a silence: this is the tree's, not this diff's, and the count is
+    // what keeps a further occurrence of the same message from riding along with it.
+    console.log(
+      `typecheck-changed-tests: ${recorded} error(s) in the changed files are recorded in ${BASELINE} and were counted, not claimed - debt the tree already carried, at the count it records`,
+    );
+  }
+
   if (added.length > 0) {
     for (const entry of added) console.error(`  NEW_ERROR  ${entry.file}  ${entry.code} ${entry.message}`);
     console.error(
       `typecheck-changed-tests: compiled and failed (exit 2) - ${added.length} error(s) in ${new Set(added.map((entry) => entry.file)).size} changed file(s) under tests/`,
     );
-    // The sentence a reader needs and the output did not carry. This step has no baseline: a file is
-    // compiled here only because the diff touched it, so an error in it may be older than the branch
-    // and unchanged by it. The record of what the tree already carries is
-    // tests/typecheck/spec-errors.baseline.json, which the specs step reads and this one does not -
-    // and naming it is not an offer to use it. A gate that tolerated debt is a decision about what
-    // CI accepts, and it is not one this step makes.
+    // What the error above is, in the terms the comparison used. A reader who is told "fix it" by a
+    // step that excuses errors elsewhere goes looking for the difference between the two steps and
+    // finds a sentence; this one names the baseline it read and says which of the two shapes the
+    // error is.
     console.error(
-      "typecheck-changed-tests: this step has no baseline. An error above may predate the branch - the file is compiled only because this diff touched it - and the record of errors the tree already carries is tests/typecheck/spec-errors.baseline.json, which the specs step reads and this one does not. Fix the error or the file; this step does not excuse it.",
+      `typecheck-changed-tests: the error(s) above are not recorded in ${BASELINE}, at the count it records for their file, code and message. That is the same baseline the specs step reads, so a recorded error is excused here too - what is left is either a message the baseline has never seen, or a further occurrence of one it records at a lower count. Fix the error or the file; the recorded debt in the file is not this diff's to clear.`,
     );
     return 2;
   }

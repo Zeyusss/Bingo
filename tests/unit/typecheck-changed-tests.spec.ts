@@ -7,7 +7,10 @@
 // - it counts an error in a file the diff changed as this diff's, and an error elsewhere in the
 //   program as somebody else's - the same split the two steps beside it make;
 // - it exits non-zero when the diff changed files under tests/ and it measured none of them. That
-//   is the row's own subject: a step that can silently measure nothing and print a clean line.
+//   is the row's own subject: a step that can silently measure nothing and print a clean line;
+// - it compares the errors it claims against the same baseline the specs step reads, at the count
+//   that baseline records, and prints what it excused. That is the decision #2736 made against this
+//   step, reversed on the evidence that the recorded debt sat in files this step claims.
 import fs from "fs";
 import path from "path";
 import { spawnSync } from "child_process";
@@ -59,6 +62,10 @@ describe("typecheck-changed-tests", () => {
         { file: "tests/helpers/raw-command.ts", code: "TS2322", message: "a" },
         { file: "tests/helpers/other.ts", code: "TS7006", message: "b" },
       ],
+      // No recorded errors, so nothing is excused: this case is about the split by file, not the
+      // baseline. The baseline is passed explicitly rather than defaulted, so a caller that forgets
+      // it cannot compile into a silent pass.
+      { errors: [] },
     );
 
     expect(added.map((entry: any) => entry.file)).toEqual(["tests/helpers/raw-command.ts"]);
@@ -107,26 +114,48 @@ describe("typecheck-changed-tests", () => {
     expect(result.stderr).toContain("measured 0 of them");
   });
 
-  it("names the debt it refuses, and says the baseline it names is not one it reads", () => {
-    // The sentence #2736 needed and did not get. A file is compiled here only because the diff
-    // touched it, so an error in it may be older than the branch and unchanged by it. The record the
-    // specs step keeps is named so a reader is not left hunting for a baseline this step never reads
-    // - and the same sentence says it is not an option here, so the next reader does not reach for
-    // it at 2am to unblock one pull request.
-    const file = "tests/unit/zz-typecheck-changed-tests-debt.spec.ts";
-    const absolute = path.join(ROOT, file);
-    fs.writeFileSync(absolute, 'const broken: number = "still not a number";\nexport default broken;\n', "utf8");
-    try {
-      const result = run("--base", "HEAD", "--files", file);
+  it("excuses an error the baseline records, and reds the same message a second time", () => {
+    // #2736 decided this step would read no baseline, so that a gate could not tolerate debt it had
+    // not chosen. That is reversed here on evidence, and the reversal is the subject of this case
+    // rather than a deletion: 19 spec files carry recorded errors at master, every one of them is a
+    // file this step claims the moment a diff touches it, and #2931 was blocked by four TS2339 in one
+    // of them that the step beside it - compiling the same file under the same config - had already
+    // excused. What keeps the excusal from being a blanket is the count, so all four shapes are
+    // asserted rather than the one that unblocks a pull request.
+    const baseline = {
+      errors: [
+        { file: "tests/unit/a.spec.ts", line: 1, code: "TS2339", message: "Property 'x' does not exist.", count: 1 },
+      ],
+    };
+    const recorded = { file: "tests/unit/a.spec.ts", code: "TS2339", message: "Property 'x' does not exist." };
 
-      expect(result.status).toBe(2);
-      expect(result.stderr).toContain("compiled and failed (exit 2)");
-      expect(result.stderr).toContain("this step has no baseline");
-      expect(result.stderr).toContain("tests/typecheck/spec-errors.baseline.json");
-      expect(result.stderr).toContain("this step does not excuse it");
-    } finally {
-      fs.rmSync(absolute, { force: true });
-    }
+    // Recorded once, reproduced once: debt the tree already carried, not this diff's.
+    const once = verdict(["tests/unit/a.spec.ts"], [recorded], baseline);
+    expect(once.added).toEqual([]);
+    expect(once.recorded).toBe(1);
+
+    // The same message a second time in the same file: the baseline records one, the file now has
+    // two, and the second is this diff's. This is what keeps "touch a spec" from becoming "land
+    // anything", so it is the assertion the whole cut rests on.
+    const twice = verdict(["tests/unit/a.spec.ts"], [recorded, recorded], baseline);
+    expect(twice.added).toHaveLength(1);
+    expect(twice.added[0].message).toBe("Property 'x' does not exist.");
+    expect(twice.recorded).toBe(1);
+
+    // A message the baseline never recorded is this diff's, even in a file that carries debt.
+    const fresh = verdict(
+      ["tests/unit/a.spec.ts"],
+      [{ ...recorded, message: "Property 'y' does not exist." }],
+      baseline,
+    );
+    expect(fresh.added).toHaveLength(1);
+    expect(fresh.recorded).toBe(0);
+
+    // And an error in a file the diff did not touch stays counted, never compared: the baseline is
+    // read for the files this diff changed, and the whole-tree step owns the rest.
+    const outside = verdict(["tests/unit/a.spec.ts"], [{ ...recorded, file: "tests/unit/b.spec.ts" }], baseline);
+    expect(outside.added).toEqual([]);
+    expect(outside.elsewhere).toHaveLength(1);
   });
 
   it("says a run that measured nothing is no result, not a compile that failed", () => {
@@ -154,6 +183,9 @@ describe("typecheck-changed-tests", () => {
       expect(result.stdout).toContain("node_modules/.prisma/client/index.d.ts");
       expect(result.stdout).toContain("prisma/schema.prisma");
       expect(result.stdout).toContain("measured 1 of 1 changed file(s)");
+      // The comparison is printed before the verdict, so a reader can see which baseline a green or a
+      // red was measured against without opening the script.
+      expect(result.stdout).toContain("comparing the errors it finds against tests/typecheck/spec-errors.baseline.json");
     } finally {
       fs.rmSync(absolute, { force: true });
     }
