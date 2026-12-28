@@ -14,8 +14,108 @@
 // both are bounded, and that the sentence no longer claims what the gateway did.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import * as ts from "typescript";
 
 const source = readFileSync(join(__dirname, "../../tests/ui/click-flows.mjs"), "utf8");
+
+/**
+ * Where the `page.on("response", ...)` handler ends, read from the syntax tree.
+ *
+ * It used to end on `source.indexOf("\n  });", handlerAt)` - indentation rather than the construct's
+ * own close. Re-indent the handler by two spaces and that string stops matching it, so the window
+ * silently widens to the next two-space `});` in the file and a read hoisted into the widened region
+ * passes. That is failing open, which is the one direction a boundary must not fail in.
+ *
+ * The tree has the handler's own end. A file that does not parse throws rather than handing back a
+ * window that reaches the end of the file: a silent widening is the exact failure this replaces.
+ *
+ * One handler opens the window: the first `page.on("response", ...)` in the flow. A sibling second
+ * handler carrying a `request.resourceType()` read reds 2 of 17, because that read lands outside the
+ * first handler's extent. A second handler nested inside the first reads as clean - 0 of 17 red in
+ * every placement tried, before the outer read, after it, inside the carried IIFE and inside the
+ * catch - because a nested handler lies inside the outer extent, so the rule these cases enforce
+ * still holds of it. The bound is which handler opens the window, not how many exist.
+ */
+const responseHandlerEnd = (text: string): number => {
+  // `transpileModule` with diagnostics reports the syntactic errors the parser found, through the
+  // public API - `SourceFile.parseDiagnostics` is a runtime field that the types do not declare, and
+  // reaching it through a cast is the widening this codebase refuses.
+  const parsed = ts.transpileModule(text, {
+    reportDiagnostics: true,
+    fileName: "click-flows.mjs",
+    compilerOptions: { allowJs: true, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext },
+  });
+  const broken = (parsed.diagnostics ?? [])[0];
+  if (broken) {
+    throw new Error(
+      `the flow does not parse, so the handler's extent cannot be read: ${ts.flattenDiagnosticMessageText(broken.messageText, " ")}`,
+    );
+  }
+  const file = ts.createSourceFile("click-flows.mjs", text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  let end: number | undefined;
+  const visit = (node: ts.Node): void => {
+    if (end !== undefined) return;
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "on" &&
+      ts.isIdentifier(node.expression.expression) &&
+      node.expression.expression.text === "page" &&
+      node.arguments.length >= 2 &&
+      ts.isStringLiteralLike(node.arguments[0]) &&
+      node.arguments[0].text === "response"
+    ) {
+      end = node.arguments[1].getEnd();
+      return;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  if (end === undefined) throw new Error('the flow has no page.on("response", ...) handler');
+  return end;
+};
+
+const responseHandlerWindow = (text: string): string => {
+  const at = text.indexOf('page.on("response"');
+  if (at < 0) throw new Error('the flow has no page.on("response", ...) handler');
+  return text.slice(at, responseHandlerEnd(text));
+};
+
+/**
+ * How many `request.resourceType()` reads fall outside the handler's window in `text`.
+ *
+ * Both cases below count through this one function: the case that reads the whole flow, and the case
+ * that re-indents a fixture with one read inside the handler and one outside it. One path through the
+ * window, exercised by a fixture that can actually distinguish it - the cut before this one had a
+ * second call site that was never re-indented, so it could be reverted to an indent anchor with the
+ * file still 17 of 17 green.
+ */
+const readsOutsideHandler = (text: string): number => {
+  const window = responseHandlerWindow(text);
+  const all = [...text.matchAll(/request\.resourceType\(\)/g)].length;
+  const inside = [...window.matchAll(/request\.resourceType\(\)/g)].length;
+  return all - inside;
+};
+
+/**
+ * The handler block with `spaces` added to every line after its first, and nothing else touched.
+ *
+ * The block runs to the end of the line its close sits on, not to the end the window reports: an end
+ * that points AT the newline before the closing `});` leaves that line unshifted, which is how the
+ * first version of the re-indent case passed against the text anchor - the anchor still matched the
+ * close because the close had never moved.
+ */
+const reindentedHandler = (text: string, spaces: number): string => {
+  const at = text.indexOf('page.on("response"');
+  const newlineAfterEnd = text.indexOf("\n", responseHandlerEnd(text) + 1);
+  const end = newlineAfterEnd < 0 ? text.length : newlineAfterEnd;
+  const lines = text.slice(at, end).split("\n");
+  return (
+    text.slice(0, at) +
+    lines.map((line, index) => (index === 0 ? line : " ".repeat(spaces) + line)).join("\n") +
+    text.slice(end)
+  );
+};
 
 describe("the browser-flow failure block", () => {
   it("prints the sockets the flow saw and a console tail, not only the last line", () => {
@@ -132,22 +232,48 @@ describe("the browser-flow failure block", () => {
     // the read inside the handler at all. Duplicates inside the handler stay legal - the guard's own
     // arms legitimately read the same thing more than once - so the rule is "none outside it".
     //
-    // The handler's extent is both ends: `page.on("response"` opens it and the first two-space
-    // `});` after it closes it. Anchoring the end on the flow's outer `try` instead leaves the gap
-    // between the handler's close and that `try` - where a copy landed when this was first written -
-    // outside the window but inside the file.
+    // The handler's extent is both ends, and the end comes from the syntax tree: `page.on("response"`
+    // opens it and the arrow function's own closing brace ends it. A text anchor at a two-space
+    // indent looked like the same thing until the block was re-indented, and then the window widened
+    // instead of reding. Anchoring the end on the flow's outer `try` instead leaves the gap between
+    // the handler's close and that `try` - where a copy landed when this was first written - outside
+    // the window but inside the file.
     //
     // There is no legitimate read outside the handler to accommodate: the read can throw, so it
     // belongs inside a try that answers for it. Above the flow's outer `try` it is outside every
     // try; between that `try` and the handler's own it is inside a try answering a different
     // question. Neither is a refactor worth a hole in the guard.
-    const handlerAt = source.indexOf('page.on("response"');
-    const handlerEndsAt = source.indexOf("\n  });", handlerAt);
-    expect(handlerAt).toBeGreaterThan(-1);
-    expect(handlerEndsAt).toBeGreaterThan(handlerAt);
-    const occurrences = [...source.matchAll(/request\.resourceType\(\)/g)].map((match) => match.index ?? -1);
-    expect(occurrences.length).toBeGreaterThan(0);
-    expect(occurrences.filter((at) => at < handlerAt || at > handlerEndsAt)).toEqual([]);
+    expect(source.indexOf('page.on("response"')).toBeGreaterThan(-1);
+    expect(source).toContain("request.resourceType()");
+    expect(readsOutsideHandler(source)).toBe(0);
+  });
+
+  it("ends the window at the handler's close, so a re-indent cannot swallow a read outside it", () => {
+    // The case above is only as good as its window, and the window used to end on
+    // `indexOf("\n  });", handlerAt)` - an indent, not the construct. Re-indent the handler and the
+    // anchor stops matching its close; the window then runs to the next two-space `});`, or, when
+    // there is none, to the end of the file. Either way a read sitting outside the handler is
+    // counted as inside it, which is the direction this guard must not fail in.
+    //
+    // The fixture makes that visible: one read inside the handler, one outside it, and the assertion
+    // is that exactly one is outside whatever the indentation. A whitespace-insensitive comparison of
+    // the two windows does NOT show this - it was the first version of this case and it passed
+    // against the text anchor, because the anchor landed on the same logical line and the only
+    // difference was leading spaces.
+    const fixture = [
+      "const flow = async () => {",
+      '  page.on("response", (res) => {',
+      "    if (res.url()) return;",
+      "    request.resourceType();",
+      "  });",
+      "  request.resourceType();",
+      "};",
+    ].join("\n");
+    expect(readsOutsideHandler(fixture)).toBe(1);
+    expect(readsOutsideHandler(reindentedHandler(fixture, 2))).toBe(1);
+    expect(readsOutsideHandler(reindentedHandler(fixture, 4))).toBe(1);
+    // And on the real flow, where every read belongs inside it.
+    expect(readsOutsideHandler(source)).toBe(0);
   });
 
   it("says what kind of request failed and whether it came from the main frame", () => {
