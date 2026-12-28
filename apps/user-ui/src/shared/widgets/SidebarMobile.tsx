@@ -195,12 +195,27 @@ const SidebarMobile = ({
   // would be a second global keydown for the drawer to install and clean up.
   const onPanelKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== "Tab") return;
+    const panel = panelRef.current;
+    if (!panel) return;
     const items = focusableInPanel();
-    if (items.length === 0) return;
+    // A panel with nothing focusable in it is still a trap, and the panel itself is the only stop.
+    // This used to return here, which left that state with no trap at all - and it is the state the
+    // panel's own fallback puts a reader in, because `panel.focus()` is what the open effect does
+    // when there is no control to land on.
+    if (items.length === 0) {
+      event.preventDefault();
+      panel.focus();
+      return;
+    }
     const first = items[0];
     const last = items[items.length - 1];
     const active = document.activeElement;
-    if (event.shiftKey && active === first) {
+    // The panel counts as a stop of its own at the front of the ring: it carries `tabIndex={-1}`, it
+    // is where the open effect puts focus when there is no control to land on, and a click on it
+    // focuses it. With the panel active, `active === first` was false, so Shift+Tab matched neither
+    // branch, nothing was prevented, and the browser walked backwards out of the open drawer to
+    // whatever preceded it.
+    if (event.shiftKey && (active === first || active === panel)) {
       event.preventDefault();
       last.focus();
     } else if (!event.shiftKey && active === last) {
