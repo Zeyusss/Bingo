@@ -134,17 +134,37 @@ describe("whether the end-to-end flows run", () => {
     expect(decide([]).needed).toBe(true);
     expect(decide(["docs/setup.md"], "push").needed).toBe(true);
     // A base that does not resolve is not an empty diff: the script has to say so and run.
+    //
+    // The event is set in the environment this invocation runs under, not inherited from the runner.
+    // It used to be left out, and the script reads `GITHUB_EVENT_NAME` - `pull_request` on a pull and
+    // `push` on master - so with the event short-circuit in front of the read, a push returned before
+    // the base was ever tried. This case then passed on every pull request and red master the moment
+    // it landed, which is the same trap the case below carries a comment about.
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "flows-scope-base-"));
     try {
-      const out = path.join(dir, "output.txt");
-      const stdout = execFileSync(
-        process.execPath,
-        [SCRIPT, "--base", "origin/does-not-exist", "--github-output", out],
-        { encoding: "utf8" },
-      );
-      expect(stdout).toContain("could not be read");
-      expect(stdout).toContain("so the flows run");
-      expect(fs.readFileSync(out, "utf8")).toContain("needed=true");
+      const runBase = (event: string) => {
+        const out = path.join(dir, `base-${event}.txt`);
+        const stdout = execFileSync(
+          process.execPath,
+          [SCRIPT, "--base", "origin/does-not-exist", "--github-output", out],
+          { encoding: "utf8", env: { ...process.env, GITHUB_EVENT_NAME: event } },
+        );
+        return { stdout, needed: fs.readFileSync(out, "utf8") };
+      };
+      const fromPull = runBase("pull_request");
+      expect(fromPull.stdout).toContain("could not be read");
+      expect(fromPull.stdout).toContain("so the flows run");
+      expect(fromPull.needed).toContain("needed=true");
+
+      // And the same invocation under the other ambient value answers the other documented way,
+      // which is what proves the variable the case sets is the one the script read: a push is
+      // decided by the event before any base is touched. Two events, two sentences, each asserted -
+      // so a later edit that drops the environment line reds here on master instead of passing
+      // every pull request, which is how this case was found.
+      const fromPush = runBase("push");
+      expect(fromPush.stdout).toContain("not a pull request");
+      expect(fromPush.stdout).not.toContain("could not be read");
+      expect(fromPush.needed).toContain("needed=true");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
