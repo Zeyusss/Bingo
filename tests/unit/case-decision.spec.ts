@@ -2577,6 +2577,47 @@ describe("a refunding decision refuses money that already moved outside the case
     );
   });
 
+  it("refuses a row already past the order total before any release, and logs no movement", async () => {
+    // Row 3562's last clause, tested against the decideCase site (case-decision.ts:2862) and
+    // finding that the premise does not reproduce there: a row whose committed figure is past the
+    // total is refused by the decision gate above the release ("nothing_left"), so the release
+    // arm cannot be reached with that shape through this door. What is worth pinning is the
+    // boundary itself - the refusal, and no movement written on the way to it - because a case
+    // that drove the arm here would have had to go around the gate to do it.
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, decisionAmountMinor: 80_00 });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 900_00,
+      refundStatus: "manual_pending",
+      chargebackLostAt: new Date("2026-12-09T10:00:00Z"),
+      chargebackLostMinor: 80_00,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 900_00,
+      refundStatus: "manual_pending",
+      refundSettledMinor: 890_00,
+      chargebackLostAt: new Date("2026-12-09T10:00:00Z"),
+      chargebackLostMinor: 80_00,
+      stateVersion: 0,
+    });
+    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 400, reason: "nothing_left" });
+    // Nothing was released on the way to the refusal: the row's figure was not written, and the
+    // log carries no movement for a decision that never happened.
+    const figureWrites = prisma.__tx.orders.updateMany.mock.calls
+      .map(([arg]: any) => arg?.data)
+      .filter((data: any) => data && typeof data.refundedMinor === "number");
+    expect(figureWrites).toHaveLength(0);
+    const movements = prisma.__tx.order_events.create.mock.calls
+      .map(([arg]: any) => arg.data)
+      .filter((row: any) => row.kind === "refund_released" || row.kind === "refund_committed");
+    expect(movements).toHaveLength(0);
+  });
+
   it("releases the reservation a lost chargeback made pointless, and says so on the log", async () => {
     // The shape: a decision reserved 80.00 on the order and left it manual_pending, then the bank
     // returned the buyer's money and the loss was recorded. A refunding decision now closes the
@@ -4001,6 +4042,42 @@ describe("a chargeback outranks a hand payout", () => {
     // order carries no shop, so the writer has nothing to write against either way.
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
     expect(prisma.__tx.orders.updateMany.mock.calls[0][0].data.refundedMinor).toBe(0);
+  });
+
+  it("releases at the marker when a lost-chargeback row is already past the order total", async () => {
+    // Row 3562's last clause at the settle door's lost arm (case-decision.ts:1018). The value is
+    // `max(reserved - release, movedMinor)`, and on a row past the total in both figures the marker
+    // floor decides: 800.00 order, 900.00 committed, 890.00 already moved, a 30.00 decision. The
+    // release takes the 10.00 it can and the row keeps the marker it arrived on.
+    manualPending();
+    const lostAt = new Date();
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 900_00,
+      chargebackLostAt: lostAt,
+      chargebackLostMinor: 80_000,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 900_00,
+      refundStatus: "manual_pending",
+      refundSettledMinor: 890_00,
+      chargebackLostAt: lostAt,
+    });
+    prisma.__tx.orders.updateMany.mockImplementation(orderWriteCount(1));
+
+    const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1" });
+
+    expect(result).toEqual({ ok: true, closedWithoutPayout: "chargeback" });
+    // 890.00, the marker - not the 870.00 the subtraction gives. A release that dropped to the
+    // subtraction would take the committed figure below money that has moved.
+    expect(prisma.__tx.orders.updateMany.mock.calls[0][0].data.refundedMinor).toBe(890_00);
+    const movements = prisma.__tx.order_events.create.mock.calls
+      .map(([arg]: any) => arg.data)
+      .filter((row: any) => row.kind === "refund_released" || row.kind === "refund_committed");
+    expect(movements).toHaveLength(1);
+    expect(movements[0].kind).toBe("refund_released");
+    expect(movements[0].data.amountMinor).toBe(10_00);
   });
 
   it("clears the order's stale refund status and notice stamp on a lost-chargeback close", async () => {
