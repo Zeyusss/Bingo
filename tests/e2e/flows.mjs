@@ -24,6 +24,13 @@ import { totp } from "./totp.mjs";
 const { summaryLines } = require("./results-summary.js");
 const { waitUntil, NOTIFY_MARKER_DEADLINE_MS, MAIL_DEADLINE_MS } = require("./wait-until.js");
 
+// The address id every fixture order carries. It has to be ObjectId-shaped: `address.id` is
+// `@db.ObjectId`, and `getOrderDetails` reads the address by this value whenever it is set, so the
+// bare string it used to be ("addr") made that read raise P2023 and the error middleware answer 400
+// "Invalid id." on a route that was working. No address row holds this id, so the read finds nothing
+// and the order renders without one - which is all a fixture order has.
+const FIXTURE_ADDRESS_ID = "000000000000000000000000";
+
 const GATEWAY = process.env.E2E_GATEWAY || "http://localhost:8080";
 // The chat socket goes through the gateway, because that is the only address a
 // deploy publishes and the only way the socket reaches the service there. This
@@ -886,13 +893,13 @@ const makeOrder = async (product, quantity) => {
   const order = await prisma.orders.create({
     data: {
       shopId: state.shopId, userId: state.userId, products: [product.id], total: product.regular_price * quantity,
-      status: "pending_payment", sessionId, shippingAddressId: "addr",
+      status: "pending_payment", sessionId, shippingAddressId: FIXTURE_ADDRESS_ID,
       shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
       items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
     },
   });
   await redis.set(`payment-session:${sessionId}`, JSON.stringify({
-    userId: state.userId, shippingAddressId: "addr", sellers: [], totalAmount: order.total,
+    userId: state.userId, shippingAddressId: FIXTURE_ADDRESS_ID, sellers: [], totalAmount: order.total,
     // the confirm re-prices the session from this cart, so it has to hold the line the order was made from
     cart: [{ id: product.id, quantity, selectedOptions: {} }],
   }), "EX", 600);
@@ -1011,7 +1018,7 @@ await check("card payment: intent, signed webhook, one paid order, one email, st
       total,
       status: "pending_payment",
       sessionId,
-      shippingAddressId: "addr",
+      shippingAddressId: FIXTURE_ADDRESS_ID,
       shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
       items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
     },
@@ -1020,7 +1027,7 @@ await check("card payment: intent, signed webhook, one paid order, one email, st
   // connected account: the intent endpoint refuses a session without one.
   await redis.set(`payment-session:${sessionId}`, JSON.stringify({
     userId: state.userId,
-    shippingAddressId: "addr",
+    shippingAddressId: FIXTURE_ADDRESS_ID,
     sellers: [{ stripeAccountId: account, shopId: state.shopId }],
     totalAmount: total,
     cart: [{ id: product.id, quantity, selectedOptions: {} }],
@@ -1144,7 +1151,7 @@ async function seedConfirmationOrder(suffix, over = {}) {
       status: "Paid",
       paymentMethod: "Cash on Delivery",
       sessionId: `sess-${run}-${suffix}`,
-      shippingAddressId: "addr",
+      shippingAddressId: FIXTURE_ADDRESS_ID,
       shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
       items: { create: [{ productId: state.productA.id, quantity: 1, price: state.productA.regular_price, selectedOptions: {} }] },
       ...over,
@@ -1422,7 +1429,7 @@ await check("a live refund nobody can attribute stops another one being issued",
       paymentMethod: "Credit Card",
       paymentIntentId: intentId,
       sessionId: `sess-${run}-orphan`,
-      shippingAddressId: "addr",
+      shippingAddressId: FIXTURE_ADDRESS_ID,
       shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
       items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
     },
@@ -2022,7 +2029,7 @@ await check("a marketplace refund takes the money back from the seller and the f
       paymentMethod: "Credit Card",
       paymentIntentId: intentId,
       sessionId: `sess-${run}-dest`,
-      shippingAddressId: "addr",
+      shippingAddressId: FIXTURE_ADDRESS_ID,
       shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
       items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
     },
@@ -2062,7 +2069,7 @@ await check("a card order cannot be cancelled twice, and the second cancel refun
       paymentMethod: "Credit Card",
       paymentIntentId: intentId,
       sessionId: `sess-${run}-twice`,
-      shippingAddressId: "addr",
+      shippingAddressId: FIXTURE_ADDRESS_ID,
       shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
       items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
     },
@@ -2108,7 +2115,7 @@ await check("a provider that never answers cannot hold a refund request open", a
       paymentMethod: "Credit Card",
       paymentIntentId: intentId,
       sessionId: `sess-${run}-stall`,
-      shippingAddressId: "addr",
+      shippingAddressId: FIXTURE_ADDRESS_ID,
       shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
       items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
     },
@@ -2179,7 +2186,7 @@ await check("a provider silent on the reads cannot hold a refund request open ei
       paymentMethod: "Credit Card",
       paymentIntentId: intentId,
       sessionId: `sess-${run}-stall-reads`,
-      shippingAddressId: "addr",
+      shippingAddressId: FIXTURE_ADDRESS_ID,
       shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
       items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
     },
@@ -2272,7 +2279,7 @@ await check("a declined refund leaves the order uncancelled, and the retry sends
       paymentMethod: "Credit Card",
       paymentIntentId: intentId,
       sessionId: `sess-${run}-repair`,
-      shippingAddressId: "addr",
+      shippingAddressId: FIXTURE_ADDRESS_ID,
       shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
       items: { create: [{ productId: product.id, quantity, price: product.regular_price, selectedOptions: {} }] },
     },
@@ -2378,14 +2385,14 @@ await check("a coupon is counted when the order is placed and given back when it
       couponCode: code,
       status: "pending_payment",
       sessionId,
-      shippingAddressId: "addr",
+      shippingAddressId: FIXTURE_ADDRESS_ID,
       shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
       items: { create: [{ productId: state.productA.id, quantity, price: state.productA.regular_price, selectedOptions: {} }] },
     },
   });
   await redis.set(`payment-session:${sessionId}`, JSON.stringify({
     userId: state.userId,
-    shippingAddressId: "addr",
+    shippingAddressId: FIXTURE_ADDRESS_ID,
     sellers: [],
     totalAmount: total,
     coupon: { code, discountAmount },
@@ -2538,7 +2545,7 @@ await check("review needs a purchase and allows one per user", async () => {
   await prisma.orders.create({
     data: {
       shopId: reviewShop.id, userId: state.userId, products: [bought.id], total: 60,
-      status: "Paid", deliveryStatus: "Delivered", deliveryDisputedAt: null, refundStatus: null, shippingAddressId: "addr",
+      status: "Paid", deliveryStatus: "Delivered", deliveryDisputedAt: null, refundStatus: null, shippingAddressId: FIXTURE_ADDRESS_ID,
       shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
       items: { create: [{ productId: bought.id, quantity: 1, price: 60, selectedOptions: {} }] },
     },
