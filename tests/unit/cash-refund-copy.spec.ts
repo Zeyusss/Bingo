@@ -276,6 +276,118 @@ describe("a cash order is told about cash", () => {
     expect(row.data.refundRefusalKind).toBe("refused_check");
   });
 
+  it("carries the row's refusal kind through the unpriced hand-over instead of deciding one", async () => {
+    // The same row shape, one arm over: a refused CHECK writes the kind and no stamp, by design. This
+    // arm gated the kind on the stamp too, so it wrote null for a refusal the pass had just read.
+    const deps: any = {
+      refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
+      refundStateAtProvider: jest.fn().mockResolvedValue({ state: "none", refundIds: [] }),
+      processRefund: jest.fn().mockResolvedValue({ refunded: false, pending: true, message: "still waiting" }),
+      prisma: txClient({
+        orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
+        notifications: {
+          create: jest.fn(async () => ({})),
+          findFirst: jest.fn().mockResolvedValue(null),
+        },
+      }),
+      logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
+    };
+
+    const result = await settlePendingRefund(
+      {
+        id: "order-card-check-unpriced",
+        userId: "buyer-1",
+        status: "Cancelled",
+        paymentMethod: "Credit Card",
+        paymentIntentId: "pi_1",
+        total: 100,
+        // Two hours old, so the day-old hand-over above does not take the row first.
+        updatedAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+        refundAttempts: 0,
+        refundLastAttemptAt: null,
+        refundStatus: "pending",
+        refundedMinor: 0,
+        // No cap and no commitment: the figure this row owes cannot be priced.
+        refundOwedMinor: null,
+        refundNote: null,
+        refundRefusalKind: "refused_check",
+        refundProviderRefusedAt: null,
+      } as any,
+      deps,
+    );
+
+    expect(result.state).toBe("manual");
+    // The unpriced arm, not the send: nothing reached the provider.
+    expect(deps.processRefund).not.toHaveBeenCalled();
+    const row = deps.prisma.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => args?.data?.refundStatus === "manual");
+    expect(row.data.refundRefusalKind).toBe("refused_check");
+  });
+
+  it("carries the row's refusal kind through the nothing-to-refund hand-over instead of deciding one", async () => {
+    // The third arm, on the same row shape: priced, and the provider answers that it holds no refund.
+    // A refused CHECK's kind and no stamp still arrive together, and the hand-over must not rewrite
+    // the kind to null because the stamp it gated on is absent.
+    const deps: any = {
+      refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
+      refundStateAtProvider: jest.fn().mockResolvedValue({ state: "none", refundIds: [] }),
+      // The shape the door writes: every reasonless false/false it can return is either the COD arm or
+      // the `refusedAmount` arm the caller catches earlier, so a bare false/false is a fixture no
+      // provider answer produces. A permanent unreadable answer is `manual: true` with its reason.
+      processRefund: jest.fn().mockResolvedValue({
+        refunded: false,
+        pending: false,
+        manual: true,
+        manualReason: "provider-unreadable-permanent",
+        message: "The payment provider refused this refund permanently, so nothing was sent.",
+      }),
+      prisma: txClient({
+        orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
+        notifications: {
+          create: jest.fn(async () => ({})),
+          findFirst: jest.fn().mockResolvedValue(null),
+        },
+      }),
+      logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
+    };
+
+    const result = await settlePendingRefund(
+      {
+        id: "order-card-check-nothing-to-refund",
+        userId: "buyer-1",
+        status: "Cancelled",
+        paymentMethod: "Credit Card",
+        paymentIntentId: "pi_1",
+        total: 100,
+        updatedAt: new Date(Date.now() - 2 * 60 * 60 * 1000),
+        refundAttempts: 0,
+        refundLastAttemptAt: null,
+        refundStatus: "pending",
+        refundedMinor: 0,
+        // Priced, so the row reaches the provider and comes back with "nothing to refund".
+        refundOwedMinor: 10000,
+        refundNote: null,
+        refundRefusalKind: "refused_check",
+        refundProviderRefusedAt: null,
+      } as any,
+      deps,
+    );
+
+    expect(result.state).toBe("manual");
+    expect(deps.processRefund).toHaveBeenCalled();
+    const row = deps.prisma.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => args?.data?.refundStatus === "manual");
+    expect(row.data.refundRefusalKind).toBe("refused_check");
+    // The arm's own sentence, written at this site: calling the provider rules out the unpriced arm,
+    // but only this distinguishes the arm from any future one that also calls the provider and writes
+    // `manual`.
+    expect(row.data.refundNote).toContain("nothing to refund");
+  });
+
   it("tells the admin to hand cash back on the day-old branch, not to check a provider", async () => {
     const created: any[] = [];
     const deps: any = {
