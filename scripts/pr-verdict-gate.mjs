@@ -88,10 +88,15 @@
 // by name rather than read as the default, and a `Reviewed-by:` line carrying `for:` is refused too -
 // a signature with a condition attached is a refusal.
 //
-// How many signatures a cut needs is the caller's to declare: `--require-signatures <n>`, default 1.
-// A money cut needs the lanes it is supposed to have rather than any one verdict line, and nothing
-// in this tree decides which cuts are money cuts - so the merge lane passes 2 for those instead of
-// this script inventing a classification it cannot see.
+// How many signatures a cut needs is the caller's to declare: `--require-signatures <n>`, default 2.
+// Two is the protocol's count - every cut here carries two verdict lines, money and security plus an
+// independent reviewer, and AGENTS.md's landing command passes the number rather than relying on a
+// default. The flag is a caller stating a count for this run and it is taken as given. The
+// environment is not a caller: `PR_REQUIRE_SIGNATURES` is inherited, so a value left in a shell by
+// another command reached this gate with nobody having decided it, and it could lower the count.
+// It may raise it and never lower it. A money cut needs the lanes it is supposed to have rather than
+// any one verdict line, and nothing in this tree decides which cuts are money cuts - so the merge
+// lane passes 2 for those instead of this script inventing a classification it cannot see.
 //
 // The line starts at the left margin. A line indented four columns or more - a code block, a list
 // continuation, a nested quote - is stripped before scanning, and a verdict-shaped line found there
@@ -972,6 +977,9 @@ for (const review of verdicts) {
   });
 }
 
+// The count the protocol asks for, and the floor the environment cannot go under.
+const SIGNATURE_FLOOR = 2;
+
 const requiredSignatures = (() => {
   // Two, and refused rather than coerced. The count is the whole rule this gate enforces, so a value
   // it cannot read is the caller's mistake to fix and not a number to guess at: reading a typo as 1
@@ -984,13 +992,26 @@ const requiredSignatures = (() => {
   // refused by name rather than read as the default - which is the shape `--require-signatures` last
   // on a command line takes, and the one that used to fall through in silence.
   const at = args.indexOf("--require-signatures");
-  const raw = at === -1 ? (process.env.PR_REQUIRE_SIGNATURES ?? "2") : (args[at + 1] ?? "");
+  const fromEnvironment = at === -1;
+  const raw = fromEnvironment
+    ? (process.env.PR_REQUIRE_SIGNATURES ?? String(SIGNATURE_FLOOR))
+    : (args[at + 1] ?? "");
   const parsed = Number(raw);
   if (!Number.isInteger(parsed) || parsed < 1) {
     stop(
       `--require-signatures ${JSON.stringify(raw)} is not a count this gate can use`,
       "The value must be a whole number of at least 1. A flag with nothing after it is refused rather than read as the default, because the number decides whether a cut lands with the signatures it is supposed to have."
     );
+  }
+  // The flag is taken as given; the environment is clamped up. A count read from the environment was
+  // the count itself until this, so `PR_REQUIRE_SIGNATURES=1` left in a shell halved the gate on a
+  // question nobody had re-decided. Clamping is said out loud rather than applied quietly: a caller
+  // who meant one signature learns here that the run checked two.
+  if (fromEnvironment && parsed < SIGNATURE_FLOOR) {
+    console.error(
+      `pr verdict: PR_REQUIRE_SIGNATURES is ${parsed}, below the ${SIGNATURE_FLOOR} this gate requires, so it is read as ${SIGNATURE_FLOOR}: the environment may raise the count and not lower it.`
+    );
+    return SIGNATURE_FLOOR;
   }
   return parsed;
 })();
