@@ -445,8 +445,48 @@ describe("the workflow that reads the decision", () => {
     expect(workflow).toContain("node scripts/flows-scope.mjs");
     // The gate itself, read as text because it is text: `needs` alone would let a failed scope job
     // take the flows down with it, and `if:` alone would run them whatever the scope said.
-    expect(workflow).toMatch(/^ {4}needs: e2e-scope$/m);
-    expect(workflow).toContain("if: always() && needs.e2e-scope.outputs.needed != 'false'");
+
+    // And the condition itself, held the way the sibling gate in `ui-e2e.yml` is held: both clauses
+    // required, and the condition EVALUATED over the four values the output can carry rather than
+    // matched as one string. A string assertion passes on a condition reworded around it; this one
+    // has to be rewritten to pass, because a clause it does not know throws.
+    const lines = workflow.split("\n");
+    const at = lines.findIndex((line: string) => /^ {2}flows:$/.test(line));
+    expect(at).toBeGreaterThan(-1);
+    const block: string[] = [];
+    for (const line of lines.slice(at + 1)) {
+      if (/^ {2}\S/.test(line)) break;
+      block.push(line);
+    }
+    // The dependency, asserted on the job's own block rather than across the file. A `needs:` line
+    // in any other job satisfies a file-wide match while this one declares none - and with none,
+    // `needs.e2e-scope.outputs.needed` stops being a context GitHub fills: the gate goes quiet and
+    // the suite runs on every pull, while every assertion about the condition's text stays true.
+    // Measured on the sibling gate in `ui-e2e.yml`, where the file-wide assertion was absent
+    // entirely: removing the line left it 17 of 17 green.
+    expect(block.join("\n")).toMatch(/^ {4}needs: e2e-scope$/m);
+    const condition = block.find((line: string) => /^ {4}if: /.test(line));
+    expect(condition).toBeTruthy();
+    const clauses = condition!.replace(/^ {4}if: /, "").split("&&").map((clause) => clause.trim());
+    // `always()` is what keeps a failed or cancelled scope from taking the flows down with it:
+    // GitHub skips a dependent job by default when the job it needs did not succeed.
+    expect(clauses).toContain("always()");
+    expect(clauses).toContain("needs.e2e-scope.outputs.needed != 'false'");
+    const runs = (needed: string | undefined) =>
+      clauses.every((clause) => {
+        if (clause === "always()") return true;
+        if (clause === "needs.e2e-scope.outputs.needed != 'false'") return needed !== "false";
+        throw new Error(`the gate carries a clause this case does not know: ${clause}`);
+      });
+    // A cancelled scope writes no output at all, so the empty value is the one that matters: it must
+    // run the suite. Only an explicit `false` from the decision may skip it.
+    expect(runs(undefined)).toBe(true);
+    expect(runs("")).toBe(true);
+    expect(runs("true")).toBe(true);
+    expect(runs("false")).toBe(false);
+    // And the output the gate reads is declared by the job it names. Without it the expression is
+    // empty on every run: the suite then always runs, which is safe, and the saving is gone silently.
+    expect(workflow).toMatch(/^ {4}outputs:\n {6}needed: \$\{\{ steps\.scope\.outputs\.needed \}\}$/m);
   });
 
   it("keeps a crashed scope script a failed step rather than a successful tee", () => {

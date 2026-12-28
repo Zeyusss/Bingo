@@ -203,6 +203,69 @@ describe("whether the browser checks run", () => {
     }
   });
 
+  it("keeps the browser job running when the scope job failed, was cancelled, or said nothing", () => {
+    // The gate on `ui-flows`, which is `always() && needs.ui-scope.outputs.needed != 'false'` in
+    // `.github/workflows/ui-e2e.yml`. Two clauses, and both are load-bearing in a way the string
+    // alone does not show: GitHub skips a dependent job by default when the job it needs did not
+    // succeed, so `always()` is what keeps a failed or cancelled scope from taking the browser
+    // checks down with it; and a cancelled scope writes no output at all, so `needed` is empty, and
+    // `!= 'false'` is what makes an empty output run the job instead of skipping it.
+    //
+    // The identical gate in `e2e.yml` is named by a case in `flows-scope.spec.ts`. This one had
+    // none: it could be flipped to `== 'false'`, or lose `always()`, with every case in this file
+    // green - which is the shape the register row about a cancelled scope still starting the heavy
+    // job is about, one workflow over.
+    const workflow = fs.readFileSync(WORKFLOW, "utf8");
+    const gateOf = (source: string) => {
+      const lines = source.split("\n");
+      const at = lines.findIndex((line) => /^ {2}ui-flows:$/.test(line));
+      expect(at).toBeGreaterThan(-1);
+      const block: string[] = [];
+      for (const line of lines.slice(at + 1)) {
+        if (/^ {2}\S/.test(line)) break;
+        block.push(line);
+      }
+      const condition = block.find((line) => /^ {4}if: /.test(line));
+      expect(condition).toBeTruthy();
+      return condition!.replace(/^ {4}if: /, "");
+    };
+    // The job still has to name the job it depends on. Without `needs: ui-scope` the expression
+    // `needs.ui-scope.outputs.needed` stops being a context GitHub fills at all: the gate goes
+    // quiet and the browser job runs on every pull, which is exactly the saving this case exists to
+    // protect. Every assertion about the condition's text stays true while that happens - measured,
+    // 17 of 17 green with the line removed - so the dependency is asserted here rather than assumed.
+    const uiFlows = workflow.split("\n");
+    const flowsAt = uiFlows.findIndex((line) => /^ {2}ui-flows:$/.test(line));
+    expect(flowsAt).toBeGreaterThan(-1);
+    const flowsBlock: string[] = [];
+    for (const line of uiFlows.slice(flowsAt + 1)) {
+      if (/^ {2}\S/.test(line)) break;
+      flowsBlock.push(line);
+    }
+    expect(flowsBlock.join("\n")).toMatch(/^ {4}needs: ui-scope$/m);
+    const clauses = gateOf(workflow).split("&&").map((clause) => clause.trim());
+    expect(clauses).toContain("always()");
+    expect(clauses).toContain("needs.ui-scope.outputs.needed != 'false'");
+
+    // The behaviour those two clauses produce, over every value the output can carry. An unknown
+    // clause throws rather than passing, so a rewrite of the condition has to come here.
+    const runs = (needed: string | undefined) =>
+      clauses.every((clause) => {
+        if (clause === "always()") return true;
+        if (clause === "needs.ui-scope.outputs.needed != 'false'") return needed !== "false";
+        throw new Error(`the gate carries a clause this case does not know: ${clause}`);
+      });
+    expect(runs(undefined)).toBe(true);
+    expect(runs("")).toBe(true);
+    expect(runs("true")).toBe(true);
+    expect(runs("false")).toBe(false);
+
+    // And the output it reads is declared by the job it names. Without this line the expression is
+    // empty on every run: the job then always runs, which is safe, and the saving is gone with no
+    // case to say so.
+    expect(workflow).toMatch(/^ {4}outputs:\n {6}needed: \$\{\{ steps\.scope\.outputs\.needed \}\}$/m);
+  });
+
   it("runs them on a push to master, where the run is the record that the sha passed", () => {
     expect(decide(["apps/user-ui/src/components/button.spec.tsx"], "push").needed).toBe(true);
   });
