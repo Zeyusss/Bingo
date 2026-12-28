@@ -52,23 +52,38 @@ describe("the shop deletion panel says what the deletion does", () => {
     expect(disabled![0]).toMatch(/!deletionScheduled/);
   });
 
-  it("invalidates the seller query at both mutation call sites, which is a count and not a success-versus-failure check", () => {
+  it("invalidates the seller query from each mutation's success path, and not from its failure path", () => {
     // The gate reads the cached seller, and neither mutation used to move it: after a successful
     // delete the toast said "you can restore it" over a panel that still said "Available only after
     // you schedule a deletion" with Restore disabled, and after a successful restore the row kept
     // offering to cancel a deletion that no longer existed - which walks the seller back into the
     // 403 the gate exists to prevent. One invalidation per mutation, on the key the hook uses.
     //
-    // WHAT THIS DOES NOT PIN, said here so the next reader does not trust it for it: this counts
-    // two call sites in the file's text. It cannot tell an `onSuccess` from an `onError`, because a
-    // call moved from one to the other leaves the count at two. Measured on 28 Dec at master: moving
-    // the restore-side call into `onError` leaves this file 6 of 6 green. The case that would
-    // distinguish them fires each mutation and asserts the invalidation was called; it is not here,
-    // and this name no longer claims it is.
-    expect(page).toMatch(/useQueryClient/);
-    expect(page).toMatch(/createQueryKey\("seller"\)/);
-    const moves = page.match(/invalidateQueries\(\{ queryKey: createQueryKey\("seller"\) \}\)/g) ?? [];
-    expect(moves).toHaveLength(2);
+    // Read per mutation rather than counted across the file. A count of two call sites cannot tell
+    // an `onSuccess` from an `onError`: a call moved from one to the other leaves the count at two,
+    // which is what the case that used to sit here asserted and what this one replaces.
+    //
+    // The blocks are found by the endpoint each one calls, not by how many there are: a third
+    // mutation added to the page is not a regression, and a case that reds on it is a case somebody
+    // loosens in a hurry. Each block is also required to carry both handlers before either is
+    // sliced - `indexOf` returns -1 for a missing marker, which would make `success` the rest of
+    // the block and `failure` its last character, and `not.toMatch` on one character proves
+    // nothing. A mutation that loses its `onError` has to fail here, not pass quietly.
+    const blocks = page.split("useMutation({").slice(1);
+    const mutationCalling = (endpoint: string) => {
+      const block = blocks.find((candidate) => candidate.includes(endpoint));
+      if (!block) throw new Error(`no useMutation block calls ${endpoint}`);
+      return block;
+    };
+    for (const endpoint of ["/seller/api/delete", "/seller/api/restore"]) {
+      const block = mutationCalling(endpoint);
+      expect(block).toContain("onSuccess");
+      expect(block).toContain("onError");
+      const success = block.slice(block.indexOf("onSuccess"), block.indexOf("onError"));
+      const failure = block.slice(block.indexOf("onError"));
+      expect(success).toMatch(/invalidateQueries\(\{ queryKey: createQueryKey\("seller"\) \}\)/);
+      expect(failure).not.toMatch(/invalidateQueries/);
+    }
   });
 
   it("keeps the deletion soft, as the job does", () => {
