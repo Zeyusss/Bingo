@@ -5,7 +5,7 @@
 // rows that owe a case the list was never read - an entry naming a helper its file does not call
 // passed as silence.
 //
-// So the case builds a small tree, points the script at it with CASE_COVERAGE_ROOT, and asserts the
+// So the case builds a small tree, names it with `--root`, and asserts the
 // verdict: the mismatch reds with a message naming the helper, and the same tree with an honest entry
 // is green. It has to red for that reason and no other - a parse error or a missing file would also
 // exit 1 and would pass with the validation removed, which is the defect this file exists to close.
@@ -35,10 +35,9 @@ const makeTree = (entry: Record<string, unknown>) => {
 };
 
 const run = (root: string) => {
-  const result = spawnSync(process.execPath, [script, "--strict", "--json"], {
+  const result = spawnSync(process.execPath, [script, "--strict", "--json", "--root", root], {
     cwd: repoRoot,
     encoding: "utf8",
-    env: { ...process.env, CASE_COVERAGE_ROOT: root },
   });
   return { status: result.status, body: JSON.parse(result.stdout || "{}") };
 };

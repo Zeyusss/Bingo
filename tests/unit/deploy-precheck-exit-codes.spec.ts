@@ -38,7 +38,7 @@ describe("a pre-check that cannot read the database", () => {
     const result = spawnSync("node", [join(__dirname, "../../scripts", script)], {
       encoding: "utf8",
       timeout: 30000,
-      env: { ...process.env, DATABASE_URL: REFUSED, ALLOW_UNSUPPORTED_NODE: "1" },
+      env: { ...process.env, DATABASE_URL: REFUSED },
     });
     // 2 and not 1: the difference is the whole point. A 1 here would tell the reader that rows were
     // found, and the output has none to show.
@@ -70,7 +70,7 @@ describe("a pre-check that cannot read the database", () => {
     const result = spawnSync("node", [join(__dirname, "../../scripts", script)], {
       encoding: "utf8",
       timeout: 30000,
-      env: { ...process.env, DATABASE_URL: REFUSED, ALLOW_UNSUPPORTED_NODE: "1" },
+      env: { ...process.env, DATABASE_URL: REFUSED },
     });
     expect(result.status).toBe(2);
   }, 30000);

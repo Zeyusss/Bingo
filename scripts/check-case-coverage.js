@@ -28,9 +28,24 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 // The tree this runs against. It is the repository, except in the case that proves the check's own
-// red: that case builds a small tree, points CASE_COVERAGE_ROOT at it and reads the JSON, so the
-// script's verdict on a tree it did not come with is the thing being asserted.
-const ROOT = process.env.CASE_COVERAGE_ROOT ? path.resolve(process.env.CASE_COVERAGE_ROOT) : path.join(__dirname, "..");
+// red: that case builds a small tree, names it with `--root` and reads the JSON, so the script's
+// verdict on a tree it did not come with is the thing being asserted.
+//
+// An argument rather than an environment variable, because a variable is inherited: a value left in
+// a shell by another command would change which tree this judged, and nothing in the run would say
+// so. `--root` with nothing after it is refused rather than read as the repository, which is the
+// same shape of silent default one level down.
+const rootArgument = (() => {
+  const at = process.argv.indexOf("--root");
+  if (at === -1) return null;
+  const value = process.argv[at + 1];
+  if (!value) {
+    console.error("check-case-coverage: --root needs a path; refusing rather than judging the repository by accident.");
+    process.exit(2);
+  }
+  return value;
+})();
+const ROOT = rootArgument ? path.resolve(rootArgument) : path.join(__dirname, "..");
 const REGISTER = path.join(ROOT, "scripts", "case-coverage-register.json");
 const GUARDS = ["sameNumberAsRead", "refundableFrom"];
 const PROD_ROOTS = ["apps", "packages"];
