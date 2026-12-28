@@ -10250,10 +10250,20 @@ export const cancelOrder = async (
             ? nothingOwedRecord()
             : {
                 refundStatus: "manual",
-                // This row keeps its own refusal - the one this arm just recorded - so the stamp is
-                // written rather than cleared: `nothingOwedRecord()` above clears it, and a row that
-                // moves between the two arms must not carry the other one's answer.
-                refundProviderRefusedAt: new Date(),
+                // No refusal stamp, because nothing was refused. This arm is the pre-flight
+                // `refunds.list` read answering permanently: a refused CHECK, where no refund was
+                // ever sent. `providerRefusedRefund` reads the stamp as "the provider answered and
+                // said it would not send this refund", and it feeds the buyer's failed-refund line,
+                // the admin's `manual_refused` word and the order log - so a stamp here tells three
+                // readers that a send was refused that never happened. The row is manual, the note
+                // says the check failed, and the sibling door onto the same provider answer
+                // (`refundRefusedByProvider` above, which stays false for it) already says so.
+                //
+                // Written null rather than left alone: a `manual` write decides the stamp's fate,
+                // and this obligation is not the one a provider refused. A stamp left behind on this
+                // row pairs with the status and prints a refusal of a refund nobody refused - which
+                // is the same defect in the other direction.
+                refundProviderRefusedAt: null,
                 ...(refusedQueued.owedMinor === null || !isSendableRefundMinor(refusedQueued.owedMinor)
                   ? { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null }
                   : {
@@ -10276,7 +10286,7 @@ export const cancelOrder = async (
           refund: {
             refunded: refusedNothingToSend,
             pending: !refusedNothingToSend,
-            ...(refusedNothingToSend ? {} : { manual: true, manualReason: "provider-refused-send" }),
+            ...(refusedNothingToSend ? {} : { manual: true, manualReason: "provider-unreadable-permanent" }),
           },
         });
       } else if (

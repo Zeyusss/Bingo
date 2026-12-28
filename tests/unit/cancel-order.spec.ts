@@ -881,8 +881,13 @@ describe("cancelOrder", () => {
     expect(armWrites).toHaveLength(1);
     const armData = armWrites[0][0].data;
     expect(armData.refundStatus).toBe("manual");
-    // The stamp, written rather than cleared: this row keeps its own refusal.
-    expect(armData.refundProviderRefusedAt).toBeInstanceOf(Date);
+    // No refusal stamp, because nothing was refused. This arm is the pre-flight check answering
+    // permanently - a refused CHECK, with no send attempted - and the stamp is what
+    // `providerRefusedRefund` reads to tell the buyer the provider refused the refund, the admin
+    // the word `manual_refused`, and the log a refusal that did not happen.
+    // Written null rather than left alone: a `manual` write decides the stamp's fate, and this is
+    // the arm that decided it, so a stamp left behind by an earlier write cannot pair with it.
+    expect(armData.refundProviderRefusedAt).toBeNull();
     expect(armData.refundNote).toMatch(/refused the refund-state request permanently/i);
 
     const { REFUND_QUEUE_LISTED_STATUSES } = require("../../apps/order-service/src/utils/refund-queue-statuses");
@@ -891,7 +896,10 @@ describe("cancelOrder", () => {
     // `pending` is true on this arm and means nothing on its own: the only field that says a person
     // has it is `manual`, and a consumer that reads only `pending` will believe a job is watching a
     // refund that no job will send. The reason string is what this arm reports alongside it.
-    expect(res.json.mock.calls[0][0].refund.manualReason).toBe("provider-refused-send");
+    // The truthful reason for a refused check: `provider-refused-send` would say a send was
+    // refused, and no send happened here. The case door reads it as `unverified`, the state whose
+    // settle route asks a person to acknowledge that the provider was never read.
+    expect(res.json.mock.calls[0][0].refund.manualReason).toBe("provider-unreadable-permanent");
 
     // And the claim still wrote `pending`, once, on the transaction handle: this case cannot pass
     // by the claim having changed instead of the arm having written.
