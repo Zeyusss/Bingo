@@ -268,6 +268,10 @@ const main = () => {
   }
 
   const summary = {
+    // The tree this run judged. Printed on every run, not only when `--root` names one: a lane
+    // reporting "every check exited 0" is reporting on a population, and the population is only
+    // the repository when the root says so.
+    root: ROOT,
     population: population.length,
     entries: Object.keys(entries).length,
     needsCase,
@@ -282,6 +286,7 @@ const main = () => {
   } else {
     console.log(`case coverage: ${summary.population} guard-calling file(s), ${summary.entries} registered`);
     console.log(`  needsCase ${summary.needsCase} (pinned ${summary.pinnedNeedsCase}), cli ${summary.cli}, spec path(s) checked ${summary.specsChecked}`);
+    console.log(`  walked ${summary.root}`);
     for (const problem of problems) console.log(`  PROBLEM  ${problem}`);
   }
   if (strict && problems.length > 0) process.exit(1);

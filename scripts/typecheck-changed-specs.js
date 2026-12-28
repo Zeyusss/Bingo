@@ -294,6 +294,29 @@ const loadBaseline = () => {
 // spec-errors baseline's `fixed` direction is not read here.
 const UNCOMPARED_BASELINE = "tests/typecheck/uncompared-imports.baseline.json";
 
+// The file this run compares against. A flag rather than an environment variable, for the reason
+// `--require-signatures` is a flag: a variable is inherited, so a value left in a shell would
+// change the baseline a typecheck was measured against and nothing in the run would say so. That
+// is worse than a threshold, because the number still looks like a number.
+const baselineArgument = (() => {
+  const at = process.argv.indexOf("--baseline");
+  if (at === -1) return null;
+  const value = process.argv[at + 1];
+  if (!value || value.startsWith("--")) {
+    console.error(
+      "typecheck-changed-specs: --baseline needs a path; refusing rather than comparing against the pinned file by accident.",
+    );
+    process.exit(2);
+  }
+  return value;
+})();
+const BASELINE_PATH = baselineArgument ? path.resolve(baselineArgument) : path.join(ROOT, UNCOMPARED_BASELINE);
+// How the file is named in the messages, so that every sentence about the comparison names the file
+// this run actually read rather than the pinned one it may not have.
+const BASELINE_LABEL = BASELINE_PATH.startsWith(`${ROOT}${path.sep}`)
+  ? path.relative(ROOT, BASELINE_PATH)
+  : BASELINE_PATH;
+
 const compareUncompared = (outsideFiles, recorded) => {
   const findings = [];
   for (const entry of outsideFiles) {
@@ -441,6 +464,12 @@ const main = () => {
 
   console.log(`${changed.length} spec file(s) changed against ${base}; type-checking them with ${CONFIG}`);
   for (const file of changed) console.log(`  ${file}`);
+  // What this run will compare against, printed before the compiler rather than after the verdict:
+  // a count is only readable next to the file it was compared with, and the file used to be
+  // settable by an inherited `UNCOMPARED_BASELINE` with nothing in the run saying so. Printed here
+  // so it is named on every run that gets this far, including one the compiler aborts - the ground
+  // belongs to the run, not to the branch of it that happened to read the file.
+  console.log(`  uncompared baseline: ${BASELINE_PATH}`);
 
   generate();
   writeTempConfig(changed);
@@ -505,7 +534,7 @@ const main = () => {
   if (added.length === 0) {
     // Read before anything is printed: a missing baseline is a no-result, and a run that printed a
     // clean verdict and then failed would be the same sentence nobody reads, one line earlier.
-    const recorded = readUncomparedBaseline(process.env.UNCOMPARED_BASELINE || path.join(ROOT, UNCOMPARED_BASELINE));
+    const recorded = readUncomparedBaseline(BASELINE_PATH);
     console.log(
       verdictLine({ changedCount: changed.length, scopedCount: scoped.length, outside, outsideFiles, outsideInDiff, recorded }),
     );
@@ -521,16 +550,16 @@ const main = () => {
           ? `UNCOMPARED_NEW     ${finding.file}  ${finding.actual} error(s), and the baseline has no entry for this file`
           : finding.kind === "grew"
             ? `UNCOMPARED_GREW    ${finding.file}  ${finding.actual} error(s), baseline records ${finding.recorded}`
-            : `UNCOMPARED_SHRANK  ${finding.file}  ${finding.actual} error(s), baseline records ${finding.recorded} - lower the entry in ${UNCOMPARED_BASELINE}`;
+            : `UNCOMPARED_SHRANK  ${finding.file}  ${finding.actual} error(s), baseline records ${finding.recorded} - lower the entry in ${BASELINE_LABEL}`;
         console.error(`  ${line}`);
       }
       console.error(
-        `${findings.length} file(s) in the uncompared set moved against ${UNCOMPARED_BASELINE}. That set is debt in files the changed specs import: it is named in the verdict line and never compared, so this is the one place it is measured. Fix the errors, or change the recorded count in a commit that says why.`,
+        `${findings.length} file(s) in the uncompared set moved against ${BASELINE_LABEL}. That set is debt in files the changed specs import: it is named in the verdict line and never compared, so this is the one place it is measured. Fix the errors, or change the recorded count in a commit that says why.`,
       );
       return 1;
     }
     if (outside > 0) {
-      console.log(`uncompared-imports: ${outsideFiles.length} file(s) with ${outside} error(s), every one at its recorded count in ${UNCOMPARED_BASELINE}`);
+      console.log(`uncompared-imports: ${outsideFiles.length} file(s) with ${outside} error(s), every one at its recorded count in ${BASELINE_LABEL}`);
     }
     return 0;
   }

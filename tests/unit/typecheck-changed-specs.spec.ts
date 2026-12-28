@@ -151,6 +151,37 @@ describe("typecheck-changed-specs", () => {
     }
   }, 20000);
 
+  it("names the baseline it compared against, and refuses a --baseline with no path", () => {
+    // The count a run reports is only readable next to the file it was compared with, and that file
+    // used to be settable by an inherited `UNCOMPARED_BASELINE` with nothing in the run saying so.
+    // It is a flag now, named on every run, and a flag with nothing after it is refused rather than
+    // read as the pinned file - the shape the other arguments already take.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "uncompared-named-"));
+    const baselinePath = path.join(dir, "named-baseline.json");
+    fs.writeFileSync(baselinePath, JSON.stringify({ files: { "tests/unit/a.spec.ts": 1 } }));
+    const specPath = path.join(ROOT, "tests/unit/zz-baseline-named.spec.ts");
+    fs.writeFileSync(specPath, 'it("pins", () => { expect(1).toBe(1); });\n');
+    try {
+      const run = spawnSync(
+        process.execPath,
+        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-baseline-named.spec.ts", "--baseline", baselinePath],
+        { cwd: ROOT, encoding: "utf8" },
+      );
+      expect(run.stdout).toContain(`uncompared baseline: ${baselinePath}`);
+
+      const empty = spawnSync(
+        process.execPath,
+        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-baseline-named.spec.ts", "--baseline"],
+        { cwd: ROOT, encoding: "utf8" },
+      );
+      expect(empty.status).toBe(2);
+      expect(empty.stderr).toContain("--baseline needs a path");
+    } finally {
+      fs.rmSync(specPath, { force: true });
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("names the heap this step was started with when the compile is killed, not a number of its own", () => {
     // The property is the number a reader is told to re-run with after a compile dies. It has to be
     // the flag this process was actually started with: the step runs at 6144 in CI, and a message
@@ -333,8 +364,8 @@ describe("typecheck-changed-specs", () => {
       fs.writeFileSync(baselinePath, JSON.stringify({ files: { "tests/fixtures/zz-touched-recorded-import.ts": 1 } }));
       const run = spawnSync(
         process.execPath,
-        ["scripts/typecheck-changed-specs.js", "--base", "HEAD"],
-        { cwd: ROOT, encoding: "utf8", env: { ...process.env, UNCOMPARED_BASELINE: baselinePath } },
+        ["scripts/typecheck-changed-specs.js", "--base", "HEAD", "--baseline", baselinePath],
+        { cwd: ROOT, encoding: "utf8" },
       );
       // Both files are untracked, so both are in the touched set; the error is outside the compiled
       // spec and in a file this branch changes, and the baseline records it at that count.
@@ -374,8 +405,8 @@ describe("typecheck-changed-specs", () => {
       fs.writeFileSync(baselinePath, JSON.stringify({ files: { "tests/unit/zz-exit-code-pin-import.ts": 1 } }));
       const run = spawnSync(
         process.execPath,
-        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-exit-code-pin.spec.ts"],
-        { cwd: ROOT, encoding: "utf8", env: { ...process.env, UNCOMPARED_BASELINE: baselinePath } },
+        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-exit-code-pin.spec.ts", "--baseline", baselinePath],
+        { cwd: ROOT, encoding: "utf8" },
       );
       // The error is in the imported file, so the run counts it and does not say clean. (Naming
       // the file is a separate cut; this case is about the exit code only, and asserting the name
@@ -412,8 +443,8 @@ describe("typecheck-changed-specs", () => {
       fs.writeFileSync(baselinePath, JSON.stringify({ files: { "tests/fixtures/zz-evidence-uncompared-import.ts": 1 } }));
       const run = spawnSync(
         process.execPath,
-        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-evidence-uncompared.spec.ts", "--evidence-out", evidencePath],
-        { cwd: ROOT, encoding: "utf8", env: { ...process.env, UNCOMPARED_BASELINE: baselinePath } },
+        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-evidence-uncompared.spec.ts", "--evidence-out", evidencePath, "--baseline", baselinePath],
+        { cwd: ROOT, encoding: "utf8" },
       );
       // Imported debt, none of it in a file the run was told about: the run exits 0 and the file now
       // carries the count, the files, and an empty inDiff - so a consumer can tell the two apart.
@@ -447,8 +478,8 @@ describe("typecheck-changed-specs", () => {
     try {
       const run = spawnSync(
         process.execPath,
-        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-uncompared-new.spec.ts"],
-        { cwd: ROOT, encoding: "utf8", env: { ...process.env, UNCOMPARED_BASELINE: baselinePath } },
+        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-uncompared-new.spec.ts", "--baseline", baselinePath],
+        { cwd: ROOT, encoding: "utf8" },
       );
       expect(run.status).toBe(1);
       expect(run.stderr).toContain("UNCOMPARED_NEW");
@@ -471,8 +502,8 @@ describe("typecheck-changed-specs", () => {
     try {
       const run = spawnSync(
         process.execPath,
-        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-uncompared-missing.spec.ts"],
-        { cwd: ROOT, encoding: "utf8", env: { ...process.env, UNCOMPARED_BASELINE: path.join(os.tmpdir(), `no-such-baseline-${process.pid}.json`) } },
+        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-uncompared-missing.spec.ts", "--baseline", path.join(os.tmpdir(), `no-such-baseline-${process.pid}.json`)],
+        { cwd: ROOT, encoding: "utf8" },
       );
       expect(run.status).toBe(2);
       expect(run.stderr).toContain("could not be read");

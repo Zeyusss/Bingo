@@ -55,6 +55,24 @@ it("reds a needsCase entry that names a helper its file does not call", () => {
   expect(body.problems.join("\n")).not.toMatch(/does not exist|calls no guard|no pinnedNeedsCase/);
 });
 
+it("names the root it walked, and the name moves with the root it was pointed at", () => {
+  // The check takes `--root`, so a run can be pointed at a tree that is not the repository's. Before
+  // this line a run said how many files it found and never which tree it found them in, so a green
+  // over a fixture and a green over the tree read the same. Two roots, because one root asserted
+  // twice is also what a hard-coded line passes.
+  const first = makeTree({ helpers: ["sameNumberAsRead"], specs: [], needsCase: true });
+  const second = makeTree({ helpers: ["sameNumberAsRead"], specs: [], needsCase: true });
+
+  const { body } = run(first);
+  expect(body.root).toBe(first);
+  expect(run(second).body.root).toBe(second);
+
+  const printed = (root: string) =>
+    spawnSync(process.execPath, [script, "--strict", "--root", root], { cwd: repoRoot, encoding: "utf8" }).stdout;
+  expect(printed(first)).toContain(`walked ${first}`);
+  expect(printed(second)).toContain(`walked ${second}`);
+});
+
 it("is green on the same tree when the entry names the helper the file calls", () => {
   const root = makeTree({ helpers: ["sameNumberAsRead"], specs: [], needsCase: true });
   const { status, body } = run(root);

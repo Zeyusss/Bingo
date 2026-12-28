@@ -206,6 +206,10 @@ const main = () => {
     `unread input fields: ${files} file(s), ${parametersSeen} inline input(s) examined; ` +
       `${unread.length} undeclared unread field(s), ${refused.length} undeclared refusal(s)`,
   );
+  // The ground this run walked, on every run rather than only when it was redirected: "every check
+  // exited 0" is a statement about a population, and a reader has to be able to see which one
+  // without reconstructing the command line.
+  console.log(`  walked ${ROOTS.join(", ")}; allow ${ALLOW}`);
   // Nothing examined is a refusal: a walk that measured nothing is not a clean tree, and this is the
   // count-guard lesson - a gate that passes when it saw nothing reports green over the thing it exists for.
   if (files === 0 || parametersSeen === 0) {
