@@ -430,14 +430,33 @@ jobs:
       # generated the client and asserted it itself and passed. This makes the next
       # occurrence name this step instead of a spec.
       #
-      # The generate is not moved: an assert names the cause, a move hides it. The path is
-      # the one the typecheck job proves is load-bearing, so the two jobs assert the same
-      # artifact. Whether the client was built from THIS schema is typecheck's canary
-      # (`shopReviws`), not this step's: a stale client has this file too.
+      # It checks two things, because they are two failures. `index.d.ts` is the types the
+      # generate writes; `default.js` is what `@prisma/client` actually requires, and its
+      # absence is the whole of `Cannot find module '.prisma/client/default'`. The first
+      # version of this step asserted only the types file, and on 28 Dec a `main` run passed
+      # it and then red twelve specs with that module error - the types were there and the
+      # runtime entry was not, so the check that exists to name this step named the specs.
+      # Measured on that tree: with `default.js` moved aside, the file test still passes and
+      # `require("@prisma/client")` fails with the same string the log carried.
+      #
+      # What it does not say is why the file went missing. A generate killed mid-write, a
+      # half-applied cache and a race all look the same from here, and this is written to
+      # catch all three rather than to diagnose one of them.
+      #
+      # The generate is not moved: an assert names the cause, a move hides it. Whether the
+      # client was built from THIS schema is typecheck's canary (`shopReviws`), not this
+      # step's: a stale client loads too.
       - name: The Prisma client is generated where @prisma/client looks for it
         run: |
           test -f node_modules/.prisma/client/index.d.ts || {
             echo "::error::npx prisma generate printed success but node_modules/.prisma/client/index.d.ts is missing, so every spec that imports @prisma/client fails at module load. The generate step above wrote nothing; re-run it, and if it still writes nothing the runner's node_modules is the fault rather than this tree."
+            exit 1
+          }
+          # The types being present is not the client loading. `@prisma/client` requires
+          # `.prisma/client/default`, and that file missing is the whole of the error every
+          # spec then reports at module load.
+          node -e 'require("@prisma/client")' || {
+            echo "::error::node_modules/.prisma/client/index.d.ts is present, so the generate wrote something, but requiring @prisma/client fails: the runtime entry it loads (node_modules/.prisma/client/default.js) is missing or unreadable. Every spec that imports the client will fail at module load with \"Cannot find module '.prisma/client/default'\", which reads as a dozen failing specs rather than as one workspace missing a file. Re-run npx prisma generate; if the file is still absent, the runner's node_modules is the fault rather than this tree."
             exit 1
           }
 
