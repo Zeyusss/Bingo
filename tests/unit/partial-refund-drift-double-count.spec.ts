@@ -123,6 +123,9 @@ describe("the note's two readings, driven", () => {
         { refundId: null, amountMinor: 2000, landedMinor: 2000, paymentIntentId: PAYMENT },
       ],
       amountMinor: 2000,
+      // The claim's question, named: this arm asks whether the figure that MOVED is already
+      // counted. Without the field the call does not compile, which is the point of naming it.
+      match: "moved",
     });
 
     expect(candidates).toHaveLength(1);

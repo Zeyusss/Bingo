@@ -796,6 +796,9 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
     const candidates = movementCandidatesByAmount({
       movements,
       amountMinor: input.amountMinor,
+      // The failure's own figure: an entry answers with the refund's `refundMinor` when it names
+      // one, and with what it moved for the entries written before that field existed.
+      match: "refund",
     });
     // Its own write, so a redelivery of the failure adds nothing - and the decision is made from the
     // row this transaction read rather than from a where clause, for the reason the raise path above
@@ -1602,6 +1605,16 @@ export const raiseRefundedMinorToTotal = async (input: {
   /** The provider refunds this raise counts; the write refuses ids already counted or failed. */
   refundIds?: string[] | null;
   /**
+   * What the refund itself was for, when the caller knows it.
+   *
+   * The movement this raise records carries what moved ON THE ORDER, which the room left caps; a
+   * failure names the refund's own figure, and the two differ exactly when the refund was larger
+   * than the room. Carried so the release can match the failure's number instead of the capped one.
+   * Optional, because two of the three callers hold the refund's ids without its amount, and a
+   * figure invented there would be worse than an entry that says it does not know.
+   */
+  refundMinor?: number | null;
+  /**
    * The payment the money moved on. The movement this raise records carries it (see
    * settledRefundMovement), as the only identity an entry with no refund id has: the release matches
    * such an entry on payment and amount rather than on the amount alone. The charge's cumulative
@@ -1728,6 +1741,7 @@ export const raiseRefundedMinorToTotal = async (input: {
   const movement = settledRefundMovement({
     refundId: wantedIds.length === 1 ? wantedIds[0] : null,
     amountMinor: movedMinor,
+    refundMinor: input.refundMinor ?? null,
     landedMinor: marker.settledMinor,
     // The payment this money moved on, when the caller brought one. It is the only identity an
     // id-less entry has: this raise names no single refund when the allocation branch placed a
