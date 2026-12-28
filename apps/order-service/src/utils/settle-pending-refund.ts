@@ -13,7 +13,7 @@ import { buyerRefundCopy, refundMethodFor, type BuyerRefundState, type SettleSta
 import { notifyAdminRefundNeedsManual as notifyAdminRefundNeedsManualNotification } from './refund-notifications';
 import type { AmountRefusal, RefundIssuedAnswer, RefundManualReason, RefundProviderState } from './processRefund';
 import { refundPromiseKey } from '@packages/utils/refund-promise-key';
-import { refusalStampOf } from '@packages/utils/refund-refusal';
+import { refusalStampOf, refundRefusalKindOf } from '@packages/utils/refund-refusal';
 import { readOrderLog } from "./order-log-rows";
 import { isSendableRefundMinor } from "@packages/utils/cancel-refusal";
 import { stateOf } from "@packages/utils/refund-in-flight";
@@ -1558,14 +1558,27 @@ export const settlePendingRefund = async (
     const manualBeforeMinor = Math.max(0, Math.round(Number(order.refundedMinor ?? 0)));
     const manualMovementMinor =
       manualFigureMinor === null ? 0 : Math.max(0, manualFigureMinor - manualBeforeMinor);
-    // Why this row is in the queue, in this arm's own words - substituted rather than prepended when
-    // the row arrived with a refusal, because this arm's own sentence is false on a row the provider
-    // refused: it says the provider had nothing to refund, where the refusal is that it would not
-    // send one. The unpriced arm prepends, and can, because "no amount was ever recorded" is true
-    // beside a refusal.
+    // WHAT THIS PASS SAW, not only what the row arrived with. The harmless sentence below says the
+    // provider had nothing to refund, and that is true only when nobody refused: this arm is where
+    // every answer it does not special-case lands, and two of those answers are refusals - a check
+    // the provider will not let be read, which arrives as a result rather than a throw, and a row
+    // that arrived carrying a refusal kind with no stamp, which is the shape the cancel door writes.
+    // Asked once, here, so the note, the log, the admin message and its title cannot disagree about
+    // which fact happened.
+    const refusalHere =
+      Boolean(refusalStamp) ||
+      Boolean(refundRefusalKindOf(order as any)) ||
+      result.manualReason === "provider-unreadable-permanent" ||
+      result.manualReason === "provider-partial" ||
+      result.manualReason === "provider-unattributable" ||
+      result.manualReason === "provider-refused-send";
+    // The provider's answer leads, and "did not send a refund" replaces "has nothing to refund":
+    // the first is a fact about what happened, the second a claim about what was owed that this
+    // arm's own answer may contradict. What survives from the old sentence is the honest clause -
+    // that the answer does not establish the buyer was ever charged.
     const manualNothingToRefundNote = cash
       ? 'The money for this order was collected in cash, so no payment provider will refund it; a person has to hand it back and record it.'
-      : `The payment provider has nothing to refund for this order (${result.message}). That answer does not establish that the buyer was ever charged, so nothing is recorded as refunded or owed until a person checks.`;
+      : `The payment provider did not send a refund for this order: ${result.message} That answer does not establish that the buyer was ever charged, so nothing is recorded as refunded or owed until a person checks.`;
     // The write and the log entry that says what the write says, in one commit. The claim is
     // written as a literal at the call: the refund-status census reads the data object it is
     // handed, and a claim built in a const and passed by name is a write that census cannot see.
@@ -1605,7 +1618,7 @@ export const settlePendingRefund = async (
                 refundSettledBaseMinor: Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0))),
               }
             : {}),
-          refundNote: refusalStamp ? PROVIDER_REFUSED_REFUND_NOTE : manualNothingToRefundNote,
+          refundNote: refusalHere ? PROVIDER_REFUSED_REFUND_NOTE : manualNothingToRefundNote,
         },
       });
       if (written.count !== 1) return written;
@@ -1643,16 +1656,24 @@ export const settlePendingRefund = async (
     if (markedManual.count !== 1) return { state: 'skipped' };
 
     deps.logger.error(
-      `[order-lifecycle] Order ${order.id} has nothing to refund at the provider (${result.message}); marked refundStatus "manual"${
+      `[order-lifecycle] Order ${order.id} ${
+        refusalHere
+          ? `was refused a refund by the payment provider (${result.message})`
+          : `had no refund sent at the provider (${result.message})`
+      }; marked refundStatus "manual"${
         cash ? ' with the amount recorded as owed' : ' with whatever amounts it already carried left untouched'
       }.`,
     );
     await notifyAdminRefundNeedsManual(
       cash
         ? `Order ${order.id} was cancelled and its money was collected in cash, so there is nothing for the payment provider to refund. A person has to hand the cash back to the buyer and record it.`
-        : `Order ${order.id} was cancelled and the payment provider has nothing to refund for it (${result.message}). That answer does not establish that the buyer was charged, so check before settling anything: the order records no refund and nothing as owed.`,
+        : refusalHere
+          ? `Order ${order.id} was cancelled and the payment provider refused the refund: ${result.message} Check the provider's dashboard before settling anything: the order records no refund and nothing as owed.`
+          : `Order ${order.id} was cancelled and the payment provider did not send a refund: ${result.message} That answer does not establish that the buyer was charged, so check before settling anything: the order records no refund and nothing as owed.`,
       // "Check before settling" is not "settle this", and the title says which it is.
-      'Cancelled order: no refund at the provider - check before settling',
+      refusalHere
+        ? 'Cancelled order: the provider refused the refund - check before settling'
+        : 'Cancelled order: no refund was sent - check before settling',
     );
     // A card order gets no buyer message here. The manual promise ("you will still be
     // refunded") commits the platform to money this branch cannot show is owed, and the

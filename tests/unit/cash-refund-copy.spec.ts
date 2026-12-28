@@ -102,7 +102,7 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
   refundStateAtProvider: (...a: any[]) => mockRefundState(...a),
 }));
 
-import { settlePendingRefund } from "../../apps/order-service/src/utils/settle-pending-refund";
+import { settlePendingRefund, PROVIDER_REFUSED_REFUND_NOTE } from "../../apps/order-service/src/utils/settle-pending-refund";
 import { sameNumberAsRead } from "../../apps/order-service/src/utils/order-refund-record";
 import { refundableFrom } from "../../apps/order-service/src/utils/settle-pending-refund";
 import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
@@ -196,7 +196,12 @@ describe("a cash order is told about cash", () => {
 
     // The admin: hand the cash back and record it, not "check Stripe".
     expect(admin.message).toContain("hand the cash back");
-    expect(admin.message).not.toContain("payment provider has nothing to refund");
+    // Converted from a negative to an exact sentence when the card wording changed: a
+    // `not.toContain` on a phrase the source no longer writes cannot fail, so it stops guarding
+    // anything. This pins the cash sentence itself, which is the branch this case is about.
+    expect(admin.message).toBe(
+      "Order order-cod was cancelled and its money was collected in cash, so there is nothing for the payment provider to refund. A person has to hand the cash back to the buyer and record it.",
+    );
     expect(admin.message).not.toContain("Check Stripe");
 
     // The queue row says the same thing, because that is what a person reads.
@@ -221,7 +226,9 @@ describe("a cash order is told about cash", () => {
       }),
     );
     expect(row.data.refundNote).toContain("collected in cash");
-    expect(row.data.refundNote).not.toContain("payment provider has nothing to refund");
+    expect(row.data.refundNote).toBe(
+      "The money for this order was collected in cash, so no payment provider will refund it; a person has to hand it back and record it.",
+    );
   });
 
   // The other operator-facing cash branch: an order that has sat pending for more
@@ -385,7 +392,10 @@ describe("a cash order is told about cash", () => {
     // The arm's own sentence, written at this site: calling the provider rules out the unpriced arm,
     // but only this distinguishes the arm from any future one that also calls the provider and writes
     // `manual`.
-    expect(row.data.refundNote).toContain("nothing to refund");
+    // The row arrived carrying the refusal, so the refusal sentence is what it says - not the
+    // harmless one with the refusal in brackets. Reverting `refusalHere` at the note reds this.
+    expect(row.data.refundNote).toBe(PROVIDER_REFUSED_REFUND_NOTE);
+    expect(row.data.refundNote).not.toContain("nothing to refund");
   });
 
   it("tells the admin to hand cash back on the day-old branch, not to check a provider", async () => {

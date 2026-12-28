@@ -78,6 +78,7 @@ import {
   settlePendingRefund,
 } from "../../apps/order-service/src/jobs/order-lifecycle.job";
 import {
+  PROVIDER_REFUSED_REFUND_NOTE,
   UNVERIFIED_REFUND_ESCALATED_NOTE,
   UNVERIFIED_REFUND_NOTE,
   refundVerifyPatienceMs,
@@ -1023,8 +1024,11 @@ describe("settlePendingRefund", () => {
     });
     expect(cardWrite.data).toMatchObject({
       refundStatus: "manual",
+      // The provider's answer leads and "did not send a refund" replaces "has nothing to refund":
+      // the first is what happened, the second a claim about what was owed. The honest clause - that
+      // the answer does not establish the buyer was charged - is the part that survives.
       refundNote:
-        "The payment provider has nothing to refund for this order (No paymentIntentId on record — process refund manually in Stripe dashboard.). That answer does not establish that the buyer was ever charged, so nothing is recorded as refunded or owed until a person checks.",
+        "The payment provider did not send a refund for this order: No paymentIntentId on record — process refund manually in Stripe dashboard. That answer does not establish that the buyer was ever charged, so nothing is recorded as refunded or owed until a person checks.",
     });
     // Left untouched rather than written null: this branch is not the only writer, and
     // `refundedMinor` is the cap the next decision reads.
@@ -1035,8 +1039,49 @@ describe("settlePendingRefund", () => {
     // "check", not "settle", because this branch does not establish that the buyer was
     // charged and a settlement here pays money nobody can show is owed.
     expect(titles(deps)).toEqual([
-      "Cancelled order: no refund at the provider - check before settling",
+      "Cancelled order: no refund was sent - check before settling",
     ]);
+  });
+
+  it("tells the admin the provider refused, on a row that arrived carrying the refusal", async () => {
+    // The shape the cancel door writes for a check the provider will not let be read: `manual` with
+    // no stamp and the kind saying which refusal it was. This arm is where every answer it does not
+    // special-case lands, so before this cut the admin read "nothing to refund" - the harmless fact -
+    // over an answer that was a refusal, and the row's own note said the same. The message is the
+    // subject of the row rather than a bystander, so it is asserted here rather than assumed.
+    const answer =
+      "The payment provider refused the refund-state check (a permanent failure, not an outage), so nobody can say whether a refund already exists for this order.";
+    const deps = makeDeps({
+      processRefund: jest.fn().mockResolvedValue({
+        refunded: false,
+        pending: false,
+        manual: true,
+        manualReason: "provider-unreadable-permanent",
+        message: answer,
+      }),
+    });
+    const result = await settlePendingRefund(
+      makeOrder({ refundStatus: "pending", refundProviderRefusedAt: null, refundRefusalKind: "refused_check" }),
+      deps,
+    );
+
+    expect(result.state).toBe("manual");
+    const [message] = messages(deps);
+    // The leading clause is asserted in full, not by a phrase the answer itself also contains: the
+    // answer says "refused the refund-state check", so `toContain("refused the refund")` passed on
+    // the harmless branch too - measured, and it is why this reads the clause rather than a word.
+    expect(message).toContain(
+      "Order order-1 was cancelled and the payment provider refused the refund:",
+    );
+    expect(message).toContain(answer);
+    expect(message).not.toContain("did not send a refund");
+    expect(message).not.toContain("has nothing to refund");
+    expect(titles(deps)).toEqual([
+      "Cancelled order: the provider refused the refund - check before settling",
+    ]);
+    // And the row says the same thing, because the queue reads the note rather than the notice.
+    const [cardWrite] = decisionWrites(deps);
+    expect(cardWrite.data.refundNote).toBe(PROVIDER_REFUSED_REFUND_NOTE);
   });
 });
 
