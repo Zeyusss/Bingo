@@ -128,6 +128,41 @@ describe("the scanner", () => {
     expect(labelsCarried(sort)).toBe(0);
   });
 
+  it("keeps a four-label mapping under the threshold, which is the point of the threshold", () => {
+    // Four of the twenty-five is a mapping, not a second list: a picker that offers four categories
+    // is a screen with a smaller list, and the guard must not red it. The threshold is what keeps
+    // the noise out of the signal, and this is the case that says so rather than leaving it to the
+    // constant's comment.
+    const four = `const c = [\n${LABELS.slice(0, 4).map((l) => `  { value: "x", label: "${l}" },`).join("\n")}\n];`;
+    expect(labelsCarried(four)).toBe(4);
+    expect(labelsCarried(four)).toBeLessThan(SECOND_COPY_THRESHOLD);
+  });
+
+  it("finds a copy written in a .js file, because the walk takes that extension", () => {
+    // A helper written in plain JavaScript is a file a copy can live in, and the first version of
+    // this scan never opened one. The tree is built here rather than taken from the repository, so
+    // the case is about the walk and the counter rather than about today's files.
+    const dir = fs.mkdtempSync(path.join(require("os").tmpdir(), "category-copy-"));
+    try {
+      const copy = `export const c = [\n${LABELS.slice(0, 6).map((l) => `  "${l}",`).join("\n")}\n];\n`;
+      fs.writeFileSync(path.join(dir, "categories.js"), copy);
+      const found = walk(dir).map((file) => ({ file: path.basename(file), count: labelsCarried(fs.readFileSync(file, "utf8")) }));
+      expect(found).toEqual([{ file: "categories.js", count: 6 }]);
+      expect(found.filter((entry) => entry.count >= SECOND_COPY_THRESHOLD)).toHaveLength(1);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("walks scripts as well as the two app trees", () => {
+    // The scan's own call site is three walks, and `scripts/` is one of them: a deploy helper holding
+    // a copy is as much a second list as a screen holding one. Asserted against the repository's own
+    // tree, because a temporary one would only prove the walk is generic.
+    const scripts = walk(path.join(ROOT, "scripts"));
+    expect(scripts.length).toBeGreaterThan(0);
+    expect(scripts.some((file) => file.endsWith(".mjs"))).toBe(true);
+  });
+
   it("takes every extension a module can be written in, and no spec", () => {
     for (const file of ["a.ts", "a.tsx", "a.js", "a.jsx", "a.mjs", "scripts/a.js"]) {
       expect(isScanned(file)).toBe(true);
