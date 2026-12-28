@@ -206,6 +206,11 @@ const orderEvents = () =>
     .map(([args]: any[]) => args?.data)
     .filter((data: any) => data && data.kind === "refund_settled");
 
+// The order's movement log, which `recordRefundMovementIn` appends: a `refund_committed` or a
+// `refund_released` with the amount that actually moved. A row that moves nothing appends neither.
+const movementEvents = () =>
+  orderEventRows.filter((row) => row?.kind === "refund_committed" || row?.kind === "refund_released");
+
 const settlementEvents = () =>
   db.__tx.case_events.create.mock.calls
     .map(([args]: any[]) => args?.data)
@@ -657,4 +662,43 @@ it("refuses to commit the payout when the append's claim misses", async () => {
   // transaction's own - the ledger row, the cleared columns and the case event go back with the error -
   // and the throw is the only thing standing between a payout and a log that does not carry it.
   expect(settlementDebits()).toHaveLength(1);
+});
+
+// Row 3562's last clause, through the settled arm of the settle door: a row already carrying more
+// than the order total. The committed figure this write leaves is
+// `max(reserved - settledSinceDecision, markerAfter)` (case-decision.ts:1461). On a row past the
+// total the second term is the larger one, so nothing comes off and nothing is logged - the figure
+// is not taken below money that moved, and there is no release to record. What the row carries
+// afterwards is the assertion; the argument the caller passed says nothing about it.
+describe("a hand payout on a row already past the order total", () => {
+  it("settles at the marker the payout leaves, and logs the raise it took", async () => {
+    // Past the total in both figures: 1,200.00 committed and 1,100.00 already moved on a 1,000.00
+    // order. The subtraction `reserved - settledSinceDecision` gives 1,200.00 here, and the marker
+    // this payout leaves is 1,400.00 - so the clamp at case-decision.ts:1461 is the term that
+    // decides the row, and it decides it upwards.
+    readAs({
+      ...orderRow,
+      refundedMinor: 1_200_00,
+      refundSettledMinor: 1_100_00,
+      refundSettledBaseMinor: 1_100_00,
+    });
+
+    const result = await settle();
+
+    expect(result).toEqual({ ok: true });
+    expect(settlementDebits()).toHaveLength(1);
+    expect(settlementDebits()[0].amountMinor).toBe(300_00);
+    const close = db.__tx.orders.updateMany.mock.calls
+      .map(([args]: any[]) => args?.data)
+      .find((data: any) => data?.refundStatus === "refunded");
+    // The row carries the marker this write leaves, not the subtraction: 1,400.00.
+    expect(close.refundedMinor).toBe(1_400_00);
+    // And the log says the committed figure moved up by 200.00, because it did. A write that
+    // lowered the figure instead would leave the fold and the column disagreeing about money
+    // that has already moved.
+    const movements = movementEvents();
+    expect(movements).toHaveLength(1);
+    expect(movements[0].kind).toBe("refund_committed");
+    expect(movements[0].data.amountMinor).toBe(200_00);
+  });
 });
