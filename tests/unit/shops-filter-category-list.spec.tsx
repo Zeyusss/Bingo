@@ -87,6 +87,25 @@ const walk = (dir: string, out: string[] = []): string[] => {
 };
 
 /**
+ * The files the scan reads: both app trees, `packages/`, and `scripts/`.
+ *
+ * One composition rather than three spreads at the call site, so the case that says "`scripts/` is
+ * walked" asserts the list the scan actually reads. Written as three spreads inside `scanFiles()`,
+ * it asserted `walk()` handed `scripts/` and nothing tied the scan to it: deleting the third spread
+ * left every case in this file green.
+ *
+ * Memoised because two cases ask it: the walk reads every scanned file under three trees - 37s cold
+ * here, under a second once the page cache is warm - and paying that twice in one file is a cost
+ * with no assertion behind it.
+ */
+let scanCache: string[] | null = null;
+const scanFiles = (): string[] => (scanCache ??= [
+  ...walk(path.join(ROOT, "apps")),
+  ...walk(path.join(ROOT, "packages")),
+  ...walk(path.join(ROOT, "scripts")),
+]);
+
+/**
  * Files that carry several canonical labels and are not a second copy of this list.
  *
  * Declared by path with the reason, rather than by widening the threshold: a threshold high enough to
@@ -126,6 +145,46 @@ describe("the scanner", () => {
   it("does not mistake a list of other options for the categories", () => {
     const sort = `[{ value: "relevance", label: "Most Relevant" }, { value: "newest", label: "Newest First" }]`;
     expect(labelsCarried(sort)).toBe(0);
+  });
+
+  it("keeps a four-label mapping under the threshold, which is the point of the threshold", () => {
+    // Four of the twenty-five is a mapping, not a second list: a picker that offers four categories
+    // is a screen with a smaller list, and the guard must not red it. The threshold is what keeps
+    // the noise out of the signal, and this is the case that says so rather than leaving it to the
+    // constant's comment.
+    const four = `const c = [\n${LABELS.slice(0, 4).map((l) => `  { value: "x", label: "${l}" },`).join("\n")}\n];`;
+    // One assertion, so this case is the threshold's and not a second copy of the counter: the
+    // counter has its own cases above, and a count here made this case red under a counter mutation
+    // that says nothing about the threshold. What is left pins the threshold from below - raise it
+    // to four and this reds, which is the only way a constant gets held.
+    expect(labelsCarried(four)).toBeLessThan(SECOND_COPY_THRESHOLD);
+  });
+
+  it("finds a copy written in a .js file, because the walk takes that extension", () => {
+    // A helper written in plain JavaScript is a file a copy can live in, and the first version of
+    // this scan never opened one. The tree is built here rather than taken from the repository, so
+    // the case is about the walk and the counter rather than about today's files.
+    const dir = fs.mkdtempSync(path.join(require("os").tmpdir(), "category-copy-"));
+    try {
+      const copy = `export const c = [\n${LABELS.slice(0, 6).map((l) => `  "${l}",`).join("\n")}\n];\n`;
+      fs.writeFileSync(path.join(dir, "categories.js"), copy);
+      const found = walk(dir).map((file) => ({ file: path.basename(file), count: labelsCarried(fs.readFileSync(file, "utf8")) }));
+      expect(found).toEqual([{ file: "categories.js", count: 6 }]);
+      expect(found.filter((entry) => entry.count >= SECOND_COPY_THRESHOLD)).toHaveLength(1);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("walks scripts as well as the two app trees", () => {
+    // Asserted on `scanFiles()`, the list the scan reads, not on `walk()` handed `scripts/`: a deploy
+    // helper holding a copy is as much a second list as a screen holding one, and the thing that has
+    // to be true is that the scan includes that tree. Against the repository's own tree, because a
+    // temporary one would only prove the walk is generic.
+    const scriptsDir = path.join(ROOT, "scripts") + path.sep;
+    const underScripts = scanFiles().filter((file) => file.startsWith(scriptsDir));
+    expect(underScripts.length).toBeGreaterThan(0);
+    expect(underScripts.some((file) => file.endsWith(".mjs"))).toBe(true);
   });
 
   it("takes every extension a module can be written in, and no spec", () => {
@@ -169,11 +228,7 @@ describe("the category list has one home", () => {
   });
 
   it("finds no second copy anywhere in apps, packages or scripts", () => {
-    const files = [
-      ...walk(path.join(ROOT, "apps")),
-      ...walk(path.join(ROOT, "packages")),
-      ...walk(path.join(ROOT, "scripts")),
-    ];
+    const files = scanFiles();
     const allowed = new Set(ALLOWED.map((entry) => entry.file));
     const copies = files
       .map((file) => ({ file: path.relative(ROOT, file), count: labelsCarried(fs.readFileSync(file, "utf8")) }))
