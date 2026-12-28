@@ -1286,6 +1286,13 @@ export const settlePendingRefund = async (
         // writing null here was a claim about the row's history the pass never read; with `manual`
         // beside it, the stamp is what the buyer's refusal sentence is derived from.
         refundProviderRefusedAt: refusalStamp,
+        // And the kind it arrived with, carried for the same reason: the stamp is written by a refused
+        // send and by a refused check alike, so a row that keeps its stamp and loses its kind reads as a
+        // refused SEND - the check's sentence on this arm's note above would then be unreachable, and the
+        // buyer told a request was refused that this pass never made. The other two hand-over arms in
+        // this file carry it the same way; this one did not, which RS5 in
+        // `scripts/check-refund-status-one-writer.js` found on its first run.
+        refundRefusalKind: refusalStamp ? ((order as any).refundRefusalKind ?? null) : null,
         refundNote: refusalStamp
           ? 'The payment provider refused this refund permanently, and the order records no figure a refund can be priced from, so nothing was sent: record the amount before it is settled.'
           : unpricedNote,

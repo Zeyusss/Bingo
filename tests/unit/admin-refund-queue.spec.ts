@@ -1745,6 +1745,36 @@ describe("which queue rows a person can settle", () => {
     expect(row.canConfirmProvider).toBe(false);
   });
 
+  it("asks the query for the refusal kind its note is chosen from", async () => {
+    // The three cases above set the kind on the row the mocked read resolves, and a mock answers the
+    // whole row whatever the query selected - so they prove the reader and cannot prove the query.
+    // This one reads the select the handler actually passed, which is the half that was missing: with
+    // the column dropped, every note case above stays green and the queue still prints the send's
+    // line for a refused check, because `refundRefusalKindOf` is handed a row that never carried one.
+    db.orders.findMany.mockResolvedValue([
+      queueRow({
+        refundStatus: "manual",
+        refundOwedMinor: 50000,
+        refundedMinor: 50000,
+        refundProviderRefusedAt: null,
+        refundRefusalKind: "refused_check",
+        paymentIntentId: "pi_readable",
+      }),
+    ]);
+    db.orders.count.mockResolvedValue(1);
+
+    const res = await call();
+
+    const select = db.orders.findMany.mock.calls[0][0].select;
+    expect(select.refundRefusalKind).toBe(true);
+    // The pair, because the kind is only meaningful beside the stamp it belongs to: a select asking
+    // for one and not the other answers half the question, and the note is chosen from both.
+    expect(select.refundProviderRefusedAt).toBe(true);
+    // And the sentence those two columns are for, on the same run: a case that only read the select
+    // could pass on a handler that selected the column and never asked it.
+    expect(body(res).orders[0].providerCheckNote).toBe(REFUND_PROVIDER_REFUSED_NOTE);
+  });
+
   it("leaves a hand refund nobody refused with the ordinary sentence and the control", async () => {
     // The trap in the other direction: cash, `no-provider` and a hand refund nobody refused are all
     // `manual` with a null kind, and none of them may pick up the check sentence. Null means no

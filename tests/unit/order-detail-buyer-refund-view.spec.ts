@@ -21,6 +21,8 @@ jest.mock("@packages/libs/prisma", () => {
 process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "sk_test_placeholder";
 process.env.DATABASE_URL = process.env.DATABASE_URL || "postgresql://u:p@localhost:5432/db";
 
+import { refundStatusOf } from "../../packages/utils/refund-status";
+
 const {
   orderDetailLineView,
   orderDetailSelect,
@@ -33,6 +35,30 @@ const SELLER_ONLY = [
   "refundOwedMinor",
   "refundUnattributedAt",
 ];
+
+it("sends the buyer the refusal kind, so a refused check does not read as a refused send", () => {
+  // The select and the response are the same view for the buyer, so this line is the payload.
+  expect(orderDetailSelect("buyer").refundRefusalKind).toBe(true);
+
+  // And the reader the buyer's page runs over that payload: `refundWordInsteadOfPaid` ->
+  // `refundStatusOf`, which asks `providerRefusedRefund`. A refused CHECK writes the stamp and
+  // `manual` just as a refused send does, so without the kind this answers `manual_refused` and the
+  // buyer is told a send was refused that never happened.
+  const row = {
+    paymentMethod: "card",
+    refundStatus: "manual",
+    refundProviderRefusedAt: new Date("2026-12-05T09:00:00Z"),
+    refundRefusalKind: "refused_check",
+  };
+  expect(refundStatusOf(row as any)).toBe("manual");
+
+  // The second half, and the reason the assertion above is about the select rather than about a
+  // fixture: drop the field - the shape the view had before this cut - and the same row answers the
+  // send's word. So removing the line from the view reds this case, which is what makes it a case
+  // about the query rather than about a row someone typed.
+  const { refundRefusalKind: _dropped, ...withoutKind } = row;
+  expect(refundStatusOf(withoutKind as any)).toBe("manual_refused");
+});
 
 it("gives the buyer the settled refund figure", () => {
   expect(orderDetailLineView("buyer").refundSettledMinor).toBe(true);

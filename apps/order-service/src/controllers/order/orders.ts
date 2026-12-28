@@ -3171,6 +3171,12 @@ export const createOrder = async (
               // old one: neither arm here is a provider refusing this refund, and a stamp left
               // behind would pair with the `manual` arm and tell the buyer a refusal nobody made.
               refundProviderRefusedAt: null,
+              // The kind is the other half of that record and goes with it. Left behind it is the
+              // same defect from the side the stamp cannot cover: `providerRefusalOf` asks the kind
+              // FIRST, so a row whose refusal was erased here would still answer "the provider
+              // refused this", and a refused check would still put the check sentence on a row this
+              // write has just decided nobody refused.
+              refundRefusalKind: null,
               // The "confirm it at the provider" tail is for a refund that is still on its
               // way. A refund that did not go through has nothing at the provider to
               // confirm, so it gets the sentence that names what will actually happen to it.
@@ -4888,8 +4894,14 @@ type ItemFor<A extends OrderAudience> = ByAudience<
   typeof ORDER_ITEM_VIEW
 >[A];
 
+// The buyer arm names every const `orderDetailLineView` spreads for the buyer, and it did not name
+// the refusal view: the spread was there and the type was not, so `refundProviderRefusedAt` - sent to
+// the buyer's page since #2912 - was absent from the type and every reader of it in a spec or a
+// consumer was a compile error waiting for the first one to ask. The cast below hid it, which is the
+// defect this type exists to prevent (see the note above `ByAudience`). A field added to the body
+// without its const here is invisible to the compiler and to every case.
 type RefundFor<A extends OrderAudience> = ByAudience<
-  typeof ORDER_BUYER_REFUND_VIEW & typeof ORDER_BUYER_REFUND_COMMITMENT_VIEW & typeof ORDER_BUYER_REFUND_UNATTRIBUTED_VIEW,
+  typeof ORDER_BUYER_REFUND_VIEW & typeof ORDER_BUYER_REFUND_COMMITMENT_VIEW & typeof ORDER_BUYER_REFUND_UNATTRIBUTED_VIEW & typeof ORDER_BUYER_REFUND_REFUSAL_VIEW,
   typeof ORDER_SELLER_REFUND_VIEW,
   typeof ORDER_ADMIN_CHARGEBACK_LOSS_VIEW & typeof ORDER_ADMIN_REFUND_VIEW & typeof ORDER_ADMIN_RECEIPT_VIEW
 >[A];
@@ -5151,7 +5163,16 @@ const ORDER_BUYER_REFUND_GUARD_VIEW = {
  * the field through that reader and never names the column itself - the same rule the operator
  * copy follows.
  */
-const ORDER_BUYER_REFUND_REFUSAL_VIEW = { refundProviderRefusedAt: true } as const;
+const ORDER_BUYER_REFUND_REFUSAL_VIEW = {
+  refundProviderRefusedAt: true,
+  // The kind travels with the stamp to the buyer too, and only as a select: the page never renders
+  // it. `providerRefusedRefund` asks it to tell a refused send from a refused check, and the buyer's
+  // word is derived from that answer in the browser (`refundWordInsteadOfPaid` -> `refundStatusOf`),
+  // so a payload carrying the stamp and not the kind answers "a send was refused" for a check that
+  // was never sent. Sending the derived word instead would hide the same gap one layer down: the
+  // next sentence added here would have no way to tell which of the two it was given.
+  refundRefusalKind: true,
+} as const;
 
 /**
  * The line view the order DETAIL answers with: the audience's own fields, plus
@@ -5335,7 +5356,14 @@ export const getOrderDetails = async (
         // The admin's own page draws the same second line the admin list does, so the same stamp
         // is read for that audience. Read and turned into a sentence on the server, never sent
         // raw: the page prints what it is sent, exactly as it does with the word above it.
-        ...(audience === "admin" ? { refundProviderRefusedAt: true } : {}),
+        //
+        // The kind is read beside it, because the stamp alone cannot answer the question the two
+        // readers here ask it. Both refusals write a stamp, so a row carrying one and no kind reads
+        // as a refused SEND - which is how a refused check reached this page with the send's line,
+        // and, on the shape the cancel door writes for a permanently unreadable refund (no stamp,
+        // kind `refused_check`), with no line at all: `providerRefusalOf` had nothing to fall back
+        // on. Read and never sent, like the stamp above it: the page prints the sentences.
+        ...(audience === "admin" ? { refundProviderRefusedAt: true, refundRefusalKind: true } : {}),
       },
     });
     if (!order) {
@@ -6792,8 +6820,13 @@ export const resolveDeliveryDispute = async (
               // case's refundStatus, so this door's refusal reached nobody. The write records
               // the attempt this door is making: a stamp means it was refused, a null means it
               // was not, and nothing here says the field is cleared elsewhere (see the column's
-              // comment in prisma/schema.prisma).
+              // comment in prisma/schema.prisma). The kind is written in the same breath, and it is
+              // a send on both arms that matter: the only refusal this route records arrives as a
+              // throw from the send (`refundRefusedByProvider`), so the row says `refused_send` when
+              // it was refused and null - not "left alone" - when this attempt was not, which is
+              // what keeps a refusal an earlier attempt recorded from outliving this write.
               refundProviderRefusedAt: refundRefusedByProvider ? new Date() : null,
+              refundRefusalKind: refundRefusedByProvider ? "refused_send" : null,
               // Priced by this route from the row, not chosen by a person - and absent wherever the
               // figure is absent, so a row with no cap never claims a source for one. A spread rather
               // than a conditional value, so the source lands with the figure and a scan reading the
@@ -7251,9 +7284,13 @@ export const getRecentOrders = async (
         //
         // `refundProviderRefusedAt` adds no label on that shape and is here because it is the same
         // class: it is one of the facts `readHeadlineForOrder` reads for the failure sentence, and a
-        // column the reader reads is selected by the read.
+        // column the reader reads is selected by the read. Its kind is the same class one level
+        // down: `refundProviderRefused` is `providerRefusedRefund`, which asks the kind, and this
+        // widget prints the same failure sentence the admin list does - so a widget that read the
+        // stamp alone would say the provider refused a refund that was only never read.
         refundSettledMinor: true,
         refundProviderRefusedAt: true,
+        refundRefusalKind: true,
         user: { select: orderBuyerSelect() },
         items: { take: 1, select: orderItemView("admin") },
       },
@@ -7378,7 +7415,13 @@ const ORDER_ADMIN_PAYMENT_WORD_VIEW = {
   // the provider refused was indistinguishable from a refund nobody had attempted (row: admin
   // orders list, one pill, no second line). Selected here because it is the record of the answer,
   // not a state the list would have to re-fold.
+  //
+  // The kind rides with it for the same reason it rides with the stamp on the detail: the line and
+  // the word above it are chosen by readers that ask which refusal the row carries, and a stamp
+  // read without its kind answers "a send was refused" for a refused check. Read only - the
+  // response picks its fields from the views, so neither column is sent.
   refundProviderRefusedAt: true,
+  refundRefusalKind: true,
 } as const;
 
 // Every order, one page at a time, with the search and the status filter in the
@@ -8168,7 +8211,13 @@ export const getRefundsNeedingAttention = async (
           // Whether the provider answered and refused. Not read here until now, so the payload
           // could not have carried it however the row was mapped: a refused row reached the queue
           // with nothing saying the provider had already been asked.
+          //
+          // And WHICH refusal, which is the question this row's note is actually chosen from:
+          // `providerRefusedCheck` below asks `refundRefusalKindOf`, and until the column was
+          // selected here that answer was always null - so the arm written for the check could
+          // never fire and a refused check fell through to the stamp's send sentence.
           refundProviderRefusedAt: true,
+          refundRefusalKind: true,
           // Whether a chargeback stands between this row and a hand payout. The
           // screen cannot answer it: a queued refund keeps its status while the
           // payment is disputed, on purpose.
@@ -9527,8 +9576,11 @@ const nothingOwedRecord = () => ({
   refundStatus: null,
   // The state goes to null, so the refusal it might have carried goes with it: a stamp left on a
   // row with no refund state is a fact about an obligation the row no longer has, and the readers
-  // pair it with `manual` only because nothing else clears it.
+  // pair it with `manual` only because nothing else clears it. The kind is the same fact and is
+  // cleared with it: `providerRefusalOf` answers from the kind before it looks at the stamp, so a
+  // kind left here would keep naming a refusal on a row that now owes nothing.
   refundProviderRefusedAt: null,
+  refundRefusalKind: null,
   refundOwedMinor: null,
   refundOwedSource: null,
   refundSettledBaseMinor: null,

@@ -145,3 +145,31 @@ it("says nothing on a row where no refund was ever attempted", async () => {
 
   expect(payload.paymentCaveat).toBeNull();
 });
+
+it("says the provider refused the refund on a row it only refused to READ", async () => {
+  // The shape the cancel door writes for a permanently unreadable refund: no stamp - nothing was
+  // sent, so there is no attempt to record - and the kind saying which refusal this was. The query
+  // did not ask for the kind, so `providerRefusalOf` had no stamp to fall back on either and the
+  // page said nothing at all on a row where a person has to read the dashboard before paying.
+  const { payload, select } = await run(row({ refundProviderRefusedAt: null, refundRefusalKind: "refused_check" }));
+
+  // The column is in the query for this audience. Without it the fake answers undefined and the
+  // sentence disappears, which is the defect: the reader was right and nothing fed it.
+  expect(select.refundRefusalKind).toBe(true);
+  expect(payload.paymentCaveat).toBe(PROVIDER_REFUSED_REFUND_OPERATOR_LINE);
+  // The word above the line stays the row's own status, because a refused check is not a refused
+  // send: `providerRefusedRefund` excludes it, and the list's pill asks the same reader.
+  expect(payload.refundStatus).toBe("manual");
+});
+
+it("keeps the refused check's sentence when the sweep's arm wrote a stamp as well", async () => {
+  // The other shape: the sweep's permanent-read arm writes the stamp AND the kind. Here the stamp
+  // alone used to answer, so the page printed the send's word (`manual_refused`) over the check's
+  // line - one refusal named two ways on one page. With the kind read, the word follows it.
+  const { payload } = await run(
+    row({ refundProviderRefusedAt: new Date("2026-12-05T09:00:00.000Z"), refundRefusalKind: "refused_check" }),
+  );
+
+  expect(payload.paymentCaveat).toBe(PROVIDER_REFUSED_REFUND_OPERATOR_LINE);
+  expect(payload.refundStatus).toBe("manual");
+});

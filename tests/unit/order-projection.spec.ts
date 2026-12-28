@@ -292,7 +292,11 @@ const BUYER_KEYS = [
 // committed and 3000 settled, and the block printed no owed figure. It is a separate list
 // rather than a member of BUYER_KEYS because STAFF_KEYS is derived from BUYER_KEYS and the
 // admin's detail deliberately does not carry the settled one through that path.
-const BUYER_REFUND_KEYS = ["refundSettledMinor", "refundedMinor", "refundUnattributedAt"];
+// The refusal kind rides with the stamp, and for the same reason: the buyer's page derives its
+// refund word from the pair, so a payload carrying the stamp and not the kind answers "a send was
+// refused" for a check that was never sent. It is sent and never rendered, which is why it is a
+// payload field and not a word.
+const BUYER_REFUND_KEYS = ["refundSettledMinor", "refundedMinor", "refundUnattributedAt", "refundRefusalKind"];
 // The mark rides with the figure it qualifies, and the buyer's detail carries it for the same
 // reason the settled figure is there: the page prints that figure as money that came back, and on
 // a row where money moved and nobody recorded how much, the mark is the only thing that can stop
@@ -1257,6 +1261,9 @@ describe("the projection itself", () => {
       // sent the word it derives ("manual_refused") and never the raw column, which is why this
       // field is buyer-only by audience rather than shared.
       "refundProviderRefusedAt",
+      // And the kind beside it, buyer-only for the same reason: the page asks the pair, so the
+      // buyer's query carries both while the staff query carries the stamp and the word it derives.
+      "refundRefusalKind",
       "sessionId",
     ]);
     // The admin's detail reads the shop's name as well, which is the admin's own field:

@@ -158,6 +158,33 @@ const STAMP_FIELD = "refundProviderRefusedAt";
 // field there would be demanding a value that is always null.
 const KIND_RULE = "RS4";
 const KIND_FIELD = "refundRefusalKind";
+// RS5: a write that decides the stamp's fate decides the kind's, everywhere in the tree.
+//
+// RS3 asks every `manual` write to say what happens to the stamp, and RS4 asks the cancel door which
+// refusal the row carries. Neither covers the shape that made the column inert: a write that CLEARS
+// the stamp - a case decision paying by hand, a reverted cancellation, a refund state re-marked, the
+// dispute route recording an attempt that was not refused - and leaves `refundRefusalKind` standing
+// on the row. `providerRefusalOf` reads the kind before it looks at the stamp, so on that row it
+// answers a refusal the write has just erased, and the buyer's sentence and the operator's line both
+// print it. The stamp and the kind are one fact: whichever way a write decides the stamp, it decides
+// the kind the same way.
+//
+// Tree-wide rather than scoped, unlike RS4, because this is not about recording a refusal - most of
+// these writes have none to record, and RS4 is right that demanding a value there would demand a
+// null. It is about not leaving one behind, which is every writer's business. The rule reads the
+// statement's text for both names, so a write that pairs them through a variable satisfies it and a
+// comment cannot.
+//
+// THE ONE SHAPE NO TEXT RULE HERE CAN SEE: `data: { ...refundRecord(...) }`. A patch builder spread
+// into a write names neither column, so a statement can clear the stamp and leave the kind without
+// either name appearing in it - and spreading a builder is the ordinary way to write this, not an
+// exotic one. RS4 covers the single such writer that exists today (`cancelOrder`'s `refundRecord`)
+// only because RS4 is scoped to that function; a second builder, or the same one spread in a second
+// door, is invisible to both rules. What would close it is a resolver this walk does not have, the
+// same gap SPREAD_PATCH_BUILDERS counts for the status column rather than pretending away. So
+// "tree-wide" here means every statement that NAMES the stamp, and a builder-spread write is the
+// named exception - counted where it can be counted, and written down where it cannot.
+const PAIR_RULE = "RS5";
 const KIND_FN = "cancelOrder";
 const MANUAL_WORD = "manual";
 const CASE_ONLY_WORD = "manual_settled";
@@ -337,7 +364,7 @@ const ALLOW = [
     file: "apps/order-service/src/controllers/order/orders.ts",
     fn: "createOrder",
     stmt:
-      "const result = await prisma.orders.updateMany({ where: { id: order.id, AND: [{ OR: [ // \"manual_pending\" is a case decision's own state: the case holds // the agreed amount and its own settle route, and its write is // guarded on that exact status. Rewriting the row here moved it out // from under the case, which then matched nothing when it went to // settle and recorded a settlement it had not written - and a // provider refund that later failed left the full total payable by // hand on top of the refund the case had already decided. { refundStatus: { notIn: [\"refunded\", \"disputed\", \"manual_pending\", \"unverified\"] } }, { refundStatus: { isSet: false } }, ], }], }, data: { refundStatus: watchedByTheJob ? \"pending\" : \"manual\", // A state is being written, so the refusal stamp it might have carried goes with the // old one: neither arm here is a provider refusing this refund, and a stamp left // behind would pair with the `manual` arm and tell the buyer a refusal nobody made. refundProviderRefusedAt: null, // The \"confirm it at the provider\" tail is for a refund that is still on its // way. A refund that did not go through has nothing at the provider to // confirm, so it gets the sentence that names what will actually happen to it. refundNote: failedStatuses.length > 0 ? failedWhy(watchedByTheJob) : watchedByTheJob ? why : `${why} A person has to confirm it at the payment provider before this order is settled.`, // A figure is written only when the provider's list was read. `refundedMinor` // on this row is exactly what that list would have corrected, and when the list // could not be read it is the one figure this handler knows to be unverified: // pricing a cap from it puts a definite amount owed in front of a person who is // about to send money, derived from the read that failed. The reader above // refuses to guess and logs \"rather than guessing\" - this write would have been // the guess. A queued row with no owed figure is a shape the queue already // carries (the cancel path queues one), so the note above and the settle route's // own provider read answer the absence. ...(owesNothingYet && refundsNow !== null ? { // Priced by this route from the row, not chosen by a person, and written // beside the figure so a cap and its provenance are one statement. refundOwedMinor: Math.max( 0, orderMinor - Math.round(Number(order.refundedMinor ?? 0)) ), refundOwedSource: \"cap\", // The marker this cap is measured from, taken from the same row the // cap's own refundedMinor came from (row 1300). A separate read is a // second instant: a settlement landing between the row load and that // read leaves the cap priced on one figure and the base recording // another, and the reader then overstates what is owed by exactly that // settlement. This row's read selects refundSettledMinor, so the two // figures are from one instant and no extra query is needed. refundSettledBaseMinor: Math.max(0, Math.round(Number((order as any).refundSettledMinor ?? 0))), } : {}), updatedAt: new Date(), }, });",
+      "const result = await prisma.orders.updateMany({ where: { id: order.id, AND: [{ OR: [ // \"manual_pending\" is a case decision's own state: the case holds // the agreed amount and its own settle route, and its write is // guarded on that exact status. Rewriting the row here moved it out // from under the case, which then matched nothing when it went to // settle and recorded a settlement it had not written - and a // provider refund that later failed left the full total payable by // hand on top of the refund the case had already decided. { refundStatus: { notIn: [\"refunded\", \"disputed\", \"manual_pending\", \"unverified\"] } }, { refundStatus: { isSet: false } }, ], }], }, data: { refundStatus: watchedByTheJob ? \"pending\" : \"manual\", // A state is being written, so the refusal stamp it might have carried goes with the // old one: neither arm here is a provider refusing this refund, and a stamp left // behind would pair with the `manual` arm and tell the buyer a refusal nobody made. refundProviderRefusedAt: null, // The kind is the other half of that record and goes with it. Left behind it is the // same defect from the side the stamp cannot cover: `providerRefusalOf` asks the kind // FIRST, so a row whose refusal was erased here would still answer \"the provider // refused this\", and a refused check would still put the check sentence on a row this // write has just decided nobody refused. refundRefusalKind: null, // The \"confirm it at the provider\" tail is for a refund that is still on its // way. A refund that did not go through has nothing at the provider to // confirm, so it gets the sentence that names what will actually happen to it. refundNote: failedStatuses.length > 0 ? failedWhy(watchedByTheJob) : watchedByTheJob ? why : `${why} A person has to confirm it at the payment provider before this order is settled.`, // A figure is written only when the provider's list was read. `refundedMinor` // on this row is exactly what that list would have corrected, and when the list // could not be read it is the one figure this handler knows to be unverified: // pricing a cap from it puts a definite amount owed in front of a person who is // about to send money, derived from the read that failed. The reader above // refuses to guess and logs \"rather than guessing\" - this write would have been // the guess. A queued row with no owed figure is a shape the queue already // carries (the cancel path queues one), so the note above and the settle route's // own provider read answer the absence. ...(owesNothingYet && refundsNow !== null ? { // Priced by this route from the row, not chosen by a person, and written // beside the figure so a cap and its provenance are one statement. refundOwedMinor: Math.max( 0, orderMinor - Math.round(Number(order.refundedMinor ?? 0)) ), refundOwedSource: \"cap\", // The marker this cap is measured from, taken from the same row the // cap's own refundedMinor came from (row 1300). A separate read is a // second instant: a settlement landing between the row load and that // read leaves the cap priced on one figure and the base recording // another, and the reader then overstates what is owed by exactly that // settlement. This row's read selects refundSettledMinor, so the two // figures are from one instant and no extra query is needed. refundSettledBaseMinor: Math.max(0, Math.round(Number((order as any).refundSettledMinor ?? 0))), } : {}), updatedAt: new Date(), }, });",
     reason:
       "A provider refund that failed or was cancelled promotes the row to pending when the job watches it and to manual when a person has to confirm it at the provider; the guard refuses refunded, disputed, manual_pending and unverified, so this write cannot take a row out from under a case that holds it. Re-read on 2026-12-17, when refundOwedSource began being written in the same statement: the column this entry governs and its guard are unchanged, and the figure is the same write with its provenance added. Re-read on 2026-12-17, when refundOwedSource began being written in the same statement: the column this entry governs and its guard are unchanged, and the figure is the same write with its provenance added. Re-read on 2026-12-20, when the cap guard landed beside it: the figure this write sets is now written only when the provider's refund list was read, so the statement moved and this entry names the statement as it now stands. The guard is not a new column writer - the column this rule governs is still `refundStatus`, still written by the same arm - and a row whose list could not be read is queued with no owed figure rather than priced from the read that failed. The where and the status it writes are unchanged, so a miss still means the row moved past the status this write claimed.",
   },
@@ -428,7 +455,7 @@ const ALLOW = [
     file: "apps/order-service/src/utils/case-decision.ts",
     fn: "decideCase",
     stmt:
-      "const queuedOrderWrite = await tx.orders.updateMany({ // The cancel door's own where, from the module that prices the cap, rather than a second // document written here. The status arm is `unset(\"refundStatus\")`, which matches both // shapes this collection holds: checkout writes the column as null on every order it // creates, and the orders created before that write carry it absent, where a bare null // matches neither. So this write is guarded on an order whose refund status is unset or // absent, which is what the sentence above claims and what the queue reads. // // The two figures the cap and its base were priced from go in as separate AND entries, // each pinned to the row it was read from: the provider call sits between that read and // this write, so a settlement that moved the marker in that window matches nothing // rather than queueing a stale cap for a person to pay by hand. They are separate // entries because both can be unset at once - the ordinary order that was never // refunded - and two OR clauses spread into one object would leave only the second. where: refundRecordWhere({ orderId: existing.orderId, statusAsRead: null, refundedMinor: beforeProvider?.refundedMinor ?? null, refundSettledMinor: beforeProvider?.refundSettledMinor ?? null, }), data: { refundStatus: \"manual\", // The refusal stamp goes with the state. This write puts the row into a manual // obligation of its own - a case decided the refund has to be paid by hand - and that // obligation is not the one a provider refused: the stamp, if the row still carries // one, records an earlier attempt. Left in place it pairs with this `manual` and the // buyer is told the provider refused the refund the page is describing. refundProviderRefusedAt: null, // The cap and the source beside it, in one spread, with the source spelled as a literal: // a figure written here whose source is a ternary is a finding in // `refund-owed-source-writes.spec.ts`, which is the check that caught the one this // replaces. The words in this comment do not spell the field and its value, because that // census reads the file's raw text and counts a comment as a stamp. // // The empty branch writes the three fields as nulls rather than omitting them, and that // is not tidiness: Prisma sets the fields it is given and leaves the rest alone, so an // omission on a row that already carries a cap would leave that cap standing under a // decision that priced none. A row like that exists - the clear that records a person's // own figure writes the cap and its source without touching the status // (`cases.ts:2716`), and this write's guard admits exactly that shape. ...(queued.owedMinor === null ? { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null } : { refundOwedMinor: queued.owedMinor, refundOwedSource: \"cap\", refundSettledBaseMinor: queued.baseMinor, }), refundNote: \"The refund needs a person: this order's payment method has no provider that can send it.\", }, });",
+      "const queuedOrderWrite = await tx.orders.updateMany({ // The cancel door's own where, from the module that prices the cap, rather than a second // document written here. The status arm is `unset(\"refundStatus\")`, which matches both // shapes this collection holds: checkout writes the column as null on every order it // creates, and the orders created before that write carry it absent, where a bare null // matches neither. So this write is guarded on an order whose refund status is unset or // absent, which is what the sentence above claims and what the queue reads. // // The two figures the cap and its base were priced from go in as separate AND entries, // each pinned to the row it was read from: the provider call sits between that read and // this write, so a settlement that moved the marker in that window matches nothing // rather than queueing a stale cap for a person to pay by hand. They are separate // entries because both can be unset at once - the ordinary order that was never // refunded - and two OR clauses spread into one object would leave only the second. where: refundRecordWhere({ orderId: existing.orderId, statusAsRead: null, refundedMinor: beforeProvider?.refundedMinor ?? null, refundSettledMinor: beforeProvider?.refundSettledMinor ?? null, }), data: { refundStatus: \"manual\", // The refusal stamp goes with the state. This write puts the row into a manual // obligation of its own - a case decided the refund has to be paid by hand - and that // obligation is not the one a provider refused: the stamp, if the row still carries // one, records an earlier attempt. Left in place it pairs with this `manual` and the // buyer is told the provider refused the refund the page is describing. The kind goes // with it for the same reason and one level deeper: `providerRefusalOf` reads the kind // before the stamp, so a kind left behind here would name a refusal this write erased. refundProviderRefusedAt: null, refundRefusalKind: null, // The cap and the source beside it, in one spread, with the source spelled as a literal: // a figure written here whose source is a ternary is a finding in // `refund-owed-source-writes.spec.ts`, which is the check that caught the one this // replaces. The words in this comment do not spell the field and its value, because that // census reads the file's raw text and counts a comment as a stamp. // // The empty branch writes the three fields as nulls rather than omitting them, and that // is not tidiness: Prisma sets the fields it is given and leaves the rest alone, so an // omission on a row that already carries a cap would leave that cap standing under a // decision that priced none. A row like that exists - the clear that records a person's // own figure writes the cap and its source without touching the status // (`cases.ts:2716`), and this write's guard admits exactly that shape. ...(queued.owedMinor === null ? { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null } : { refundOwedMinor: queued.owedMinor, refundOwedSource: \"cap\", refundSettledBaseMinor: queued.baseMinor, }), refundNote: \"The refund needs a person: this order's payment method has no provider that can send it.\", }, });",
     reason:
       "Records a rail that has no provider that can send as the hand refund the queue reads, which is the shape the cancel door writes for the same rail: the where is guarded on an order carrying no refund record, so a later decision cannot replace a status another path already set, and the case keeps its own failed record of what happened to this decision.",
   },
@@ -509,7 +536,7 @@ const ALLOW = [
     file: "apps/order-service/src/utils/settle-pending-refund.ts",
     fn: "settlePendingRefund",
     stmt:
-      "const markedUnpriced = await db.orders.updateMany({ where: { id: order.id, // The figure is pinned to what this pass read, for the same reason as the day-old // hand-over and the nothing-to-refund arm: the status list beside it says which states // may move, not that the row still holds the figure this pass priced. A row whose // `refundedMinor` moved between the read and this write keeps its status and is looked // at again on the next pass with a fresh read, rather than being marked `manual` from a // stale figure. AND: [refundableFrom('pending', 'unverified'), sameNumberAsRead('refundedMinor', order.refundedMinor)], }, data: { refundStatus: 'manual', // The stamp this row arrived with, carried rather than cleared. This arm refused nothing, and // writing null here was a claim about the row's history the pass never read; with `manual` // beside it, the stamp is what the buyer's refusal sentence is derived from. refundProviderRefusedAt: refusalStamp, refundNote: refusalStamp ? 'The payment provider refused this refund permanently, and the order records no figure a refund can be priced from, so nothing was sent: record the amount before it is settled.' : unpricedNote, }, });",
+      "const markedUnpriced = await db.orders.updateMany({ where: { id: order.id, // The figure is pinned to what this pass read, for the same reason as the day-old // hand-over and the nothing-to-refund arm: the status list beside it says which states // may move, not that the row still holds the figure this pass priced. A row whose // `refundedMinor` moved between the read and this write keeps its status and is looked // at again on the next pass with a fresh read, rather than being marked `manual` from a // stale figure. AND: [refundableFrom('pending', 'unverified'), sameNumberAsRead('refundedMinor', order.refundedMinor)], }, data: { refundStatus: 'manual', // The stamp this row arrived with, carried rather than cleared. This arm refused nothing, and // writing null here was a claim about the row's history the pass never read; with `manual` // beside it, the stamp is what the buyer's refusal sentence is derived from. refundProviderRefusedAt: refusalStamp, // And the kind it arrived with, carried for the same reason: the stamp is written by a refused // send and by a refused check alike, so a row that keeps its stamp and loses its kind reads as a // refused SEND - the check's sentence on this arm's note above would then be unreachable, and the // buyer told a request was refused that this pass never made. The other two hand-over arms in // this file carry it the same way; this one did not, which RS5 in // `scripts/check-refund-status-one-writer.js` found on its first run. refundRefusalKind: refusalStamp ? ((order as any).refundRefusalKind ?? null) : null, refundNote: refusalStamp ? 'The payment provider refused this refund permanently, and the order records no figure a refund can be priced from, so nothing was sent: record the amount before it is settled.' : unpricedNote, }, });",
     reason:
       "The same hand-off for a row the job cannot settle: pending or unverified becomes manual, with the committed figure recorded for a cash order no provider will refund. The price gate holds out unpriced rows. On the commitment-only arm this write leaves the recorded commitment untouched instead of reassigning it from the earlier read. Re-read on 2026-12-17, when refundOwedSource began being written in the same statement: the column this entry governs and its guard are unchanged, and the figure is the same write with its provenance added. Re-read on 2026-12-17, when refundOwedSource began being written in the same statement: the column this entry governs and its guard are unchanged, and the figure is the same write with its provenance added. Re-read on 2026-12-21, when the four unpriceable-total guards landed: the commitment this write carries is now written only when the total prices a figure - `Number.isFinite(orderTotalMinor(order.total))` joins the `cash && price.kind === \"cap\"` condition - so an unpriceable total no longer stores NaN in the column a later decision reads as money. The status and the note still land, the row still moves, and a person is still told to hand the cash back; what is withheld is the cap, not the decision. Re-keyed on 2026-12-21 because the where changed shape and not meaning: it now takes the owed-and-unread row as well - a cap and no status, which the sweep selects - through refundableFrom, and the null origin is a second arm of the same predicate. Inside an AND because unset answers an OR of its own, and a second top-level OR key is replaced rather than merged.Re-read on 2026-12-23, when this arm stopped clearing the refusal stamp: same row, same clear, same reason - the stamp describes a refusal this arm did not make, and the buyer's refusal sentence is derived from it with `manual` beside it. It now carries the stamp the row arrived with (read through `refusalStampOf`) and prepends the row's own refusal note to its own sentence. The status, its guard and the figures are unchanged; only the note is now built in a const above the write instead of inline, so the prepend is one expression rather than two copies.",
   },
@@ -1027,6 +1054,8 @@ function scanFile(file, text, options = {}) {
   const ignored = [];
   const spreads = [];
   const callbackWrites = [];
+  // RS5 own population: a write that sets or clears the stamp without touching the status.
+  const stampWrites = [];
   // A `data` object carrying a patch-builder spread and not naming the column: the statement says
   // nothing about `refundStatus` and this walk cannot see inside the builder, so it is counted and
   // printed rather than resolved. Deliberately not scoped to a recognised write call: four of the
@@ -1141,10 +1170,42 @@ function scanFile(file, text, options = {}) {
         }
       }
     }
+    // RS5's own population. Everything above records a finding only for a property named
+    // `refundStatus`, so a write that sets or clears the STAMP without touching the status was
+    // invisible to every rule - including RS5, whose whole subject is that write. The reviewer
+    // demonstrated it: a bare `data: { refundProviderRefusedAt: null }` appended to
+    // settle-pending-refund.ts left `--strict` at 0, which is a guard that cannot see the shape it
+    // exists for. So the same write test runs for the stamp, and its findings feed RS5 alone: they
+    // are not RS1 findings, they do not join the allow-list, and the refundStatus counts are unmoved.
+    if (ts.isPropertyAssignment(node) && propKey(node) === STAMP_FIELD) {
+      const value = node.initializer;
+      const isSelect = value && value.kind === ts.SyntaxKind.TrueKeyword;
+      if (!isSelect) {
+        let how = returnedVerdict(node, source);
+        // A returned view or query is not a write, the same call the rule above makes.
+        if (how === "returned view or query") how = null;
+        if (!how) how = inlineWrite(node);
+        if (!how) {
+          const name = boundName(node);
+          if (name) how = reachesWrite(source, name);
+        }
+        if (how) {
+          const statement = enclosingStatement(node);
+          stampWrites.push({
+            rule: PAIR_RULE,
+            file,
+            fn: enclosingFnName(node),
+            stmt: normalise(statement ? statement.getText(source) : node.getText(source)),
+            line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+            how,
+          });
+        }
+      }
+    }
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return { findings, ignored, spreads, callbackWrites };
+  return { findings, ignored, spreads, callbackWrites, stampWrites };
 }
 
 // ---------------------------------------------------------------------------
@@ -1166,14 +1227,16 @@ function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW, realTree = 
   const ignored = [];
   const spreads = [];
   const callbackWrites = [];
+  const stampWrites = [];
   for (const file of files.sort()) {
     const text = fs.readFileSync(file, "utf8");
-    if (!text.includes(FIELD)) continue;
+    if (!text.includes(FIELD) && !text.includes(STAMP_FIELD)) continue;
     const scanned = scanFile(path.relative(rootDir, file), text, { resolveImport: importResolver(file, text) });
     for (const finding of scanned.findings) findings.push(finding);
     for (const shape of scanned.ignored) ignored.push(shape);
     for (const spread of scanned.spreads ?? []) spreads.push(spread);
     for (const callback of scanned.callbackWrites ?? []) callbackWrites.push(callback);
+    for (const stamp of scanned.stampWrites ?? []) stampWrites.push(stamp);
   }
 
   const problems = [];
@@ -1233,10 +1296,32 @@ function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW, realTree = 
       line: finding.line,
       how: finding.how,
     }));
+  // RS5, over the same walk: a statement that names the stamp and not the kind. Both are write
+  // statements - the stamp only appears in a write or a select, and a select is not a finding - so
+  // the test is the pair, not the direction of the value.
+  // Both populations: the statements the status walk recorded, and the ones only a stamp write
+  // reaches. Deduped by site, because a write that touches both columns is recorded by each walk.
+  const seenStampSites = new Set();
+  const pairFindings = [...findings, ...stampWrites]
+    .filter((finding) => {
+      if (!finding.stmt.includes(STAMP_FIELD) || finding.stmt.includes(KIND_FIELD)) return false;
+      const site = `${finding.file}:${finding.line}`;
+      if (seenStampSites.has(site)) return false;
+      seenStampSites.add(site);
+      return true;
+    })
+    .map((finding) => ({
+      rule: PAIR_RULE,
+      file: finding.file,
+      fn: finding.fn,
+      stmt: finding.stmt,
+      line: finding.line,
+      how: finding.how,
+    }));
   // Whether this walk covered the tree itself or a fixture of it. The spread count is a statement
   // about the real tree - the number recorded beside SPREAD_PATCH_BUILDERS names its sites - so a
   // scan of a fixture reports its own count without being held to that baseline.
-  return { findings, allow, problems, ignored, spreads, callbackWrites, stampFindings, kindFindings, realTree, files: files.length };
+  return { findings, allow, problems, ignored, spreads, callbackWrites, stampFindings, kindFindings, pairFindings, realTree, files: files.length };
 }
 
 // Resolve an imported binding to the file that declares it, one hop, by the specifier the
@@ -1299,7 +1384,7 @@ function scanForbiddenWord({ rootDir = ".", roots = DEFAULT_ROOTS } = {}) {
     // The same pre-filter the RS1 walk uses, and for the same reason: a file that never names
     // the column cannot write it. Filtering on the word instead would be cheaper and would
     // make `read` a count of the files that mention it, which is the opposite of a control.
-    if (!text.includes(FIELD)) continue;
+    if (!text.includes(FIELD) && !text.includes(STAMP_FIELD)) continue;
     const scanned = scanFile(path.relative(rootDir, file), text, { resolveImport: importResolver(file, text) });
     for (const finding of scanned.findings) writes.push(finding);
   }
@@ -1315,6 +1400,7 @@ function report(result, { strict = false, json = false } = {}) {
   const unlisted = result.findings.filter((finding) => !finding.allow);
   const stampFindings = result.stampFindings ?? [];
   const kindFindings = result.kindFindings ?? [];
+  const pairFindings = result.pairFindings ?? [];
   const listed = result.findings.filter((finding) => finding.allow);
   const spreads = result.spreads ?? [];
   if (json) {
@@ -1335,6 +1421,10 @@ function report(result, { strict = false, json = false } = {}) {
     }
     for (const finding of kindFindings) {
       console.log(`  UNKINDED   ${finding.file}:${finding.line} in ${finding.fn} (${finding.how}) writes refundStatus "manual" on the cancel door and does not decide ${KIND_FIELD}`);
+      console.log(`      ${finding.stmt.slice(0, 200)}`);
+    }
+    for (const finding of pairFindings) {
+      console.log(`  UNPAIRED   ${finding.file}:${finding.line} in ${finding.fn} (${finding.how}) writes ${STAMP_FIELD} and does not decide ${KIND_FIELD} in the same statement`);
       console.log(`      ${finding.stmt.slice(0, 200)}`);
     }
     if (result.findings.length) {
@@ -1395,6 +1485,9 @@ function report(result, { strict = false, json = false } = {}) {
   // RS4 for the same reason: a `manual` write on the cancel door that leaves the kind undecided is a
   // row a reader has to guess the refusal from, which is the defect the column was added for.
   if (kindFindings.length) return 1;
+  // RS5 for the same reason: the kind is read before the stamp, so a stamp write that leaves the
+  // kind alone is a refusal that outlives the write which erased it.
+  if (pairFindings.length) return 1;
   // A spread that arrived or went away is a change to what this census can see, and the number it
   // printed a moment ago is the only thing that would have said so. Read the site, then move the
   // recorded count - the same hand-off the allow-list entries ask for.
@@ -1436,6 +1529,7 @@ module.exports = {
   WORD_RULE,
   STAMP_RULE,
   KIND_RULE,
+  PAIR_RULE,
   STAMP_FIELD,
   CASE_ONLY_WORD,
   MODEL,

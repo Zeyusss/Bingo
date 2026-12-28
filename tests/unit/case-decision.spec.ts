@@ -2011,8 +2011,10 @@ describe("a provider answer and a provider call that threw are recorded differen
         refundStatus: "manual",
         // The manual obligation this write records is the case's own, and no provider refused it:
         // the stamp goes with the state it described, or it pairs with this one and the buyer is
-        // told the provider refused the refund the page is describing.
+        // told the provider refused the refund the page is describing. The kind goes with it: it is
+        // read before the stamp, so a kind left behind here would name a refusal this write erased.
         refundProviderRefusedAt: null,
+        refundRefusalKind: null,
         // The cap is the door's own function, not a second derivation of the same figure.
         refundOwedMinor: 8000,
         refundOwedSource: "cap",
@@ -2165,6 +2167,7 @@ describe("a provider answer and a provider call that threw are recorded differen
       data: {
         refundStatus: "manual",
         refundProviderRefusedAt: null,
+        refundRefusalKind: null,
         refundOwedMinor: null,
         refundOwedSource: null,
         refundSettledBaseMinor: null,

@@ -1,20 +1,30 @@
 // Whether the provider refused this order's refund, as a claim about NOW.
 //
-// `refundProviderRefusedAt` is an attempt record, and it is written by BOTH refusals: the cancel
-// door's refused send and the sweep's refused check (its permanent-read arm). That is why this module
-// has two questions - `providerRefusedRefund` for the buyer's "did the provider refuse this refund",
-// and `providerRefusalOf` for the operator's "will anything automatic send it" - and why the kind
-// column, not the stamp, is what tells the two refusals apart. That stays true after the money is paid back another way, so the column is history
-// and never a statement about the refund's current state. Measured, not assumed: a
-// `settle-pending-refund` pass over a stamped row writes
-// `{ refundStatus: "refunded", refundedMinor, refundOwedMinor: null, refundSettledMinor: {increment} }`
-// with no `refundProviderRefusedAt` key at all. Five sites can still write the column null, and they
-// are named here so the number can be re-read rather than trusted: orders.ts:3039 (with
-// `watchedByTheJob ? "pending" : "manual"`), orders.ts:6486 (`refundRefusedByProvider ? new Date() :
-// null`, the cancel door's own record), orders.ts:8867 (with `refundStatus: null`), orders.ts:9967
-// (with `manual` at :9962) and case-decision.ts:2559 (with `manual` at :2553). Before this pass's
-// three hand-overs stopped clearing, there were eight; the hand-off is one of the three that stopped,
-// not a special case beside them.
+// `refundProviderRefusedAt` is an attempt record, and a refused SEND always writes one - the cancel
+// door's and the dispute route's arms alike - as does the sweep's refused check (its permanent-read
+// arm). The cancel door's own refused check is the one arm that writes no stamp: nothing was sent, so
+// there is no attempt to record, and it says `refused_check` on the kind column alone. That asymmetry
+// is why this module has two questions - `providerRefusedRefund` for the buyer's "did the provider
+// refuse this refund", and `providerRefusalOf` for the operator's "will anything automatic send it" -
+// and why the kind column, not the stamp, is what tells the two refusals apart. The stamp stays true
+// after the money is paid back another way, so the column is history and never a statement about the
+// refund's current state. Measured, not assumed: a `settle-pending-refund` pass over a stamped row
+// writes `{ refundStatus: "refunded", refundedMinor, refundOwedMinor: null, refundSettledMinor:
+// {increment} }` with no `refundProviderRefusedAt` key at all.
+//
+// Six sites can still write the column null, and they are named here so the number can be re-read
+// rather than trusted: orders.ts:3173 (with `watchedByTheJob ? "pending" : "manual"`), orders.ts:6813
+// (`refundRefusedByProvider ? new Date() : null`, the dispute route's own record), orders.ts:9567
+// (with `refundStatus: null`), orders.ts:10317 (the cancel door's refused check, which writes the kind
+// and no stamp), orders.ts:10954 and its two return arms (with `manual`) and case-decision.ts:2674
+// (with `manual`). Before this pass's three hand-overs stopped clearing, there were eight; the
+// hand-off is one of the three that stopped, not a special case beside them.
+//
+// EVERY WRITE THAT DECIDES THE STAMP'S FATE DECIDES THE KIND'S. The two columns are one fact, and the
+// kind is read first (`providerRefusalOf`), so a write that clears the stamp and leaves the kind
+// behind answers "the provider refused this" on a row it has just decided nobody refused. That is
+// `check-refund-status-one-writer.js`'s RS5, which holds the pairing at every write rather than at
+// the arms someone remembered.
 //
 // So the stamp alone is not the answer. A refusal is written with `refundStatus: "manual"`, and a
 // row that has moved off `manual` has had its money dealt with - by a provider confirm, by a hand

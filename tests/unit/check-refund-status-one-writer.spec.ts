@@ -319,6 +319,46 @@ describe("the refund-status check", () => {
     expect(report(result, { strict: true })).toBe(0);
   });
 
+  it("reports a write that decides the stamp and leaves the kind standing (RS5)", () => {
+    // The shape that made the kind column inert at the surfaces: `providerRefusalOf` asks the kind
+    // BEFORE it looks at the stamp, so a row whose stamp a write erased still answered "the provider
+    // refused this" - and a refused check kept the check's sentence on a row the write had just
+    // decided nobody refused. RS3 asks only `manual` writes about the stamp and RS4 only the cancel
+    // door, so neither could see a clearing write in a case decision or a dispute route.
+    //
+    // The fixture is written here rather than added to fixtures/: it is one statement, and the two
+    // arms of the rule are the difference between two versions of it.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "refund-status-unpaired-"));
+    const write = (data: string) =>
+      fs.writeFileSync(
+        path.join(dir, "undo.ts"),
+        [
+          "const cleared = await prisma.orders.updateMany({",
+          "  where: { id: order.id },",
+          `  data: { ${data} },`,
+          "});",
+          "",
+        ].join("\n"),
+      );
+
+    write('refundStatus: "manual", refundProviderRefusedAt: null');
+    const unpaired = scan({ rootDir: dir, roots: ["."], allow: [] });
+    expect(unpaired.pairFindings.map((finding: any) => finding.rule)).toEqual(["RS5"]);
+    expect(unpaired.pairFindings[0].stmt).toContain("refundProviderRefusedAt: null");
+    // And the run fails on it, at any run rather than only under --strict: a stale kind prints a
+    // refusal nobody made, which is the defect rather than a house style.
+    expect(report(unpaired, {})).toBe(1);
+
+    // The paired write is the rule satisfied, not a second finding: the same statement naming the
+    // kind is what every writer does now, and a rule that flagged it would flag the whole tree.
+    write('refundStatus: "manual", refundProviderRefusedAt: null, refundRefusalKind: null');
+    expect(scan({ rootDir: dir, roots: ["."], allow: [] }).pairFindings).toEqual([]);
+
+    // And the real tree has none, which is the half the fixture cannot see.
+    const real = scan({ rootDir: REPO_ROOT, roots: DEFAULT_ROOTS, allow: ALLOW, realTree: true });
+    expect(real.pairFindings).toEqual([]);
+  });
+
   it("runs the way the command line does: it says which tree it scanned, and --strict passes on this one", () => {
     // Nothing in this file drove the CLI, so the flag, the --strict exit code and the scope line were
     // all unobserved: a rootDir that was not "." would have made realTree false, kept the strict

@@ -979,6 +979,12 @@ model orders {
   // same update as `refundStatus: "manual"`; the sweep's hand-over arms carry the kind a row arrived
   // with rather than rewriting it, and the cancel door's reverted-cancellation arm writes null. Read it through `refundRefusalKindOf` in
   // `packages/utils/refund-refusal.ts`.
+  //
+  // It is cleared WITH the stamp. The two columns are one fact, and `providerRefusalOf` asks this one
+  // first, so a write that erases a refusal and leaves the kind behind keeps naming a refusal the row
+  // no longer carries - on the buyer's sentence and on the operator's line alike. Every write that
+  // names the stamp names this column in the same statement, which is RS5 in
+  // `scripts/check-refund-status-one-writer.js`.
   refundRefusalKind       RefundRefusalKind?
   // What a person still has to send for this order, in minor units, recorded
   // when the refund is committed to a hand. refundedMinor cannot answer this:

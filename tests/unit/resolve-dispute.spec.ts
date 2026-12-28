@@ -541,7 +541,7 @@ describe("a card order cancelled for the buyer", () => {
     });
     // The refusal stamp is written with the status and cleared here: the provider refunded, so
     // nothing was refused.
-    expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundProviderRefusedAt: null });
+    expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundProviderRefusedAt: null, refundRefusalKind: null });
     expect(messageOf()).toContain("the payment was refunded");
     expect(res.json.mock.calls[0][0]).toMatchObject({ resolution: "cancel-refund", refundStatus: "refunded" });
   });
@@ -657,7 +657,7 @@ describe("a card order cancelled for the buyer", () => {
 
     // The refusal stamp is written with the status and cleared here: the provider refunded, so
     // nothing was refused.
-    expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundProviderRefusedAt: null });
+    expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundProviderRefusedAt: null, refundRefusalKind: null });
   });
 
   // The refused SEND: the provider was asked to send this refund and answered that it will not.
@@ -682,6 +682,9 @@ describe("a card order cancelled for the buyer", () => {
       refundOwedSource: "cap",
       refundSettledBaseMinor: 0,
       refundProviderRefusedAt: expect.any(Date),
+      // The kind this route can name: the refusal arrived as a throw from the send, so the row says
+      // which refusal it carries instead of leaving a reader to infer it from the stamp.
+      refundRefusalKind: "refused_send",
     });
     // And the row it leaves is one the queue can list, which is a property of the status this writer
     // wrote rather than of the filter: `manual` is a listed status and the stamp beside it is the fact
@@ -737,6 +740,11 @@ describe("a card order cancelled for the buyer", () => {
       refundOwedSource: "cap",
       refundSettledBaseMinor: 0,
       refundProviderRefusedAt: null,
+      // No kind, and this is a recorded gap rather than a fact about the row: this route's refused
+      // CHECK writes the manual row and its own sentence but does not write `refused_check`, so the
+      // queue's note and the operator's caveat are both silent for it. The cancel door's arm writes
+      // it (orders.ts:10322). Filed rather than fixed here, which is why the expectation says null.
+      refundRefusalKind: null,
     });
   });
 
@@ -779,6 +787,11 @@ describe("a card order cancelled for the buyer", () => {
       // The refusal stamp records the attempt this door made: a stamp means it was refused, a null
       // means it was not. `no-provider` asked nothing, so nothing was refused.
       refundProviderRefusedAt: null,
+      // No kind, and this is a recorded gap rather than a fact about the row: this route's refused
+      // CHECK writes the manual row and its own sentence but does not write `refused_check`, so the
+      // queue's note and the operator's caveat are both silent for it. The cancel door's arm writes
+      // it (orders.ts:10322). Filed rather than fixed here, which is why the expectation says null.
+      refundRefusalKind: null,
     });
     expect(messageOf()).not.toContain("was refunded");
   });
