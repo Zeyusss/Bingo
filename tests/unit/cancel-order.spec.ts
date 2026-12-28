@@ -940,6 +940,43 @@ describe("cancelOrder", () => {
     expect(tx.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("pending");
   });
 
+  it("records the refused check when the provider answer comes back as a RESULT rather than a throw", async () => {
+    processRefund.mockResolvedValue({
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "provider-unreadable-permanent",
+      message: "The provider refused the refund-state check permanently.",
+    });
+    const order = {
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    };
+    const rowAsRead = {
+      ...order,
+      refundStatus: "pending",
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+      stateVersion: 0,
+      stateProjection: null,
+    };
+    db.orders.findUnique.mockResolvedValue(rowAsRead);
+    tx.orders.findUnique.mockResolvedValue(rowAsRead);
+
+    const { res } = await run(order);
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    const manual = tx.orders.updateMany.mock.calls
+      .map((call: any) => call[0]?.data)
+      .filter((data: any) => data?.refundStatus === "manual");
+    expect(manual).toHaveLength(1);
+    expect(manual[0].refundProviderRefusedAt).toBeNull();
+    expect(manual[0].refundRefusalKind).toBe("refused_check");
+  });
+
   it("marks the row unverified, with its event, when the send's answer is lost and the probe cannot read the provider", async () => {
     // Both facts are missing on this arm: the send threw with no marker (`processRefund` marks only
     // the provider's own two words, so a timeout carries nothing), and the check that follows threw

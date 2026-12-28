@@ -10979,11 +10979,26 @@ export const cancelOrder = async (
       // (prisma/schema.prisma, read through `providerRefusedRefund`). A refusal is only ever the
       // `manual` status: a `refunded` or `pending` answer is the provider agreeing to send it.
       const refusedAt = refundStatus === "manual" && refundRefusedByProvider ? new Date() : null;
-      // The same answer as the stamp, said positively. A refused send is the only refusal this write
-      // can record, and a row it writes without one carries null - which is what keeps null meaning
-      // "no refusal" rather than "not a send". The buyer's line, the queue's note and the withheld
-      // confirm control all read this column through `refundRefusalKindOf`.
-      const refusalKind = refusedAt ? "refused_send" : null;
+      // The same answer as the stamp, said positively. The buyer's line, the queue's note and the
+      // withheld confirm control all read this column through `refundRefusalKindOf`.
+      //
+      // TWO REFUSALS REACH THIS WRITE, and only one of them sets the stamp. A send this door made
+      // and the provider refused sets it. A provider that will not let its refund-state record be
+      // read permanently does not - nothing was sent - and it arrives here as a RESULT from
+      // `processRefund`, not as a throw, so the catch's own check arm (`:10309`, writing the kind at
+      // `:10355`) is never reached:
+      // same provider answer, same door, two paths, and only the throw path had an arm. That is how
+      // a cancelled order reached the refund queue with no note and the operator with no caveat.
+      //
+      // The reason is read from the result the arms already store, and mapped here, in the one place
+      // that turns a reason into a kind - a second mapping somewhere else is how an enum ends up with
+      // a value one site writes and another never does.
+      const manualReason = refundResult?.manualReason ?? null;
+      const refusalKind = refusedAt
+        ? "refused_send"
+        : refundStatus === "manual" && manualReason === "provider-unreadable-permanent"
+          ? "refused_check"
+          : null;
       if (!refundStatus) return { refundStatus, refundProviderRefusedAt: refusedAt, refundRefusalKind: refusalKind };
       if (!totalReadsAsMoney) {
         return {
