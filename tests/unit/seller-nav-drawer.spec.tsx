@@ -134,6 +134,54 @@ describe("the seller navigation drawer", () => {
 
     expect(document.activeElement).toBe(items[0]);
   });
+
+  it("wraps backwards from the first control to the last", () => {
+    drawer();
+    fireEvent.click(screen.getByRole("button", { name: /open navigation/i }));
+
+    const items = Array.from(panel().querySelectorAll<HTMLElement>("a[href], button"));
+    items[0].focus();
+
+    act(() => {
+      fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+    });
+
+    expect(document.activeElement).toBe(items[items.length - 1]);
+  });
+
+  it("keeps Shift+Tab inside when the panel itself holds focus", () => {
+    // The panel carries `tabIndex={-1}` and is the open effect's fallback, so it can be the active
+    // element while it is in no focusable set. It used to match neither branch, and Shift+Tab then
+    // left the open drawer: the trap held forwards and not backwards.
+    drawer();
+    fireEvent.click(screen.getByRole("button", { name: /open navigation/i }));
+
+    const items = Array.from(panel().querySelectorAll<HTMLElement>("a[href], button"));
+    panel().focus();
+    expect(document.activeElement).toBe(panel());
+
+    act(() => {
+      fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+    });
+
+    expect(document.activeElement).toBe(items[items.length - 1]);
+  });
+
+  it("sends Tab from the panel itself to the first control", () => {
+    // The other direction from the same state, which is what `SearchFiltersModal` does for its sheet:
+    // one ring shape in the app rather than a second variant of it.
+    drawer();
+    fireEvent.click(screen.getByRole("button", { name: /open navigation/i }));
+
+    const items = Array.from(panel().querySelectorAll<HTMLElement>("a[href], button"));
+    panel().focus();
+
+    act(() => {
+      fireEvent.keyDown(document, { key: "Tab" });
+    });
+
+    expect(document.activeElement).toBe(items[0]);
+  });
   // Closed below the breakpoint the panel is off screen but still in the document. Without
   // inert it is fifteen tab stops and a whole menu of announcements before the page.
   it("keeps the closed panel out of the tab order and out of the accessibility tree", () => {
