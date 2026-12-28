@@ -153,7 +153,7 @@ function runCompiler({ rootDir = ROOT } = {}) {
   // The heap flag is passed down from this process, so the flag in the step is the
   // flag the compiler gets rather than a note next to it.
   const heap = process.execArgv.filter((arg) => arg.startsWith("--max-old-space-size"));
-  const result = spawnSync(process.execPath, [...heap, tsc, "-p", CONFIG, "--noEmit"], {
+  const result = spawnSync(process.execPath, [...heap, tsc, "-p", CONFIG, "--noEmit", "--listFiles"], {
     cwd: rootDir,
     encoding: "utf8",
     maxBuffer: 64 * 1024 * 1024,
@@ -161,8 +161,23 @@ function runCompiler({ rootDir = ROOT } = {}) {
   return { status: result.status, output: `${result.stdout ?? ""}${result.stderr ?? ""}` };
 }
 
+// The program's own file list, counted from what `--listFiles` prints before the compiler
+// type-checks. A gate that prints clean without saying what it read cannot be told apart from one
+// that read nothing, and the only way to tell used to be a second command by hand - which is how a
+// clean run over an empty program came to be quoted as evidence. This counts what the compiler
+// actually built rather than what the config promised, so it answers "did this cover the specs" in
+// the same run that reports the errors.
+const LISTED_UNIT = /(^|\/)tests\/unit\/[^()\n]+\.(ts|tsx)$/;
+function countListedFiles(output) {
+  return String(output ?? "")
+    .split("\n")
+    .map((line) => line.trim().replace(/\\/g, "/"))
+    .filter((line) => LISTED_UNIT.test(line)).length;
+}
+
 function audit({ rootDir = ROOT, output, status } = {}) {
   const run = output === undefined ? runCompiler({ rootDir }) : { output, status };
+  const unitFiles = countListedFiles(run.output);
   const all = parseErrors(run.output).map((error) => ({ ...error, message: normalise(error.message, rootDir) }));
   const scoped = all.filter((error) => isInScope(error.file));
   const outside = all.length - scoped.length;
@@ -190,6 +205,7 @@ function audit({ rootDir = ROOT, output, status } = {}) {
     outsideErrors: all.filter((error) => !isInScope(error.file)),
     findings,
     status: run.status,
+    unitFiles,
   };
 }
 
@@ -233,6 +249,9 @@ function report(result, { listOutside = false } = {}) {
     console.log(`  ${crashed.detail}`);
     console.log(`  Memory: ${memoryLine()}.`);
     console.log(`  ${result.total} error(s) were parsed before it died; that number means nothing either.`);
+    console.log(
+      `  It had listed ${result.unitFiles} file(s) from tests/unit before it died. A killed compiler prints part of a list, so that is a floor and not a count - but a run that listed none is the shape to check the include for, crash or no crash.`,
+    );
     if (dropped.length > 0) {
       console.log(
         `  ${dropped.length} finding(s) were dropped rather than printed: a killed compiler prints part of a list, and the rest reads as errors that went away.`,
@@ -243,7 +262,23 @@ function report(result, { listOutside = false } = {}) {
     );
     return 2;
   }
-  console.log(`spec type-check: ${result.total} error(s) under ${SCOPE_LABEL}, ${result.baseline} recorded in the baseline`);
+  // A finished run that listed no unit file compared an empty program: nothing can be missing from
+  // a program with nothing in it, so "ok" here is the quietest wrong answer this gate can give. It
+  // is a NO RESULT, not a pass, whatever the compiler's exit status was.
+  if (result.unitFiles === 0) {
+    console.log(
+      "spec type-check: NO RESULT - the compiler finished but listed no file under tests/unit, so a clean result here would be a statement about an empty program.",
+    );
+    console.log(`  ${CONFIG} is what the run read, and a program holding no unit spec has nothing to compare against the baseline.`);
+    console.log(
+      "  Check the include in that config. A compiler that was killed prints no file list either, so the memory line below is the other half of this answer.",
+    );
+    console.log(`  Memory: ${memoryLine()}.`);
+    return 2;
+  }
+  console.log(
+    `spec type-check: ${result.unitFiles} file(s) from tests/unit in the program; ${result.total} error(s) under ${SCOPE_LABEL}, ${result.baseline} recorded in the baseline`,
+  );
   if (result.outside > 0) {
     console.log(
       `${result.outside} error(s) outside ${SCOPE_LABEL} were counted, not compared: this config reads those files without each app's own tsconfig, so the type-check job is what compares them. --list-outside prints them.`,
@@ -267,4 +302,4 @@ function report(result, { listOutside = false } = {}) {
 
 if (require.main === module) process.exit(report(audit(), { listOutside: process.argv.includes("--list-outside") }));
 
-module.exports = { parseErrors, compare, audit, report, keyOf, normalise, memoryLine };
+module.exports = { parseErrors, compare, audit, report, keyOf, normalise, memoryLine, countListedFiles };
