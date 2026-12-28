@@ -988,8 +988,11 @@ export const settlePendingRefund = async (
           // deleting it leaves the row reading as a plain hand-over whose reason was never recorded - the
           // defect this row is about, one door over.
           refundProviderRefusedAt: refusalStamp,
-          // Carried with the stamp: this arm refused nothing, so it must not rewrite the kind either.
-          refundRefusalKind: refusalStamp ? ((order as any).refundRefusalKind ?? null) : null,
+          // A CARRY, NOT A DECISION. This arm refused nothing, so it must not decide what the row's
+          // refusal was - it carries the kind the row arrived with. Gating it on the stamp was a claim
+          // this arm never read: a refused CHECK writes the kind and no stamp by design, so the gate
+          // dropped exactly the rows whose kind was the only record of the refusal.
+          refundRefusalKind: (order as any).refundRefusalKind ?? null,
           // Only when the total prices a refund, which is not the same question as whether it is a
           // finite number: a stored negative is finite, so this arm wrote it into refundedMinor as a
           // negative reservation - money that went back, recorded as minus 250.00 - and a stored zero
@@ -1292,7 +1295,7 @@ export const settlePendingRefund = async (
         // buyer told a request was refused that this pass never made. The other two hand-over arms in
         // this file carry it the same way; this one did not, which RS5 in
         // `scripts/check-refund-status-one-writer.js` found on its first run.
-        refundRefusalKind: refusalStamp ? ((order as any).refundRefusalKind ?? null) : null,
+        refundRefusalKind: (order as any).refundRefusalKind ?? null,
         refundNote: refusalStamp
           ? 'The payment provider refused this refund permanently, and the order records no figure a refund can be priced from, so nothing was sent: record the amount before it is settled.'
           : unpricedNote,
@@ -1581,8 +1584,11 @@ export const settlePendingRefund = async (
           // claim about the row's history the pass never read. With `manual` beside it, the stamp is
           // what the buyer's refusal sentence is derived from.
           refundProviderRefusedAt: refusalStamp,
-          // Carried with the stamp: this arm refused nothing, so it must not rewrite the kind either.
-          refundRefusalKind: refusalStamp ? ((order as any).refundRefusalKind ?? null) : null,
+          // A CARRY, NOT A DECISION. This arm refused nothing, so it must not decide what the row's
+          // refusal was - it carries the kind the row arrived with. Gating it on the stamp was a claim
+          // this arm never read: a refused CHECK writes the kind and no stamp by design, so the gate
+          // dropped exactly the rows whose kind was the only record of the refusal.
+          refundRefusalKind: (order as any).refundRefusalKind ?? null,
           // The figure, when the total prices one. A commitment already on the row is NOT preserved
           // here, and that is the code's intent rather than an oversight: a cash order with nothing
           // to refund at the provider owes the whole total at the door, so a smaller commitment is

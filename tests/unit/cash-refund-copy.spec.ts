@@ -228,6 +228,54 @@ describe("a cash order is told about cash", () => {
   // than a day. It reaches a different note and a different admin message, and a
   // regression to the card wording there would leave the buyer's route described
   // wrongly on exactly the rows a person is about to pick up.
+  it("carries the row's refusal kind through the day-old hand-over instead of deciding one", async () => {
+    // The row arrives knowing which refusal it carries: a refused CHECK writes `refused_check` and no
+    // stamp, by design. The hand-over gated the kind on the stamp, so on that row it wrote null - a
+    // claim about the refusal the pass never read, erasing the only column that recorded it.
+    const created: any[] = [];
+    const deps: any = {
+      refundAlreadyIssued: jest.fn().mockResolvedValue("not-issued"),
+      refundStateAtProvider: jest.fn().mockResolvedValue({ state: "none", refundIds: [] }),
+      processRefund: jest.fn().mockResolvedValue({ refunded: false, pending: true, message: "still waiting" }),
+      prisma: txClient({
+        orders: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+        users: { findFirst: jest.fn().mockResolvedValue({ id: "admin-1" }) },
+        notifications: {
+          create: jest.fn(async (args: any) => { created.push(args.data); return {}; }),
+          findFirst: jest.fn().mockResolvedValue(null),
+        },
+      }),
+      logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
+    };
+
+    const result = await settlePendingRefund(
+      {
+        id: "order-card-check-old",
+        userId: "buyer-1",
+        status: "Cancelled",
+        paymentMethod: "Credit Card",
+        paymentIntentId: "pi_1",
+        total: 100,
+        updatedAt: new Date(Date.now() - 25 * 60 * 60 * 1000),
+        refundAttempts: 0,
+        refundLastAttemptAt: null,
+        refundStatus: "pending",
+        refundedMinor: 0,
+        refundOwedMinor: 10000,
+        refundNote: null,
+        refundRefusalKind: "refused_check",
+        refundProviderRefusedAt: null,
+      } as any,
+      deps,
+    );
+
+    expect(result.state).toBe("manual");
+    const row = deps.prisma.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => args?.data?.refundStatus === "manual");
+    expect(row.data.refundRefusalKind).toBe("refused_check");
+  });
+
   it("tells the admin to hand cash back on the day-old branch, not to check a provider", async () => {
     const created: any[] = [];
     const deps: any = {
