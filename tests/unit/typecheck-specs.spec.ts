@@ -27,8 +27,12 @@ const entry = (over: Partial<Entry> = {}): Entry => ({
 // The baseline as tsc would print it: one line per recorded occurrence. Feeding this
 // back through audit is the strongest statement the spec can make without a compile -
 // the file and the parser agree on every entry.
-function asTscOutput(entries: Entry[]): string {
+function asTscOutput(entries: Entry[], { listUnitFiles = 2 }: { listUnitFiles?: number } = {}): string {
+  // The `--listFiles` block the run now prints ahead of the errors: one line per file the compiler
+  // put in the program. It is part of a real run's output, and it is what lets a case drive a run
+  // that covered nothing without spawning a compiler.
   const lines: string[] = [];
+  for (let i = 0; i < listUnitFiles; i++) lines.push(`/repo/tests/unit/listed-${i}.spec.ts`);
   for (const item of entries) {
     for (let i = 0; i < item.count; i++) lines.push(`${item.file}(${10 + i},3): error ${item.code}: ${item.message}`);
   }
@@ -218,6 +222,29 @@ describe("report", () => {
       expect(report(result)).toBe(0);
     });
     expect(lines.join("\n")).toContain("ok");
+    // The output above holds two file-list lines and 51 error lines, so "2" is the count and "53"
+    // is what counting error lines as files would print: this case catches the wrong-lines defect.
+    // It does not catch a constant that happens to equal two - one fixture's number can always be
+    // baked in - so the case below prints the same line at a second count, and the pair is what
+    // holds the variable rather than the number.
+    expect(lines[0]).toContain("2 file(s) from tests/unit in the program");
+  });
+
+  it("says NO RESULT when the program lists no unit file, rather than passing on an empty program", () => {
+    // The failure this exists for: a run that compiled nothing reports no errors, and a clean report
+    // from an empty program cannot be told from a clean tree. Measured 2026-12-28 at 7df9e02a: this
+    // config lists 1488 files from tests/unit, so a run that lists none has not read the specs
+    // whatever it says - and until this case, the only way to notice was a second command by hand.
+    const result = audit({ rootDir: ROOT, output: asTscOutput(baseline.errors, { listUnitFiles: 0 }), status: 2 });
+    expect(result.unitFiles).toBe(0);
+    let status = -1;
+    const lines = capture(() => {
+      status = report(result);
+    });
+    expect(status).toBe(2);
+    expect(lines[0]).toContain("NO RESULT");
+    expect(lines[0]).toContain("no file under tests/unit");
+    expect(lines).not.toContain("ok");
   });
 
   it("returns 2 and says NO RESULT first when the compiler did not finish", () => {
@@ -225,7 +252,10 @@ describe("report", () => {
     // killed compiler leaves behind are counted and dropped: printed beside the crash they read
     // as a baseline that moved, and two boxes read that output two different ways on
     // 2026-12-12 - one reported a heap abort, the other 173 stale baseline entries.
-    const result = audit({ rootDir: ROOT, output: "", status: 134 });
+    // The crash branch prints the coverage it had before it died, as a floor: the register says the
+    // count is on every run, and a crash is a run. This pins the line at three; the two-count case
+    // below pins the same line at seven, because a constant three would satisfy this one alone.
+    const result = audit({ rootDir: ROOT, output: asTscOutput([], { listUnitFiles: 3 }), status: 134 });
     let status = -1;
     const lines = capture(() => {
       status = report(result);
@@ -235,9 +265,54 @@ describe("report", () => {
     expect(lines[0]).toContain("compiler did not finish");
     expect(lines.filter((line) => line.includes("STALE_BASELINE"))).toEqual([]);
     expect(lines.join("\n")).toContain("were dropped rather than printed");
+    expect(lines.join("\n")).toContain("It had listed 3 file(s) from tests/unit");
     // The reader's next decision depends on both numbers, so both are printed: the cap this run
     // asked for and the memory the box has. Either alone leaves them guessing.
     expect(lines.join("\n")).toContain("MB total");
+  });
+
+  it("prints the count the program listed, at two counts, so no constant can serve both lines", () => {
+    // A constant equal to one fixture's number satisfies an assertion on that fixture - the reader
+    // that refused an earlier head proved it by replacing the count with a literal "2" and watching
+    // the ok case pass. So each line is printed twice at different counts, and no single literal
+    // can serve both: two file-list lines and five, three files before a crash and seven. The crash
+    // half of this case is also what pins the floor line, since the crash case above is empty on
+    // purpose to hold the ordering.
+    const summary = (listUnitFiles: number): string => {
+      const result = audit({ rootDir: ROOT, output: asTscOutput(baseline.errors, { listUnitFiles }), status: 2 });
+      return capture(() => {
+        report(result);
+      })[0];
+    };
+    expect(summary(2)).toContain("2 file(s) from tests/unit in the program");
+    expect(summary(5)).toContain("5 file(s) from tests/unit in the program");
+
+    const crash = (listUnitFiles: number): string => {
+      const result = audit({ rootDir: ROOT, output: asTscOutput([], { listUnitFiles }), status: 134 });
+      return capture(() => {
+        report(result);
+      }).join("\n");
+    };
+    expect(crash(3)).toContain("It had listed 3 file(s) from tests/unit");
+    expect(crash(7)).toContain("It had listed 7 file(s) from tests/unit");
+  });
+
+  it("reports a crash that listed nothing as a crash, not as an empty program", () => {
+    // The ordering of the two refusals. This case exists because an earlier head lost that pin: it
+    // gave the crash fixture a file list so it could assert the floor line, and the ordering went
+    // out with the change. A heap abort prints nothing, so a crash that listed no file is the common
+    // shape - and with the empty-program block moved above the crash block, that run says "the
+    // compiler finished but listed no file" about a compiler that did not finish, which is the
+    // defect the script's header names as its reason to exist. Both facts are asserted at once: the
+    // first line names the crash, and it does not name the empty program.
+    const result = audit({ rootDir: ROOT, output: "", status: 134 });
+    let status = -1;
+    const lines = capture(() => {
+      status = report(result);
+    });
+    expect(status).toBe(2);
+    expect(lines[0]).toContain("compiler did not finish");
+    expect(lines[0]).not.toContain("finished but listed no file");
   });
 
   it("names the heap cap it was given and the memory the box has", () => {
