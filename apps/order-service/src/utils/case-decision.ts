@@ -545,7 +545,7 @@ export const ORDER_REFUND_UNATTRIBUTED_MESSAGE =
  * person reading the provider's dashboard is what ends that.
  */
 export const ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE =
-  "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Settle it at the payment provider: this order has no case to clear the mark on.";
+  "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Settle it at the payment provider: this order has no open case to clear the mark on.";
 
 
 /**
