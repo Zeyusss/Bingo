@@ -51,17 +51,84 @@ jobs:
   # why this cannot be a required check.
   e2e-scope:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # Ten, not five. The job's own work is about fifteen seconds - measured over 51 runs on 27 and
+    # 28 Dec, the whole job took 6 to 13 seconds end to end - so the budget is there to catch a
+    # runner that has stopped answering, not to ration the work. At five, on 27 Dec, a checkout that
+    # took four minutes fifty-seven consumed the budget and the job was cancelled, which reds the
+    # pull AND still runs the full suite: a cancelled scope produces no output, `needed != 'false'`
+    # is then true, and `flows` starts anyway. The clone below is what made that possible and is
+    # gone. The headroom stays for the checkout and the setup; the call itself is bounded in its own
+    # step, so a slow call is a slow step rather than a cancelled job.
+    timeout-minutes: 10
     outputs:
       needed: ${{ steps.scope.outputs.needed }}
     steps:
+      # A shallow clone: the decision no longer needs history, because the changed files come from
+      # the API in the next step. This used to be `fetch-depth: 0`, a full-history clone, which made
+      # the job's first step cost whatever the repository's history costs - and history only grows,
+      # so the first step's cost grew with it until it met the timeout. The job needs two things
+      # from the tree, the script it runs and the `.nvmrc` setup-node reads, and neither needs
+      # history.
       - uses: actions/checkout@v4
         with:
-          # The decision is a diff against the base branch, so the merge base has to be here.
-          fetch-depth: 0
+          fetch-depth: 1
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
+      # The list of changed files the decision reads, from the compare API rather than from a local
+      # diff, so the job does not depend on a base branch being fetched or on a merge base existing
+      # in a shallow clone.
+      #
+      # The three outcomes are kept apart on purpose, because two of them look the same from the
+      # outside and only one of them is safe:
+      #   - the API answered: the names are written to the file the next step reads;
+      #   - the API did not answer, or answered at its 300-file cap so the list may be short: no
+      #     file is written at all, and the script's unreadable arm runs the suite and says why;
+      #   - there is no comparison for this event (`workflow_dispatch`, a push): no file, and the
+      #     script asks its own event rule before it reads anything, so the summary says the event
+      #     has no comparison rather than that an answer could not be read.
+      # The middle case is the one this step exists for. "I could not read the diff" must never
+      # become "there is nothing to test": a silent skip is worse than a red, and it is the class of
+      # bug this workflow's `paths:` filter used to be.
+      - name: List the changed files the decision reads
+        id: changed
+        # The backstop for everything around the call: the curl above bounds the request, and this
+        # bounds the step, so nothing here can spend the job's ten minutes.
+        timeout-minutes: 2
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          # Only a pull request has a comparison worth asking for. A push does not: the decision
+          # ignores the file list for any event that is not a pull request, so a `before...sha`
+          # comparison here would be fetched and never read - work whose result nothing consumes.
+          COMPARE: ${{ github.event_name == 'pull_request' && format('{0}...{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || '' }}
+        run: |
+          set -o pipefail
+          if [ -z "$COMPARE" ]; then
+            echo "no comparison for $EVENT_NAME, so the decision reads no list and the suite runs in full" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # The token is the run's own, read-only (`permissions: contents: read` at the top of this
+          # file). Unauthenticated calls from a runner share an IP with everyone else on it and are
+          # rate limited to sixty an hour, which on a busy runner is a 403 that would arrive as an
+          # unreadable diff and run the suite - safe, but for the wrong reason and every time.
+          # `--max-time` and `--connect-timeout` bound the call itself. A compare request that hangs
+          # arrives here as a failed call - no answer written, the script's unreadable arm, the suite
+          # runs - instead of consuming the job's budget and ending the job `cancelled`, which reads
+          # to a reviewer as a red pull and is the incident this job was widened for. To this step a
+          # slow call and a hung call are the same shape; only the slow one is survivable, so the
+          # hung one is made to fail here.
+          if ! curl -fsSL --max-time 20 --connect-timeout 10 -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer ${{ github.token }}" \
+              "https://api.github.com/repos/${{ github.repository }}/compare/$COMPARE" \
+              -o "$RUNNER_TEMP/compare.json"; then
+            echo "the compare API for $COMPARE did not answer, so the diff is unreadable and the suite runs in full" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # The answer goes to the decision as a file rather than being counted here. The page size
+          # and the shape are read by code with cases - a `.files` array at the endpoint's 300-file
+          # page is a page of a larger diff and not a list of the whole change, and that is a fact a
+          # shell `-ge 300` in this file could only ever assert the presence of.
+          echo "the compare answer for $COMPARE is at $RUNNER_TEMP/compare.json" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Decide whether the flows suite is needed
         id: scope
         env:
@@ -70,9 +137,14 @@ jobs:
         # nothing on the pull request page, so without this a reader sees a grey row and has to
         # open another job's log to learn why. `pipefail` keeps a crashed script a failed step
         # rather than a successful `tee`.
+        #
+        # `--compare-json` names the answer the step above writes. When that step wrote nothing - the
+        # API did not answer - the script cannot read the answer, says so, and writes `needed=true`:
+        # the suite runs on an unreadable diff rather than skipping on it. When the answer is a page
+        # of a larger diff it says that too, and runs the suite.
         run: |
           set -o pipefail
-          node scripts/flows-scope.mjs --base "origin/${{ github.base_ref || 'master' }}" --event "$EVENT_NAME" --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+          node scripts/flows-scope.mjs --compare-json "$RUNNER_TEMP/compare.json" --event "$EVENT_NAME" --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
 
   flows:
     needs: e2e-scope

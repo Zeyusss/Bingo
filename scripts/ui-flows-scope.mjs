@@ -65,12 +65,25 @@ const cannotReachTheBrowser = (file) =>
  * cases that do not need a git repository.
  * @param {{ files: string[], event: string }} input
  */
+/**
+ * Whether the event alone decides, without a file list.
+ *
+ * A push to master is the record that this sha's browser checks passed, and it costs one run per
+ * merge rather than one per edit, so anything that is not a pull request runs the suite in full.
+ *
+ * Exported because both entry points have to ask it before they read anything. A caller that reads
+ * its file list first and applies the rule afterwards cannot reach it: the read either succeeds, and
+ * the rule is skipped, or it fails, and the caller reports a read failure for an event that never
+ * had anything to read.
+ */
+export const eventDecidesWithoutFiles = (event) => event !== "pull_request";
+
 export const scope = ({ files, event }) => {
-  // A push to master is the record that this sha's browser checks passed, and it
-  // costs one run per merge rather than one per edit. Filtering there would trade
-  // a few minutes for a hole in that record.
-  if (event !== "pull_request") return { needed: true, reason: "not a pull request: the master record runs in full" };
-  if (files.length === 0) return { needed: true, reason: "no changed files could be read" };
+  if (eventDecidesWithoutFiles(event)) return { needed: true, reason: "not a pull request: the master record runs in full" };
+  // Read and empty is not unreadable. The sentence says which: a list that was read and lists no
+  // files is a fact about the change, and a reader told "could not be read" for it is told the call
+  // failed when it answered.
+  if (files.length === 0) return { needed: true, reason: "the changed-file list was read and lists no files" };
   const outside = files.filter((file) => !cannotReachTheBrowser(file));
   if (outside.length > 0)
     return {
