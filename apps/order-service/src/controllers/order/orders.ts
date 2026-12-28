@@ -156,7 +156,7 @@ import {
   type AllocationPlan,
   type OrderAllocation,
 } from "../../utils/refund-allocation";
-import type { RefundIssuedAnswer } from "../../utils/processRefund";
+import type { RefundIssuedAnswer, RefundManualReason } from "../../utils/processRefund";
 import {
   REFUND_PROVIDER_UNREAD_NOTE,
   REFUND_PROVIDER_REFUSED_NOTE,
@@ -6684,6 +6684,12 @@ export const resolveDeliveryDispute = async (
     // what is recorded, so a refund that did not happen is never reported as one.
     let refundOutcome: "refunded" | "pending" | "manual" | null = null;
     let refundMessage: string | undefined;
+    // Why a person has to finish it, when the answer is `manual`. The state alone cannot say it:
+    // `manual` is one boolean over six facts, and two of them - a refused send and a provider that
+    // will not let its record be read - are different instructions. `processRefund` types the reason
+    // and this route wrote none of it down, which is how a refused check reached the queue with the
+    // status of a hand refund and no note at all.
+    let refundManualReason: RefundManualReason | null = null;
     // Whether the provider was asked and answered that it will not send this refund.
     // Only that answer lets the buyer be told an automatic attempt was made and failed:
     // `no-provider` had nothing to ask and `provider-unreadable` was asked without an
@@ -6716,6 +6722,7 @@ export const resolveDeliveryDispute = async (
         refundOutcome = result?.refunded ? "refunded" : result?.pending ? "pending" : "manual";
         refundAccepted = Boolean(result?.pending);
         refundMessage = result?.message;
+        refundManualReason = result?.manualReason ?? null;
         // A refused CHECK, not a refused send: `provider-unreadable-permanent` is written by the
         // pre-flight `refunds.list` read answering permanently - a refused key, an invalid request.
         // Nothing was sent on this arm. It stays as a writer because the fact is real (the provider
@@ -6826,7 +6833,18 @@ export const resolveDeliveryDispute = async (
               // it was refused and null - not "left alone" - when this attempt was not, which is
               // what keeps a refusal an earlier attempt recorded from outliving this write.
               refundProviderRefusedAt: refundRefusedByProvider ? new Date() : null,
-              refundRefusalKind: refundRefusedByProvider ? "refused_send" : null,
+              // WHICH refusal, and the two arms this route can reach. A send it made and the provider
+              // refused is `refused_send`. A provider that would not let the refund state be read -
+              // `provider-unreadable-permanent`, the pre-flight `refunds.list` answering in a way
+              // asking again cannot change - is `refused_check`: nothing was sent, so no stamp, and
+              // the kind is the only column that records it. The sweep and the cancel door already
+              // write that value for the same answer; this door wrote neither, so its row reached the
+              // queue with no note and the operator with no caveat.
+              refundRefusalKind: refundRefusedByProvider
+                ? "refused_send"
+                : refundManualReason === "provider-unreadable-permanent"
+                  ? "refused_check"
+                  : null,
               // Priced by this route from the row, not chosen by a person - and absent wherever the
               // figure is absent, so a row with no cap never claims a source for one. A spread rather
               // than a conditional value, so the source lands with the figure and a scan reading the

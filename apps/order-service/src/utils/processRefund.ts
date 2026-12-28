@@ -628,8 +628,11 @@ export const refundAlreadyIssued = async (
       `Refund check for order ${order.id ?? "(no id)"} on ${order.paymentIntentId}: ` +
         `the provider could not be read (${failure}): ${String((error as any)?.message ?? error)}`,
     );
-    // The permanent arm is a READ failure, not a refusal: nothing was sent, so the name says what
-    // could not be read rather than claiming an answer nobody gave.
+    // The permanent arm is a read the provider will not let us make, not a refund it refused to send:
+    // nothing was sent, so the name says what could not be read. That is still a REFUSED CHECK in the
+    // column that records refusals - the provider declined to be read, permanently, whether by
+    // answering in a way asking again cannot change or by refusing to answer at all - and the three
+    // doors that record it write `refused_check`.
     return failure === "permanent" ? "provider-unreadable-permanent" : "provider-unreadable";
   }
 

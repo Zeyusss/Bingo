@@ -968,9 +968,11 @@ model orders {
   // Nullable: a row from before this existed reads as "no attempt recorded", which is the
   // truth about it.
   refundProviderRefusedAt DateTime?
-  // WHICH REFUSAL THE PROVIDER GAVE, when it gave one. `refused_check` is the refund-state read
-  // answering in a way asking again cannot change, where no refund was ever sent; `refused_send` is
-  // a refund request that was sent and refused. Null on every row with no refusal at all - cash,
+  // WHICH REFUSAL THE PROVIDER GAVE, when it gave one. `refused_check` is the provider declining to
+  // let the refund state be read, permanently - by answering in a way asking again cannot change, or
+  // by refusing to answer at all - where no refund was ever sent; `refused_send` is a refund request
+  // that was sent and refused. One value covers both ways a read is permanently declined, because no
+  // surface acts differently on which. Null on every row with no refusal at all - cash,
   // `no-provider`, a hand refund nobody refused - and that is why this is an enum and not a second
   // boolean: the stamp above answers one direction only, and reading its absence as "a check was
   // refused" would put the check sentence on rows where no check was made.

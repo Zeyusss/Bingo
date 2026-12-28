@@ -740,11 +740,11 @@ describe("a card order cancelled for the buyer", () => {
       refundOwedSource: "cap",
       refundSettledBaseMinor: 0,
       refundProviderRefusedAt: null,
-      // No kind, and this is a recorded gap rather than a fact about the row: this route's refused
-      // CHECK writes the manual row and its own sentence but does not write `refused_check`, so the
-      // queue's note and the operator's caveat are both silent for it. The cancel door's arm writes
-      // it (orders.ts:10322). Filed rather than fixed here, which is why the expectation says null.
-      refundRefusalKind: null,
+      // The kind this route can name, and the reason the row needs it: nothing was sent, so there is
+      // no stamp for a reader to fall back on, and without the kind the queue's note and the
+      // operator's caveat are both silent on a row where a person has to read the provider before
+      // paying. The sweep and the cancel door write the same value for the same answer.
+      refundRefusalKind: "refused_check",
     });
   });
 
@@ -787,10 +787,8 @@ describe("a card order cancelled for the buyer", () => {
       // The refusal stamp records the attempt this door made: a stamp means it was refused, a null
       // means it was not. `no-provider` asked nothing, so nothing was refused.
       refundProviderRefusedAt: null,
-      // No kind, and this is a recorded gap rather than a fact about the row: this route's refused
-      // CHECK writes the manual row and its own sentence but does not write `refused_check`, so the
-      // queue's note and the operator's caveat are both silent for it. The cancel door's arm writes
-      // it (orders.ts:10322). Filed rather than fixed here, which is why the expectation says null.
+      // No refusal of either kind: this order has no provider that could have answered one, so the
+      // kind stays null rather than being inferred from the stamp's absence.
       refundRefusalKind: null,
     });
     expect(messageOf()).not.toContain("was refunded");
