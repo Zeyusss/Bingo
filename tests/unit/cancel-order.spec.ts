@@ -1719,14 +1719,23 @@ const matches = (where: any, row: Record<string, any>): boolean => {
 };
 
   // findUnique answers with a snapshot, because the route holds the object it read.
-  const holdRow = (initial: Record<string, any>) => {
+  const holdRow = (
+    initial: Record<string, any>,
+    // Every write attempt on either handle, with the phase it happened in. A case that has to say
+    // "nothing was written after the provider answered" cannot read that off the row: a write that
+    // lands and a write that misses both leave a row behind, and the refusal this describe is about
+    // is the absence of the attempt rather than the shape of its data.
+    log?: { phase: string; writes: { phase: string; data: any; landed: boolean }[] },
+  ) => {
     const row: Record<string, any> = { ...initial };
     db.orders.findUnique.mockImplementation(async () => ({ ...row }));
     // Both handles write the same row, because in the database they are one collection: the
     // refund record's write moved into the transaction the log append opens, and a fake that
     // evaluated the where on only one of them would let the record land unchecked.
     const writeMany = async ({ where, data }: any) => {
-      if (!matches(where, row)) return { count: 0 };
+      const landed = matches(where, row);
+      log?.writes.push({ phase: log.phase, data, landed });
+      if (!landed) return { count: 0 };
       Object.assign(row, data);
       return { count: 1 };
     };
@@ -1806,6 +1815,56 @@ const matches = (where: any, row: Record<string, any>): boolean => {
     expect(row.refundSettledBaseMinor).toBe(0);
     expect(logged().error).toHaveBeenCalledWith(expect.stringMatching(/records a settled refund/));
   });
+
+  // The refusal list is three states, and this drives all three through the cancel door: `refunded`
+  // is money back, `disputed` is the bank deciding about the same money, `manual_pending` is a case
+  // that has recorded the amount it is about to pay. What the list promises is that **no write
+  // happens** on such a row, not that a write happens with a different value, so that is what this
+  // asserts: on both handles, nothing is written after the provider answered. The case above pins
+  // the figures on the `manual_pending` arm, and it would still pass on a tree that turned the
+  // refusal into a rewrite carrying those same figures - this is the one that would not.
+  it.each(["refunded", "disputed", "manual_pending"])(
+    "writes nothing on a row whose status as read is %s, and tells the buyer the record is missing",
+    async (statusAsRead) => {
+      const log = { phase: "before-provider", writes: [] as { phase: string; data: any; landed: boolean }[] };
+      const row = holdRow(
+        {
+          ...baseOrder,
+          status: "Paid",
+          paymentMethod: "Credit Card",
+          paymentIntentId: "pi_1",
+          refundedMinor: 0,
+          refundSettledMinor: 0,
+        },
+        log,
+      );
+      processRefund.mockImplementation(async () => {
+        // The other writer lands while the refund call is in flight, which is the window the
+        // re-read exists for: a case decision recording its amount, a dispute opening, or the
+        // provider's own settlement arriving as a webhook. The row's status is the only thing that
+        // moves - the claim already wrote its "pending" and its cap, and both stay.
+        row.refundStatus = statusAsRead;
+        log.phase = "after-provider";
+        return { refunded: true, message: "Stripe refund issued successfully." };
+      });
+
+      const { res } = await cancel();
+
+      expect(res.status).toHaveBeenCalledWith(200);
+      // The whole assertion: no write on either handle once the provider has answered.
+      expect(log.writes.filter((write) => write.phase === "after-provider")).toEqual([]);
+      // The row keeps the other writer's state, which is the same fact read from the row.
+      expect(row.refundStatus).toBe(statusAsRead);
+      expect(logged().error).toHaveBeenCalledWith(expect.stringMatching(/records a settled refund/));
+      // And the buyer is told the record is missing rather than that the refund was issued, on all
+      // three arms rather than on the one the older case drives.
+      const buyer = db.notifications.create.mock.calls
+        .map((call: any[]) => call[0].data)
+        .find((data: any) => data.receiverId === "user-1");
+      expect(buyer.message).toContain("has not been recorded on the order yet");
+      expect(buyer.message).not.toContain("The payment was refunded");
+    },
+  );
 
   it("refuses the record when the row moves between the re-read and the write, and does not say it was recorded", async () => {
     const row = holdRow({
