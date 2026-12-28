@@ -533,6 +533,20 @@ export default function CaseRefundPanel({
         <RefusalText text={failure} />
       </p>
     ) : null;
+  // Every member of the union gets a placement, and the type is what says so: an object typed
+  // `Record<FailureSource, React.ReactNode>` cannot be written without one entry per member, so a
+  // seventh action added to the union breaks the build here rather than raising a refusal that is
+  // drawn nowhere. Before this, each block called `refusalIn("close")` and the compiler had no
+  // opinion about the member nobody had placed - the refusal would have compiled, set its state and
+  // appeared on no screen, which is the defect this panel was rebuilt to fix one action at a time.
+  const refusals: Record<FailureSource, React.ReactNode> = {
+    close: refusalIn("close"),
+    part: refusalIn("part"),
+    refund: refusalIn("refund"),
+    settle: refusalIn("settle"),
+    reopen: refusalIn("reopen"),
+    declare: refusalIn("declare"),
+  };
   // What the route actually did. It has three ok outcomes: a hand payout recorded,
   // and two closures where nothing was paid because the money had already gone
   // back. One sentence for all three told an admin the payout was recorded when it
@@ -1718,7 +1732,7 @@ export default function CaseRefundPanel({
             {/* This block's own refusal, under the control that raised it. The close control sits
                 near the top of the panel, so a shared sentence at the foot put the answer to this
                 click about 500px below it, past the whole refund block. */}
-            {refusalIn("close")}
+            {refusals.close}
             {closeNote && (
               <p className="text-sm text-emerald-300 mt-3" role="status">
                 {closeNote}
@@ -1899,7 +1913,7 @@ export default function CaseRefundPanel({
                         Refund {partFigure ?? "these lines"} to the buyer
                       </button>
                     )}
-                    {refusalIn("part")}
+                    {refusals.part}
                   </div>
                 )}
 
@@ -1950,7 +1964,7 @@ export default function CaseRefundPanel({
                       Refund {refundable} to the buyer
                     </button>
                   )}
-                  {refusalIn("refund")}
+                  {refusals.refund}
                 </div>
               </>
             )}
@@ -2104,7 +2118,7 @@ export default function CaseRefundPanel({
                 </div>
               </div>
             ) : null}
-            {refusalIn("reopen")}
+            {refusals.reopen}
           </div>
         )}
 
@@ -2180,7 +2194,7 @@ export default function CaseRefundPanel({
                 No payout was recorded
               </button>
             )}
-            {refusalIn("declare")}
+            {refusals.declare}
           </div>
         )}
         {(closeOnly || (waiting && payableMinor !== null)) && (
@@ -2255,7 +2269,7 @@ export default function CaseRefundPanel({
                 </button>
               </div>
             )}
-            {refusalIn("settle")}
+            {refusals.settle}
           </>
         )}
 
