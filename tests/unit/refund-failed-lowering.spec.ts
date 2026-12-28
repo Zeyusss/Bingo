@@ -931,3 +931,91 @@ describe("a failure's own amount is not the entry's", () => {
     expect(state.row.refundFailedIds).toEqual(["re_1"]);
   });
 });
+
+describe("a refund larger than the room it was raised against", () => {
+  // The row's own driven case: a raise against a 100.00 capacity for a 150.00 refund moves 10000,
+  // and the failure that follows names the refund's own 15000. Before the entry carried both
+  // figures no candidate matched, the answer was nothing_to_release, and the 10000 the marker had
+  // counted for that refund stayed counted with the tombstone stopping it ever raising again.
+  const raisedAgainstRoom = () =>
+    row({
+      total: 100,
+      refundedMinor: 10_000,
+      refundSettledMinor: 10_000,
+      refundSettledIds: [],
+      refundSettledMovements: [
+        {
+          refundId: null,
+          amountMinor: 10_000,
+          refundMinor: 15_000,
+          landedMinor: 10_000,
+          paymentIntentId: "pi_1",
+        },
+      ],
+      refundFailedIds: [],
+    });
+
+  it("releases the entry when the failure names the refund's own figure", async () => {
+    const { state, tx } = install(raisedAgainstRoom());
+
+    const outcome = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_big",
+      amountMinor: 15_000,
+      paymentIntentId: "pi_1",
+    });
+
+    expect(outcome).toEqual({ ok: true, settledMinor: 0 });
+    // The movement is gone with its money: what moved on the order was 10000, and that is what the
+    // marker loses - not the 15000 the refund was for, which the order never counted.
+    expect(state.row.refundSettledMovements).toEqual([]);
+  });
+
+  it("still releases an entry written before the field existed, by what it moved", async () => {
+    // The fallback, driven rather than assumed: an entry with no `refundMinor` and a failure naming
+    // the figure it moved releases exactly as it did before this cut.
+    const { state, tx } = install(
+      row({
+        refundSettledMovements: [
+          { refundId: null, amountMinor: 10_000, landedMinor: 10_000, paymentIntentId: "pi_1" },
+        ],
+      }),
+    );
+
+    const outcome = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_legacy",
+      amountMinor: 10_000,
+      paymentIntentId: "pi_1",
+    });
+
+    expect(outcome).toEqual({ ok: true, settledMinor: 20_000 });
+  });
+
+  it("refuses when two entries name the same refund figure, rather than guessing", async () => {
+    const { state, tx } = install(
+      row({
+        refundedMinor: 20_000,
+        refundSettledMinor: 20_000,
+        refundSettledIds: [],
+        refundSettledMovements: [
+          { refundId: null, amountMinor: 10_000, refundMinor: 15_000, landedMinor: 10_000, paymentIntentId: "pi_1" },
+          { refundId: null, amountMinor: 10_000, refundMinor: 15_000, landedMinor: 20_000, paymentIntentId: "pi_1" },
+        ],
+      }),
+    );
+
+    const outcome = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_big",
+      amountMinor: 15_000,
+      paymentIntentId: "pi_1",
+    });
+
+    expect(outcome.ok).toBe(false);
+    expect((outcome as any).reason).toBe("unidentified_movement");
+  });
+});
