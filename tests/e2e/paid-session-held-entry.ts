@@ -12,6 +12,11 @@ import { handlePaidOrderCannotComplete } from '../../apps/order-service/src/cont
 
 const hex = () => randomBytes(12).toString('hex');
 
+// ObjectId-shaped on purpose: `address.id` is `@db.ObjectId`, and the order detail reads the
+// address by this value when it is set - a bare string like 'addr' made that read raise P2023 and
+// the route answer 400. No address row holds this id, so the read finds nothing.
+const FIXTURE_ADDRESS_ID = '000000000000000000000000';
+
 (async () => {
   const arg = process.argv[2];
   const mode = arg === 'held' || arg === 'unread' ? arg : 'unheld';
@@ -26,7 +31,7 @@ const hex = () => randomBytes(12).toString('hex');
       shopId: hex(), userId: hex(), products: [hex()], total: 120, status: 'pending_payment',
       paymentMethod: 'Credit Card', paymentIntentId: intentId, sessionId,
       ...(mode === 'held' ? { fundsFrozenAt: new Date(), openCaseId: hex() } : {}),
-      shippingAddressId: 'addr',
+      shippingAddressId: FIXTURE_ADDRESS_ID,
       shippingAddressSnapshot: { name: 'E2E', street: '1 Nile St', city: 'Cairo', country: 'Egypt', zip: '11311' },
       items: { create: [{ productId: hex(), quantity: 1, price: 120, selectedOptions: {} }] },
     },
