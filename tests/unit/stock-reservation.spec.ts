@@ -96,6 +96,22 @@ const tx = () => asTransactionClient({
   },
 });
 
+// jest.clearAllMocks() above clears the CALL LOG and keeps implementations and queued once-values.
+// A describe that queues one and does not consume it therefore hands it to the next case: this
+// file's own "gives up after three attempts and reports the row as stuck" passed alone and failed in
+// the file, because a queued mockImplementationOnce from the case above it shifted every answer
+// below. The reset sits in the describes that queue rather than in the shared hook, so the trap stays
+// where it was sprung and the next person sees it instead of inheriting a silently re-based file.
+const resetSeededDoubles = () => {
+  db.products.updateMany.mockReset();
+  db.products.findUnique.mockReset();
+  db.stock_reservations.count.mockReset();
+  db.stock_reservations.findMany.mockReset();
+  db.stock_reservations.updateMany.mockReset();
+  db.$transaction.mockReset();
+  db.$runCommandRaw.mockReset();
+};
+
 beforeEach(() => {
   jest.clearAllMocks();
   // A transaction hands the callback the same mocked collections, so a write made
@@ -310,6 +326,7 @@ describe("reserveCartStock", () => {
 });
 
 describe("releaseReservation", () => {
+  afterEach(resetSeededDoubles);
   it("hands a held row back to the shelf", async () => {
     db.stock_reservations.count.mockResolvedValue(1);
     db.stock_reservations.findMany.mockResolvedValue([
@@ -800,6 +817,7 @@ describe("releaseReservation", () => {
 });
 
 describe("commitReservation", () => {
+  afterEach(resetSeededDoubles);
   it("sells one order's hold and leaves the other shop's hold alone", async () => {
     // One cart, two shops: order A completes, order B is cancelled later.
     const t = tx();
@@ -891,6 +909,7 @@ describe("RESERVATION_MINUTES", () => {
 });
 
 describe("releaseReservation when the counter cannot cover the row", () => {
+  afterEach(resetSeededDoubles);
   it("returns the stock once and never twice", async () => {
     db.stock_reservations.count.mockResolvedValue(1);
     db.stock_reservations.findMany.mockResolvedValue([
