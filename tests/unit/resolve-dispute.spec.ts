@@ -69,6 +69,7 @@ import {
 import { MANUAL_REFUND_PROMISE_BUYER, REFUND_WAITING_TIME } from "../../apps/order-service/src/utils/buyer-refund-copy";
 import { HAND_REFUND_OWED_SENTENCE } from "../../packages/utils/refund-copy";
 import { refundLine } from "../../apps/user-ui/src/shared/refund-status";
+import { UNVERIFIED_REFUND_NOTE } from "../../apps/order-service/src/utils/order-refund-record";
 
 const db = prisma as any;
 
@@ -117,6 +118,9 @@ beforeEach(() => {
   // The raw command's store lives as long as this file's mocked client, so it starts each case
   // where that case's row is: the writer refuses a reply that is not the number its own read computed.
   resetRawCommandDoubles();
+  // A fresh version double each case: two of them replace it with the versionless one for a request
+  // that appends twice, and an assignment on this shared client would otherwise outlive its case.
+  db.$runCommandRaw = require("../helpers/raw-command").rawCommandDouble();
   jest.clearAllMocks();
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 2 }]);
@@ -287,6 +291,61 @@ describe("resolveDeliveryDispute", () => {
     expect(data.refundStatus).toBe("manual");
     expect(data.refundOwedMinor).toBe(250_00);
     expect(data.refundNote).toMatch(/cash is with the seller/i);
+  });
+
+  it("marks the row unverified, with its event, when the refund call is lost and the probe cannot read the provider", async () => {
+    // The send threw with no marker - a timeout is not a refusal - and the probe that follows threw
+    // too, so `paidOut` stays "unknown". The row used to be left `pending` with nothing appended: a
+    // refund the provider may be holding, reading the sweep's retry word, and no event to date the
+    // doubt. The state is `unverified` and its event commits with it.
+    mockProcessRefund.mockRejectedValue(new Error("provider timeout"));
+    mockRefundState.mockRejectedValue(new Error("provider timeout"));
+    // Two appends on one request now - the cancel's own event and this one - and the row these
+    // fixtures hand the writer carries no version, so the double that answers a number from a store
+    // refuses the second. This is the double for a row with no version, answering 1 every time.
+    db.$runCommandRaw = require("../helpers/raw-command").versionlessRawCommandDouble();
+
+    const { res } = await run("cancel-refund", {
+      ...disputed,
+      status: "Paid",
+      total: 250,
+      paymentMethod: "Credit Card",
+    });
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    const unverifiedWrites = db.orders.updateMany.mock.calls.filter(
+      (call: any) => call[0]?.data?.refundStatus === "unverified",
+    );
+    expect(unverifiedWrites).toHaveLength(1);
+    expect(unverifiedWrites[0][0].data.refundNote).toBe(UNVERIFIED_REFUND_NOTE);
+
+    const appended = db.order_events.create.mock.calls.map((c: any) => c[0]?.data ?? c[0]);
+    const marked = appended.filter((e: any) => e?.kind === "refund_unverified");
+    expect(marked).toHaveLength(1);
+    expect(marked[0].data.amountMinor).toBe(250_00);
+    // The key carries the discriminator, with the position this fact was recorded at.
+    expect(marked[0].idempotencyKey).toContain("refund_unverified:o1:dispute-refund-unverified");
+  });
+
+  it("leaves the row pending when the probe answered that the provider has no refund for it", async () => {
+    // The other half of the arm: a probe that answered is an answer. `none` means the provider
+    // definitely holds no refund, so there is no doubt to date and the row keeps the sweep's retry
+    // word. Without this case the transition above could be firing on every throw.
+    mockProcessRefund.mockRejectedValue(new Error("provider timeout"));
+    mockRefundState.mockResolvedValue("none");
+
+    await run("cancel-refund", {
+      ...disputed,
+      status: "Paid",
+      total: 250,
+      paymentMethod: "Credit Card",
+    });
+
+    expect(
+      db.orders.updateMany.mock.calls.filter((call: any) => call[0]?.data?.refundStatus === "unverified"),
+    ).toHaveLength(0);
+    const appended = db.order_events.create.mock.calls.map((c: any) => c[0]?.data ?? c[0]);
+    expect(appended.filter((e: any) => e?.kind === "refund_unverified")).toHaveLength(0);
   });
 
   it("writes no cap it could not price, and says a person has to price it", async () => {
@@ -562,6 +621,9 @@ describe("a card order cancelled for the buyer", () => {
     // to pay the buyer again out of pocket.
     mockProcessRefund.mockRejectedValue(new Error("timeout"));
     mockRefundState.mockResolvedValue("unknown");
+    // This arm appends the refund_unverified event as well as the cancel's own, and the row here
+    // carries no version, so the store-backed double refuses the second append.
+    db.$runCommandRaw = require("../helpers/raw-command").versionlessRawCommandDouble();
     const { res } = await run("cancel-refund", card);
 
     // The same sentence the buyer's page prints, and it names no provider: nobody

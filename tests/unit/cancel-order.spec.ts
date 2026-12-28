@@ -77,6 +77,7 @@ import {
   chargebackLossRecordedWhere,
 } from "@packages/utils/reconciliation-chargeback";
 import { refundStateAllowsCancelWhere } from "@packages/utils/cancel-refusal";
+import { UNVERIFIED_REFUND_NOTE } from "../../apps/order-service/src/utils/order-refund-record";
 
 const db = prisma as any;
 const oid = "64b7f0f0f0f0f0f0f0f0f0f0";
@@ -896,6 +897,55 @@ describe("cancelOrder", () => {
     // by the claim having changed instead of the arm having written.
     expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
     expect(tx.orders.updateMany.mock.calls[0][0].data.refundStatus).toBe("pending");
+  });
+
+  it("marks the row unverified, with its event, when the send's answer is lost and the probe cannot read the provider", async () => {
+    // Both facts are missing on this arm: the send threw with no marker (`processRefund` marks only
+    // the provider's own two words, so a timeout carries nothing), and the check that follows threw
+    // as well, so `refundAnswer` stays at the "provider-unreadable" it starts at. The row used to be
+    // left `pending` with nothing appended - a refund the provider may be holding, reading the
+    // sweep's retry word, with no event to date the doubt. It is `unverified` now, and the event
+    // commits with the status, which is the clock the sweep's escalation reads.
+    processRefund.mockRejectedValue(new Error("provider timeout"));
+    refundAlreadyIssued.mockRejectedValue(new Error("provider timeout"));
+    const order = {
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    };
+
+    const { res } = await run(order);
+
+    // The sentence to the buyer is unchanged, because it is still true: a job keeps checking the
+    // row. `unverified` is one of the states the sweep selects, so nothing stops being watched.
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json.mock.calls[0][0].refund.pending).toBe(true);
+
+    // Through `recordOrderEventIn`, so the projection and the append land on one handle: the row's
+    // write is on the transaction, not the bare client.
+    const unverifiedWrites = tx.orders.updateMany.mock.calls.filter(
+      (call: any) => call[0]?.data?.refundStatus === "unverified",
+    );
+    expect(unverifiedWrites).toHaveLength(1);
+    expect(unverifiedWrites[0][0].data.refundNote).toBe(UNVERIFIED_REFUND_NOTE);
+
+    const appended = tx.order_events.create.mock.calls.map((c: any) => c[0]?.data ?? c[0]);
+    const marked = appended.filter((e: any) => e?.kind === "refund_unverified");
+    expect(marked).toHaveLength(1);
+    // The figure the send would have moved, so a person reading the event knows what is in doubt
+    // rather than only that something is.
+    expect(marked[0].data.amountMinor).toBe(10000);
+    // Named for this door, so a row marked here is not read as the sweep's own transition. The key
+    // carries the discriminator, with the position the fact was recorded at.
+    expect(marked[0].idempotencyKey).toContain("refund_unverified:");
+    expect(marked[0].idempotencyKey).toContain("case-refund-unverified");
+
+    // And nothing here hands it to a person: a hand refund is an answer, and this arm has none.
+    expect(
+      tx.orders.updateMany.mock.calls.filter((call: any) => call[0]?.data?.refundStatus === "manual"),
+    ).toHaveLength(0);
   });
 
   it("aborts the whole undo when the stock cannot be taken back, and says the order stays cancelled", async () => {

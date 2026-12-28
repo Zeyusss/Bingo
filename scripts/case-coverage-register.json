@@ -12,9 +12,10 @@
     "apps/order-service/src/controllers/order/orders.ts": {
       "specs": [],
       "needsCase": true,
-      "reason": "The cancel and manual-settle routes pin the status and the figure they read, so a row that moved is refused rather than written twice.",
+      "reason": "The cancel and manual-settle routes pin the status and the figure they read, so a row that moved is refused rather than written twice. `refundableFrom` is the other half of that, listed when the two re-ask arms began marking a lost refund answer unverified: each of those writes is claimed only on a row that is at pending or carries no refund status at all, so a row another writer moved keeps its status instead of being marked unverified from a stale read, and the miss is logged rather than swallowed.",
       "helpers": [
-        "sameNumberAsRead"
+        "sameNumberAsRead",
+        "refundableFrom"
       ]
     },
     "apps/order-service/src/controllers/order/reconciliation.ts": {

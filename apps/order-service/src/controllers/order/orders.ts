@@ -27,6 +27,7 @@ import {
 } from "../../utils/case-decision";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { appendCloseRefundUnverifiedIn, hasProviderRefundRefusal, refundUnverifiedTransition } from "../../utils/order-refund-record";
+import { refundableFrom } from "../../utils/settle-pending-refund";
 import { closeReleasesStock, noteProviderRefundOwnedElsewhere, providerCloseNeedsNoRefundRecord, rowCarriesSomeoneElsesRecord, rowTheClaimMet } from "../../utils/provider-refund-owned-elsewhere";
 import { standingDecisionRefusal } from "../../utils/order-cancel-decision";
 import {
@@ -6865,6 +6866,36 @@ export const resolveDeliveryDispute = async (
           });
         }
       }
+      // The send's answer was lost and the probe could not read the provider either. The row would
+      // read `pending`, which is the sweep's retry word, and nothing would date the doubt: the
+      // provider may be holding this refund, and a person reading `pending` sees a job watching a
+      // refund nobody has an answer for. The state is `unverified` - the word this vocabulary
+      // already has for "the provider has not said" - written together with the `refund_unverified`
+      // event that starts the escalation clock, and the row is still swept, because the sweep
+      // selects `unverified` as well as `pending`. Only the lost answer takes this arm: a probe that
+      // answered `none` or `inflight` is an answer, and both keep the row `pending` above.
+      if (refundUnknown) {
+        const totalMinorForMark = orderTotalMinor(order.total);
+        const unverified = refundUnverifiedTransition(
+          order.id,
+          "dispute-refund-unverified",
+          Number.isFinite(totalMinorForMark) ? totalMinorForMark : null,
+          new Date(),
+        );
+        const marked = await recordOrderEventIn(prisma, unverified.event, {
+          // The same origin the sweep's own transition claims: a row in the machine, or the
+          // owed-and-unread row with no status at all. A row that moved out of both under this
+          // write keeps its status and is looked at again rather than being marked from a stale read.
+          where: { id: order.id, AND: [refundableFrom("pending")] },
+          data: unverified.data,
+        });
+        if (marked.count !== 1) {
+          refundRecorded = false;
+          logger.error(
+            `Could not record that order ${order.id}'s refund answer was lost: the row moved under the write. The provider may have taken the refund and the order does not say so.`,
+          );
+        }
+      }
       if (refundOutcome === "manual") {
         // The reconcile job only selects "pending", so a "manual" refund is
         // never looked at again. The buyer and the seller were just told a person
@@ -10154,7 +10185,29 @@ export const cancelOrder = async (
         // differently from the branch below on purpose: this one is a failed
         // read, and telling the buyer a person has taken it over would be false
         // while the next sweep will simply look again.
-        logger.warning(`Could not read the refund state of order ${order.id} at the provider; it stays Cancelled with the refund pending and the reconciliation job will ask again.`);
+        //
+        // The row is marked `unverified` rather than left `pending`, because this door already
+        // knows the one fact `pending` does not carry: nobody has an answer about this refund. The
+        // status and the `refund_unverified` event commit together, so the doubt has a start time
+        // instead of waiting for a later pass to give it one, and the sweep still selects the row -
+        // `unverified` is one of the states it asks about - so nothing stops being watched. The
+        // answer to the buyer is unchanged: the reconciliation job is still checking it.
+        const unverified = refundUnverifiedTransition(
+          order.id,
+          "case-refund-unverified",
+          refundOnRecord.outstandingMinor,
+          new Date(),
+        );
+        const markedUnverified = await recordOrderEventIn(prisma, unverified.event, {
+          where: { id: order.id, AND: [refundableFrom("pending")] },
+          data: unverified.data,
+        });
+        if (markedUnverified.count !== 1) {
+          logger.error(
+            `Could not record that order ${order.id}'s refund answer was lost: the row moved under the write. The provider may have taken the refund and the order does not say so.`,
+          );
+        }
+        logger.warning(`Could not read the refund state of order ${order.id} at the provider; it stays Cancelled with the refund unverified and the reconciliation job will ask again.`);
         await notifyCancellation(order, req.user.id, "pending", by, true, true);
         return res.status(200).json({
           success: true,
