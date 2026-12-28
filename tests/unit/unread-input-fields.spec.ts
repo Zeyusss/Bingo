@@ -197,6 +197,46 @@ describe("a walk that measured nothing", () => {
   });
 });
 
+describe("the ground a run walked", () => {
+  it("names the roots and the allow list it used, and the line moves with them", () => {
+    // `--roots` and `--allow` let a run walk a tree and a declaration that are not the repository's,
+    // and until this line a run reported counts without saying which tree or which allow list they
+    // counted. Two different pairs, so a hard-coded line fails this rather than passing it.
+    const { spawnSync } = require("child_process");
+    const fs = require("fs");
+    const os = require("os");
+    const path = require("path");
+    const pair = (name: string) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), `unread-walked-${name}-`));
+      const roots = path.join(dir, "roots");
+      fs.mkdirSync(roots);
+      const allow = path.join(dir, "allow.json");
+      fs.writeFileSync(allow, JSON.stringify({ unread: [], unclassified: [] }));
+      return { roots, allow };
+    };
+    const walked = (roots: string, allow: string) =>
+      spawnSync("node", ["scripts/check-unread-input-fields.js", "--roots", roots, "--allow", allow], { encoding: "utf8" });
+
+    const first = pair("a");
+    const second = pair("b");
+    // The two roots differ in what the walk counts: one holds a file, the other holds none. Both
+    // runs refuse - a walk that examined no inline input is not a clean tree - and the counts beside
+    // the names are what tie each name to the tree it was counted in: a run that printed one root
+    // and walked the other would report the other's file count under this one's name.
+    fs.writeFileSync(path.join(first.roots, "probe.ts"), "export const one = 1;\n");
+    const one = walked(first.roots, first.allow);
+    expect(one.status).toBe(2);
+    expect(one.stdout).toContain(`walked ${first.roots}; allow ${first.allow}`);
+    expect(one.stdout).toContain("1 file(s), 0 inline input(s) examined");
+    expect(one.stdout).not.toContain(second.roots);
+
+    const two = walked(second.roots, second.allow);
+    expect(two.stdout).toContain(`walked ${second.roots}; allow ${second.allow}`);
+    expect(two.stdout).toContain("0 file(s), 0 inline input(s) examined");
+    expect(two.stdout).not.toContain(first.roots);
+  });
+});
+
 describe("the count an entry declares", () => {
   it("declares a finding only when the count it carries is the count the walk found", () => {
     const { unread } = scan(`
