@@ -35,7 +35,11 @@ import {
   settledRefundRecord,
 } from "../../apps/order-service/src/utils/order-refund-record";
 import { asTransactionClient } from "../helpers/interactive-transaction-fixture";
-import { countedMovementClaim, movementReleasedByFailure } from "@packages/utils/settled-refund-movement";
+import {
+  countedMovementClaim,
+  movementCandidatesByAmount,
+  movementReleasedByFailure,
+} from "@packages/utils/settled-refund-movement";
 
 const SCHEMA = {
   orders: [
@@ -1054,5 +1058,71 @@ describe("a refund larger than the room it was raised against", () => {
 
     expect(outcome.ok).toBe(false);
     expect((outcome as any).reason).toBe("unidentified_movement");
+  });
+});
+
+describe("a stored refundMinor that is not a figure names nothing", () => {
+  // The field is written only when a writer had a positive whole number of minor units, so a stored
+  // 0, a negative or a non-integer is a value no writer produces. It is read as an entry written
+  // before the field existed: it matches on what it moved, which is the direction that can still
+  // release the money rather than the one that leaves it counted.
+  //
+  // Both readers are pinned here, on the same entry, because the rule is one function now: the
+  // release's matcher and the refusal's candidate list have to answer the same question about the
+  // same value. Each of the four values below is the same answer on both sides.
+  const entry = (refundMinor: number) => ({
+    refundId: null,
+    amountMinor: 10_000,
+    refundMinor,
+    landedMinor: 10_000,
+    paymentIntentId: "pi_1",
+  });
+
+  it.each([0, -5_000, 15_000.5])("falls back to what it moved when refundMinor is %s", (value) => {
+    const released = movementReleasedByFailure({
+      movements: [entry(value)],
+      refundId: "re_x",
+      amountMinor: 10_000,
+      paymentIntentId: "pi_1",
+    });
+    expect(released?.entry.amountMinor).toBe(10_000);
+    expect(released?.matchedBy).toBe("payment");
+
+    // The value itself is not a name, so a failure naming it finds nothing.
+    expect(
+      movementReleasedByFailure({
+        movements: [entry(value)],
+        refundId: "re_x",
+        amountMinor: 15_000,
+        paymentIntentId: "pi_1",
+      }),
+    ).toBeNull();
+
+    // And the refusal's candidate list names the entry the release would have taken, at the figure
+    // it took it at - the two halves cannot disagree about one value.
+    expect(movementCandidatesByAmount({ movements: [entry(value)], amountMinor: 10_000, match: "refund" })).toHaveLength(1);
+    expect(movementCandidatesByAmount({ movements: [entry(value)], amountMinor: 15_000, match: "refund" })).toHaveLength(0);
+  });
+
+  it("still names a positive whole figure, so the fallback is a fallback and not the rule", () => {
+    const released = movementReleasedByFailure({
+      movements: [entry(15_000)],
+      refundId: "re_x",
+      amountMinor: 15_000,
+      paymentIntentId: "pi_1",
+    });
+    expect(released?.entry.refundMinor).toBe(15_000);
+
+    expect(
+      movementReleasedByFailure({
+        movements: [entry(15_000)],
+        refundId: "re_x",
+        amountMinor: 10_000,
+        paymentIntentId: "pi_1",
+      }),
+    ).toBeNull();
+
+    expect(movementCandidatesByAmount({ movements: [entry(15_000)], amountMinor: 15_000, match: "refund" })).toHaveLength(1);
+    expect(movementCandidatesByAmount({ movements: [entry(15_000)], amountMinor: 10_000, match: "refund" })).toHaveLength(0);
   });
 });
