@@ -79,6 +79,14 @@ export type OrderMoney = {
    * the money beside it has to say so, or it reads as settled money.
    */
   refundReserved: boolean;
+  /**
+   * True when a hand payout closed this order's refund, so the commission above came back from the
+   * platform rather than from the provider. It does not change the figure: the commission follows
+   * the kept share on both rails, so a full refund returns all of it and a part refund returns its
+   * share. What it says is which rail gave it back, so a screen can print the commission as
+   * returned rather than as one nobody recorded.
+   */
+  feeReturnedByHand: boolean;
 };
 
 /** An order's total in minor units, the unit the fee is recorded in. */
@@ -165,6 +173,7 @@ export const orderMoneyOf = (order: {
   paymentMethod?: string | null;
   platformFeeMinor?: number | null;
   platformFeeRecordedAt?: Date | string | null;
+  platformFeeKeptAt?: Date | string | null;
   // The fold's snapshot, optional because the caller's select decides whether it is there. A row
   // that carries one is priced from it as well as from the columns, so the earning this returns
   // cannot disagree with the revenue line beside it - the seller's Payments screen printed 450
@@ -183,6 +192,9 @@ export const orderMoneyOf = (order: {
     sellerEarning: platformFee === null ? null : netRevenue - platformFee,
     feeRecorded: feeMinor !== null,
     refundReserved: refundReservedOf(order),
+    // Read off the marker the hand-payout close writes, not inferred from the kept share: which
+    // rail moved the money is a fact about the refund, and the arithmetic cannot tell them apart.
+    feeReturnedByHand: Boolean(order.platformFeeKeptAt),
   };
 };
 
@@ -231,6 +243,7 @@ export const earningsReadingOf = (order: {
   paymentMethod?: string | null;
   platformFeeMinor?: number | null;
   platformFeeRecordedAt?: Date | string | null;
+  platformFeeKeptAt?: Date | string | null;
   chargebackLostMinor?: number | null;
 }): EarningsReading => {
   const money = orderMoneyOf(order);

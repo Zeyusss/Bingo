@@ -267,6 +267,10 @@ describe("a hand payout after money already went back", () => {
         refundOwedMinor: null,
         refundSettledBaseMinor: null,
         refundNote: null,
+        // The commission this refund did not return. A person moved this money, so no rail asked
+        // the provider for the fee back, and the stamp is the only record of which rail returned
+        // it - a commission returned on a refunded order is otherwise unreadable.
+        platformFeeKeptAt: expect.any(Date),
            },
     });
   });

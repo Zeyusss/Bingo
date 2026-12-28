@@ -522,6 +522,21 @@ const SellerPayments = () => {
               Platform fees: {figureText(summary?.platformFeeTotal)}
             </span>
           </div>
+          {/* The rule for reading that figure on a refunded order (row 4010). A refunded
+              order prices its commission on what the buyer kept, and a commission returned
+              on its own cannot be told apart from one nobody recorded - the two readings
+              point in opposite directions about the seller's money, so the line that prints
+              the figure says which one it is. The count is the rows the platform gave the
+              commission back on when it paid the refund itself, which is the rail the
+              card provider was not asked about. */}
+          <p className="basis-full text-xs text-gray-600 font-[Work Sans]" data-testid="platform-fee-rule">
+            Fees on refunded orders are counted on what the buyer kept: a full refund returns the
+            commission, a part refund returns its share
+            {(summary?.feeReturnedByHandCount || 0) > 0
+              ? ` - on ${summary.feeReturnedByHandCount} of them the platform paid the refund by hand, so the commission came back from it rather than from the card provider`
+              : ""}
+            .
+          </p>
           {/* The deduction the headline made, and the part of it no row could absorb.
               A total can deduct less than the losses recorded, because a row gives up only
               what it has left - and what it has left can be short for two reasons, a loss

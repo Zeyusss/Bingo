@@ -835,6 +835,15 @@ model orders {
   // so the two cannot disagree: present means the number above is the platform's
   // own answer, absent means it is unknown. Nullable, no default.
   platformFeeRecordedAt   DateTime?
+  // Set when a hand payout closed this order's refund. A part payment leaves it unset until the
+  // refund closes, so the stamp names the rail that finished the refund rather than every rail that
+  // touched it. A person moved the money, so no rail asked the provider to return the platform's
+  // commission. It names the rail and it changes no figure: the commission is given back on a
+  // refund whichever rail moved the money, `recordedFeeMinor` splits it in proportion to what went
+  // back without reading this column, and the only reader is `orderMoneyOf`'s `feeReturnedByHand`,
+  // which the seller's Payments page prints as a sentence. Absent on every row whose refund went
+  // through the provider, and on every row with no refund at all. Nullable, no default.
+  platformFeeKeptAt       DateTime?
   // Set when a paid order could not be completed because the units it was
   // holding had already been given back - the sweep released them when it
   // abandoned the order. The stamp records that; it does not change the status
