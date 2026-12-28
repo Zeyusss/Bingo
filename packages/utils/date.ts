@@ -108,13 +108,16 @@ export const formatDayShort = (value?: string | number | Date | null): string =>
 /**
  * "9 Dec 2026, 21:41" for a moment, not a day.
  *
- * Day and time are read off the same instant in the reader's own zone, so they cannot
- * disagree about which day it is: a timestamp at 23:30 in Cairo prints 11 Dec 21:30 UTC's
- * day only if the two are read from the same clock, and reading one from the ISO string
- * and the other from the local clock printed a day that had already ended.
+ * Day and time are read off the same instant in the marketplace's zone - the same clock
+ * `formatDay` reads, not the reader's - so they cannot disagree about which day it is: a
+ * timestamp at 23:30 Cairo prints 11 Dec 21:30 only if both halves come from that one
+ * clock, and reading one from the ISO string and the other from the local clock printed a
+ * day that had already ended.
  *
- * `formatDay` keeps its own rule for a day-only value on a money surface, where two
- * readers must see the same day. A time is different: it means the reader's clock.
+ * A moment is the marketplace's for the same reason a day is: an order's clock has to have
+ * one answer for the seller, the buyer and the admin reading it, and the reader's zone would
+ * give each of them a different one. The first cut of this module kept the reader's zone for
+ * moments, which made the day and the moment agree only for a reader in Cairo.
  *
  * The 24-hour time matches every screen that already prints one - the withdrawals queue,
  * cases, verifications and notifications all use
@@ -128,7 +131,8 @@ export const formatMoment = (value?: string | number | Date | null): string => {
 };
 
 /**
- * "21:41" - a time with no day attached, in the reader's own zone.
+ * "21:41" - a time with no day attached, in the marketplace's zone, the same clock as the
+ * day printed beside it.
  *
  * The inbox, the event log and the cron list print a clock, and each of them asked for it with
  * an empty locales array: `toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })`.
@@ -142,7 +146,7 @@ export const formatTime = (value?: string | number | Date | null): string => {
   return `${parts.hour}:${parts.minute}`;
 };
 
-/** "Monday" - the weekday of a moment, in the reader's zone. Used where a date is a day name. */
+/** "Monday" - the weekday of a moment, in the marketplace's zone. Used where a date is a day name. */
 export const formatWeekday = (value?: string | number | Date | null): string => {
   const parts = partsOf(value);
   return parts ? parts.weekday : "\u2014";
