@@ -214,6 +214,12 @@ export const getSellerPayments = async (
     let totalRevenue = 0;
     let platformFeeTotal = 0;
     let sellerEarnings = 0;
+    // How many of the rows above carry a refund the platform paid out by hand. The commission on
+    // what those rows kept came back from the platform rather than from the card provider - all of
+    // it on a full refund, its share on a part one - and the fee line says which rail gave it back:
+    // a commission given back on a refunded order otherwise reads as one nobody recorded, whether
+    // it came back whole or in part.
+    let feeReturnedByHandCount = 0;
     // The two halves of the gap between what passed through the shop and what it
     // kept: gross is every matching order's total, refunds is the part of it that
     // went back. The net figure is the one to lead with - it is what the seller is
@@ -307,6 +313,7 @@ export const getSellerPayments = async (
       }
       platformFeeTotal += money.platformFee;
       sellerEarnings += money.sellerEarning;
+      if (money.feeReturnedByHand) feeReturnedByHandCount += 1;
     }
 
     // One pass over the same rows the loop above already priced, so the two figures cannot
@@ -391,6 +398,10 @@ export const getSellerPayments = async (
         owedUnknownCount,
         owedVerifyingCount,
         platformFeeTotal: round2(platformFeeTotal),
+        // Printed beside the fee line, not folded into it: the figure is the commission the shop
+        // paid, and this says how many of the refunded rows had it given back by the platform
+        // instead of by the card provider.
+        feeReturnedByHandCount,
         sellerEarnings: round2(sellerEarnings),
         // The headline, and the two halves of the deduction behind it.
         //

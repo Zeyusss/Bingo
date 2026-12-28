@@ -1535,6 +1535,12 @@ export const settleManualRefund = async (input: {
         refundOwedMinor: null,
         refundSettledBaseMinor: null,
         refundNote: null,
+        // Which rail moved this money, and nothing about the figure. A person paid it out, so no
+        // provider was asked to return the platform's commission; the commission is given back on
+        // a refund either way, and the money readers price it from the kept share without reading
+        // this stamp. What it buys is the sentence: a commission that came back on a refunded
+        // order otherwise cannot be told apart from one nobody recorded.
+        platformFeeKeptAt: now,
       },
     });
     if (cleared.count !== 1) {

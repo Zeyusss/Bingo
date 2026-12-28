@@ -188,6 +188,12 @@ export const NET_MONEY_SELECT = {
   // defaults to 0 and a waived commission is also 0. Without it in the
   // projection every zero-fee order would read as "never recorded".
   platformFeeRecordedAt: true,
+  // Which rail moved the money on this order's refund. It feeds `orderMoneyOf`'s
+  // `feeReturnedByHand`, which the payments page prints as a sentence beside the fee; the fee
+  // itself is the same number with and without it. A projection that left it out would not change
+  // a figure - it would lose the sentence, and a commission returned on a refunded order would go
+  // back to being unreadable.
+  platformFeeKeptAt: true,
   // `paymentMethod` is here because orderMoneyOf reads it to decide the cash
   // branch: a cash order carries no platform fee. It used to arrive by accident,
   // because the shared ORDER_LINE_VIEW happens to select it for every audience,

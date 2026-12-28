@@ -93,6 +93,11 @@ export const ORDER_LEDGER_SELECT = {
   paymentIntentId: true,
   platformFeeMinor: true,
   platformFeeRecordedAt: true,
+  // Which rail moved the money on this order's refund. The planner prices the seller's earning
+  // through the money module, and that module reads this column for `feeReturnedByHand`; the fee
+  // and the earning are the same numbers with and without it. It is here because the module reads
+  // it, which is the rule this select states above, not because the ledger prints the sentence.
+  platformFeeKeptAt: true,
   refundedMinor: true,
   // The settled part of that, which is what `netRevenueOf` subtracts: the planner asks the
   // money module what the order is worth now, and a projection that omitted this would ask

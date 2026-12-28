@@ -1152,6 +1152,9 @@ describe("cash writes no ledger row until an admin settles it", () => {
         refundSettledBaseMinor: null,
         refundNote: null,
         refundedMinor: 80_00,
+        // Row 4010: a hand payout returns no fee, so the close stamps the rail that moved the
+        // money - a commission returned on a refunded order is otherwise unreadable.
+        platformFeeKeptAt: expect.any(Date),
            },
     });
     const clearCall = prisma.__tx.orders.updateMany.mock.calls.filter(
