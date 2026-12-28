@@ -271,10 +271,14 @@ export const refundLine = (
 
 /**
  * The line for a refund that failed at the provider while the order still reads
- * Paid, or null when there is no failure to report. The failure reaches the buyer
- * two ways: the order's `refundStatus` can be "failed", and a case's automatic
- * refund can fail while the order keeps no refund status at all, which is what
- * `refundFailed` carries. Both read the same sentence, from one place.
+ * Paid, or null when there is no failure to report. The failure has two sources - a
+ * case whose automatic refund failed, and a provider that refused this order's
+ * refund - and both reach this function through `refundFailed`
+ * (`order-headline-for-order.ts` derives it from the case's status or the refusal
+ * stamp). Neither is the order's own `refundStatus`: no door writes "failed" on an
+ * order - the one writer of that value records it on the case row, in `decideCase`'s
+ * failure path - so a reader looking for it on an order will not find one, and this
+ * sentence does not send them looking.
  */
 export const refundFailedLine = (order: OrderRefund): string | null =>
   order.refundFailed === true

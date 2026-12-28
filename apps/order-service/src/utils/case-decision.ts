@@ -2125,9 +2125,18 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   // money, the column is the current figure, and a reader that needs a current obligation takes the
   // column (todo-01MA3WQ01HSKJARSNHSD59VYZA). `refundOwedReading` is the reading the surfaces
   // already use for it, so this is the same figure a person sees rather than a second one.
-  // `failed` is not in this list: no door in this file writes a cap with that status, and whether
-  // the cap a failed row carries sits inside the committed column is not measured here. A status
-  // added to this list without that measurement is the shape this cut is fixing, one arm along.
+  // `failed` is not in this list, and it is out because no door writes it on an order rather than
+  // because its arithmetic is unknown. The refund-status census enumerates 33 writes to
+  // `orders.refundStatus` - `null`, `refunded`, `pending`, `manual`, `manual_pending`, `disputed` and
+  // `unverified`, plus five that compute a value rather than write one, and none of the 33 produces
+  // `failed`. The one writer of that value is this function's own failure path below
+  // (`refundStatus = "failed"`, then `recordedStatus`), and its persistence is the case row:
+  // `tx.order_cases.update` in that path's transaction, keyed on `input.caseId`, with
+  // `refundStatus: recordedStatus`. The only order write on that path is the `notSent` arm's
+  // `tx.orders.updateMany`, which writes `manual` with the cap, the source and the base - the shape
+  // this list already covers. So a failed row carrying a cap cannot be produced here, and
+  // a status nobody writes needs no measurement; one added to this list without it is the shape
+  // this cut is fixing, one arm along.
   // `manual` is in this list, and it is not one shape: two doors write that exact status with a cap.
   //
   // The provider-refused arm (`orders.ts`, the provider-unreadable-permanent answer) writes `manual`

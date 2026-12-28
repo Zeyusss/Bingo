@@ -646,12 +646,18 @@ const owedAgainstCapMinor = (
  * The refund statuses whose amount this system cannot price, when no cap is recorded.
  *
  * The first three are the states the admin queue holds: a refund is waiting for a person or
- * a retry. `failed` joins them because a failed attempt left the money with the shop, so the
- * work is real and its amount is absent. `unverified` is **not** here: it is `verifying`,
- * ahead of both, because a provider that has not answered may already have put the money
- * back (`settle-pending-refund.ts:738-747`) and nothing may be settled by hand until it
- * does. With no cap these states would otherwise fall to `total - settled` and sit in
- * "Refunds still to send" at the whole order's value.
+ * a retry. `failed` is listed although no door in this tree writes it on an order - it is a
+ * case-row state, written by `decideCase`'s provider-failure record as the note beside
+ * `REFUND_DECIDED_STATES` says - and it stays for the row that arrives that way from outside
+ * the code: a restore, a hand edit, a writer older than this note. Such a row has to answer
+ * "unpriced", which is what the membership does; without it the row would answer "nothing
+ * owed" while its money may be with the shop, and that is the worse error on a money screen.
+ * `unverified` is **not** here: it is `verifying`, ahead of both, because a provider that has
+ * not answered may already have put the money back (`refundUnverifiedTransition` in
+ * `order-refund-record.ts` writes that state when the answer was lost) and the case settle
+ * route refuses such a case by name rather than settling it (`case_refund_unverified`, in
+ * `settleManualRefund`). With no cap these states would otherwise fall to `total - settled`
+ * and sit in "Refunds still to send" at the whole order's value.
  */
 export const REFUND_UNPRICED_STATES: readonly RefundState[] = [
   "manual",
@@ -727,12 +733,15 @@ export const refundOwedReading = (
   // answered "priced" - the card offering to settle by hand a row whose provider was never read,
   // which the comment above says nothing may do.
   const status = stateOf(order.refundStatus);
-  // Verification outranks price. `unverified` means the provider could not be read, and
-  // `settle-pending-refund.ts:738-747` says nothing may be settled by hand until it can:
-  // the money may already have gone back. So a capped unverified row is not a payable
-  // figure either - the cap was written before the provider stopped answering, and the
-  // pending -> unverified transition leaves it untouched (:759-776) - and the card must not
-  // describe it as money somebody is waiting to send.
+  // Verification outranks price. `unverified` means the provider could not be read, and the case
+  // settle route refuses such a case by name until it can (`case_refund_unverified`, in
+  // `settleManualRefund`): the money may already have gone back. So a capped unverified row is not a
+  // payable figure either. The cap was written before the provider stopped answering, and the
+  // transition to `unverified` leaves it alone - `refundUnverifiedTransition` in
+  // `order-refund-record.ts` writes the state and the note, and `markUnverified` in
+  // `settle-pending-refund.ts` is the pending-to-unverified call site; the attempt claim in that
+  // file, which writes `pending` and counts an attempt, is a different write. So the card must not
+  // describe the row as money somebody is waiting to send.
   if (status === "unverified") return { kind: "verifying" };
   if (status === "refunded" || status === "disputed") return { kind: "none" };
   const cap = Math.round(Number(order.refundOwedMinor ?? 0));
@@ -991,8 +1000,9 @@ export const refundOwedOf = (order: {
 // reconciliation queue asks it of the row it is about to complete, so the list
 // lives here where the service and the screen both read it.
 //
-// "failed" is absent because it is a case-row state written only on order_cases
-// (case-decision.ts:676, :413), never on orders.refundStatus.
+// "failed" is absent because it is a case-row state, written only on order_cases by
+// `decideCase`'s provider-failure record (`refundStatus: recordedStatus` in the transaction that
+// records the outcome), never on orders.refundStatus.
 //
 // "manual_settled" is here for the same reason "unverified" is: it is a case-row state
 // too, and it is in the list because the question these readers ask is "is a refund on
