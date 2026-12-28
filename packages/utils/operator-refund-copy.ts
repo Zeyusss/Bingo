@@ -39,7 +39,7 @@
  * that is true on both. Splitting the column would let it be precise; that is a schema change and
  * not this line's job.
  */
-import { providerRefusedRefund } from "./refund-refusal";
+import { providerRefusalOf } from "./refund-refusal";
 
 export const PROVIDER_REFUSED_REFUND_OPERATOR_LINE =
   "The payment provider refused the refund check or the refund itself, so nothing automatic will send it now. Check the provider's dashboard before paying by hand: if a refund is already there, paying by hand pays the buyer twice.";
@@ -66,4 +66,4 @@ export const PROVIDER_REFUSED_REFUND_OPERATOR_LINE =
 export const operatorRefundCaveatOf = (
   order: { refundProviderRefusedAt?: unknown; refundStatus?: unknown } | null | undefined,
 ): string | null =>
-  providerRefusedRefund(order) ? PROVIDER_REFUSED_REFUND_OPERATOR_LINE : null;
+  providerRefusalOf(order) ? PROVIDER_REFUSED_REFUND_OPERATOR_LINE : null;

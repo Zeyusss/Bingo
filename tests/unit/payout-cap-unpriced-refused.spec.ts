@@ -286,6 +286,9 @@ it.each([0, -5])("does not mint a cap on day-old hand-off with total %i and an e
     // is decided here rather than left to pair with this state: see RS3 in
     // scripts/check-refund-status-one-writer.js.
     refundProviderRefusedAt: null,
+    // And the kind, which this arm carries rather than decides: the hand-off refused nothing, so a
+    // row that arrived with no refusal leaves with none. A row that arrived carrying one keeps it.
+    refundRefusalKind: null,
     refundOwedMinor: null,
     refundSettledBaseMinor: null,
     refundNote: expect.stringContaining("priced from the payment record"),

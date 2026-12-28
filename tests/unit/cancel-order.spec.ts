@@ -820,6 +820,34 @@ describe("cancelOrder", () => {
     expect(kinds).not.toContain("cancellation_reverted");
   });
 
+  it("writes the refused SEND arm's kind beside its stamp, and the two cannot disagree", async () => {
+    // The other half of the pair. The send was made and the provider answered that it will not send
+    // it - a throw carrying `providerRefusal`, which is the only answer that makes the stamp true.
+    // The row then carries the stamp AND the kind, which is what keeps null meaning "no refusal".
+    processRefund.mockRejectedValue(Object.assign(new Error("the provider refused"), { providerRefusal: "failed" }));
+    const order = {
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    };
+
+    const { res } = await run(order);
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    // The arm's write is the transaction's, not the root client's: the refund record is written in
+    // the same transaction as the claim that cancels the order.
+    const written = tx.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0]?.data)
+      .find((data: any) => data && "refundRefusalKind" in data);
+    expect(written).toBeDefined();
+    expect(written.refundRefusalKind).toBe("refused_send");
+    // The stamp and the kind are one fact written twice, so they cannot say different things.
+    expect(written.refundProviderRefusedAt).toBeInstanceOf(Date);
+  });
+
   it("leaves the cap on the row when the provider refused the request, because that refund is still owed", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
     refundAlreadyIssued.mockResolvedValue("provider-unreadable-permanent");
@@ -888,6 +916,11 @@ describe("cancelOrder", () => {
     // Written null rather than left alone: a `manual` write decides the stamp's fate, and this is
     // the arm that decided it, so a stamp left behind by an earlier write cannot pair with it.
     expect(armData.refundProviderRefusedAt).toBeNull();
+    // And the positive half: the refusal this row did get is a refused CHECK. Without this
+    // assertion the arm could write `refused_send` - the exact regression the column exists to
+    // prevent - and every gate would stay green, because the queue's sentence would still name a
+    // refusal. The value is what tells a reader which one.
+    expect(armData.refundRefusalKind).toBe("refused_check");
     expect(armData.refundNote).toMatch(/refused the refund-state request permanently/i);
 
     const { REFUND_QUEUE_LISTED_STATUSES } = require("../../apps/order-service/src/utils/refund-queue-statuses");
@@ -1578,8 +1611,11 @@ describe("cancelOrder", () => {
     const { res } = await run({ ...baseOrder, status: "Pending", paymentMethod: "Cash on Delivery" });
     expect(db.orders.updateMany).toHaveBeenCalledWith(
       // The write records the attempt this door is making: a stamp means it was refused, a null
-      // means it was not. On this arm nothing was refused.
-      expect.objectContaining({ data: { refundStatus: null, refundProviderRefusedAt: null } }),
+      // means it was not. On this arm nothing was refused, and the kind column says the same thing
+      // in its own words - no refusal happened here, so it is null like the stamp.
+      expect.objectContaining({
+        data: { refundStatus: null, refundProviderRefusedAt: null, refundRefusalKind: null },
+      }),
     );
     expect(res.json.mock.calls[0][0].message).toContain("Nothing was paid online");
   });

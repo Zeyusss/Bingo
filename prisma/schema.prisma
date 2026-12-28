@@ -960,9 +960,26 @@ model orders {
   // pairs it with the `manual` status a refusal leaves behind. Naming the column directly
   // gives history: on a refunded row it says the provider refused over money that has gone
   // back.
+  // Written by BOTH refusals: a refused send (the cancel door) and a refused check (the sweep's
+  // permanent-read arm, where nothing was sent and nothing is retried). So the stamp answers "the
+  // provider refused something", and only `refundRefusalKind` below answers which - reading its
+  // absence as "a check was refused" is the mistake that column exists to make impossible, and
+  // reading its presence as "a send was refused" is the other one.
   // Nullable: a row from before this existed reads as "no attempt recorded", which is the
   // truth about it.
   refundProviderRefusedAt DateTime?
+  // WHICH REFUSAL THE PROVIDER GAVE, when it gave one. `refused_check` is the refund-state read
+  // answering in a way asking again cannot change, where no refund was ever sent; `refused_send` is
+  // a refund request that was sent and refused. Null on every row with no refusal at all - cash,
+  // `no-provider`, a hand refund nobody refused - and that is why this is an enum and not a second
+  // boolean: the stamp above answers one direction only, and reading its absence as "a check was
+  // refused" would put the check sentence on rows where no check was made.
+  //
+  // Written by the cancel door's two refusal arms and by the sweep's two refusal arms, always in the
+  // same update as `refundStatus: "manual"`; the sweep's hand-over arms carry the kind a row arrived
+  // with rather than rewriting it, and the cancel door's reverted-cancellation arm writes null. Read it through `refundRefusalKindOf` in
+  // `packages/utils/refund-refusal.ts`.
+  refundRefusalKind       RefundRefusalKind?
   // What a person still has to send for this order, in minor units, recorded
   // when the refund is committed to a hand. refundedMinor cannot answer this:
   // every path that commits a refund writes the whole order total there as a
@@ -2462,4 +2479,9 @@ model payment_drifts {
   clearedBy       String?
 
   @@index([clearedAt])
+}
+
+enum RefundRefusalKind {
+  refused_check
+  refused_send
 }

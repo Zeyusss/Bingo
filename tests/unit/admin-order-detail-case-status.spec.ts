@@ -104,6 +104,70 @@ beforeEach(() => {
   ]);
 });
 
+// The admin's `refundFailed` asks the operator's question, not the buyer's: a refused check means
+// nothing automatic will send this refund, so a page saying it did not fail would tell the reader the
+// money left. It reads `providerRefusalOf`, which answers for both refusals; a `manual` row with no
+// refusal at all keeps the false it always had. Three cases, one per answer.
+it("says the refund failed on a refused check", async () => {
+  db.orders.findUnique.mockResolvedValue({
+    id: oid,
+    userId: "user-1",
+    shopId: "shop-1",
+    status: "Paid",
+    refundStatus: "manual",
+    refundProviderRefusedAt: new Date("2026-12-20T10:00:00Z"),
+    refundRefusalKind: "refused_check",
+    couponCode: null,
+    shippingAddressId: null,
+    shippingAddressSnapshot: null,
+    items: [],
+  });
+
+  const { res } = await run("user");
+
+  expect(res.json.mock.calls[0][0].order.refundFailed).toBe(true);
+});
+
+it("says the refund failed on a refused send too", async () => {
+  db.orders.findUnique.mockResolvedValue({
+    id: oid,
+    userId: "user-1",
+    shopId: "shop-1",
+    status: "Paid",
+    refundStatus: "manual",
+    refundProviderRefusedAt: new Date("2026-12-20T10:00:00Z"),
+    refundRefusalKind: "refused_send",
+    couponCode: null,
+    shippingAddressId: null,
+    shippingAddressSnapshot: null,
+    items: [],
+  });
+
+  const { res } = await run("user");
+
+  expect(res.json.mock.calls[0][0].order.refundFailed).toBe(true);
+});
+
+it("does not say the refund failed on a hand refund nobody refused", async () => {
+  db.orders.findUnique.mockResolvedValue({
+    id: oid,
+    userId: "user-1",
+    shopId: "shop-1",
+    status: "Paid",
+    refundStatus: "manual",
+    refundProviderRefusedAt: null,
+    refundRefusalKind: null,
+    couponCode: null,
+    shippingAddressId: null,
+    shippingAddressSnapshot: null,
+    items: [],
+  });
+
+  const { res } = await run("user");
+
+  expect(res.json.mock.calls[0][0].order.refundFailed).toBe(false);
+});
+
 it("carries the case's refund state to the admin", async () => {
   const { res, next } = await run("admin");
   expect(next).not.toHaveBeenCalled();

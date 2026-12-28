@@ -1454,6 +1454,8 @@ describe("an unverified refund", () => {
       data: {
         refundStatus: "manual",
         refundProviderRefusedAt: expect.any(Date),
+        // The kind this arm records: a send was made and refused, which is what the row says now.
+        refundRefusalKind: "refused_send",
         refundNote: PROVIDER_REFUSED_REFUND_NOTE,
       },
     });

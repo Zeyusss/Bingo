@@ -159,6 +159,7 @@ import {
 import type { RefundIssuedAnswer } from "../../utils/processRefund";
 import {
   REFUND_PROVIDER_UNREAD_NOTE,
+  REFUND_PROVIDER_REFUSED_NOTE,
 } from "../../utils/processRefund";
 import {
   buyerRefundCopy,
@@ -204,7 +205,7 @@ import {
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { bumpWalletLock } from "../../utils/wallet-lock";
 import { driftStampFor, unclearedDriftWhere } from "@packages/utils/payment-drift";
-import { providerRefusedRefund } from "@packages/utils/refund-refusal";
+import { providerRefusedRefund, providerRefusalOf, refundRefusalKindOf } from "@packages/utils/refund-refusal";
 
 // A charge's refunds, each with its own amount and the order it names.
 //
@@ -5649,7 +5650,7 @@ export const getOrderDetails = async (
               // derive this and is told it, from the one module the guards are named in.
               refundSweepStopped: refundSweepStoppedBy(order),
               refundMethod: refundLedgerRow ? "cash" : "card",
-              refundFailed: stateOf(refundCase?.refundStatus) === "failed" || providerRefusedRefund(order),
+              refundFailed: stateOf(refundCase?.refundStatus) === "failed" || providerRefusalOf(order) !== null,
               // The decision this order's case reached, when it reached one. Null
               // for an order with no case and for a case still open, so the page
               // can tell "no decision" from "decided, and the answer was no".
@@ -7203,7 +7204,7 @@ export const getUserOrders = async (
         // Beside the refund status rather than as a fourth value of it:
         // refundStatusOf maps an unknown status to null, so a new value there
         // would render nothing, which is the bug this closes.
-        refundFailed: latestCaseRefund.get(order.id) === "failed" || providerRefusedRefund(order),
+        refundFailed: latestCaseRefund.get(order.id) === "failed" || providerRefusalOf(order) !== null,
         // Which of the sweep's three guards has stopped this row being asked again, or
         // null while it is still being asked. The list label is the same promise the
         // detail sentence makes, so it is chosen from the same fact.
@@ -8275,7 +8276,14 @@ export const getRefundsNeedingAttention = async (
         // rather than a stamp - so it is the second arm's whole mark, and the reason this needs no
         // new column.
         const providerUnread = stateOf(order.refundStatus) === "unverified";
-        const needsProviderCheck = driftUnattributed || providerRefused || providerUnread;
+        // The refusal the provider actually gave, from the column that carries both. The stamp above
+        // cannot answer this: it is written by a refused send and null everywhere else, so a refused
+        // CHECK used to fall through this gate entirely and the row shipped with no note - which the
+        // queue's client reads as "the provider could not send this refund", a send that never
+        // happened. Null here means no refusal, which is why the row keeps the ordinary sentence.
+        const providerRefusedCheck = refundRefusalKindOf(order as any) === "refused_check";
+        const needsProviderCheck =
+          driftUnattributed || providerRefused || providerRefusedCheck || providerUnread;
         // A person's own priced figure on a row with no status: the shape `clearUnattributedRefund`
         // writes. Admitted here so the row the fifth arm lists offers a control the route will
         // take - the same predicate the settle route gates on, spelled once on each side because
@@ -8312,7 +8320,10 @@ export const getRefundsNeedingAttention = async (
         // not for the note's sake: the note sends a person to the objection, not to the provider
         // again.
         const canConfirmProvider =
-          canAct && !providerRefused && hasRefundProviderToConfirm(order.paymentMethod, paymentIntentId);
+          canAct &&
+          !providerRefused &&
+          !providerRefusedCheck &&
+          hasRefundProviderToConfirm(order.paymentMethod, paymentIntentId);
         return {
         ...order,
         handPayoutBlocked: disputeBlock.blocked
@@ -8403,15 +8414,18 @@ export const getRefundsNeedingAttention = async (
               ? ORDER_REFUND_UNATTRIBUTED_MESSAGE
               : ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE
             : null,
-          // Then the provider. One sentence for the stamp, true of both refusals the column
-          // carries: it is written when the provider refuses the refund-state CHECK and when it
-          // refuses the SEND, and nothing on the row says which. `operator-refund-copy.ts:38-45`
-          // made the same call on the same column - the line names both and sends the person to the
-          // dashboard, because that is the only wording true on both. Choosing one, as this arm did,
-          // told a check-refused row about a send that never happened and dropped the clause that
-          // says nobody can tell whether a refund already exists.
-          providerRefused
-            ? PROVIDER_REFUSED_REFUND_OPERATOR_LINE
+          // Then the provider. One sentence for both refusals, and the row now says which one it
+          // was: `refundRefusalKind` carries `refused_check` or `refused_send`, written by the two
+          // arms of the cancel door. The sentence is deliberately the same for both - it names the
+          // check and the send and sends the person to the dashboard, because that is the wording
+          // true of either, and the choice between them is not one a person reading a queue row
+          // should have to make from prose. What the column decides is that the sentence appears at
+          // all: without it a refused check fell past this arm to the client's "could not send this
+          // refund", which is a send that never happened.
+          providerRefusedCheck
+            ? REFUND_PROVIDER_REFUSED_NOTE
+            : providerRefused
+              ? PROVIDER_REFUSED_REFUND_OPERATOR_LINE
             : providerUnread
               ? REFUND_PROVIDER_UNREAD_NOTE
               : null,
@@ -10264,6 +10278,11 @@ export const cancelOrder = async (
                 // row pairs with the status and prints a refusal of a refund nobody refused - which
                 // is the same defect in the other direction.
                 refundProviderRefusedAt: null,
+                // And the positive fact beside it: the refusal this row did get is a refused CHECK,
+                // which is what the queue's note and the withheld confirm control read. The stamp
+                // stays null because no send was refused; this column is how a reader can tell the
+                // two apart without inferring anything from an absence.
+                refundRefusalKind: "refused_check",
                 ...(refusedQueued.owedMinor === null || !isSendableRefundMinor(refusedQueued.owedMinor)
                   ? { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null }
                   : {
@@ -10703,6 +10722,9 @@ export const cancelOrder = async (
                   // it. The stamp that recorded the refused cancellation attempt is an earlier
                   // attempt, so it is cleared rather than left to pair with this state.
                   refundProviderRefusedAt: null,
+                  // No refusal belongs to the obligation this write restores: the pre-cancel one
+                  // had none, so the kind is null like every other row that never had a refusal.
+                  refundRefusalKind: null,
                   refundOwedMinor: debt.owedMinor,
                   refundOwedSource: "cap",
                   refundSettledBaseMinor: debt.baseMinor,
@@ -10887,11 +10909,17 @@ export const cancelOrder = async (
       // (prisma/schema.prisma, read through `providerRefusedRefund`). A refusal is only ever the
       // `manual` status: a `refunded` or `pending` answer is the provider agreeing to send it.
       const refusedAt = refundStatus === "manual" && refundRefusedByProvider ? new Date() : null;
-      if (!refundStatus) return { refundStatus, refundProviderRefusedAt: refusedAt };
+      // The same answer as the stamp, said positively. A refused send is the only refusal this write
+      // can record, and a row it writes without one carries null - which is what keeps null meaning
+      // "no refusal" rather than "not a send". The buyer's line, the queue's note and the withheld
+      // confirm control all read this column through `refundRefusalKindOf`.
+      const refusalKind = refusedAt ? "refused_send" : null;
+      if (!refundStatus) return { refundStatus, refundProviderRefusedAt: refusedAt, refundRefusalKind: refusalKind };
       if (!totalReadsAsMoney) {
         return {
           refundStatus,
           refundProviderRefusedAt: refusedAt,
+          refundRefusalKind: refusalKind,
           refundOwedMinor: null,
           refundSettledBaseMinor: null,
           refundNote: isCashOnDelivery
@@ -10904,6 +10932,7 @@ export const cancelOrder = async (
       return {
         refundStatus,
         refundProviderRefusedAt: refusedAt,
+        refundRefusalKind: refusalKind,
         // Not the settled arm. That arm's figure is raised by `raiseRefundedMinorToTotal` after
         // this write, and an absolute figure here is the write that lowers a row a case decision
         // has already refunded past its total: a case records what the provider actually paid, so

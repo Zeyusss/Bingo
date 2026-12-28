@@ -529,6 +529,10 @@ export const PENDING_REFUND_SELECT = {
   // is writing the first one on. Without it in the projection that arm cannot see the difference and
   // clears a stamp it did not write.
   refundProviderRefusedAt: true,
+  // The kind travels with the stamp for the same reason the stamp travels: a write that carries a
+  // refusal the row arrived with must carry what kind of refusal it was, or the readers that ask
+  // which one are answered by an absence.
+  refundRefusalKind: true,
   refundLastAttemptAt: true,
   // Read for one thing: naming the unverified transition's event so a second one
   // cannot collide with the first.
@@ -984,6 +988,8 @@ export const settlePendingRefund = async (
           // deleting it leaves the row reading as a plain hand-over whose reason was never recorded - the
           // defect this row is about, one door over.
           refundProviderRefusedAt: refusalStamp,
+          // Carried with the stamp: this arm refused nothing, so it must not rewrite the kind either.
+          refundRefusalKind: refusalStamp ? ((order as any).refundRefusalKind ?? null) : null,
           // Only when the total prices a refund, which is not the same question as whether it is a
           // finite number: a stored negative is finite, so this arm wrote it into refundedMinor as a
           // negative reservation - money that went back, recorded as minus 250.00 - and a stored zero
@@ -1198,6 +1204,9 @@ export const settlePendingRefund = async (
         // (`providerRefusedRefund`), so the buyer's sentence and the operator's line can name the refusal
         // instead of the generic hand-over words.
         refundProviderRefusedAt: new Date(now),
+        // A refused CHECK, and the column says so: nothing was sent, and a reader that needs to know
+        // which refusal this is cannot learn it from a stamp both refusals write.
+        refundRefusalKind: 'refused_check',
         refundNote: PROVIDER_UNREADABLE_REFUND_NOTE,
       },
     });
@@ -1565,6 +1574,8 @@ export const settlePendingRefund = async (
           // claim about the row's history the pass never read. With `manual` beside it, the stamp is
           // what the buyer's refusal sentence is derived from.
           refundProviderRefusedAt: refusalStamp,
+          // Carried with the stamp: this arm refused nothing, so it must not rewrite the kind either.
+          refundRefusalKind: refusalStamp ? ((order as any).refundRefusalKind ?? null) : null,
           // The figure, when the total prices one. A commitment already on the row is NOT preserved
           // here, and that is the code's intent rather than an oversight: a cash order with nothing
           // to refund at the provider owes the whole total at the door, so a smaller commitment is
@@ -1656,6 +1667,8 @@ export const settlePendingRefund = async (
           data: {
             refundStatus: 'manual',
             refundProviderRefusedAt: new Date(now),
+            // The send was made and refused, the only refusal this arm records.
+            refundRefusalKind: 'refused_send',
             refundNote: PROVIDER_REFUSED_REFUND_NOTE,
           },
         });

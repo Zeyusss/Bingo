@@ -7,7 +7,7 @@ import {
   type OrderEventActor,
 } from "./order-state";
 import { refundSweepStoppedBy, type RefundSweepGuardRow } from "./refund-sweep";
-import { providerRefusedRefund } from "./refund-refusal";
+import { providerRefusedRefund, providerRefusalOf } from "./refund-refusal";
 
 export const HEADLINE_EVENT_SELECT = { seq: true, kind: true, actorType: true, at: true, data: true } as const;
 export const HEADLINE_CASE_SELECT = { refundStatus: true, decisionOutcome: true, decidedAt: true, reasonCode: true } as const;
@@ -105,7 +105,7 @@ export function readHeadlineForOrder(
     // `refundFailed`, which cannot tell a provider's no from a case's failed answer, so a refused
     // row's card said "Refund by hand" over a list that said "Refund refused".
     refundProviderRefused: providerRefusedRefund(order),
-    refundFailed: refundCase?.refundStatus === "failed" || providerRefusedRefund(order),
+    refundFailed: refundCase?.refundStatus === "failed" || providerRefusalOf(order) !== null,
     caseDecision: refundCase?.decisionOutcome ? {
       outcome: refundCase.decisionOutcome,
       reasonCode: refundCase.reasonCode,

@@ -1,7 +1,10 @@
 // Whether the provider refused this order's refund, as a claim about NOW.
 //
-// `refundProviderRefusedAt` is an attempt record: the provider answered and said it would not send
-// this refund. That stays true after the money is paid back another way, so the column is history
+// `refundProviderRefusedAt` is an attempt record, and it is written by BOTH refusals: the cancel
+// door's refused send and the sweep's refused check (its permanent-read arm). That is why this module
+// has two questions - `providerRefusedRefund` for the buyer's "did the provider refuse this refund",
+// and `providerRefusalOf` for the operator's "will anything automatic send it" - and why the kind
+// column, not the stamp, is what tells the two refusals apart. That stays true after the money is paid back another way, so the column is history
 // and never a statement about the refund's current state. Measured, not assumed: a
 // `settle-pending-refund` pass over a stamped row writes
 // `{ refundStatus: "refunded", refundedMinor, refundOwedMinor: null, refundSettledMinor: {increment} }`
@@ -27,8 +30,46 @@
 // with": `manual_pending` is a hand payout already queued, and its own sentence says the money is
 // still owed, so the refusal line there would be a second answer to a question already answered.
 export const providerRefusedRefund = (
-  order: { refundProviderRefusedAt?: unknown; refundStatus?: unknown } | null | undefined,
-): boolean => Boolean(order?.refundProviderRefusedAt) && String(order?.refundStatus ?? "") === "manual";
+  order: {
+    refundProviderRefusedAt?: unknown;
+    refundStatus?: unknown;
+    refundRefusalKind?: unknown;
+  } | null | undefined,
+): boolean =>
+  Boolean(order?.refundProviderRefusedAt) &&
+  String(order?.refundStatus ?? "") === "manual" &&
+  // A refused CHECK writes a stamp too - the sweep's permanent-read arm - and the buyer must not be
+  // told a send was refused when none was made. The kind tells the two apart; a row written before
+  // the column existed carries null and keeps the refusal sentence it always had, because on those
+  // rows the stamp was the cancel door's and it meant a send.
+  refundRefusalKindOf(order) !== "refused_check";
+
+/**
+ * WHICH refusal the row carries, for a reader that must act on either one.
+ *
+ * `providerRefusedRefund` answers the buyer's question - may I say the provider refused this refund -
+ * and a refused CHECK is not that, because no send was made. An operator's question is different: the
+ * provider answered that it will not send this refund, or it answered that it will not be read, and in
+ * both cases nothing automatic will send it now and somebody has to look at the dashboard before
+ * paying by hand. Both refusals belong to that answer, and answering only one of them is how a
+ * refused-check row reached an operator with a pay button and no warning.
+ *
+ * A row with no kind is answered from the stamp: before the kind existed the stamp meant a refused
+ * send, so that is what an old stamped row is.
+ */
+export const providerRefusalOf = (
+  order: {
+    refundProviderRefusedAt?: unknown;
+    refundStatus?: unknown;
+    refundRefusalKind?: unknown;
+  } | null | undefined,
+): RefundRefusalKind | null => {
+  const kind = refundRefusalKindOf(order);
+  if (kind) return kind;
+  return Boolean(order?.refundProviderRefusedAt) && String(order?.refundStatus ?? "") === "manual"
+    ? "refused_send"
+    : null;
+};
 
 /**
  * The stamp as the row carries it, for a caller that has to tell a row it arrived on from one it is
@@ -46,3 +87,27 @@ export const providerRefusedRefund = (
 export const refusalStampOf = (
   order: { refundProviderRefusedAt?: Date | string | null } | null | undefined,
 ): Date | string | null => order?.refundProviderRefusedAt ?? null;
+
+/**
+ * WHICH refusal the provider gave, as a positive fact on the row.
+ *
+ * The stamp cannot answer this question. It is written by BOTH refusals - the cancel door's refused
+ * send and the sweep's refused check - so its presence says "the provider refused something" and its
+ * absence says nothing about which. This column is written by both refusal arms from the cut that
+ * introduced it onward, and left null otherwise - with one limit that has to be said rather than
+ * implied: a row written before that cut carries null whatever happened on it, so null means "no
+ * refusal recorded here", not "no refusal". That is why `providerRefusalOf` answers `refused_send`
+ * for a stamped row with no kind: before the column, a stamp was a refused send.
+ *
+ * It is the only supported reader of the column, for the same reason `providerRefusedRefund` is the
+ * only reader of the stamp - a caller that names the column directly gets whatever a future writer
+ * puts there.
+ */
+export type RefundRefusalKind = "refused_check" | "refused_send";
+
+export const refundRefusalKindOf = (
+  order: { refundRefusalKind?: unknown } | null | undefined,
+): RefundRefusalKind | null => {
+  const kind = order?.refundRefusalKind;
+  return kind === "refused_check" || kind === "refused_send" ? kind : null;
+};

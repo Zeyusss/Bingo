@@ -1658,13 +1658,19 @@ describe("which queue rows a person can settle", () => {
     expect(body(res).orders[0].providerCheckNote).toBeNull();
   });
 
-  it("warns on a provider-refused row in words true of both refusals, and keeps the button", async () => {
+  it("warns a refused SEND in the send's words, with the check control withheld", async () => {
     db.orders.findMany.mockResolvedValue([
       queueRow({
         refundStatus: "manual",
         refundOwedMinor: 50000,
         refundedMinor: 50000,
         refundProviderRefusedAt: new Date("2026-12-19T09:00:00Z"),
+        refundRefusalKind: "refused_send",
+        // A provider this row could be confirmed against, for the same reason the refused-check
+        // case below sets one: without it the control is absent whatever the refusal says, and the
+        // assertion would pass on a row where withholding was never the question.
+        paymentMethod: "Credit Card",
+        paymentIntentId: "pi_readable",
       }),
     ]);
     db.orders.count.mockResolvedValue(1);
@@ -1673,13 +1679,94 @@ describe("which queue rows a person can settle", () => {
     const row = body(res).orders[0];
 
     expect(row.needsProviderCheck).toBe(true);
-    // One sentence, true of both refusals the stamp can mean: the provider answered and refused, and
-    // nothing on the row says whether it refused the refund or the check. Naming one of them told
-    // half the rows about a send that never happened.
+    // The send's sentence, which names the refusal and the double-pay risk.
     expect(row.providerCheckNote).toBe(PROVIDER_REFUSED_REFUND_OPERATOR_LINE);
-    expect(row.providerCheckNote).not.toBe(REFUND_PROVIDER_REFUSED_NOTE);
     expect(row.canSettle).toBe(true);
     expect(refundReason(row as any)).toBe(PROVIDER_REFUSED_REFUND_OPERATOR_LINE);
+    // Asking the provider again cannot change an answer it already gave, so the control goes.
+    expect(row.canConfirmProvider).toBe(false);
+  });
+
+  it("warns a refused CHECK in the check's words, because no send was attempted", async () => {
+    // The row the cancel door writes when the refund-state read answers permanently (#2904): status
+    // `manual`, no stamp, and the kind column saying which refusal it was. Without the column this
+    // row fell past every arm and the queue printed "the provider could not send this refund" - a
+    // send that never happened - while the order's own note said the check was refused.
+    db.orders.findMany.mockResolvedValue([
+      queueRow({
+        refundStatus: "manual",
+        refundOwedMinor: 50000,
+        refundedMinor: 50000,
+        refundProviderRefusedAt: null,
+        refundRefusalKind: "refused_check",
+        // A provider this row could be confirmed against: without one the control is absent for a
+        // reason that has nothing to do with the refusal, and the assertion below would pass on a
+        // row where withholding was never the question.
+        paymentIntentId: "pi_readable",
+      }),
+    ]);
+    db.orders.count.mockResolvedValue(1);
+
+    const res = await call();
+    const row = body(res).orders[0];
+
+    expect(row.needsProviderCheck).toBe(true);
+    // The check's own sentence: it names the check, and it still carries the warning that stops a
+    // person paying twice. It does not claim a send was refused, because none was attempted.
+    expect(row.providerCheckNote).toBe(REFUND_PROVIDER_REFUSED_NOTE);
+    expect(row.providerCheckNote).toMatch(/check the provider's dashboard/i);
+    expect(row.providerCheckNote).not.toMatch(/could not send/i);
+    expect(refundReason(row as any)).toBe(REFUND_PROVIDER_REFUSED_NOTE);
+    expect(row.canConfirmProvider).toBe(false);
+  });
+
+  it("prints the check's sentence over the send's when the sweep's row carries both marks", async () => {
+    // The sweep's permanent-read arm writes the stamp AND the kind, so this is the row that used to
+    // print the send's line for a refusal of the check. The arm order is the assertion: the kind is
+    // asked first, so the check's sentence wins even though the stamp is set.
+    db.orders.findMany.mockResolvedValue([
+      queueRow({
+        refundStatus: "manual",
+        refundOwedMinor: 50000,
+        refundedMinor: 50000,
+        refundProviderRefusedAt: new Date("2026-12-19T09:00:00Z"),
+        refundRefusalKind: "refused_check",
+        paymentMethod: "Credit Card",
+        paymentIntentId: "pi_readable",
+      }),
+    ]);
+    db.orders.count.mockResolvedValue(1);
+
+    const res = await call();
+    const row = body(res).orders[0];
+
+    expect(row.providerCheckNote).toBe(REFUND_PROVIDER_REFUSED_NOTE);
+    expect(row.providerCheckNote).not.toBe(PROVIDER_REFUSED_REFUND_OPERATOR_LINE);
+    expect(row.canConfirmProvider).toBe(false);
+  });
+
+  it("leaves a hand refund nobody refused with the ordinary sentence and the control", async () => {
+    // The trap in the other direction: cash, `no-provider` and a hand refund nobody refused are all
+    // `manual` with a null kind, and none of them may pick up the check sentence. Null means no
+    // refusal - which is why the column is an enum and not a read of the stamp's absence.
+    db.orders.findMany.mockResolvedValue([
+      queueRow({
+        refundStatus: "manual",
+        refundOwedMinor: 50000,
+        refundedMinor: 50000,
+        refundProviderRefusedAt: null,
+        refundRefusalKind: null,
+      }),
+    ]);
+    db.orders.count.mockResolvedValue(1);
+
+    const res = await call();
+    const row = body(res).orders[0];
+
+    expect(row.needsProviderCheck).toBe(false);
+    expect(row.providerCheckNote).toBeNull();
+    expect(refundReason(row as any)).not.toBe(REFUND_PROVIDER_REFUSED_NOTE);
+    expect(refundReason(row as any)).not.toBe(PROVIDER_REFUSED_REFUND_OPERATOR_LINE);
   });
 
   it("warns on a row nobody could read, in words that do not claim the provider refused", async () => {

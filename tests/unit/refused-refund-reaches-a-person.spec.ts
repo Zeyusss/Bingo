@@ -181,6 +181,11 @@ it("writes manual and the refusal stamp on the first look, and never leaves pend
   // This arm's own sentence: the provider's record could not be read, so nothing was sent and no
   // request was refused. The send refusal's note is asserted on the arm that has one, below.
   expect(writes[0].data.refundNote).toBe(PROVIDER_UNREADABLE_REFUND_NOTE);
+  // And which refusal it was, in the column that carries both. The stamp alone cannot say it: the
+  // send refusal writes the same stamp, so without this a reader asking "was a send refused" gets
+  // the same answer on both rows - which is how this arm's row came to print the send's sentence
+  // and tell the buyer `manual_refused` about a send that was never made.
+  expect(writes[0].data.refundRefusalKind).toBe("refused_check");
   // Nothing in the pass writes `pending` - the state the queue does not list, and the state this row
   // used to sit in for a day.
   expect(writes.map((w: any) => w.data.refundStatus)).not.toContain("pending");
