@@ -119,6 +119,59 @@ it("puts focus in the drawer on open and keeps Tab inside it", async () => {
   expect(document.activeElement).toBe(first);
 });
 
+it("wraps backwards from the first stop to the last", async () => {
+  // The other direction. Only the forward wrap had a case, and the trap was one-way in the state
+  // below, so nothing here went red.
+  render(<SidebarMobile isOpen onClose={jest.fn()} />);
+  const panel = screen.getByTestId("mobile-drawer-panel");
+  const first = panel.querySelector("input") as HTMLElement;
+  await waitFor(() => expect(document.activeElement).toBe(first));
+
+  const buttons = within(panel).getAllByRole("button");
+  const last = buttons[buttons.length - 1];
+  first.focus();
+  fireEvent.keyDown(first, { key: "Tab", shiftKey: true });
+  expect(document.activeElement).toBe(last);
+});
+
+it("keeps Shift+Tab inside when the panel itself holds focus", async () => {
+  // The panel is focusable (`tabIndex={-1}`) and is the open effect's fallback, so it can be the
+  // active element. It is not in `focusableInPanel()`, so `active === first` was false there and
+  // Shift+Tab left the drawer: a backwards walk out of an open drawer from its own panel.
+  render(<SidebarMobile isOpen onClose={jest.fn()} />);
+  const panel = screen.getByTestId("mobile-drawer-panel") as HTMLElement;
+  await waitFor(() => expect(document.activeElement).toBe(panel.querySelector("input")));
+
+  panel.focus();
+  expect(document.activeElement).toBe(panel);
+
+  const buttons = within(panel).getAllByRole("button");
+  fireEvent.keyDown(panel, { key: "Tab", shiftKey: true });
+  expect(document.activeElement).toBe(buttons[buttons.length - 1]);
+});
+
+it("keeps Tab on the panel when it holds no focusable control", () => {
+  // The state the handler used to return on. There is nothing to wrap to, so the panel is the only
+  // stop and Tab has to stay on it rather than walk out of an open drawer.
+  render(<SidebarMobile isOpen onClose={jest.fn()} />);
+  const panel = screen.getByTestId("mobile-drawer-panel") as HTMLElement;
+  // Emptied on purpose: the drawer always renders controls, so the only way to reach this state
+  // from a case is to take them out. What is being pinned is the handler's behaviour when the ring
+  // is empty, not that a user can empty it.
+  panel.querySelectorAll("a[href], button, input").forEach((node) => node.remove());
+  panel.focus();
+
+  // `fireEvent` returns false when the handler called `preventDefault`, and that is the assertion
+  // that matters here: jsdom does not move focus on Tab by itself, so reading `activeElement` alone
+  // would pass whether or not the handler claimed the key. Claiming it is what stops a browser
+  // walking out of an open drawer, and the handler used to return without claiming anything.
+  expect(fireEvent.keyDown(panel, { key: "Tab" })).toBe(false);
+  expect(document.activeElement).toBe(panel);
+
+  expect(fireEvent.keyDown(panel, { key: "Tab", shiftKey: true })).toBe(false);
+  expect(document.activeElement).toBe(panel);
+});
+
 it("sends the slug, so the URL does not depend on the label being understood", () => {
   const items = renderCategories();
 
