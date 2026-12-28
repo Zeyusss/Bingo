@@ -23,9 +23,17 @@
 // Comments are skipped. layers.ts's own header quotes the numbers it replaced, and a scan that reds
 // on its own documentation is a scan someone disables.
 //
+// The second half is the number itself, anywhere. An overlay that reads a rung is only half the
+// ladder: a badge, a bar or a decorative wash written with `z-[20]` still orders itself by a number
+// somebody typed, and the next surface to open near it inherits that ordering. So every numeric z
+// literal in the tree is a finding unless scripts/z-literal-allow-list.json names it with a reason -
+// the nine sites that predate the ladder and that mapping would be a per-surface judgement rather
+// than a rename. A site that disappears without its entry going with it is a finding too, so the list
+// cannot rot into a licence for numbers nobody has looked at.
+//
 //     node scripts/check-z-ladder.js [--json]
 //
-// Exit: 1 on any finding, 0 when every overlay reads a rung.
+// Exit: 1 on any finding, 0 when every overlay reads a rung and every numeric z is a named exception.
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -33,6 +41,8 @@ const ROOT = path.join(__dirname, "..");
 const ROOTS = ["apps", "packages"];
 const SKIP_DIRS = new Set(["node_modules", ".next", "dist", "build", "coverage", ".git"]);
 const LADDER = "packages/utils/layers.ts";
+const ALLOW_FILE = "scripts/z-literal-allow-list.json";
+const ALLOW = require("./z-literal-allow-list.json");
 const EXT = new Set([".tsx", ".ts", ".jsx", ".js"]);
 
 // Two spellings of a full-viewport surface in this tree. `fixed inset-0` is the common one; the
@@ -44,6 +54,11 @@ const overlayShape = (line) => OVERLAY_SHAPES.map((shape) => line.match(shape)).
 const isOverlay = (line) => Boolean(overlayShape(line));
 const NUMERIC_CLASS = /\bz-\[?\d+\]?\b/;
 const NUMERIC_STYLE = /\bzIndex:\s*\d+/;
+// The literal half reads the arbitrary-value form (`z-[5]`) and a numeric `zIndex:`, not Tailwind's
+// own scale. `z-10`, `z-20`, `z-50` are the tree's ordinary utility steps and there are fifty-odd of
+// them; the row that asked for this check named the arbitrary form and the inline number, and a rule
+// that swallowed the scale would be an allow-list of fifty entries nobody would read.
+const NUMERIC_ARBITRARY = /\bz-\[\d+\]/;
 // A rung written as a style prop, on this line or in the tag that follows it.
 const RUNG = /zIndex:\s*(?:\{\s*)?LAYER\./;
 // How far back to look for an enclosing overlay that carries a rung. An inner scrim inside a modal
@@ -129,12 +144,84 @@ const scan = () => {
   return { findings, overlays };
 };
 
+// Every numeric z in the tree, not only the ones on a full-viewport surface. Keyed by file and by
+// the literal as written, so the allow-list can say "this one, once, and here is why" rather than
+// "this file may carry numbers".
+const collectLiterals = (sources) => {
+  const found = new Map();
+  for (const { rel, text } of sources) {
+    if (rel === LADDER) continue;
+    const lines = text.split("\n");
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index];
+      if (isComment(line)) continue;
+      const literal = line.match(NUMERIC_ARBITRARY) || line.match(NUMERIC_STYLE);
+      if (!literal) continue;
+      const written = literal[0].replace(/\s+/g, " ");
+      const key = `${rel}|${written}`;
+      const entry = found.get(key) ?? { file: rel, literal: written, count: 0, lines: [] };
+      entry.count += 1;
+      entry.lines.push(index + 1);
+      found.set(key, entry);
+    }
+  }
+  return found;
+};
+
+const compareAllow = (found, allow) => {
+  const findings = [];
+  const stale = [];
+  for (const [key, entry] of found) {
+    const allowed = allow[key];
+    if (!allowed) {
+      findings.push({ ...entry, kind: "literal", allowed: 0 });
+      continue;
+    }
+    if (entry.count > allowed.count) findings.push({ ...entry, kind: "literal", allowed: allowed.count });
+  }
+  for (const key of Object.keys(allow)) {
+    if (!found.has(key)) stale.push({ key, kind: "literal-stale", reason: allow[key].reason });
+  }
+  return { findings, stale };
+};
+
+const scanLiterals = () => {
+  const files = [];
+  for (const root of ROOTS) walk(path.join(ROOT, root), files);
+  const sources = files
+    .sort()
+    .map((file) => ({ rel: path.relative(ROOT, file).split(path.sep).join("/"), text: fs.readFileSync(file, "utf8") }));
+  const found = collectLiterals(sources);
+  const { findings, stale } = compareAllow(found, ALLOW);
+  return { findings, stale, literals: found.size };
+};
+
 const main = () => {
   const json = process.argv.includes("--json");
   const { findings, overlays } = scan();
+  const { findings: literalFindings, stale, literals } = scanLiterals();
+  const total = findings.length + literalFindings.length + stale.length;
   if (json) {
-    process.stdout.write(`${JSON.stringify({ overlays, findings }, null, 2)}\n`);
-    return findings.length ? 1 : 0;
+    process.stdout.write(
+      `${JSON.stringify({ overlays, findings, literals, literalFindings, stale }, null, 2)}\n`,
+    );
+    return total ? 1 : 0;
+  }
+  if (literalFindings.length || stale.length) {
+    console.error(`check-z-ladder: a numeric z outside the ladder, or an exception that is gone.`);
+    for (const finding of literalFindings) {
+      console.error(
+        `  ${finding.file}:${finding.lines.join(",")}  [numeric z ${finding.literal}]  ` +
+          `${finding.count} site(s), ${finding.allowed} allowed`,
+      );
+    }
+    for (const gone of stale) {
+      console.error(`  ${gone.key}  [stale exception]  no longer in the tree: ${gone.reason}`);
+    }
+    console.error(
+      `check-z-ladder: exceptions live in ${ALLOW_FILE}, one line per site with the reason it is not on a rung. ` +
+        `A new surface reads LAYER from ${LADDER} instead.`,
+    );
   }
   if (findings.length) {
     console.error("check-z-ladder: an overlay stacks by a number rather than a rung.");
@@ -150,8 +237,16 @@ const main = () => {
     );
     return 1;
   }
-  console.log(`check-z-ladder: ${overlays} full-viewport surface(s), every one on a rung.`);
+  if (total) return 1;
+  console.log(
+    `check-z-ladder: ${overlays} full-viewport surface(s), every one on a rung; ` +
+      `${literals} numeric z site(s), every one a named exception.`,
+  );
   return 0;
 };
 
-process.exit(main());
+if (require.main === module) {
+  process.exit(main());
+}
+
+module.exports = { scan, scanLiterals, collectLiterals, compareAllow, isComment };

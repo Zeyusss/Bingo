@@ -1,0 +1,38 @@
+{
+  "apps/user-ui/src/shared/components/homepage/TopBar.tsx|z-[20]": {
+    "count": 1,
+    "reason": "The desktop top bar is page chrome, not an overlay: it is `relative` and carries z-[20] so its own menu paints over the bar it belongs to. It is below LAYER.chrome (30) today, which is the ordering the header above it needs, and moving it to a rung is a visual change to the header rather than a rename."
+  },
+  "apps/user-ui/src/app/(routes)/offers/page.tsx|z-[5]": {
+    "count": 1,
+    "reason": "The decorative wash inside the offers hero: `absolute inset-0 opacity-10 pointer-events-none`, drawn under the hero's own content. What it has to sit under is a sibling in the same stacking context, so the rung that matters is sibling order and not the page's."
+  },
+  "apps/user-ui/src/app/(routes)/todays-deals/page.tsx|z-[5]": {
+    "count": 1,
+    "reason": "The same decorative wash inside the today's-deals hero: a sibling under the hero's content, so its rung is sibling order inside that stack rather than a position in the page's ladder."
+  },
+  "apps/user-ui/src/app/(routes)/blogs/page.tsx|z-[5]": {
+    "count": 1,
+    "reason": "The same decorative wash inside the blog list's hero: a sibling under the hero's content, so its rung is sibling order inside that stack rather than a position in the page's ladder."
+  },
+  "apps/user-ui/src/app/(routes)/blogs/[blogId]/page.tsx|z-[5]": {
+    "count": 1,
+    "reason": "The same decorative wash inside a single post's hero: a sibling under the hero's content, so its rung is sibling order inside that stack rather than a position in the page's ladder."
+  },
+  "apps/user-ui/src/app/(routes)/trending/page.tsx|z-[5]": {
+    "count": 1,
+    "reason": "The same decorative wash inside the trending hero: a sibling under the hero's content, so its rung is sibling order inside that stack rather than a position in the page's ladder."
+  },
+  "apps/user-ui/src/app/(routes)/products/page.tsx|z-[5]": {
+    "count": 1,
+    "reason": "The same decorative wash inside the products hero: a sibling under the hero's content, so its rung is sibling order inside that stack rather than a position in the page's ladder."
+  },
+  "apps/user-ui/src/shared/components/comparison/AbandonmentRecoveryPrompt.tsx|zIndex: 10": {
+    "count": 1,
+    "reason": "A computed rung for a stack of prompts - `zIndex: 10 - index` puts the first card above the second - so the number is an offset inside one component's own stack, not a position in the page's ladder. A single named rung cannot express it."
+  },
+  "packages/ui/components/nav-drawer.tsx|z-[60]": {
+    "count": 1,
+    "reason": "The mobile drawer's tab strip, `fixed inset-x-0 top-0` - a bar across the top, not a full-viewport surface, so the overlay half of this check does not see it. At 60 it sits above LAYER.drawer (50) and below LAYER.toast (70), which is the ordering the toast's inset assumes; mapping it is a visual change to the drawer that no case here can check."
+  }
+}
