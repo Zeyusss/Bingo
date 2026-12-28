@@ -10,9 +10,14 @@ export default function Page() {
       </div>
 
       
-      <h1 className="text-3xl font-bold text-gray-700 text-center mb-6">Off-Platform</h1>
-
+      {/* The title is inside the content container, not beside it. It used to be a sibling of this
+          div and `text-center` was what hid that: a centred heading looks deliberate wherever it
+          sits, and left-aligned it sat flush against the viewport edge, about 64px left of the
+          paragraph under it. The discrimination page already had its heading inside its container,
+          which is why that page's frame was right after the same one-class change. */}
       <div className="w-[90%] mx-auto space-y-6">
+        <h1 className="text-3xl font-bold text-gray-700 mb-6">Off-Platform</h1>
+
         <p className="text-gray-500 ">
           At Bingo, we are deeply committed to keeping our community safe. As
           part of this, we have built our{" "}

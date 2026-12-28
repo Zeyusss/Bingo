@@ -5,7 +5,7 @@ export default function Page() {
   return (
     <div className="w-[90%]mx-auto p-8 space-y-8">
      
-      <h1 className="text-2xl md:text-5xl font-bold text-gray-700 text-center mb-8">
+      <h1 className="text-2xl md:text-5xl font-bold text-gray-700 mb-8">
         Discrimination and Hateful Content Policy
       </h1>
 
