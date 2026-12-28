@@ -1701,10 +1701,13 @@ describe("which queue rows a person can settle", () => {
     expect(row.providerCheckNote).not.toBe(REFUND_PROVIDER_REFUSED_NOTE);
   });
 
-  it("sends a drift row with no case to the provider, instead of naming a screen it does not have", async () => {
-    // `openCaseId` is null on a row whose mark predates a case, and the shared sentence's exit -
-    // "clear the unattributed refund on the order's case" - names a screen that person cannot reach.
-    // The provider half is the only way out there, so the row says that and no more.
+  it("sends a drift row with no open case to the provider, instead of naming a screen it does not have", async () => {
+    // `openCaseId` is null in two states, not one: on a row whose mark predates a case, and on an
+    // order whose case is already decided (`case-decision.ts:459` writes it null there). The
+    // sentence is reached only under `driftUnattributed && !order.openCaseId`, so both states print
+    // it, and the row carries nothing that separates them. The shared sentence's exit - "clear the
+    // unattributed refund on the order's case" - names a screen neither state has, and the provider
+    // half is the only way out. So the row says that and no more.
     db.orders.findMany.mockResolvedValue([
       queueRow({
         refundStatus: "manual",
@@ -1720,6 +1723,12 @@ describe("which queue rows a person can settle", () => {
 
     expect(row.providerCheckNote).toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE);
     expect(row.providerCheckNote).not.toContain("on the order's case");
+    // The word, held in the words. `toBe` the constant holds the sentence against itself and passes
+    // for any wording at all - including the one this row was filed for, "this order has no case to
+    // clear the mark on", which read as a claim about a case that exists on an order whose case is
+    // merely decided. Nothing in the row's state separates the two states, so no assertion on state
+    // can catch it; only this one can, and without it a revert of the wording is invisible here.
+    expect(row.providerCheckNote).toContain("no open case");
     expect(row.openCaseId).toBeNull();
   });
 
