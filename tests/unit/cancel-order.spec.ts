@@ -821,7 +821,7 @@ describe("cancelOrder", () => {
 
   it("leaves the cap on the row when the provider refused the request, because that refund is still owed", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
-    refundAlreadyIssued.mockResolvedValue("provider-refused");
+    refundAlreadyIssued.mockResolvedValue("provider-unreadable-permanent");
     const order = {
       ...baseOrder,
       status: "Paid",
@@ -851,7 +851,7 @@ describe("cancelOrder", () => {
     expect(REFUND_QUEUE_LISTED_STATUSES).not.toContain(claimed.refundStatus);
   });
 
-  it("writes the cancel door's provider-refused row as manual, on a status the refund queue lists", async () => {
+  it("writes the cancel door's provider-unreadable-permanent row as manual, on a status the refund queue lists", async () => {
     // The arm at `orders.ts:10126` is the only branch onto this rail that writes `manual`, and no
     // case drove it: the case above mounts the same fixture shape but asserts on the claim's write.
     // Two clients, two facts - the claim writes `pending` on `tx` inside the transaction that
@@ -861,7 +861,7 @@ describe("cancelOrder", () => {
     // The queue listing is the point of the row: a refusal written on a status the queue does not
     // list is a refund nobody sends, and the buyer is told a person will look at it.
     processRefund.mockRejectedValue(new Error("provider down"));
-    refundAlreadyIssued.mockResolvedValue("provider-refused");
+    refundAlreadyIssued.mockResolvedValue("provider-unreadable-permanent");
     const order = {
       ...baseOrder,
       status: "Paid",

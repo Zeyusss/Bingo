@@ -76,7 +76,11 @@ jest.mock("stripe", () => {
   return { __esModule: true, default: Ctor };
 });
 
-import { settlePendingRefund, PROVIDER_REFUSED_REFUND_NOTE } from "../../apps/order-service/src/utils/settle-pending-refund";
+import {
+  settlePendingRefund,
+  PROVIDER_REFUSED_REFUND_NOTE,
+  PROVIDER_UNREADABLE_REFUND_NOTE,
+} from "../../apps/order-service/src/utils/settle-pending-refund";
 import { REFUND_QUEUE_LISTED_STATUSES } from "../../apps/order-service/src/utils/refund-queue-statuses";
 import { HAND_REFUND_OWED_AFTER_PROVIDER_REFUSAL_SENTENCE, REFUND_PENDING_SENTENCE } from "../../packages/utils/refund-copy";
 
@@ -139,8 +143,9 @@ const makeDeps = (overrides: Record<string, unknown> = {}) => {
   prisma.$transaction = jest.fn(async (fn: any) => fn(transactionView(prisma)));
   return {
     prisma,
-    // The provider answered, permanently: that is the whole of what this file drives.
-    refundAlreadyIssued: jest.fn().mockResolvedValue("provider-refused"),
+    // The provider's own record could not be read, permanently: nothing was sent and no provider
+    // answered one, which is the whole of what this file drives.
+    refundAlreadyIssued: jest.fn().mockResolvedValue("provider-unreadable-permanent"),
     refundStateAtProvider: jest.fn().mockResolvedValue({ state: "none", refundIds: [] }),
     processRefund: jest.fn(),
     logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn() },
@@ -173,7 +178,9 @@ it("writes manual and the refusal stamp on the first look, and never leaves pend
   expect(writes).toHaveLength(1);
   expect(writes[0].data.refundStatus).toBe("manual");
   expect(writes[0].data.refundProviderRefusedAt).toBeInstanceOf(Date);
-  expect(writes[0].data.refundNote).toBe(PROVIDER_REFUSED_REFUND_NOTE);
+  // This arm's own sentence: the provider's record could not be read, so nothing was sent and no
+  // request was refused. The send refusal's note is asserted on the arm that has one, below.
+  expect(writes[0].data.refundNote).toBe(PROVIDER_UNREADABLE_REFUND_NOTE);
   // Nothing in the pass writes `pending` - the state the queue does not list, and the state this row
   // used to sit in for a day.
   expect(writes.map((w: any) => w.data.refundStatus)).not.toContain("pending");

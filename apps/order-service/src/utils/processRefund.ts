@@ -404,21 +404,23 @@ export const processRefund = async (
           "The payment provider could not be read, so no refund was sent; a person has to check the provider and settle it.",
       };
     }
-    if (already === "provider-refused" || already === "partial" || already === "unattributable") {
+    if (already === "provider-unreadable-permanent" || already === "partial" || already === "unattributable") {
       // A person settles these: sending anything here is how a buyer was paid
       // twice for one order.
       return {
         refunded: false,
         pending: false,
         manual: true,
+        // The answer and the row's reason are one word for this state now, so it is the fallback
+        // arm rather than a comparison that maps it to itself; the other two still translate.
         manualReason:
-          already === "provider-refused"
-            ? "provider-unreadable-permanent"
-            : already === "partial"
-              ? "provider-partial"
-              : "provider-unattributable",
+          already === "partial"
+            ? "provider-partial"
+            : already === "unattributable"
+              ? "provider-unattributable"
+              : "provider-unreadable-permanent",
         message:
-          already === "provider-refused"
+          already === "provider-unreadable-permanent"
             ? REFUND_PROVIDER_REFUSED_NOTE
             : already === "partial"
               ? "The provider already holds part of this order's money as a refund, so a person has to settle the rest."
@@ -556,13 +558,22 @@ export const processRefund = async (
  * no-provider     = there is no card provider to ask (cash on delivery, paymob,
  *                   or no payment intent on record). A person settles it.
  *
- * provider-refused = the provider answered the CHECK with a failure that asking
- *                   again cannot change (an invalid request, a refused key). No
+ * provider-unreadable-permanent = the provider's own record could not be read, and
+ *                   asking again cannot change that (an invalid request, a refused
+ *                   key). NOT a refused refund: nothing was sent, so no provider
+ *                   ever answered a send and nothing here may be read as one. No
  *                   refund was issued, and none will be by retrying this - but
  *                   nobody can say whether the provider already holds one, so a
  *                   person looks there before settling by hand. Told apart from
- *                   "provider-unreadable" because that one ends when the provider
- *                   is reachable again.
+ *                   "provider-unreadable", which is the same read failing for a
+ *                   reason that ends when the provider is reachable again. The name
+ *                   says the read and not a refusal, because nothing was sent and no
+ *                   provider answered one, so this answer cannot be taken for a send
+ *                   refusal. The stamp both callers write on it is deliberate and is
+ *                   written with `manual`: a refused state check is a fact a person
+ *                   acts on, and the two facts - the check's and the send's - are told
+ *                   apart by `providerRefusedRefund` (packages/utils/refund-refusal.ts),
+ *                   never by the writers.
  *
  * "provider-unreadable" is the answer no caller may act on beyond waiting and
  * asking again, and every caller switches on all seven so the compiler fails when
@@ -572,7 +583,7 @@ export type RefundIssuedAnswer =
   | "issued"
   | "not-issued"
   | "provider-unreadable"
-  | "provider-refused"
+  | "provider-unreadable-permanent"
   | "partial"
   | "unattributable"
   | "no-provider";
@@ -617,7 +628,9 @@ export const refundAlreadyIssued = async (
       `Refund check for order ${order.id ?? "(no id)"} on ${order.paymentIntentId}: ` +
         `the provider could not be read (${failure}): ${String((error as any)?.message ?? error)}`,
     );
-    return failure === "permanent" ? "provider-refused" : "provider-unreadable";
+    // The permanent arm is a READ failure, not a refusal: nothing was sent, so the name says what
+    // could not be read rather than claiming an answer nobody gave.
+    return failure === "permanent" ? "provider-unreadable-permanent" : "provider-unreadable";
   }
 
   const expected =

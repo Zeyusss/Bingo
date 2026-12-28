@@ -10162,19 +10162,20 @@ export const cancelOrder = async (
             cancelledMessage("pending", order, by, refundMethodFor(order), false, true),
           refund: { refunded: false, pending: true },
         });
-      } else if (refundAnswer === "provider-refused") {
-        // The provider refused the request itself, permanently: asking again will
-        // be refused again, so nothing is issued and a person settles it.
+      } else if (refundAnswer === "provider-unreadable-permanent") {
+        // The provider's own record could not be read, and asking again will not change
+        // that: no refund was sent, so nothing is issued here and a person reads the
+        // provider before settling it.
         //
         // This arm used to write `pending` and tell the buyer the pending sentence, while its own
         // comment said asking again would be refused again. That is the same defect as the arm
         // below, one branch up: a `pending` row is picked up by the reconcile sweep, asked four
-        // times over a day, and only then handed to a person - a day of retries that cannot change
-        // a permanent refusal. It is written as `manual` here for the same reason the arm below
+        // times over a day, and only then handed to a person - a day of retries against a failure
+        // that cannot clear. It is written as `manual` here for the same reason the arm below
         // is, so the two branches onto this rail do not tell a buyer two different things about
         // the same kind of dead end.
         logger.error(
-          `The payment provider refused the refund-state request for order ${order.id} (permanent); it stays Cancelled with the refund queued for a person to send.`,
+          `Could not read the refund state of order ${order.id} at the provider, and asking again will not change that; it stays Cancelled with the refund queued for a person to send.`,
         );
         const refusedQueued = refundCapThisCancelQueues(order);
         const refusedNothingToSend = nothingLeftToSend(order, refusedQueued);

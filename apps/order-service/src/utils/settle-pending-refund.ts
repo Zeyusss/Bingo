@@ -494,6 +494,19 @@ export const UNVERIFIED_REFUND_ESCALATED_NOTE =
 export const PROVIDER_REFUSED_REFUND_NOTE =
   'The payment provider refused the refund request permanently, so asking again cannot change the answer: this refund has to be sent another way, by a person.';
 
+/**
+ * What the row says when the provider's own record could not be read, and asking again will not
+ * change that.
+ *
+ * A second sentence rather than a reword of the one above, because the same stamp records two
+ * different facts. `refundProviderRefusedAt` is written when the provider refuses the refund STATE
+ * CHECK - nothing was sent - and when it refuses the SEND. The sentence above is true of the second
+ * and false of the first, so the arm that knows which one it has picks the sentence. This one says
+ * nothing was sent, and sends the person to the provider's own record before they pay by hand.
+ */
+export const PROVIDER_UNREADABLE_REFUND_NOTE =
+  "The payment provider's own record could not be read, and asking again cannot change that: nothing was sent, so this refund has to be sent by a person - who should check the provider's dashboard first, in case a refund is already there.";
+
 export { UNVERIFIED_REFUND_NOTE } from './order-refund-record';
 
 export const PENDING_REFUND_SELECT = {
@@ -1145,14 +1158,14 @@ export const settlePendingRefund = async (
     return { state: 'pending' };
   }
 
-  // 4. The provider refused the request itself, and asking again will be refused
-  // again: the money is owed and no sweep will send it. Counted as an attempt so
-  // the day-long hand-over above does not need to wait out an outage that is not
-  // an outage, and said as a person's job on the first look instead of after a
-  // day of retries that cannot work.
-  if (answer === 'provider-refused') {
+  // 4. The provider's own record could not be read, and asking again will not
+  // change that: no refund was sent, the money is owed, and no sweep will send it.
+  // Counted as an attempt so the day-long hand-over above does not need to wait out
+  // an outage that is not an outage, and said as a person's job on the first look
+  // instead of after a day of retries that cannot work.
+  if (answer === 'provider-unreadable-permanent') {
     // The same answer the cancel door gives, in the pass it gets it (orders.ts:9540-9595, whose own
-    // comment names the pending treatment as the defect): the refusal IS the fact, so the status, the
+    // comment names the pending treatment as the defect): the unreadable answer IS the fact, so the status, the
     // stamp and the note are written where the queue reads them rather than left as a status no listed
     // route shows. The cap is not written here and that is deliberate: the door prices one from the
     // cancel's own arithmetic, and this pass has no new figure to add, so the row keeps whatever cap it
@@ -1166,6 +1179,8 @@ export const settlePendingRefund = async (
     // No attempt is counted, because nothing is being retried: the conditional write is the claim, so
     // two runners cannot both act on the row, and a row whose write loses the race stays `pending` and is
     // picked up by the next pass rather than being spent.
+    // This arm's own sentence: the provider's record could not be read and nothing was sent, so the
+    // send refusal's note above would claim a request this arm never made.
     const marked = await db.orders.updateMany({
       where: {
         id: order.id,
@@ -1183,12 +1198,12 @@ export const settlePendingRefund = async (
         // (`providerRefusedRefund`), so the buyer's sentence and the operator's line can name the refusal
         // instead of the generic hand-over words.
         refundProviderRefusedAt: new Date(now),
-        refundNote: PROVIDER_REFUSED_REFUND_NOTE,
+        refundNote: PROVIDER_UNREADABLE_REFUND_NOTE,
       },
     });
     if (marked.count !== 1) return { state: 'skipped' };
     deps.logger.error(
-      `[order-lifecycle] Order ${order.id} is Cancelled with a pending refund the provider refused the request for (a permanent failure, not an outage); nothing is retried, a person has to send it.`,
+      `[order-lifecycle] Order ${order.id} is Cancelled with a pending refund whose provider record could not be read (a permanent failure, not an outage); nothing was sent, nothing is retried, and a person has to send it.`,
     );
     // The refusal sentence, not the "still confirming" one: the provider answered and no sweep will ask
     // again, so a buyer told the refund is being watched is being told something untrue.

@@ -25,7 +25,7 @@
  *
  * It may NOT say the money has not moved, and the sentence used to. One column carries two facts:
  * `refundProviderRefusedAt` is written when the provider refuses the refund STATE CHECK
- * (`refundAlreadyIssued` answering `provider-refused`, in `cancelOrder` and in the settle sweep) and
+ * (`refundAlreadyIssued` answering `provider-unreadable-permanent`, in `cancelOrder` and in the settle sweep) and
  * when it refuses the SEND (`providerRefusal` on the thrown error, in `resolveDeliveryDispute` and
  * in `cancelOrder`'s send arm). On the send refusal the money has not moved and will not; on the
  * check refusal nobody knows whether it has, because nothing was asked. A sentence that said "the

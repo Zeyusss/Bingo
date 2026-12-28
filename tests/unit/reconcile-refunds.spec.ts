@@ -1355,9 +1355,9 @@ describe("the refund sweep's selection", () => {
 // A provider that refuses the request is not a provider that is down. The row is
 // money owed that no sweep will send, so it counts as an attempt and the buyer
 // hears once, instead of the answer falling through as unhandled.
-describe("a refund request the provider refuses", () => {
+describe("a provider record that cannot be read, permanently", () => {
   it("counts the attempt and tells the buyer, rather than leaving it unhandled", async () => {
-    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue("provider-refused") });
+    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue("provider-unreadable-permanent") });
 
     await settlePendingRefund(makeOrder(), deps);
 

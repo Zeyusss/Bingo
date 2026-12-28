@@ -252,7 +252,7 @@ describe("the refund-status check", () => {
     // order-side record of the same refund the cancel door queues, written with that door's own
     // where and priced by that door's own function.
     // The twenty-sixth and twenty-seventh arrived with the cancel door's two arms: the
-    // `unattributable` write that was already here and the `provider-refused` arm beside it, which
+    // `unattributable` write that was already here and the `provider-unreadable-permanent` arm beside it, which
     // now writes the same record in the same vocabulary (rule 3060). They are two entries because
     // this census keys on the statement and the two arms are two statements - one writer in a
     // second arm of the same door, not a new writer.

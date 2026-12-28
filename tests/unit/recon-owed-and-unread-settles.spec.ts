@@ -133,13 +133,13 @@ describe("the reconciliation queue and the owed-and-unread row", () => {
   });
 
   it("pins the figure it read when the provider refuses the request, and lands on a row that still holds it", async () => {
-    // The provider-refused arm moves the row to `manual` on the first look. Its status list says
+    // The provider-unreadable-permanent arm moves the row to `manual` on the first look. Its status list says
     // which states may move; the figure it priced from is a second fact, and the row store here is
     // what makes the pin a fact rather than a sentence: the write's where is evaluated against the
     // row, so a pin that is missing would land on a row whose figure moved and this case would see
     // it happen.
     const world = makeWorld(owedAndUnreadRow(), {
-      refundAlreadyIssued: jest.fn().mockResolvedValue("provider-refused"),
+      refundAlreadyIssued: jest.fn().mockResolvedValue("provider-unreadable-permanent"),
     });
 
     const first = await runSweep(world, new Date(Date.now() - 5 * MINUTE));
@@ -158,7 +158,7 @@ describe("the reconciliation queue and the owed-and-unread row", () => {
       refundAlreadyIssued: jest.fn(async () => {
         // The concurrent writer, inside the window the pin exists for.
         world.db.setRows("orders", [{ ...theRow(world.db), refundedMinor: 15_000 }]);
-        return "provider-refused";
+        return "provider-unreadable-permanent";
       }),
     });
 

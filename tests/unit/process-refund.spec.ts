@@ -230,7 +230,7 @@ describe("refundAlreadyIssued", () => {
 describe("a provider failure the next sweep cannot fix", () => {
   const order = { id: "order-1", paymentMethod: "Credit Card", paymentIntentId: "pi_1", total: 10 };
 
-  it("answers provider-refused when Stripe rejects the read, and logs it against the order", async () => {
+  it("answers provider-unreadable-permanent when Stripe rejects the read for good, and logs it against the order", async () => {
     list.mockRejectedValueOnce(
       Object.assign(new Error("No such payment_intent: pi_1"), {
         type: "StripeInvalidRequestError",
@@ -238,7 +238,7 @@ describe("a provider failure the next sweep cannot fix", () => {
       }),
     );
 
-    expect(await refundAlreadyIssued(order)).toBe("provider-refused");
+    expect(await refundAlreadyIssued(order)).toBe("provider-unreadable-permanent");
     expect(create).not.toHaveBeenCalled();
     expect(mockLogLines.some((line) => line.includes("order-1") && line.includes("permanent"))).toBe(true);
   });
