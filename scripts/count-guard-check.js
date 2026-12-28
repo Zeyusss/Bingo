@@ -728,9 +728,9 @@ const ALLOW = [
     stmt:
       "db.orders.updateMany({ where: { id: order.id, status: 'abandoned', AND: [unset('paidIntentSeenAt'), notAwaitingReconciliation()], }, data: { paidIntentSeenAt: new Date() }, })",
     reason:
-      "Stamps the first sighting of a charge. The function returns false either way, so a miss delays the cancel rather than allowing one. The hash moved on 2026-12-10, and this entry was re-read on that move: the close that follows this stamp now goes through recordOrderEventIn (apps/order-service/src/utils/order-events.ts) inside the same transaction, so the order's status, its stateVersion and its order_events row move together. That is the close, not this write: the where is still the id, status 'abandoned' and the two arms, the data is still the paidIntentSeenAt stamp, and a miss still only delays the cancel.",
-    fnHash: "ea9f829e4be5bd27",
-    claimHash: "58e62c859747b061",
+      "Stamps the first sighting of a charge. The function returns false either way, so a miss delays the cancel rather than allowing one. The hash moved on 2026-12-10, and this entry was re-read on that move: the close that follows this stamp now goes through recordOrderEventIn (apps/order-service/src/utils/order-events.ts) inside the same transaction, so the order's status, its stateVersion and its order_events row move together. That is the close, not this write: the where is still the id, status 'abandoned' and the two arms, the data is still the paidIntentSeenAt stamp, and a miss still only delays the cancel. Re-read on 2026-12-28, when the close that follows this stamp began carrying the figure its own decision proves (`refundOwedMinor`, its source and its base): this entry pins the stamp above, whose where and data are unchanged, and the count of that stamp is still not read because a miss only delays the cancel.",
+    fnHash: "298bd9bcd2fa64b3",
+    claimHash: "afe34d34810e3793",
   },
   {
     rule: "A",
@@ -750,9 +750,9 @@ const ALLOW = [
     stmt:
       "prisma.orders.updateMany({ where: { id: stale.id, status: 'abandoned', AND: [notAwaitingReconciliation()] }, data: { paymentIntentId: null }, })",
     reason:
-      "Clears an intent on a stale abandoned order so the same charge cannot be attached twice. A miss leaves the intent, which is the safe direction. The hash moved on 2026-12-10, and this entry was re-read on that move: the batch close of refunded abandoned orders below this write now runs one order at a time, each through withOrderEvent, so every close carries its own event and its own stateVersion bump instead of one updateMany over the set. That is the close, not this write: the where here is still the stale order's id, status 'abandoned' and notAwaitingReconciliation, the data is still paymentIntentId: null, and a miss still leaves the intent, which is the safe direction.",
-    fnHash: "e280d4172b3e3805",
-    claimHash: "feab0a5bca3a7df7",
+      "Clears an intent on a stale abandoned order so the same charge cannot be attached twice. A miss leaves the intent, which is the safe direction. The hash moved on 2026-12-10, and this entry was re-read on that move: the batch close of refunded abandoned orders below this write now runs one order at a time, each through withOrderEvent, so every close carries its own event and its own stateVersion bump instead of one updateMany over the set. That is the close, not this write: the where here is still the stale order's id, status 'abandoned' and notAwaitingReconciliation, the data is still paymentIntentId: null, and a miss still leaves the intent, which is the safe direction. Re-read on 2026-12-28, when the lost-webhook queue write in this file began carrying the figure its own decision proves: this entry pins the intent clear below it, whose where and data are unchanged, and a miss here still leaves the intent rather than attaching a second charge.",
+    fnHash: "de6133a14f3e2a53",
+    claimHash: "acc6a6dbddb4330e",
   },
   {
     rule: "A",

@@ -164,10 +164,27 @@ const stampedAbandoned = () => ({
   paidIntentSeenAt: HOURS_AGO(2),
 });
 
+// The columns the sweep writes onto this row and the cases below read back. Declared rather than
+// inferred, because the fixture is written before the sweep runs: without them the cases compile
+// only as long as nothing reads what the sweep wrote, and `typecheck-changed-tests` compiles this
+// file whenever a diff touches it.
+type AbandonedOrderRow = {
+  id: string;
+  status: string;
+  paymentIntentId: string;
+  sessionId: string;
+  checkoutExpiresAt: Date;
+  items: never[];
+  paidIntentSeenAt: Date;
+  needsReconciliationAt?: Date;
+  refundStatus?: string;
+  refundNote?: string;
+};
+
 // The control: the same state as the stamped abandoned order, without the stamp.
 // The sweep has to cancel this one, or the test proves nothing but that the
 // sweep did not run.
-const unstampedAbandoned = () => ({
+const unstampedAbandoned = (): AbandonedOrderRow => ({
   id: "order-unstamped",
   status: "abandoned",
   paymentIntentId: "pi_unstamped",
@@ -265,7 +282,9 @@ describe("a stamped order under the lifecycle sweep", () => {
   // read, so the claim has to re-check it - otherwise the order above passes
   // only because the stamp was already there when the page ran.
   it("does not cancel an order stamped between the page read and the claim", async () => {
-    const late = {
+    // Typed, not inferred: the case writes the stamp onto this row after the page has read it and
+    // then reads back what the sweep wrote, and an inferred literal cannot carry either column.
+    const late: AbandonedOrderRow = {
       id: "order-stamp-mid-grace",
       status: "abandoned",
       paymentIntentId: "pi_stamp_mid_grace",
@@ -354,6 +373,41 @@ describe("the lost-webhook refund writes the columns and the log together", () =
       db.orders.updateMany = columnWrite;
       db.order_events.create = append;
     }
+  });
+
+  // The figure this decision proves: the intent succeeded, so the whole order was paid, and what it
+  // still owes is its total less what has already settled. Written with the status that queues it,
+  // because a row that lands without a figure is one a person has to price afterwards.
+  it("queues the refund with the figure its own decision proves", async () => {
+    const order = {
+      _id: { $oid: "0123456789abcdef01234588" },
+      id: "0123456789abcdef01234588",
+      status: "abandoned",
+      paymentIntentId: "pi_lost_figure",
+      paidIntentSeenAt: new Date(Date.now() - 5 * 60 * 60 * 1000),
+    };
+    orders = [order];
+
+    const queued = await queueLostWebhookRefund(
+      db,
+      {
+        id: order.id,
+        paymentIntentId: "pi_lost_figure",
+        paidIntentSeenAt: order.paidIntentSeenAt,
+        total: 500,
+        // Non-zero on purpose: with a settled figure of 0 this case cannot tell a writer that
+        // subtracts what settled from one that records the order total. The figure asserted below
+        // is the difference, and dropping the subtraction reds this case.
+        refundSettledMinor: 20000,
+      },
+      logger,
+    );
+
+    expect(queued).toBe(true);
+    const written = db.orders.updateMany.mock.calls[0][0].data;
+    expect(written.refundOwedMinor).toBe(30000);
+    expect(written.refundOwedSource).toBe("cap");
+    expect(written.refundSettledBaseMinor).toBe(20000);
   });
 
   it("refuses a handle that can write but cannot open a transaction", async () => {

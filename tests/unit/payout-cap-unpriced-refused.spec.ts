@@ -294,3 +294,21 @@ it.each([0, -5])("does not mint a cap on day-old hand-off with total %i and an e
     refundNote: expect.stringContaining("priced from the payment record"),
   });
 });
+
+// The control for the two writers that now record their own figure: a row that arrives with none -
+// a legacy row, or one written by a path that could not price it - must still land in the queue
+// unpriced rather than acquire a cap from the order total on the way through. This case does not go
+// through either writer, so it pins the arm rather than the writers.
+it("still refuses a row that arrives with no figure, now that the writers price their own", async () => {
+  const db = dbWith();
+  const d = deps(db);
+
+  const result = await settlePendingRefund(pendingRow(), d);
+
+  expect(result).toEqual({ state: "manual" });
+  const queued = db.orders.updateMany.mock.calls
+    .map((call: any[]) => call[0])
+    .find((args: any) => args?.data?.refundStatus === "manual");
+  expect(queued.data.refundOwedMinor).toBeUndefined();
+  expect(queued.data.refundOwedSource).toBeUndefined();
+});

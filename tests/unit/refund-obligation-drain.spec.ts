@@ -100,6 +100,56 @@ describe("draining a refund obligation", () => {
     );
   });
 
+  // The figure this drain's own decision proves, written with the status that queues it. The order
+  // was never fulfilled and the session's money is going back whole, so what it owes is its total
+  // less what has already settled - and a row that lands without it is priced by a person later.
+  it("queues each order with the figure its own decision proves", async () => {
+    const tx = makeTx({ candidates: [{ id: "o3", total: 500, refundSettledMinor: 0 }] as any });
+    await drainRefundObligation(tx, { ...base });
+
+    expect(tx.orders.updateMany.mock.calls[0][0].data).toMatchObject({
+      status: "Cancelled",
+      refundStatus: "pending",
+      refundOwedMinor: 50000,
+      refundOwedSource: "cap",
+      refundSettledBaseMinor: 0,
+    });
+  });
+
+  it("writes the net figure, not the order total, when part of the order has settled", async () => {
+    const tx = makeTx({ candidates: [{ id: "o3", total: 500, refundSettledMinor: 20000 }] as any });
+    await drainRefundObligation(tx, { ...base });
+
+    expect(tx.orders.updateMany.mock.calls[0][0].data).toMatchObject({
+      refundOwedMinor: 30000,
+      refundSettledBaseMinor: 20000,
+    });
+  });
+
+  // A row whose settled marker already covers its total owes nothing, and `isSendableRefundMinor`
+  // wants a whole number above zero: the write records nulls with no source rather than a zero cap
+  // that would read as a priced row owing 0.00. The arm above then treats it as unpriced and a
+  // person prices it, which is the right answer for a row nothing is owed on.
+  it("records no cap rather than a zero when the settled marker already covers the total", async () => {
+    const tx = makeTx({ candidates: [{ id: "o3", total: 500, refundSettledMinor: 50000 }] as any });
+    await drainRefundObligation(tx, { ...base });
+
+    const data = tx.orders.updateMany.mock.calls[0][0].data;
+    expect(data.refundOwedMinor).toBeNull();
+    expect(data.refundOwedSource).toBeNull();
+    expect(data.refundSettledBaseMinor).toBeNull();
+  });
+
+  it("records no cap rather than a NaN when the order's total cannot be priced", async () => {
+    const tx = makeTx({ candidates: [{ id: "o3", total: null, refundSettledMinor: 0 }] as any });
+    await drainRefundObligation(tx, { ...base });
+
+    const data = tx.orders.updateMany.mock.calls[0][0].data;
+    expect(data.refundOwedMinor).toBeNull();
+    expect(data.refundOwedSource).toBeNull();
+    expect(data.refundSettledBaseMinor).toBeNull();
+  });
+
   it("refuses to report a drain whose outcome it could not write down", async () => {
     // The claim's count is read and so is this stamp's: the row is claimed inside
     // this transaction, so a stamp that matches nothing means it went between the

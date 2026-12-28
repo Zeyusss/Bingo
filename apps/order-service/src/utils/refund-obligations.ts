@@ -34,6 +34,8 @@ import { REFUND_DECIDED_STATES } from "./reconciliation-money";
 import { recordOrderEventIn } from "./order-events";
 import type { Prisma } from "@prisma/client";
 import { readOrderCasesForOrders } from "@packages/utils/order-case-rows";
+import { orderTotalMinorOf } from "@packages/utils/order-total-minor";
+import { isSendableRefundMinor } from "@packages/utils/cancel-refusal";
 
 // Row 1133. "unrecognised_status" is not a drain and not a hold: the obligation records a
 // status nobody has classified, so nothing may be read from it. It is separate from "held"
@@ -205,7 +207,16 @@ export const drainRefundObligationBySession = async (
       // each other's key.
       AND: [...noCaseHoldsTheMoney().AND, refundCloseable],
     },
-    select: { id: true, refundStatus: true },
+    // The figures the queued row is priced from, read here rather than left to a person: this
+    // drain's decision is about the whole order, so the figure it proves is the order's own.
+    select: {
+      id: true,
+      refundStatus: true,
+      total: true,
+      refundedMinor: true,
+      refundSettledMinor: true,
+      refundSettledBaseMinor: true,
+    },
   });
   const candidateIds: string[] = (candidates ?? []).map((row: any) => row.id);
   // The cases that still own their order, not every order a case was ever opened on. The
@@ -246,6 +257,20 @@ export const drainRefundObligationBySession = async (
   // decides what it may actually touch (row 820): a row whose state changed since
   // the read is refused by the write it was offered to, and the other write's
   // clause is what picks it up.
+  // The figure each queued row lands with. The order was never fulfilled and its session's money is
+  // going back whole, so what it owes is its total less what has already settled - the same
+  // arithmetic `refundPayoutPrice` does on a capped row. Written here because the row this drain
+  // queues is otherwise priced by a person afterwards, and a whole-order obligation is not a figure
+  // anybody has to choose: it is the order's own. A row whose total cannot be priced records no cap
+  // and no source rather than a NaN a later decision would read as money.
+  const queuedFigureOf = (id: string) => {
+    const row: any = (candidates ?? []).find((candidate: any) => candidate.id === id);
+    const settledMinor = Math.max(0, Math.round(Number(row?.refundSettledMinor ?? 0)));
+    const owedMinor = orderTotalMinorOf(row?.total) - settledMinor;
+    return isSendableRefundMinor(owedMinor)
+      ? { refundOwedMinor: owedMinor, refundOwedSource: "cap", refundSettledBaseMinor: settledMinor }
+      : { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null };
+  };
   const statusOnly = toClose.filter((id) => CLOSED_BY_STATUS_ONLY.includes(refundStatusOf(id)));
   const toQueue = toClose.filter((id) => !statusOnly.includes(id));
   // One clause per write, because the two answer different questions. Both keep
@@ -286,6 +311,9 @@ export const drainRefundObligationBySession = async (
         data: {
           status: "Cancelled",
           refundStatus: "pending",
+          // The figure this decision proves, written with the status that queues it: the sweep pays
+          // what the order owes, and a row with no cap is a row a person has to price by hand.
+          ...queuedFigureOf(queuedId),
           refundNote: OWED_NOTE,
           updatedAt: now,
         },

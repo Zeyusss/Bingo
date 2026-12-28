@@ -28,6 +28,8 @@ import { releaseCouponClaim, sweepExpiredCouponClaims } from '../utils/coupon-cl
 import { noCaseHoldsTheMoney } from '../utils/case-rules';
 import { chargebackLossAbsentWhere } from '@packages/utils/reconciliation-chargeback';
 import { refundDecidedAtAll } from '../utils/refund-obligations';
+import { orderTotalMinorOf } from '@packages/utils/order-total-minor';
+import { isSendableRefundMinor } from '@packages/utils/cancel-refusal';
 import {
   recoveryEmailBackoffMs,
   recoveryEmailClaimWhere,
@@ -427,7 +429,16 @@ const PAID_INTENT_GRACE_MS = 60 * 60 * 1000;
 // have to stamp the order again.
 export const queueLostWebhookRefund = async (
   db: any,
-  order: { id: string; paymentIntentId?: string | null; paidIntentSeenAt?: Date | null },
+  order: {
+    id: string;
+    paymentIntentId?: string | null;
+    paidIntentSeenAt?: Date | null;
+    // The figures the queued row is priced from. This decision is about the whole order - the
+    // payment intent succeeded and no webhook arrived - so the figure it proves is the order's own
+    // total less what has already settled, and a row that lands without it is priced by a person.
+    total?: number | null;
+    refundSettledMinor?: number | null;
+  },
   logger: { info: (message: string) => void; warning: (message: string) => void; error: (message: string) => void },
 ): Promise<boolean> => {
   const seenAt = order.paidIntentSeenAt ?? null;
@@ -447,6 +458,20 @@ export const queueLostWebhookRefund = async (
     return false;
   }
   if (Date.now() - new Date(seenAt).getTime() < PAID_INTENT_GRACE_MS) return false;
+
+  // The figure this decision proves: the intent succeeded, so the whole order was paid, and what it
+  // still owes is its total less what has already settled - the same arithmetic `refundPayoutPrice`
+  // does on a capped row. A row whose total cannot be priced records no cap and no source rather
+  // than a NaN a later decision would read as money.
+  const lostWebhookSettledMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
+  const lostWebhookOwedMinor = orderTotalMinorOf(order.total) - lostWebhookSettledMinor;
+  const lostWebhookFigure = isSendableRefundMinor(lostWebhookOwedMinor)
+    ? {
+        refundOwedMinor: lostWebhookOwedMinor,
+        refundOwedSource: "cap",
+        refundSettledBaseMinor: lostWebhookSettledMinor,
+      }
+    : { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null };
 
   const claimed = await recordOrderEventIn(
     db,
@@ -478,6 +503,9 @@ export const queueLostWebhookRefund = async (
     data: {
       status: 'Cancelled',
       refundStatus: 'pending',
+      // The figure this decision proves, written with the status that queues it: the refund job pays
+      // what the order still owes, and a row with no cap is a row a person has to price by hand.
+      ...lostWebhookFigure,
       updatedAt: new Date(),
       refundNote: `Payment ${order.paymentIntentId ?? 'on this order'} succeeded but its webhook never arrived, so the sweep cancelled the order and queued its refund.`,
     },
@@ -544,6 +572,10 @@ export const sweepAbandonedOrders = async () => {
         // Which of the two ends an order gets: a refund that is already back
         // closes it, anything else abandons it.
         refundStatus: true,
+        // What the queued row is priced from: this sweep's cancel is a whole-order decision, and a
+        // row that lands without a figure is one a person has to price afterwards.
+        total: true,
+        refundSettledMinor: true,
         items: { select: { productId: true, quantity: true } },
       },
       // Most stale first: a batch of fifty is a page, and the head of an
@@ -643,7 +675,17 @@ export const sweepAbandonedOrders = async () => {
         paymentIntentId: { not: null },
         AND: [notAwaitingReconciliation()],
       },
-      { id: true, paymentIntentId: true, sessionId: true, checkoutExpiresAt: true, paidIntentSeenAt: true },
+      {
+        id: true,
+        paymentIntentId: true,
+        sessionId: true,
+        checkoutExpiresAt: true,
+        paidIntentSeenAt: true,
+        // The same figures the abandonment page reads, for the same reason: the queue row this
+        // function writes carries the figure its own decision proves.
+        total: true,
+        refundSettledMinor: true,
+      },
       'updatedAt',
     );
     for (const stale of staleIntentOrders) {
