@@ -17,7 +17,7 @@ jest.mock("next/navigation", () => ({
   useRouter: () => ({ push, replace: jest.fn(), refresh: jest.fn() }),
 }));
 
-import { render, fireEvent, screen, within } from "@testing-library/react";
+import { render, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import {
   CATEGORY_OPTIONS,
   resolveCategoryValues,
@@ -99,10 +99,33 @@ it("shows each entry's own canonical label, in order, with no two landing on the
   expect(new Set(labels).size).toBe(labels.length);
 });
 
+it("puts focus in the drawer on open and keeps Tab inside it", async () => {
+  // The other half of the row: the drawer had no focus trap, so Tab walked out of an open drawer to
+  // the page behind it. Focus goes to the first control when it opens, and Tab from the last control
+  // wraps to the first rather than leaving the panel.
+  render(<SidebarMobile isOpen onClose={jest.fn()} />);
+  const panel = screen.getByTestId("mobile-drawer-panel");
+  const first = panel.querySelector("input");
+  // The focus lands one frame after the panel is shown, not in the commit that shows it: focusing
+  // an element that was hidden a moment ago is refused by a real browser, and that is exactly the
+  // half the keyboard walk found missing. jsdom has no layout, so this case can only see the frame
+  // it waits for - see the body.
+  await waitFor(() => expect(document.activeElement).toBe(first));
+
+  const buttons = within(panel).getAllByRole("button");
+  const last = buttons[buttons.length - 1];
+  last.focus();
+  fireEvent.keyDown(last, { key: "Tab" });
+  expect(document.activeElement).toBe(first);
+});
+
 it("sends the slug, so the URL does not depend on the label being understood", () => {
   const items = renderCategories();
 
-  fireEvent.click(items[0]);
+  // The row is a button now, not an `li` with an onClick: the `li` carried no role, no tab stop and
+  // no key handler, so a keyboard user could not reach a category at all. The case clicks what a
+  // reader clicks.
+  fireEvent.click(within(items[0]).getByRole("button"));
 
   expect(push).toHaveBeenCalledWith(
     `/products?categories=${encodeURIComponent(CATEGORY_SLUGS[0])}`,

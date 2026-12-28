@@ -12,6 +12,13 @@
 // fix. So this reads the drawer's own node and asserts the pair of delays, in both directions:
 // delayed on close, immediate on open, because a fix that delayed both would start the slide on an
 // invisible panel.
+//
+// The two directions do not carry the same property list, and that is deliberate: on the way out
+// `visibility` is transitioned with the slide so the exit is seen, on the way in it is not
+// transitioned at all. A zero delay is not the same thing as no transition - `visibility` is
+// interpolated as a step, so a 300ms transition of it still computes `hidden` at its first frame,
+// which is the frame the drawer used to start its entrance on, and the frame a focus call on the
+// panel is refused in.
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: jest.fn(), replace: jest.fn(), refresh: jest.fn() }),
 }));
@@ -42,7 +49,10 @@ it("delays visibility on close and not on open, on the drawer's own panel", () =
   render(<SidebarMobile isOpen onClose={jest.fn()} />);
 
   const open = panel().style;
-  expect(open.transitionProperty).toBe("transform, visibility");
+  // `visibility` is off the open list, not merely undelayed: see the header. What this holds is the
+  // thing the delay was for - the panel is visible from the first frame of the entrance, not a
+  // frame into it - and it holds it more strictly than a zero delay did.
+  expect(open.transitionProperty).toBe("transform");
   // Immediate, because a drawer that waited 300ms to become visible would start its slide unseen.
   expect(open.transitionDelay).toBe("0s, 0s");
 });

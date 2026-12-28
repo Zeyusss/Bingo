@@ -1,5 +1,6 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { KeyboardEvent } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { X, Search, ChevronRight } from "lucide-react";
@@ -119,6 +120,95 @@ const SidebarMobile = ({
   // were reachable by nothing. The lock and the scroll container are one fix: a panel that scrolls
   // over a page that also scrolls is two scrollers, which is the state this replaces.
   //
+  // The drawer is a dialog for a keyboard as well as a panel for a thumb: focus goes in when it
+  // opens, Tab cycles inside it, and it goes back to whatever opened it when it closes. Without
+  // this the panel is `invisible` to a pointer but its rows are still in the tab order behind a
+  // backdrop, so Tab walked out to the page the drawer was covering.
+  //
+  // The rows below are buttons rather than `li` with an onClick, and the two halves are one change:
+  // a trap over rows a keyboard cannot reach would hold focus on the scroll band and nothing else.
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const returnFocusTo = useRef<HTMLElement | null>(null);
+  const focusableInPanel = () => {
+    const panel = panelRef.current;
+    if (!panel) return [];
+    // No visibility filter: the effect only runs while the drawer is open, and the selectors above
+    // already exclude a disabled control. `offsetParent` would have been the obvious filter and is
+    // always null under jsdom, which is where the case that pins this runs.
+    return Array.from(
+      panel.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    );
+  };
+  useEffect(() => {
+    if (!isOpen) return;
+    if (typeof document === "undefined") return;
+    if (!panelRef.current) return;
+    returnFocusTo.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    // One frame later, not in the same commit. The panel becomes visible with the class change, and
+    // a browser asked to focus an element that was hidden a moment ago refuses it - which is what
+    // the keyboard walk found: focus stayed on the opener, so the first Tab landed on the page
+    // behind the drawer and the trap only engaged after a reader had already left it. The panel
+    // itself is the fallback and carries tabIndex -1 so it can hold focus when no control is there.
+    // `requestAnimationFrame` where it exists and a timeout where it does not, so the deferral is the
+    // same one frame and an environment without it still focuses rather than throwing.
+    //
+    // Each one is called here, not carried and called later: `window.requestAnimationFrame` and
+    // `window.setTimeout` are WebIDL operations that check what they were called on, and a reference
+    // stored in an object and invoked as `schedule.run(...)` arrives with the object as its receiver.
+    // Chrome refuses that with `Illegal invocation` - thrown inside an effect, which takes the tree
+    // down rather than leaving focus where it was. The wrappers keep the call on the global.
+    const runFrame =
+      typeof requestAnimationFrame === "function"
+        ? (fn: FrameRequestCallback) => requestAnimationFrame(fn)
+        : (fn: FrameRequestCallback) => setTimeout(fn, 0) as unknown as number;
+    const cancelFrame =
+      typeof cancelAnimationFrame === "function" ? (id: number) => cancelAnimationFrame(id) : (id: number) => clearTimeout(id);
+    // Focus is retried rather than attempted once. `focus()` on an element that is not yet rendered
+    // is refused silently - it does not throw, it simply focuses nothing - and the panel's
+    // `visibility` is exactly what is changing while this runs. A single attempt at one frame is a
+    // guess about when the style has landed: at the first frame of a transition the progress is 0,
+    // so a `visibility` that is transitioning still computes `hidden`, and the call does nothing.
+    // The loop stops the moment focus is inside the panel and gives up after twenty frames (about a
+    // third of a second) instead of leaving a callback running for the life of the drawer.
+    let attempts = 0;
+    let frame = 0;
+    const tryFocus = () => {
+      const panel = panelRef.current;
+      if (!panel || attempts >= 20) return;
+      attempts += 1;
+      (focusableInPanel()[0] ?? panel).focus();
+      if (panel.contains(document.activeElement)) return;
+      frame = runFrame(tryFocus);
+    };
+    frame = runFrame(tryFocus);
+    return () => {
+      cancelFrame(frame);
+      // Back to the control that opened it, so the next Tab continues where the reader was rather
+      // than from the top of the page.
+      returnFocusTo.current?.focus();
+    };
+  }, [isOpen]);
+  // Tab cycles inside the panel. A handler on the panel rather than a listener on the document:
+  // every key the trap cares about is pressed while focus is inside it, and a document listener
+  // would be a second global keydown for the drawer to install and clean up.
+  const onPanelKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "Tab") return;
+    const items = focusableInPanel();
+    if (items.length === 0) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey && active === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
   // The same counted lock the filter panels and the cart use, so an overlay opening over this one
   // cannot unlock the page when it closes first.
   useEffect(() => {
@@ -143,6 +233,9 @@ const SidebarMobile = ({
         />
       ) : null}
       <div
+        ref={panelRef}
+        tabIndex={-1}
+        onKeyDown={onPanelKeyDown}
         aria-hidden={!isOpen}
         data-testid="mobile-drawer-panel"
         data-layer="drawer"
@@ -151,7 +244,12 @@ const SidebarMobile = ({
           // The same pair the shop filter panel carries, for the same reason: the drawer slides on
           // the transform, and visibility has to flip after the slide rather than with it, or the
           // 300ms runs on an element nobody can see. Delayed on close, immediate on open.
-          transitionProperty: "transform, visibility",
+          // Visibility is transitioned only on the way out. On the way in it is not transitioned at
+          // all, so it flips to `visible` in the same style recalculation as the class change rather
+          // than at the end of a 300ms transition that has only just started - a transition of
+          // `visibility` computes `hidden` at its first frame, which is one of the moments focus can
+          // be refused.
+          transitionProperty: isOpen ? "transform" : "transform, visibility",
           transitionDuration: "300ms",
           transitionTimingFunction: "ease-in-out",
           transitionDelay: isOpen ? "0s, 0s" : "0s, 300ms",
@@ -241,12 +339,17 @@ const SidebarMobile = ({
         {activeTab === "categories" && (
           <ul aria-label="Categories">
             {categories.map((item) => (
-              <li
-                key={item.slug}
-                onClick={() => handleCategoryClick(item.slug)}
-                className="py-2 border-b flex justify-between items-center cursor-pointer hover:text-orange-500"
-              >
-                {item.label} <ChevronRight size={16} />
+              <li key={item.slug} className="border-b">
+                {/* A button, not a row with an onClick: `li` carries no role, no tab stop and no key
+                    handler, so the twelve-stop keyboard walk that found this row could not reach a
+                    single category. The label and the chevron keep the row's shape. */}
+                <button
+                  type="button"
+                  onClick={() => handleCategoryClick(item.slug)}
+                  className="w-full py-2 flex justify-between items-center text-left cursor-pointer hover:text-orange-500"
+                >
+                  {item.label} <ChevronRight size={16} aria-hidden="true" />
+                </button>
               </li>
             ))}
           </ul>
