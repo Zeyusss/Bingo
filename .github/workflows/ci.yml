@@ -788,6 +788,16 @@ jobs:
       # write in another, a helper that builds the data object itself, and computed keys.
       - name: The settled refund marker is written in one place
         run: node scripts/check-settled-marker-one-way.js --strict
+      # The one early return in `raiseRefundedMinorToTotal` asks two questions: is the column at
+      # the total, and has the settled marker counted it. The return used to ask the first alone,
+      # and on a row a decision had reserved, that skipped the money the provider had actually
+      # sent. The integration case that pins the shape needs a real server and does not run in the
+      # unit set, so this reads the source: every early return has to name both figures, and a
+      # return the scan cannot classify is a finding on its line rather than a skip. What it does
+      # not read is in the script's header and the manifest's doesNotCover: the function's own
+      # success return, the id refusals, and what the values mean at runtime.
+      - name: The raise's early return asks both of its questions
+        run: node scripts/check-raise-early-return.js --strict
       # Every money write that guards itself with a compare-and-set has a case that names the
       # guard. The double in a spec answers `{ count: 1 }` whatever the where says, so a case that
       # asserts only the outcome passes with the guard deleted - which is how a release that pinned

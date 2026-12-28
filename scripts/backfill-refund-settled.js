@@ -43,7 +43,17 @@
 //
 // What it deliberately does not do:
 //   - It does not touch a row whose marker is already above zero. A second run writes
-//     nothing, and a row a writer has since priced is never restated.
+//     nothing, and a row a writer has since priced is never restated. That exclusion is
+//     the decision this pass makes about a marker that is SHORT but nonzero, and it is
+//     made on purpose rather than left implied: reaching that row means deciding whether
+//     the shortfall is a missing write or money that genuinely has not settled, and this
+//     pass reads no provider to tell the two apart. Writing the committed total over a
+//     marker a writer priced would restate the figure `caseHandRefundPrice` measures a
+//     hand payout from, in the direction that pays twice. So the row stays outside this
+//     pass, and outside every other automated net - `check-settled-marker-one-way` reads
+//     where the column may be written and not what it says, and the case that pins this
+//     shape is an integration case that does not run in the unit set. Repairing it needs a
+//     provider pass and its own row; this script says what it reaches and stops there.
 //   - It does not accept the seller ledger's `sale_reversal` as the movement it needs. That
 //     row proves a refund settled but not how much of the buyer's money it was: it carries
 //     the seller's share of the sale, which is a different figure, and the marker this pass
