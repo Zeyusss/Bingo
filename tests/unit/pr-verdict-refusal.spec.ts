@@ -44,7 +44,7 @@ const repo = () => {
   return { dir, base, head, patchId };
 };
 
-const runGate = (dir: string, body: string, extra: string[] = []) => {
+const runGate = (dir: string, body: string, extra: string[] = [], env: Record<string, string> = {}) => {
   fs.writeFileSync(path.join(dir, "body.txt"), body);
   return spawnSync(
     process.execPath,
@@ -60,7 +60,7 @@ const runGate = (dir: string, body: string, extra: string[] = []) => {
       git(dir, ["rev-parse", "HEAD~1"]),
       ...extra,
     ],
-    { cwd: dir, encoding: "utf8" },
+    { cwd: dir, encoding: "utf8", env: { ...process.env, ...env } },
   );
 };
 
@@ -104,6 +104,37 @@ describe("the verdict gate and a refusal", () => {
     const two = runGate(dir, body, ["--require-signatures", "2"]);
     expect(two.status).toBe(1);
     expect(two.stderr).toContain("fewer signatures than this cut requires");
+  });
+
+  it("does not let the environment lower the count a cut requires", () => {
+    // `PR_REQUIRE_SIGNATURES` is inherited state. A value left in a shell by another command reached
+    // this gate with nobody having decided it, and it was read as the count itself, so one signature
+    // landed a cut the protocol asks two for. The flag stays a caller stating a count for this run -
+    // which is what lets a case drive one signature through the gate at all - and the environment may
+    // raise the count and not lower it.
+    const { dir, base, head, patchId } = repo();
+    const body = `Reviewed-by: independent-reviewer, patch-id ${patchId}, range ${base}..${head}\n`;
+
+    const lowered = runGate(dir, body, [], { PR_REQUIRE_SIGNATURES: "1" });
+    expect(lowered.status).toBe(1);
+    expect(lowered.stderr).toContain("fewer signatures than this cut requires");
+    // Said out loud, so a caller who meant one signature learns what the run actually checked.
+    expect(lowered.stderr).toContain("below the 2 this gate requires");
+
+    expect(runGate(dir, body, ["--require-signatures", "1"]).status).toBe(0);
+  });
+
+  it("lets the environment raise the count", () => {
+    // The other direction, so the clamp is a floor and not a rewrite of every value: two signatures
+    // and an environment asking for three is a cut that does not land yet.
+    const { dir, base, head, patchId } = repo();
+    const body =
+      `Reviewed-by: independent-reviewer, patch-id ${patchId}, range ${base}..${head}\n` +
+      `Reviewed-by: money and security reviewer 2, patch-id ${patchId}, range ${base}..${head}\n`;
+
+    const raised = runGate(dir, body, [], { PR_REQUIRE_SIGNATURES: "3" });
+    expect(raised.status).toBe(1);
+    expect(raised.stderr).toContain("--require-signatures 3");
   });
 
   it("sees a refusal that carries its reason, which is how every refusal is written", () => {
