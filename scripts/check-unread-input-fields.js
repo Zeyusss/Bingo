@@ -21,14 +21,38 @@ const fs = require("fs");
 const path = require("path");
 const { scanSource, declaredFor, driftedFor, coveredBy } = require("./lib/unread-input-fields");
 
-// The roots are the money path this cut covers, and the environment override exists so the empty-root
-// refusal can be driven by a case rather than described in a comment.
-const ROOTS = process.env.UNREAD_INPUT_ROOTS
-  ? process.env.UNREAD_INPUT_ROOTS.split(",")
-  : ["apps/order-service/src", "packages/utils"];
-// The allow path is overridable for the same reason the roots are: a case has to be able to drive a
+// The roots are the money path this cut covers, and both of these can be named on the command line so
+// a case can drive the empty-root refusal and a drifted entry rather than describe them.
+//
+// Arguments rather than environment variables, because a variable is inherited: a value left in a
+// shell by another command would change the population this walked or the list it excused, and
+// nothing in the run would say so. Each flag with nothing after it is refused rather than read as
+// the default, which is the same shape of silent fallback one level down.
+const flag = (name) => {
+  const at = process.argv.indexOf(name);
+  if (at === -1) return null;
+  const value = process.argv[at + 1];
+  if (!value) {
+    console.error(`check-unread-input-fields: ${name} needs a value; refusing rather than reading the default by accident.`);
+    process.exit(2);
+  }
+  return value;
+};
+const ROOTS = flag("--roots") ? flag("--roots").split(",") : ["apps/order-service/src", "packages/utils"];
+// `--roots a,,b` is one empty element among real ones. An empty path is not a root: walked, it is
+// either the working directory - the whole repository - or a read that fails with a message about a
+// directory with no name, and a refusal nobody can act on is not a refusal. Same shape as a flag
+// with nothing after it: name the position and stop.
+const emptyRoot = ROOTS.findIndex((root) => root.trim() === "");
+if (emptyRoot !== -1) {
+  console.error(
+    `check-unread-input-fields: --roots has an empty element at position ${emptyRoot + 1}; every root needs a path.`,
+  );
+  process.exit(2);
+}
+// The allow path is nameable for the same reason the roots are: a case has to be able to drive a
 // declared entry whose count drifted, rather than describe one.
-const ALLOW = process.env.UNREAD_INPUT_ALLOW || path.join(__dirname, "unread-input-fields.allow.json");
+const ALLOW = flag("--allow") || path.join(__dirname, "unread-input-fields.allow.json");
 
 const collect = (dir, out = []) => {
   let entries;

@@ -9,8 +9,19 @@
 // the wrong Node sends people after a defect that is not in the tree.
 //
 // So this says only what it knows - which Node .nvmrc asks for, which one you
-// are on, and the command that installs the pinned one - and it can be overridden
-// with ALLOW_UNSUPPORTED_NODE=1 when you meant it.
+// are on, and the command that installs the pinned one.
+//
+// The one way past it is `ALLOW_UNSUPPORTED_NODE=<reason>`, and the shape of that
+// variable is the whole of this file's escape policy. It used to be a bare flag:
+// `=1` stood the refusal aside before anything was compared and printed nothing at
+// all, so a wrong major passed silently. It cannot be an argument, either - the second
+// entry point below runs inside a jest worker whose argv is jest's own, so a flag typed
+// on the jest command reaches it only in a single-file in-band run, and jest tolerates
+// an unknown flag without saying so. The environment reaches both entry points, so the
+// environment stays, and what changes is that it must carry a reason: a value that is a
+// boolean, or too short to be a sentence about why, is refused by name, and an accepted
+// reason prints a warning on the run naming the Node found, the Node pinned and the
+// reason. A run that stood the check aside now says so where a reader will see it.
 //
 // It cannot help a checkout with no node_modules (npm ci has to run first).
 //
@@ -51,8 +62,7 @@ const below = (actual, floor) =>
 
 // The message to print, or null when the runtime is one the repository targets.
 // Kept pure so a test can drive every answer without changing the process.
-const mismatch = ({ required, actual, allowOverride = false }) => {
-  if (allowOverride) return null;
+const mismatch = ({ required, actual }) => {
   const running = parseVersion(String(actual));
 
   const wrongMajor = running.major !== required.major;
@@ -72,20 +82,67 @@ const mismatch = ({ required, actual, allowOverride = false }) => {
     `This repository targets Node ${pinned}, read from .nvmrc at the repository root, and you are running Node ${String(actual)}.` +
     floorNote +
     `\nCI runs the unit suite on the Node .nvmrc pins, so a run on a different one is weaker evidence than it looks.` +
-    `\nInstall the pinned version: nvm install ${pinned} && nvm use ${pinned}` +
-    `\nIf you meant to run on this Node anyway: ALLOW_UNSUPPORTED_NODE=1 npm run test:unit`
+    `\nInstall the pinned version: nvm install ${pinned} && nvm use ${pinned}`
+  );
+};
+
+// The values an inherited variable carries when it was set to mean "on" rather than to say why.
+const NOT_A_REASON = /^(0|1|true|false|yes|no|y|n|on|off|allow|override)$/i;
+// Short enough to be a word rather than a sentence about why this run is off the pinned runtime.
+const MIN_REASON = 12;
+
+// What the environment says about standing the refusal aside: null when it says nothing, a reason
+// when it says something usable, and a refusal when it says something that is not one.
+const allowanceFor = (raw) => {
+  if (raw === undefined) return null;
+  const reason = String(raw).trim();
+  if (NOT_A_REASON.test(reason) || reason.length < MIN_REASON) {
+    return {
+      refusal:
+        `ALLOW_UNSUPPORTED_NODE is ${JSON.stringify(raw)}, which is not a reason a reader can check. ` +
+        `Give the reason this run is on a Node the repository does not target - it is printed on the run - ` +
+        `as in: ALLOW_UNSUPPORTED_NODE="no nvm on this box" npm run test:unit`,
+    };
+  }
+  return { reason };
+};
+
+// Printed once for the same runtime and reason, per process. The call is memoised per worker, so a
+// jest run shows one of these per worker rather than one per spec - suppressed here by identity
+// rather than deduplicated across processes, because a cross-process marker is a file with its own
+// failure modes and a warning that repeats for a different reason is information, not noise.
+let lastAnnounced = null;
+const announce = (reason, actual) => {
+  const identity = `${String(actual)}::${reason}`;
+  if (lastAnnounced === identity) return;
+  lastAnnounced = identity;
+  const required = readRequirement();
+  const pinned = required.minor === null ? `${required.major}` : `${required.major}.${required.minor}`;
+  // The leading newline is load-bearing: jest prints its own output mid-line, and a workflow command
+  // is only read as one at the start of a line.
+  console.error(
+    `\n::warning::the unit suite is running on Node ${String(actual)} and this repository targets Node ${pinned}; ALLOW_UNSUPPORTED_NODE says why: ${reason}. This run is not evidence about the pinned runtime.`,
   );
 };
 
 // The refusal for the Node running this process, or null. Both entry points call this,
-// so the floor and the wording live here and nowhere else; `actual` is a parameter only
-// so a test can drive every answer without changing the process.
-const refusalForThisNode = (actual = process.versions.node) =>
-  mismatch({
-    required: readRequirement(),
-    actual,
-    allowOverride: process.env.ALLOW_UNSUPPORTED_NODE === "1",
-  });
+// so the floor, the wording and the escape policy live here and nowhere else; `actual` is a
+// parameter only so a test can drive every answer without changing the process.
+const refusalForThisNode = (actual = process.versions.node) => {
+  const refusal = mismatch({ required: readRequirement(), actual });
+  // Nothing to stand aside from. The allowance used to be read first, which made a bare value refuse
+  // a run that was on the pinned Node - telling a reader to justify a runtime that was not wrong -
+  // and made a usable reason print "not evidence about the pinned runtime" about a run that was
+  // exactly that. The escape only ever answers a mismatch.
+  if (!refusal) return null;
+  const allowance = allowanceFor(process.env.ALLOW_UNSUPPORTED_NODE);
+  if (allowance?.refusal) return allowance.refusal;
+  if (allowance?.reason) {
+    announce(allowance.reason, actual);
+    return null;
+  }
+  return refusal;
+};
 
 const main = () => {
   const message = refusalForThisNode();
@@ -94,6 +151,6 @@ const main = () => {
   process.exit(1);
 };
 
-module.exports = { mismatch, refusalForThisNode, readRequirement, parseVersion, JEST_ESM_MIN };
+module.exports = { mismatch, allowanceFor, refusalForThisNode, readRequirement, parseVersion, JEST_ESM_MIN };
 
 if (require.main === module) main();
