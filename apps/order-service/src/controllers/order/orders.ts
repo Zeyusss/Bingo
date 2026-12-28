@@ -9056,6 +9056,16 @@ export const settleManualOrderRefund = async (
       probeAnswer = ", after the payment provider reported no refund on this order";
     }
 
+    // A provider-only request asks one question - did the provider send this refund - and the probe
+    // above has already answered it. It is answered here, before any payout is priced, because the
+    // price is an input a payout needs and not a fact this request is about: a row carrying no
+    // recorded figure used to reach REFUND_AMOUNT_NOT_RECORDED first, so a person pressing "Check
+    // provider refund" was told their payout amount was missing, about a payout they were not making.
+    // A read-only question is not gated on the inputs a write would need.
+    if (providerOnly) {
+      return sendApiError(res, 409, "The provider did not send this refund. No payout was sent or recorded.");
+    }
+
     // A hand payout uses the same recorded price as the sweep. The order total does not prove a debt.
     const price = refundPayoutPrice(order);
     const pricedOwedMinor = price.owedMinor;
@@ -9075,9 +9085,6 @@ export const settleManualOrderRefund = async (
     // The arm this request takes, decided once: the named loss covers the row, so it closes on the
     // loss and nothing is sent.
     const closesAsChargebackLoss = chargebackLossMinorAcknowledged > 0 && owedMinor === 0;
-    if (providerOnly) {
-      return sendApiError(res, 409, "The provider did not send this refund. No payout was sent or recorded.");
-    }
     // Row 1442. This is the route a person uses after they have already sent the
     // money, and the reference is the only thing on the record that ties the ledger
     // row to that transfer. Refused before anything is written, and only on the arm

@@ -3295,6 +3295,60 @@ describe("an unverified refund in the queue", () => {
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
   });
 
+  it("answers the provider-only question on a row that carries no figure, instead of asking for a payout amount", async () => {
+    // The price is an input a payout needs, and this request makes no payout: it asks whether the
+    // provider sent the refund. The read used to sit above the provider-only return, so a row with no
+    // recorded figure answered REFUND_AMOUNT_NOT_RECORDED - a person pressing "Check provider refund"
+    // told their payout amount was missing, about a payout they were not making. The probe above is
+    // the only read this arm needs, and it has already answered by the time the arm is chosen.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "unverified",
+      refundOwedMinor: null,
+      total: 400,
+      refundedMinor: 0,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("none");
+
+    const { res } = await settle("o1", { providerOnly: true });
+
+    expect(refundStateAtProvider).toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(body(res).message)).toContain("No payout was sent or recorded");
+    // The sentence this case exists to keep off the screen, and the reason it was there.
+    expect(String(body(res).message)).not.toContain("no recorded refund amount");
+    expect(body(res).details?.reason).not.toBe("refund_amount_not_recorded");
+    // A read that finds nothing writes nothing.
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("still refuses the hand payout on that same row, for the figure it does not carry", async () => {
+    // The other half, and the one that proves the reorder did not weaken the guard: the payout path
+    // needs a figure, so a row without one is refused for it - before anything is written, and on a
+    // status that reaches this route without an acknowledgement.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: null,
+      total: 400,
+      refundedMinor: 0,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+    (refundStateAtProvider as jest.Mock).mockResolvedValue("none");
+
+    const { res } = await settle("o1", { reference: "transfer-1" });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(body(res).details?.reason).toBe("refund_amount_not_recorded");
+    expect(String(body(res).message)).toContain("no recorded refund amount");
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
   it("takes the row off the queue when the provider says it already sent the refund", async () => {
     // The way out the row needs, and the reason the exemption is worth making: the check records what
     // the provider did, and "refunded" is not a status the queue lists, so the row leaves without a
