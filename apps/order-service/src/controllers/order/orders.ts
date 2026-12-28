@@ -3044,6 +3044,11 @@ export const createOrder = async (
                 ? { OR: [{ refundStatus: null }, { refundStatus: { isSet: false } }] }
                 : { refundStatus: status },
               refundIds: movedRefundIds,
+              // What the refunds themselves were for, summed over the ones the charge says moved.
+              // The raise caps what it moves at the room the order had left, so a refund larger than
+              // that room lands here as a smaller movement; the failure that follows names the
+              // refund's own figure, and this is the number the release has to match it against.
+              refundMinor: movedRefundMinor,
             });
             if (!raised.ok) return { count: 0 };
             // The money is on the log and the marker. The claim stays with the case, so the

@@ -18,6 +18,21 @@ export type SettledRefundMovement = {
   refundId: string | null;
   /** What this movement moved, in minor units - the amount a failure of it takes back off. */
   amountMinor: number;
+  /**
+   * What the refund itself was for, in minor units, when the writer knew it.
+   *
+   * `amountMinor` is what this movement moved ON THE ORDER, which is capped by the room the order
+   * had left: a raise against a 100.00 capacity for a 150.00 refund moves 10000. The failure names
+   * the refund's own amount, 15000, and a release that compares the two finds nothing - the entry is
+   * not ambiguous, only differently labelled, and the money stays counted with the tombstone
+   * stopping it ever raising again. So the entry carries both figures, and the release matches the
+   * failure's amount against this one.
+   *
+   * Absent on every entry written before this field existed, and on the writers that hold the
+   * refund's ids without its figure. Those entries keep the amount arm, which is right for a refund
+   * that fit inside the room and cannot release one that did not.
+   */
+  refundMinor?: number | null;
   /** The figure the marker stood at once this movement landed. */
   landedMinor: number;
   /**
@@ -43,6 +58,8 @@ export type SettledRefundMovement = {
 export const settledRefundMovement = (input: {
   refundId?: string | null;
   amountMinor: number;
+  /** What the refund itself was for, when the writer knows it. See the field's own note. */
+  refundMinor?: number | null;
   landedMinor: number;
   paymentIntentId?: string | null;
   /** The drift episode this money counted, when the clear that recorded it had one. */
@@ -50,6 +67,11 @@ export const settledRefundMovement = (input: {
 }): SettledRefundMovement => ({
   refundId: typeof input.refundId === "string" && input.refundId.length > 0 ? input.refundId : null,
   amountMinor: Math.max(0, Math.round(Number(input.amountMinor))),
+  // Carried only when the writer had a positive whole figure, so an entry cannot be read as naming
+  // a refund of nothing - the same rule the drift key is carried under.
+  ...(Number.isInteger(Number(input.refundMinor)) && Number(input.refundMinor) > 0
+    ? { refundMinor: Number(input.refundMinor) }
+    : {}),
   landedMinor: Math.max(0, Math.round(Number(input.landedMinor))),
   paymentIntentId:
     typeof input.paymentIntentId === "string" && input.paymentIntentId.length > 0
@@ -70,13 +92,35 @@ export const settledRefundMovement = (input: {
 export const movementCandidatesByAmount = (input: {
   movements?: (Partial<SettledRefundMovement> | null | undefined)[] | null;
   amountMinor: number;
+  /**
+   * WHICH FIGURE the caller is matching, named at the call rather than inferred here.
+   *
+   * Two callers ask this question with different numbers. The release brings the failing refund's
+   * own amount, and an entry answers it with `refundMinor` when it names one - falling back to what
+   * it moved for the entries written before that field existed. The counting claim brings what the
+   * movement moved, and an entry answers that with `amountMinor`, which is what it has always meant.
+   *
+   * Inferred inside this helper, the claim got a preference it never asked for: for an entry
+   * carrying both figures - `amountMinor: 10000`, `refundMinor: 15000` - the claim asked with 10000
+   * compared it against 15000, found nothing, and stopped suppressing money the row already counts.
+   * The preference was right for one caller and wrong for the other, so it is a parameter now.
+   */
+  match: "refund" | "moved";
 }): { amountMinor: number; landedMinor: number; paymentIntentId: string | null }[] => {
   const amount = Math.max(0, Math.round(Number(input.amountMinor ?? 0)));
   return (input.movements ?? [])
     .filter((entry) => entry && (entry.refundId ?? null) === null)
-    .filter((entry) => Math.max(0, Math.round(Number(entry?.amountMinor ?? 0))) === amount)
+    .filter((entry) => {
+      const moved = Math.max(0, Math.round(Number(entry?.amountMinor ?? 0)));
+      if (input.match === "moved") return moved === amount;
+      // The refund's own figure when the entry names one, and what it moved when it does not -
+      // the entries written before the field existed.
+      const refundMinor = Number((entry as any)?.refundMinor);
+      const named = Number.isInteger(refundMinor) && refundMinor > 0;
+      return (named ? refundMinor : moved) === amount;
+    })
     .map((entry) => ({
-      amountMinor: amount,
+      amountMinor: Math.max(0, Math.round(Number(entry?.amountMinor ?? 0))),
       landedMinor: Math.max(0, Math.round(Number(entry?.landedMinor ?? 0))),
       paymentIntentId:
         typeof entry?.paymentIntentId === "string" && entry.paymentIntentId.length > 0
@@ -118,6 +162,11 @@ export const movementReleasedByFailure = (input: {
     refundId:
       entry && typeof entry.refundId === "string" && entry.refundId.length > 0 ? entry.refundId : null,
     amountMinor: Math.max(0, Math.round(Number(entry?.amountMinor ?? 0))),
+    // Read through with the same rule the builder writes it under: a positive whole figure, or the
+    // entry does not name one and the release falls back to what the movement moved.
+    ...(Number.isInteger(Number((entry as any)?.refundMinor)) && Number((entry as any)?.refundMinor) > 0
+      ? { refundMinor: Number((entry as any).refundMinor) }
+      : {}),
     landedMinor: Math.max(0, Math.round(Number(entry?.landedMinor ?? 0))),
     paymentIntentId:
       entry && typeof entry.paymentIntentId === "string" && entry.paymentIntentId.length > 0
@@ -141,7 +190,14 @@ export const movementReleasedByFailure = (input: {
     .map((entry, index) => ({ entry, index }))
     .filter(({ entry }) => {
       const sameRefund = entry.refundId !== null && entry.refundId === input.refundId;
-      const idlessAtThisAmount = entry.refundId === null && entry.amountMinor === amount;
+      // An id-less entry is this refund's when it names the refund's own figure, and by what it
+      // moved only when it names no figure at all - the entries written before the field existed.
+      // Matching on `amountMinor` first would keep the defect for every entry that carries both:
+      // a 150.00 refund raised against 100.00 of room records 10000 moved and 15000 owed, and only
+      // the second of those is the number the failure brings.
+      const idlessAtThisAmount =
+        entry.refundId === null &&
+        (typeof entry.refundMinor === "number" ? entry.refundMinor === amount : entry.amountMinor === amount);
       if (!sameRefund && !idlessAtThisAmount) return false;
       // The veto: both sides naming a payment means they have to agree. A side that names none
       // cannot disagree, which is what keeps a movement from a writer that records no payment
@@ -296,7 +352,9 @@ export const countedMovementClaim = (input: {
     if (byId.length > 1) return { arm: "several", candidates: byId.map(candidateShape) };
   }
 
-  const atAmount = movementCandidatesByAmount({ movements, amountMinor: amount });
+  // What the movement MOVED, which is what this claim has always matched: a refund larger than the
+  // room left moved less than it was for, and the money the row counts is what moved.
+  const atAmount = movementCandidatesByAmount({ movements, amountMinor: amount, match: "moved" });
   if (atAmount.length === 0) return { arm: "none" };
   if (!payment) return { arm: "unproven", why: "no_payment", candidates: atAmount };
   const samePayment = atAmount.filter((entry) => entry.paymentIntentId === payment);
