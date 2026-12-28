@@ -52,12 +52,19 @@ describe("the shop deletion panel says what the deletion does", () => {
     expect(disabled![0]).toMatch(/!deletionScheduled/);
   });
 
-  it("moves the seller query when the deletion state changes, both ways", () => {
+  it("invalidates the seller query at both mutation call sites, which is a count and not a success-versus-failure check", () => {
     // The gate reads the cached seller, and neither mutation used to move it: after a successful
     // delete the toast said "you can restore it" over a panel that still said "Available only after
     // you schedule a deletion" with Restore disabled, and after a successful restore the row kept
     // offering to cancel a deletion that no longer existed - which walks the seller back into the
     // 403 the gate exists to prevent. One invalidation per mutation, on the key the hook uses.
+    //
+    // WHAT THIS DOES NOT PIN, said here so the next reader does not trust it for it: this counts
+    // two call sites in the file's text. It cannot tell an `onSuccess` from an `onError`, because a
+    // call moved from one to the other leaves the count at two. Measured on 28 Dec at master: moving
+    // the restore-side call into `onError` leaves this file 6 of 6 green. The case that would
+    // distinguish them fires each mutation and asserts the invalidation was called; it is not here,
+    // and this name no longer claims it is.
     expect(page).toMatch(/useQueryClient/);
     expect(page).toMatch(/createQueryKey\("seller"\)/);
     const moves = page.match(/invalidateQueries\(\{ queryKey: createQueryKey\("seller"\) \}\)/g) ?? [];
