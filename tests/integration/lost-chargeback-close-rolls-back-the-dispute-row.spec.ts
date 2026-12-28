@@ -10,8 +10,10 @@
  * as the loss and the dispute row, and it runs after both. Everything else is real - the order,
  * the collections, the driver's rollback.
  *
- * Needs a replica set:
- *   ALLOW_UNSUPPORTED_NODE=1 STRIPE_SECRET_KEY=sk_test_dummy node scripts/integration-with-mongo.js \
+ * Needs a replica set, and the Node .nvmrc pins - the suite refuses any other unless the environment
+ * says why, and that reason is printed on the run:
+ *   ALLOW_UNSUPPORTED_NODE="no nvm on this box" STRIPE_SECRET_KEY=sk_test_dummy \
+ *     node scripts/integration-with-mongo.js \
  *     tests/integration/lost-chargeback-close-rolls-back-the-dispute-row.spec.ts
  */
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({

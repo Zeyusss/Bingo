@@ -6,6 +6,8 @@
 // running one, and the command that installs the pinned one.
 const {
   mismatch,
+  allowanceFor,
+  refusalForThisNode,
   readRequirement,
   parseVersion,
   JEST_ESM_MIN,
@@ -16,6 +18,26 @@ const { execFileSync } = require("child_process");
 const path = require("path");
 
 const ROOT = path.join(__dirname, "../..");
+
+/** The warning a run prints when the environment carries a usable reason, as lines. */
+const withAllowanceCalls = (reason: string, actual: string): string[] => {
+  process.env.ALLOW_UNSUPPORTED_NODE = reason;
+  const printed: string[] = [];
+  const error = jest.spyOn(console, "error").mockImplementation((line: unknown) => {
+    printed.push(String(line));
+  });
+  try {
+    expect(refusalForThisNode(actual)).toBeNull();
+  } finally {
+    error.mockRestore();
+    // `delete`, not an assignment: assigning `undefined` writes the string "undefined" into the
+    // environment, which the guard would then read as a value rather than as no value at all.
+    delete process.env.ALLOW_UNSUPPORTED_NODE;
+  }
+  return printed;
+};
+
+const withAllowance = (reason: string, actual: string): string => withAllowanceCalls(reason, actual).join("\n");
 
 describe("the Node version guard", () => {
   it("reads the version the repository targets from .nvmrc", () => {
@@ -47,10 +69,16 @@ describe("the Node version guard", () => {
     expect(message).toContain("nvm install 24");
   });
 
-  it("does not claim the suite will fail, because on this box it does not", () => {
-    const message = mismatch({ required: { major: 24, minor: null }, actual: "22.23.5" });
-    expect(message).not.toMatch(/will fail/i);
-    expect(message).toContain("weaker evidence");
+  it("does not claim the suite will fail, only that the run is weaker evidence", () => {
+    // The refusal is about evidence, and the one way past it says the same thing out loud: neither
+    // sentence claims a spec will fail on the wrong Node, because on this box it does not.
+    const refusal = mismatch({ required: { major: 24, minor: null }, actual: "22.23.5" });
+    expect(refusal).not.toMatch(/will fail/i);
+    expect(refusal).toContain("weaker evidence");
+
+    const warning = withAllowance("the box has no nvm", "22.23.5");
+    expect(warning).not.toMatch(/will fail/i);
+    expect(warning).toContain("not evidence about the pinned runtime");
   });
 
   it("treats a newer major as a mismatch rather than assuming forward compatibility", () => {
@@ -59,10 +87,59 @@ describe("the Node version guard", () => {
     );
   });
 
-  it("stands aside when the override is set", () => {
-    expect(
-      mismatch({ required: { major: 24, minor: null }, actual: "26.1.0", allowOverride: true }),
-    ).toBeNull();
+  it("refuses a value that means 'on' rather than saying why", () => {
+    // The override used to be a bare flag: `=1` returned null before anything was compared and
+    // printed nothing at all, so a wrong major passed in silence. A value that only means "on" is
+    // now refused by name, and the refusal shows the shape it wants.
+    for (const value of ["1", "true", "yes", "on", "off", "override", "0"]) {
+      const refusal = allowanceFor(value)?.refusal ?? "";
+      expect({ value, named: refusal.includes(JSON.stringify(value)) }).toEqual({ value, named: true });
+      expect(refusal).toContain("not a reason a reader can check");
+    }
+  });
+
+  it("refuses a value too short to be a reason", () => {
+    for (const value of ["", "  ", "nvm", "box"]) {
+      expect({ value, refused: Boolean(allowanceFor(value)?.refusal) }).toEqual({ value, refused: true });
+    }
+    expect(allowanceFor("no nvm on this box")).toEqual({ reason: "no nvm on this box" });
+    expect(allowanceFor(undefined)).toBeNull();
+  });
+
+  it("stands aside on a reason, and says so on the run", () => {
+    // The shape of the escape: allowed, and loud. The warning names the Node found, the Node the
+    // repository pins and the reason, so a reader of a log cannot mistake this for a run on the
+    // pinned runtime. It starts a line of its own, because jest prints mid-line and a workflow
+    // command is only read as one at the start of a line.
+    const printed = withAllowanceCalls("no nvm on this box", "22.24.0");
+    expect(printed.length).toBe(1);
+    const warning = printed[0];
+    expect(warning.startsWith("\n::warning::")).toBe(true);
+    expect(warning).toContain("Node 22.24.0");
+    expect(warning).toContain("targets Node 24");
+    expect(warning).toContain("no nvm on this box");
+    expect(warning).toContain("not evidence about the pinned runtime");
+  });
+
+  it("prints that warning once for the same runtime and reason", () => {
+    // Memoised per worker: a jest run shows one per worker, not one per spec. Two identical calls in
+    // one process are one line, and a different reason is a second one.
+    process.env.ALLOW_UNSUPPORTED_NODE = "no nvm on this box";
+    const error = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    let first = 0;
+    let second = 0;
+    try {
+      // A runtime the earlier cases did not print for, so the count is about this pair and not
+      // about what ran before it in the same process.
+      refusalForThisNode("22.25.0");
+      first = error.mock.calls.length;
+      refusalForThisNode("22.25.0");
+      second = error.mock.calls.length;
+    } finally {
+      error.mockRestore();
+      delete process.env.ALLOW_UNSUPPORTED_NODE;
+    }
+    expect({ first, second }).toEqual({ first: 1, second: 1 });
   });
 });
 
@@ -70,15 +147,6 @@ describe("the Node version guard", () => {
 // `npx jest` used to bypass the guard entirely, so a spec run by hand on the wrong Node
 // reported green with nothing saying so.
 describe("the jest hook that enforces it", () => {
-  const saved = process.env.ALLOW_UNSUPPORTED_NODE;
-  beforeEach(() => {
-    delete process.env.ALLOW_UNSUPPORTED_NODE;
-  });
-  afterAll(() => {
-    if (saved === undefined) delete process.env.ALLOW_UNSUPPORTED_NODE;
-    else process.env.ALLOW_UNSUPPORTED_NODE = saved;
-  });
-
   it("refuses a Node below the floor, naming the one it found and the one it needs", () => {
     expect(() => refuseIfUnsupported("22.24.0")).toThrow(/targets Node 24/);
     expect(() => refuseIfUnsupported("22.24.0")).toThrow(/you are running Node 22\.24\.0/);
@@ -111,10 +179,7 @@ describe("the jest hook that enforces it", () => {
       `require(${JSON.stringify(config)});`,
     ].join("\n");
 
-    // The override is cleared for the child: it is the one thing that tells the guard to stand
-    // aside, and a run that sets it is deliberately not being refused.
     const env = { ...process.env };
-    delete env.ALLOW_UNSUPPORTED_NODE;
     let stderr = "";
     try {
       execFileSync(process.execPath, ["-e", faked], { encoding: "utf8", stdio: "pipe", env, cwd: ROOT });

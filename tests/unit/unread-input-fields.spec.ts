@@ -180,8 +180,7 @@ describe("a walk that measured nothing", () => {
     const os = require("os");
     const path = require("path");
     const empty = fs.mkdtempSync(path.join(os.tmpdir(), "unread-empty-"));
-    const run = spawnSync("node", ["scripts/check-unread-input-fields.js"], {
-      env: { ...process.env, UNREAD_INPUT_ROOTS: empty },
+    const run = spawnSync("node", ["scripts/check-unread-input-fields.js", "--roots", empty], {
       encoding: "utf8",
     });
     expect(run.status).toBe(2);
@@ -190,8 +189,7 @@ describe("a walk that measured nothing", () => {
 
   it("exits 2 rather than a stack trace when a root cannot be read", () => {
     const { spawnSync } = require("child_process");
-    const run = spawnSync("node", ["scripts/check-unread-input-fields.js"], {
-      env: { ...process.env, UNREAD_INPUT_ROOTS: "apps/does-not-exist" },
+    const run = spawnSync("node", ["scripts/check-unread-input-fields.js", "--roots", "apps/does-not-exist"], {
       encoding: "utf8",
     });
     expect(run.status).toBe(2);
@@ -238,8 +236,7 @@ describe("the count an entry declares", () => {
     };
     const allowPath = path.join(dir, "allow.json");
     fs.writeFileSync(allowPath, JSON.stringify(drifted));
-    const run = spawnSync("node", ["scripts/check-unread-input-fields.js"], {
-      env: { ...process.env, UNREAD_INPUT_ROOTS: dir, UNREAD_INPUT_ALLOW: allowPath },
+    const run = spawnSync("node", ["scripts/check-unread-input-fields.js", "--roots", dir, "--allow", allowPath], {
       encoding: "utf8",
     });
     expect(run.status).toBe(3);
@@ -259,8 +256,7 @@ describe("a config that cannot be read", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "unread-bad-allow-"));
     const broken = path.join(dir, "allow.json");
     fs.writeFileSync(broken, "not json");
-    const run = spawnSync("node", ["scripts/check-unread-input-fields.js"], {
-      env: { ...process.env, UNREAD_INPUT_ALLOW: broken },
+    const run = spawnSync("node", ["scripts/check-unread-input-fields.js", "--allow", broken], {
       encoding: "utf8",
     });
     expect(run.status).toBe(2);
@@ -280,8 +276,7 @@ describe("the annotation a finding carries", () => {
     fs.writeFileSync(path.join(dir, "fixture.ts"), "export const f = (input: { a: number; b: number }) => input.a;\n");
     const allow = path.join(dir, "allow.json");
     fs.writeFileSync(allow, JSON.stringify({ unread: [], unclassified: [] }));
-    const run = spawnSync("node", ["scripts/check-unread-input-fields.js"], {
-      env: { ...process.env, UNREAD_INPUT_ROOTS: dir, UNREAD_INPUT_ALLOW: allow },
+    const run = spawnSync("node", ["scripts/check-unread-input-fields.js", "--roots", dir, "--allow", allow], {
       encoding: "utf8",
     });
     expect(run.status).toBe(1);
@@ -292,8 +287,7 @@ describe("the annotation a finding carries", () => {
 describe("an allow file that cannot be read", () => {
   const runWith = (dir: string, allowPath: string) => {
     const { spawnSync } = require("child_process");
-    return spawnSync("node", ["scripts/check-unread-input-fields.js"], {
-      env: { ...process.env, UNREAD_INPUT_ROOTS: dir, UNREAD_INPUT_ALLOW: allowPath },
+    return spawnSync("node", ["scripts/check-unread-input-fields.js", "--roots", dir, "--allow", allowPath], {
       encoding: "utf8",
     });
   };
@@ -339,8 +333,7 @@ describe("an annotation cannot be forged", () => {
     const allow = path.join(dir, "allow.json");
     fs.writeFileSync(allow, JSON.stringify({ unread: [], unclassified: [] }));
     const { spawnSync } = require("child_process");
-    const run = spawnSync("node", ["scripts/check-unread-input-fields.js"], {
-      env: { ...process.env, UNREAD_INPUT_ROOTS: dir, UNREAD_INPUT_ALLOW: allow },
+    const run = spawnSync("node", ["scripts/check-unread-input-fields.js", "--roots", dir, "--allow", allow], {
       encoding: "utf8",
     });
     const lines = annotationLines(run.stdout);
@@ -361,8 +354,7 @@ describe("an annotation cannot be forged", () => {
     const allow = path.join(dir, "allow.json");
     fs.writeFileSync(allow, JSON.stringify({ unread: [], unclassified: [] }));
     const { spawnSync } = require("child_process");
-    const run = spawnSync("node", ["scripts/check-unread-input-fields.js"], {
-      env: { ...process.env, UNREAD_INPUT_ROOTS: dir, UNREAD_INPUT_ALLOW: allow },
+    const run = spawnSync("node", ["scripts/check-unread-input-fields.js", "--roots", dir, "--allow", allow], {
       encoding: "utf8",
     });
     const lines = annotationLines(run.stdout);
@@ -381,8 +373,7 @@ describe("an allow list whose elements are the wrong shape", () => {
     fs.writeFileSync(path.join(dir, "fixture.ts"), "export const f = (input: { a: number }) => input.a;\n");
     const allow = path.join(dir, "allow.json");
     fs.writeFileSync(allow, allowBody);
-    return spawnSync("node", ["scripts/check-unread-input-fields.js"], {
-      env: { ...process.env, UNREAD_INPUT_ROOTS: dir, UNREAD_INPUT_ALLOW: allow },
+    return spawnSync("node", ["scripts/check-unread-input-fields.js", "--roots", dir, "--allow", allow], {
       encoding: "utf8",
     });
   };
@@ -405,11 +396,10 @@ describe("an allow list whose elements are the wrong shape", () => {
 
 describe("a refusal message that carries a path", () => {
   it("escapes a root containing a newline and a workflow command, and forges nothing", () => {
-    // The catch prints a message that can carry the root from the environment, so a crafted root could
+    // The catch prints a message that can carry the root the command named, so a crafted root could
     // forge a command there. Escaping is what keeps that line one line.
     const { spawnSync } = require("child_process");
-    const run = spawnSync("node", ["scripts/check-unread-input-fields.js"], {
-      env: { ...process.env, UNREAD_INPUT_ROOTS: "apps\n::error::forged-root" },
+    const run = spawnSync("node", ["scripts/check-unread-input-fields.js", "--roots", "apps\n::error::forged-root"], {
       encoding: "utf8",
     });
     const annotations = run.stdout.split("\n").filter((line: string) => line.startsWith("::error"));
