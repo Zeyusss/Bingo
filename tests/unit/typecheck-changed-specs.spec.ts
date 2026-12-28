@@ -311,6 +311,47 @@ describe("typecheck-changed-specs", () => {
     }
   });
 
+  it("exits 0 when a file this branch changes carries recorded debt at its recorded count", () => {
+    // #2873: one added data-testid line in the seller inbox page, a file the baseline records at 1,
+    // red the gate with the observed count matching the baseline exactly. The touch rule ran before
+    // the comparison, so the baseline was never read and "touched" alone decided the exit code.
+    // Touched is not caused, and a count the baseline records is debt the branch moved over.
+    //
+    // The same fixture shape as the case above it, with one difference that is the whole point: the
+    // baseline records this file at the count it carries. Restoring the touch rule ahead of the
+    // comparison makes this case exit 1, which is what it is here to catch.
+    const specPath = path.join(ROOT, "tests/unit/zz-touched-recorded.spec.ts");
+    const importPath = path.join(ROOT, "tests/fixtures/zz-touched-recorded-import.ts");
+    fs.mkdirSync(path.dirname(importPath), { recursive: true });
+    fs.writeFileSync(importPath, "export const broken: number = \"not a number\";\n");
+    fs.writeFileSync(
+      specPath,
+      "import { broken } from \"../fixtures/zz-touched-recorded-import\";\n\nit(\"pins the import\", () => {\n  expect(broken).toBe(1);\n});\n",
+    );
+    try {
+      const baselinePath = path.join(os.tmpdir(), `uncompared-baseline-${process.pid}-touched.json`);
+      fs.writeFileSync(baselinePath, JSON.stringify({ files: { "tests/fixtures/zz-touched-recorded-import.ts": 1 } }));
+      const run = spawnSync(
+        process.execPath,
+        ["scripts/typecheck-changed-specs.js", "--base", "HEAD"],
+        { cwd: ROOT, encoding: "utf8", env: { ...process.env, UNCOMPARED_BASELINE: baselinePath } },
+      );
+      // Both files are untracked, so both are in the touched set; the error is outside the compiled
+      // spec and in a file this branch changes, and the baseline records it at that count.
+      expect(run.status).toBe(0);
+      // The sentence says which of the two this is, because "not measured here" stopped being true
+      // the moment the comparison agreed with the count.
+      expect(run.stdout).toContain("debt the branch moved over rather than debt it added");
+      expect(run.stdout).toContain("every one at its recorded count");
+      expect(run.stderr).not.toContain("OWN_ERROR");
+    } finally {
+      fs.rmSync(specPath, { force: true });
+      fs.rmSync(importPath, { force: true });
+      fs.rmdirSync(path.dirname(importPath), { recursive: false });
+      fs.rmSync(path.join(os.tmpdir(), `uncompared-baseline-${process.pid}-touched.json`), { force: true });
+    }
+  }, 30000);
+
   it("exits 0 when the only errors are in a file the changed spec imports and the baseline records that file", () => {
     // This case used to pin the opposite policy - imported debt exits 0, because failing on all of
     // it would block every pull request in the tree - and the row it belonged to found the cost of

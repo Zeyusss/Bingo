@@ -344,7 +344,7 @@ const readUncomparedBaseline = (file = path.join(ROOT, UNCOMPARED_BASELINE)) => 
   return parsed.files;
 };
 
-const verdictLine = ({ changedCount, scopedCount, outside, outsideFiles = [], outsideInDiff = [] }) => {
+const verdictLine = ({ changedCount, scopedCount, outside, outsideFiles = [], outsideInDiff = [], recorded = null }) => {
   // The first clause may not say "no error" while anything was left un-compared: two readers took
   // that clause as the verdict on a head whose error was in a file the cut had changed, and signed
   // it. The clause now says what was compared and how much of it was clean, and the un-compared
@@ -356,10 +356,18 @@ const verdictLine = ({ changedCount, scopedCount, outside, outsideFiles = [], ou
     const named = outsideFiles.length
       ? `: ${outsideFiles.map((entry) => `${entry.file} (${entry.count})`).join(", ")}`
       : "";
+    // A touched file the baseline records at its own count is debt the branch moved over, and the
+    // sentence has to say which of the two it is. "Not measured here" was true while the touch rule
+    // decided before the baseline was read; it is false once the comparison has agreed with the count.
+    const allRecorded = recorded !== null && outsideInDiff.every((entry) => recorded[entry.file] === entry.count);
     const own = outsideInDiff.length
       ? `; ${outsideInDiff.reduce((sum, entry) => sum + entry.count, 0)} of them in file(s) this branch changes (${outsideInDiff
           .map((entry) => `${entry.file} (${entry.count})`)
-          .join(", ")}) - debt in a file this branch touched, and whether the branch caused it is not measured here`
+          .join(", ")}) - ${
+          allRecorded
+            ? "every one at the count the baseline records, so this is debt the branch moved over rather than debt it added"
+            : "debt in a file this branch touched, and whether the branch caused it is not measured here"
+        }`
       : "; none of them in a file this branch changes, so that is debt this branch did not add";
     return `${compared}; ${outside} error(s) in file(s) the changed specs import were NOT compared${named}${own}`;
   }
@@ -498,14 +506,14 @@ const main = () => {
     // Read before anything is printed: a missing baseline is a no-result, and a run that printed a
     // clean verdict and then failed would be the same sentence nobody reads, one line earlier.
     const recorded = readUncomparedBaseline(process.env.UNCOMPARED_BASELINE || path.join(ROOT, UNCOMPARED_BASELINE));
-    console.log(verdictLine({ changedCount: changed.length, scopedCount: scoped.length, outside, outsideFiles, outsideInDiff }));
-    if (outsideInDiff.length > 0) {
-      for (const entry of outsideInDiff) {
-        console.error(`  OWN_ERROR  ${entry.file}  ${entry.count} error(s) in a file this branch changes, in a file the spec type-check did not compare. Touched is not caused: the branch may have moved this file without adding the error.`);
-      }
-      console.error(`${outsideInDiff.reduce((sum, entry) => sum + entry.count, 0)} error(s) in file(s) this branch changes, which the changed-spec type-check did not compare.`);
-      return 1;
-    }
+    console.log(
+      verdictLine({ changedCount: changed.length, scopedCount: scoped.length, outside, outsideFiles, outsideInDiff, recorded }),
+    );
+    // The comparison runs before anything about the diff decides the exit code. It used to be the
+    // other way round: a file this branch touched red the run on the way past, so a one-line change
+    // to a file the baseline already records failed on a count that matched (#2873), and the
+    // baseline - which held the right number - was never read. Touched is not caused, and the count
+    // the baseline records is the one measurement this gate has of that set.
     const findings = compareUncompared(outsideFiles, recorded);
     if (findings.length > 0) {
       for (const finding of findings) {
