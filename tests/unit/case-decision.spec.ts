@@ -5217,6 +5217,37 @@ describe("a release never lowers a refunded row (row 2035)", () => {
     expect(holdingClauseIn(site2.where)).toEqual(["pending", "manual", "manual_pending", "unverified"]);
   });
 
+  it("takes only what it was asked from a row already carrying more than the order's total", async () => {
+    // The same shape at the helper: a row past the total, released for the amount the caller asked
+    // for. The floor is the marker (zero here), so 1200.00 less 80.00 leaves 1120.00 on the row and
+    // the movement the caller reports is the 80.00 that actually came off.
+    const writer = require("../../apps/order-service/src/utils/refunded-minor-write");
+    writer.writeRefundedMinor.mockClear();
+    resetRawCommandDoubles();
+    const row = {
+      id: ORDER_ID,
+      refundedMinor: 120_000,
+      refundStatus: "manual_pending",
+      refundSettledMinor: 0,
+      stateVersion: 0,
+      stateProjection: null,
+      lastEventAt: null,
+    };
+    prisma.__tx.orders.findUnique.mockResolvedValue({ ...row });
+    prisma.__tx.orders.updateMany.mockImplementation(honouringWrite(row));
+
+    const released = await releaseRefundedMinor({
+      tx: asTransactionHandle(prisma.__tx),
+      orderId: row.id,
+      amountMinor: 8_000,
+      discriminator: "case-decision:case-1:released",
+      actorType: "admin",
+    });
+
+    expect(released).toMatchObject({ ok: true, refundedTotal: 112_000, movementMinor: -8_000 });
+    expect(row.refundedMinor).toBe(112_000);
+  });
+
   it("refuses the helper's release on a refunded row too, so the helper is not the way round it", async () => {
     const row = { id: ORDER_ID, refundedMinor: 80_000, refundStatus: "refunded" };
     const tx = {
