@@ -80,6 +80,15 @@ const matches = (row: Row, where: Row = {}): boolean => {
   return true;
 };
 
+/** Whether a where clause carries an `AND` or `OR` anywhere, which `matches` above cannot read. */
+const hasAndOr = (where: Row): boolean =>
+  Object.entries(where ?? {}).some(
+    ([key, value]) =>
+      key === "AND" ||
+      key === "OR" ||
+      (Array.isArray(value) ? value.some((entry) => hasAndOr(entry as Row)) : value && typeof value === "object" ? hasAndOr(value as Row) : false),
+  );
+
 const makeStore = () => {
   const tables: Record<string, Row[]> = {
     discount_codes: [],
@@ -190,7 +199,22 @@ const makeStore = () => {
     },
   };
 
-  return { prisma, tables, insert };
+  // Every `where` this store was handed, recorded at the delegate the module called rather than read
+  // out of the module's source. The matcher above reads equality, null, `in`, the four comparisons and
+  // `NOT`; it has no reading for `AND` or `OR`, so a clause carrying one would be ignored and a case
+  // would be green on a wider query than production asks. The case below pins that it never is.
+  const asked: Row[] = [];
+  for (const delegate of Object.values(prisma)) {
+    if (!delegate || typeof delegate !== "object") continue;
+    for (const [name, fn] of Object.entries(delegate as Record<string, any>)) {
+      (delegate as any)[name] = async (args: any) => {
+        if (args && typeof args === "object" && args.where && typeof args.where === "object") asked.push(args.where);
+        return fn(args);
+      };
+    }
+  }
+
+  return { prisma, tables, insert, asked };
 };
 
 const BUYER = "buyer-1";
@@ -228,7 +252,7 @@ const setup = () => {
     updatedAt: new Date(),
   });
   product.discount_codes = [code.id];
-  return { store, shop, product, code };
+  return { store, shop, product, code, asked: store.asked };
 };
 
 const cartLines = (product: Row) => [
@@ -432,4 +456,21 @@ it("revalidates an old session against the re-created code, because a session ho
   await expect(
     revalidateSessionTotal(session, { userId: "buyer-2", sessionId: "sess-9" }),
   ).resolves.toBeUndefined();
+});
+
+describe("the questions the module asks the store", () => {
+  it("are all flat, because the store's matcher reads no AND and no OR", async () => {
+    // A claim, its allowance seed and the delete route are the paths this file drives, so their
+    // wheres are the ones the matcher above has to understand. If this reds, the module started
+    // composing a clause the matcher ignores - widen the matcher in the same cut, deliberately,
+    // rather than letting the case it silently weakened stay green.
+    const { code, asked } = setup();
+
+    await seedAllowance(code.id);
+    await claim(code.id, "sess-1");
+    await deleteThroughTheRoute(code.id);
+
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.filter(hasAndOr)).toEqual([]);
+  });
 });

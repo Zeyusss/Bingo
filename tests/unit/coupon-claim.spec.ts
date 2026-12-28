@@ -121,6 +121,35 @@ const makePrisma = (
   return { prisma, store };
 };
 
+// The store's matcher below reads a where clause one field at a time: `couponId`, `userId`,
+// `sessionId`, a `NOT` over `sessionId`, and the two `expiresAt` comparisons. It has no reading for
+// `AND` or `OR` at all, so a where carrying one is a clause it would ignore - the store would answer
+// as if the clause were not there, and a case asserting a refusal or a delete would be green on a
+// wider query than production asks. That is silent, which is why it is pinned rather than assumed.
+const hasAndOr = (where: any): boolean => {
+  if (!where || typeof where !== "object") return false;
+  return Object.entries(where).some(
+    ([key, value]) =>
+      key === "AND" ||
+      key === "OR" ||
+      (Array.isArray(value) ? value.some(hasAndOr) : hasAndOr(value)),
+  );
+};
+
+/** Every where clause the fixture was handed, read off the mocks rather than off the module. */
+const askedWheres = (prisma: any): any[] => {
+  const out: any[] = [];
+  for (const delegate of Object.values(prisma)) {
+    if (!delegate || typeof delegate !== "object") continue;
+    for (const fn of Object.values(delegate as Record<string, any>)) {
+      for (const [args] of (fn as any)?.mock?.calls ?? []) {
+        if (args && typeof args === "object" && args.where && typeof args.where === "object") out.push(args.where);
+      }
+    }
+  }
+  return out;
+};
+
 const base = { couponId: "c1", userId: "u1", sessionId: "s1" };
 
 // payment.ts creates the allowance document before it opens the checkout
@@ -137,6 +166,22 @@ const claimWith = async (args: any) => {
   }
   return claimCouponForCheckout(args);
 };
+
+describe("the questions the module asks the store", () => {
+  it("are all flat, because the store's matcher reads no AND and no OR", async () => {
+    // A claim and its allowance seed are the two paths every checkout takes, so their wheres are the
+    // ones the fixture has to understand. If this reds, the module started composing a clause the
+    // matcher ignores: widen the matcher in the same cut, deliberately, rather than letting the case
+    // it silently weakened stay green.
+    const { prisma } = makePrisma();
+
+    await claimWith({ ...base, prisma, perUserLimit: 1, maxUses: 10 });
+
+    const asked = askedWheres(prisma);
+    expect(asked.length).toBeGreaterThan(0);
+    expect(asked.filter(hasAndOr)).toEqual([]);
+  });
+});
 
 describe("claimCouponForCheckout", () => {
   it("takes a claim when nothing is in flight", async () => {
