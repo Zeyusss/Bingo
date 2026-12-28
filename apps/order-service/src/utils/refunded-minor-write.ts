@@ -7,44 +7,62 @@ import { sameNumberAsRead } from "./order-refund-record";
 // `orders.refundedMinor` is money COMMITTED to a refund: it rises when a decision or a payout
 // reserves an amount, and it falls when a reservation comes back off.
 //
-// Where it is written, by reading the tree rather than by counting a name. A number does not belong
-// here: this file said "eleven statements across five files" and that count was quoted back as the
-// census of the column, while the guard's five lowering sites were a different population that
-// neither contained nor was contained by it. What follows is the list and the reason each site is
-// not routed, which is what a reader can check.
+// Where it is written, by reading the tree rather than by counting a name, and named the way the
+// census keys its own list - the file, the enclosing function, and the statement the write is -
+// rather than by line. A number does not belong here for two reasons. This file said "eleven
+// statements across five files" and that count was quoted back as the census of the column, while
+// the guard's five lowering sites were a different population that neither contained nor was
+// contained by it. And a line number moves: the sixteen citations this list carried were each
+// checked against the tree once, and seven still landed on the statement they name, six landed
+// inside the right statement on the wrong line, and three pointed outside it entirely - a comment
+// or an unrelated line, one of them 251 lines away. That header had drifted twice in one night
+// before the check: once when the code moved, and once when a comment was inserted three thousand
+// lines above it. Naming a site by file and function gives a reader the same key the census uses,
+// so this list and `scripts/check-refunded-minor-writes.js` agree by construction rather than by
+// luck.
 //
-//   - Routed: `case-decision.ts:2745` and `order-refund-record.ts:1473`, the two lowering sites
-//     whose claim is a read inside the caller's transaction, whose floor is the row's own marker,
-//     and whose `data` carries no marker.
-//   - Cannot route at all, because the figure is an increment: `order-refund-record.ts:1327` and
-//     `:1772`. This writer takes a number, so routing one would convert an add into a read and set.
-//   - Cannot route at all, because there is no transaction to open and no claim to state:
-//     `scripts/repair-refunded-minor.js:285`, the hand-run repair tool. It recomputes the column
-//     from the ledger for the rows a person names, writes the figure its own `writeWhere(order)`
-//     guards on the row it read, and exits non-zero when a row moved. Nothing else runs in a
-//     transaction with it and the claim its `where` carries is the read it made moments earlier in
-//     the same script, which this writer cannot reproduce from inside a caller's transaction. It is
-//     named here because a census of the column found it and this list did not: a list that reads
-//     as complete and is not is worse than no list.
+//   - Routed: `decideCase` in `case-decision.ts` and `releaseRefundedMinor` in
+//     `order-refund-record.ts`, the two lowering sites whose claim is a read inside the caller's
+//     transaction, whose floor is the row's own marker, and whose `data` carries no marker.
+//   - Cannot route at all, because the figure is an increment: `recordRefundedMinor`'s
+//     `{ increment: committedMinor }` and `raiseRefundedMinorToTotal`'s `{ increment:
+//     differenceMinor }`, both in `order-refund-record.ts`. This writer takes a number, so routing
+//     one would convert an add into a read and set.
+//   - Cannot route at all, because there is no transaction to open and no claim to state: `main` in
+//     `scripts/repair-refunded-minor.js`, the hand-run repair tool. It recomputes the column from
+//     the ledger for the rows a person names, writes the figure its own `writeWhere(order)` guards
+//     on the row it read, and exits non-zero when a row moved. Nothing else runs in a transaction
+//     with it and the claim its `where` carries is the read it made moments earlier in the same
+//     script, which this writer cannot reproduce from inside a caller's transaction. It is named
+//     here because a census of the column found it and this list did not: a list that reads as
+//     complete and is not is worse than no list.
 //   - Cannot route yet, because the claim it writes under was read BEFORE the transaction opened:
-//     `settle-pending-refund.ts:980` and `:1560`, the data builders at `orders.ts:6770` and
-//     `:10666`, `controllers/order/reconciliation.ts:1282`, and the descriptor at
-//     `reconciliation-refund-write.ts:204`. This writer's pin is on its own read inside the
-//     transaction, which is a later instant, so it cannot reproduce that claim; on a row that moved
-//     in the window it would write a figure priced from the stale read rather than match nothing.
-//   - Cannot route yet, because the same call writes `refundStatus`: `case-decision.ts:988`. The
-//     refund-status census (`scripts/check-refund-status-one-writer.js`) reads the `data` of orders
-//     writes, and a status written through this writer is a statement it cannot see.
+//     `settlePendingRefund`'s two writes in `settle-pending-refund.ts` - the hand-off's
+//     `refundedMinor: committedFigureMinor` and the cash arm's `refundedMinor: manualFigureMinor` -
+//     the two returned descriptors in `orders.ts`, `resolveDeliveryDispute`'s `write` builder and
+//     `cancelOrder`'s `refundRecord`, `closeLostChargeback` in
+//     `controllers/order/reconciliation.ts`, and `providerRefundWrite` in
+//     `reconciliation-refund-write.ts`. This writer's pin is on its own read inside the transaction,
+//     which is a later instant, so it cannot reproduce that claim; on a row that moved in the window
+//     it would write a figure priced from the stale read rather than match nothing.
+//   - Cannot route yet, because the same call writes `refundStatus`: `settleManualRefund` in
+//     `case-decision.ts`, the chargeback-without-payout release that sets `refundStatus: null` in
+//     the same `data` as the figure. The refund-status census
+//     (`scripts/check-refund-status-one-writer.js`) reads the `data` of orders writes, and a status
+//     written through this writer is a statement it cannot see.
 //   - Cannot route yet, because the same call writes the settled marker through `data`, which this
-//     writer refuses by name (`data_names_the_marker`): `case-decision.ts:1523` and `orders.ts:3480`.
-//     `settledMarkerFor` writes `refundSettledMinor: { increment: input.amountMovedMinor }`
-//     (`order-refund-record.ts:698`), so the marker moves by an amount of its own while the figure
-//     is set to another, and one statement through this writer cannot state both.
+//     writer refuses by name (`data_names_the_marker`): `settleManualRefund`'s hand-payout settle in
+//     `case-decision.ts`, where `refundStatus: "refunded"`, `...settledMarkerFor(...).data` and the
+//     figure share one `data`; and `createOrder`'s allocation write in `orders.ts`, where
+//     `...markerWrite.data` rides beside the figure. `settledMarkerFor` writes
+//     `refundSettledMinor: { increment: input.amountMovedMinor }` (`order-refund-record.ts`), so the
+//     marker moves by an amount of its own while the figure is set to another, and one statement
+//     through this writer cannot state both.
 //   - Excluded by name rather than by shape, and the one site in the census that silently does
-//     nothing and returns success: `orders.ts:9062`, the fill-from-nothing in the manual settle. Its
-//     where is `OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }]` and a miss only
-//     skips the log entry below it, so its where is the whole of its safety and it cannot be routed
-//     until its caller can tell a miss from a refusal.
+//     nothing and returns success: `settleManualOrderRefund` in `orders.ts`, the fill-from-nothing.
+//     Its where is `OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }]` and a miss
+//     only skips the log entry below it, so its where is the whole of its safety and it cannot be
+//     routed until its caller can tell a miss from a refusal.
 //
 // The class of safety this writer replaces: a claim about a clause is not a property of the figure.
 // Each site's `where` carried a claim on the figure, and the scan that reads these writes cannot
@@ -239,13 +257,14 @@ export const writeRefundedMinor = async (input: {
   // what was read - the state rule 1 exists to prevent, written by the call meant to prevent it.
   //
   // Refused by name rather than by reading the value: a marker written as `{ increment }` or
-  // `{ set }` is what this codebase already writes (`order-refund-record.ts:687` raises it with an
-  // increment), and any read of the value is a shape nobody thought of away from being wrong. The
+  // `{ set }` is what this codebase already writes (`settledMarkerFor` in `order-refund-record.ts`
+  // raises it with an increment), and any read of the value is a shape nobody thought of away from
+  // being wrong. The
   // same rule as `where_names_a_figure`, applied to the other argument. A caller that genuinely
   // needs to move the marker does it in its own write.
   // The test is on the name, not on a comparison of the value: `Number({ increment: 40000 })` is
   // NaN and every comparison against NaN is false, so a value test accepts every operator shape -
-  // and the operator shape is what this codebase already writes (`order-refund-record.ts:687`).
+  // and the operator shape is what this codebase already writes (`settledMarkerFor`, same file).
   // A name test cannot be talked around by a value. One shape is allowed through, because a routed
   // arm writes it: the marker set to the figure being written, which leaves the row exactly at rule
   // 1's floor rather than below it. Anything else that names the marker is refused.
@@ -276,8 +295,8 @@ export const writeRefundedMinor = async (input: {
   // that fill a figure from nothing, which is exactly where a concurrent write setting the figure
   // would have matched and been overwritten: the doc's "match nothing rather than overwrite" was
   // false there. `AND` also stops a caller's own clause from replacing a pin: a claim can narrow
-  // this write, never replace the figures it was priced from. `refundRecordWhere`
-  // (order-refund-record.ts:283) is the same shape for the same reason.
+  // this write, never replace the figures it was priced from. `refundRecordWhere` in
+  // `order-refund-record.ts` is the same shape for the same reason.
   const claim: Record<string, any>[] = [
     sameNumberAsRead("refundedMinor", fresh?.refundedMinor ?? null),
     sameNumberAsRead("refundSettledMinor", fresh?.refundSettledMinor ?? null),
