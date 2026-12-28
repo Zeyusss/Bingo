@@ -77,7 +77,8 @@
 //
 // Exit codes, the same shape the two steps beside it use: 0 clean (or nothing this step has a claim
 // over), 2 an error in a file this diff changed, 1 a run with no result - the compiler did not
-// finish, the config could not be written, or the diff changed files under tests/ and none of them
+// finish, it finished with errors and printed none this step can read, the config could not be
+// written, the baseline could not be read, or the diff changed files under tests/ and none of them
 // was measured.
 const fs = require("node:fs");
 const path = require("node:path");
@@ -224,6 +225,23 @@ const describePrismaClient = () => {
 const FINISHED = new Set([0, 2]);
 const compilerDidNotFinish = (status) => !FINISHED.has(status);
 
+/**
+ * Whether a finished compile told this step something it cannot read.
+ *
+ * tsc prints `path(line,col): error TSxxxx` for a diagnostic in a file, and that is the only shape
+ * `parseErrors` reads. Everything else it prints - a config error, a missing lib (`Cannot find global
+ * type 'Object'`), an aborted program that kept its exit code - carries no file prefix, so a run whose
+ * every diagnostic is one of those parses to zero errors. Exit 2 with zero errors read is not a clean
+ * tree: it is a run that reported something and a step that could not read it, which is the shape this
+ * repository keeps paying for - a gate that read nothing reading as a gate that found nothing. The
+ * whole-tree step and the changed-specs step both refuse it by name; this one did not.
+ *
+ * Measured 2026-12-28 on a box whose TypeScript could not resolve its own lib: exit 2, TS2318 and
+ * TS2552 in the output, no error line this step could read, and the step printed "clean - 1 changed
+ * file(s) measured, no error in any of them" and exited 0.
+ */
+const unreadableCompile = (status, errors) => status === 2 && errors.length === 0;
+
 const compile = (spawn = spawnSync) => {
   const tsc = path.join(ROOT, "node_modules/typescript/bin/tsc");
   if (!fs.existsSync(tsc)) throw new CannotRun("node_modules/typescript is not installed");
@@ -361,6 +379,18 @@ const main = () => {
   // failed in another. The whole-tree step normalises for this reason; this one did not need to
   // while it compared nothing.
   const errors = parseErrors(result.output).map((error) => ({ ...error, message: normalise(error.message, ROOT) }));
+  if (unreadableCompile(result.status, errors)) {
+    const printed = String(result.output)
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 3);
+    console.error(
+      `typecheck-changed-tests: no result - the compiler reported errors (exit 2) and printed no error line this step can read, so nothing was compared and this is not a clean run. A diagnostic in a file reads \`path(line,col): error TSxxxx\`; a config error, a missing lib or an aborted program prints another shape. First lines the compiler printed: ${printed.length ? printed.join(" | ") : "(none - the output was empty)"}`,
+    );
+    return 1;
+  }
+
   let baseline;
   try {
     baseline = loadBaseline();
@@ -415,6 +445,7 @@ module.exports = {
   listedFiles,
   verdict,
   compilerDidNotFinish,
+  unreadableCompile,
   CannotRun,
   HARNESS_TEST_DIRS,
 };
