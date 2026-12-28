@@ -11,6 +11,9 @@
 // - it compares the errors it claims against the same baseline the specs step reads, at the count
 //   that baseline records, and prints what it excused. That is the decision #2736 made against this
 //   step, reversed on the evidence that the recorded debt sat in files this step claims.
+// - a compile that finished with errors and printed none this step can read is a no-result run, not a
+//   clean one: exit 2 with zero parsed errors is a run that reported something and a step that could
+//   not read it.
 import fs from "fs";
 import path from "path";
 import { spawnSync } from "child_process";
@@ -21,6 +24,7 @@ const {
   listedFiles,
   verdict,
   compilerDidNotFinish,
+  unreadableCompile,
 } = require("../../scripts/typecheck-changed-tests");
 
 const ROOT = path.join(__dirname, "../..");
@@ -156,6 +160,24 @@ describe("typecheck-changed-tests", () => {
     const outside = verdict(["tests/unit/a.spec.ts"], [{ ...recorded, file: "tests/unit/b.spec.ts" }], baseline);
     expect(outside.added).toEqual([]);
     expect(outside.elsewhere).toHaveLength(1);
+  });
+
+  it("treats a finished compile that printed nothing it can read as no result, not as clean", () => {
+    // A diagnostic in a file reads `path(line,col): error TSxxxx`, and that is the only shape
+    // parseErrors reads. A config error, a missing lib or an aborted program prints another shape, so
+    // a run whose every diagnostic is one of those parses to zero errors - and this step used to print
+    // "clean" over it. Measured 2026-12-28 on a box whose TypeScript could not resolve its own lib:
+    // exit 2, TS2318 and TS2552 in the output, "clean - 1 changed file(s) measured, no error in any of
+    // them", exit 0.
+    expect(unreadableCompile(2, [])).toBe(true);
+
+    // The controls, because a predicate that is true for everything is as blind as one that is false
+    // for everything: a finished compile that did print a readable error is the ordinary red, and a
+    // finished clean compile is the ordinary green. Neither is "unreadable".
+    expect(unreadableCompile(2, [{ file: "tests/unit/a.spec.ts", code: "TS2322", message: "x" }])).toBe(false);
+    expect(unreadableCompile(0, [])).toBe(false);
+    // And an aborted compiler is the other predicate's case, not this one: 134 is a heap abort.
+    expect(unreadableCompile(134, [])).toBe(false);
   });
 
   it("says a run that measured nothing is no result, not a compile that failed", () => {
