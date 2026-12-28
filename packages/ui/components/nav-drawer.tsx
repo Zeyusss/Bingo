@@ -142,10 +142,29 @@ export const NavDrawer = ({ children, id, label = "Navigation" }: NavDrawerProps
       }
       const firstItem = items[0];
       const lastItem = items[items.length - 1];
-      if (event.shiftKey && document.activeElement === firstItem) {
+      const active = document.activeElement;
+      const at = active ? items.indexOf(active as HTMLElement) : -1;
+      if (at === -1) {
+        // The panel itself carries `tabIndex={-1}`, it is the fallback above when the drawer has no
+        // control to land on, and a click on it focuses it - so it is in no set. With it active,
+        // `active === firstItem` was false, neither branch ran and the browser walked backwards out
+        // of the open drawer. This is the shape `SearchFiltersModal` already uses for its sheet
+        // (`at === -1` wrapping in both directions), so the app keeps one ring rather than gaining a
+        // third: Tab goes to the first control and Shift+Tab to the last.
+        //
+        // Focus outside the panel entirely is left alone: this listener is on the document, so
+        // `at === -1` also means "somewhere else on the page", and pulling a Tab back into a drawer
+        // the reader has not reached is not this fix's job.
+        if (active === panel) {
+          event.preventDefault();
+          (event.shiftKey ? lastItem : firstItem).focus();
+        }
+        return;
+      }
+      if (event.shiftKey && at === 0) {
         event.preventDefault();
         lastItem.focus();
-      } else if (!event.shiftKey && document.activeElement === lastItem) {
+      } else if (!event.shiftKey && at === items.length - 1) {
         event.preventDefault();
         firstItem.focus();
       }
