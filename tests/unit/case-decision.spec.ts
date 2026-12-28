@@ -5138,7 +5138,7 @@ describe("a release never lowers a refunded row (row 2035)", () => {
     expect(prisma.__tx.orders.updateMany.mock.calls.every((c: any[]) => holdingClauseIn(c[0]?.where))).toBe(true);
   });
 
-  it("routes both lowering sites through the chokepoint, with the claim each passes", async () => {
+  it("routes both lowering sites through the chokepoint, with the claim and the payload each hands over", async () => {
     // The routing is one-sided in the suite: reverting order-refund-record.ts to its own write reds
     // five cases, and reverting the re-decision site reds none, because the unrouted write leaves
     // the same row for the inputs those cases use. So the call itself has to be the witness. This
@@ -5175,6 +5175,11 @@ describe("a release never lowers a refunded row (row 2035)", () => {
     expect(site1.atLeastMinor).toBe(0);
     expect(site1.value).toBe(0);
     expect(holdingClauseIn(site1.where)).toEqual(["pending", "manual", "manual_pending", "unverified"]);
+    // The payload, not only the claim: this release clears the reservation the decision made, and
+    // `{}` here is the site routing correctly while leaving all three fields on the row - a state no
+    // other case in this file survives, and the one a refactor produces when the call's shape
+    // changes and the routing still works.
+    expect(site1.data).toEqual({ refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null });
 
     // Site 2: the helper both lowering paths share, driven directly. The handle has to be an
     // interactive transaction - the helper appends the movement it made, and the event writer refuses
@@ -5206,6 +5211,10 @@ describe("a release never lowers a refunded row (row 2035)", () => {
     const site2 = writer.writeRefundedMinor.mock.calls[0][0];
     expect(site2.expectMinor).toBe(80_000);
     expect(site2.value).toBe(72_000);
+    // The same for the helper's where: the four states a reservation sits in, asserted rather than
+    // left to the reader. A helper that routes with a narrower clause takes money off a row it
+    // should have refused, and the figures above stay correct while it does.
+    expect(holdingClauseIn(site2.where)).toEqual(["pending", "manual", "manual_pending", "unverified"]);
   });
 
   it("refuses the helper's release on a refunded row too, so the helper is not the way round it", async () => {
