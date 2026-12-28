@@ -400,6 +400,140 @@ describe("a case is decided once", () => {
     expect(prisma.__tx.ledger_entries.create).not.toHaveBeenCalled();
   });
 
+  it("does not commit a second time on a row that already carries a cap and no status", async () => {
+    // The row the unattributable cancel arm leaves behind: a cap on the column, no refund status, and
+    // no movement in the committed figure - the arm appends nothing, because nothing moved. A decision
+    // on that row has to see the obligation the column carries, or it commits the same money again:
+    // the capacity check reads the cap through the same reading the surfaces use, so the decision is
+    // refused before a provider is called and before the queue can record a second commitment for one
+    // debt (the `case-not-sent-queued` append on the arm below).
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 0,
+      refundStatus: null,
+      refundOwedMinor: 800_00,
+      refundOwedSource: "cap",
+      refundSettledBaseMinor: 0,
+      refundSettledMinor: 0,
+    });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, reason: "nothing_left" });
+    // The sentence matters as much as the code, and it is asserted rather than assumed: nothing has
+    // been refunded on this row, and telling an admin it "has already been refunded in full" is a
+    // false statement about money on a money screen. What is true is that the row owes a figure
+    // nobody has sent, and that a person has to read the provider first.
+    expect((result as { message: string }).message).toContain("owes 800.00 EGP that nobody has sent yet");
+    expect((result as { message: string }).message).not.toContain("already been refunded in full");
+    expect(resolveProvider).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_events.create).not.toHaveBeenCalled();
+  });
+
+  it("answers a manual row whose cap sits outside the column with the capacity refusal, not the blocked guard", async () => {
+    // The provider-unreadable-permanent shape: `manual`, the cap recorded, and `refundedMinor` where it
+    // was. `manual` is in the subtraction for this row, and that entry is what decides which refusal a
+    // person reads. The capacity check runs before the refund-state guard, so the decision is refused
+    // for having nothing left, in the sentence that names the money nobody has sent.
+    //
+    // Take `manual` out of the list and nothing about the money changes - the guard below refuses a
+    // refunding decision on `manual` anyway, and the capacity clamps to zero on the hand-off shape by
+    // itself. What changes is the sentence: the person is told "A person is already settling a refund
+    // on this order" instead of the figure the row owes. That swap is what this case holds, so the
+    // entry cannot be dropped as redundant and the comment beside it is not the only thing keeping it.
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 0,
+      refundStatus: "manual",
+      refundOwedMinor: 800_00,
+      refundOwedSource: "cap",
+      refundSettledBaseMinor: 0,
+      refundSettledMinor: 0,
+    });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 400, reason: "nothing_left" });
+    expect((result as { message: string }).message).toContain("owes 800.00 EGP that nobody has sent yet");
+    expect((result as { message: string }).message).not.toContain("A person is already settling a refund");
+    expect(resolveProvider).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_events.create).not.toHaveBeenCalled();
+  });
+
+  it("does not subtract a cap the sweep's hand-off already put inside the committed column", async () => {
+    // The row `settle-pending-refund.ts:975-1010` writes: `manual`, `refundedMinor` raised to the
+    // committed figure, and the cap recorded beside it. The cap is inside the column there, so a
+    // decision on that row is refused for having nothing left by the column alone - not by the cap
+    // counted a second time. This case is the one that stops `manual` being added to the subtraction
+    // as if every manual row were the provider-unreadable-permanent shape; the two are the same
+    // status, the same source and different arithmetic.
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 800_00,
+      refundStatus: "manual",
+      refundOwedMinor: 800_00,
+      refundOwedSource: "cap",
+      refundSettledBaseMinor: 0,
+      refundSettledMinor: 0,
+    });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    // The outcome, not a capacity figure: on this row the subtraction and the committed column both
+    // reach zero, and the case is here to hold that a person's parked hand-off is never given a
+    // second decision on top of it. A future writer of `manual` with a cap covering only part of what
+    // is owed would still refuse here, which is the direction this row must keep.
+    expect(result).toMatchObject({ ok: false, reason: "nothing_left" });
+    expect(resolveProvider).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_events.create).not.toHaveBeenCalled();
+  });
+
+  it("does not subtract a cap the committed column already carries", async () => {
+    // The other side of the subtraction, and the reason it is not applied whatever the status: a
+    // decision that parked a hand refund wrote `manual_pending` AND incremented `refundedMinor` by
+    // the same amount, so the cap on that row is already inside the committed figure. Counting it
+    // again would price the order at nothing and refuse a decision that is owed money.
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 400_00,
+      refundStatus: "manual_pending",
+      refundOwedMinor: 400_00,
+      refundOwedSource: "person",
+      refundSettledBaseMinor: 0,
+      refundSettledMinor: 0,
+    });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    // Not refused for having nothing left: the remaining 400 EGP is still this decision's to refund.
+    expect((result as { reason?: string }).reason).not.toBe("nothing_left");
+  });
+
+  it("names the figure the promise leaves, not the whole order, when a partial refund is too large", async () => {
+    // The sentence a person acts on. The row owes 600 EGP nobody has sent, so what a decision may
+    // still refund is the 200 left of the order - and the refusal has to say 200, not 800, or it
+    // invites a decision for money the row has already promised.
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 800,
+      refundedMinor: 0,
+      refundStatus: null,
+      refundOwedMinor: 600_00,
+      refundOwedSource: "cap",
+      refundSettledBaseMinor: 0,
+      refundSettledMinor: 0,
+    });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "partial_refund", amountMinor: 900_00 });
+
+    expect(result).toMatchObject({ ok: false, reason: "amount_above_total" });
+    expect((result as { message: string }).message).toContain("has 200.00 EGP left to refund");
+  });
+
   it("answers an already-decided case with its own decision and calls no provider", async () => {
     prisma.order_cases.findUnique.mockResolvedValue({
       ...openCase,

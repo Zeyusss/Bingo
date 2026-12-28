@@ -1266,13 +1266,94 @@ describe("cancelOrder", () => {
         message: expect.stringContaining("We have not been able to confirm this refund yet"),
       }),
     );
-    // claimed once, never undone: nobody can say the money did not move
+    // Claimed once and never undone - nobody can say the money did not move - and the arm's own
+    // write is the second one. Nothing is appended for the cap, so there is no third write and no
+    // second snapshot: the obligation lives on the column.
+    // The arm's cap is a plain client write - one row, nothing to hold together - and the claim is
+    // the transaction's. Each is a different fact and each is asserted where it lands.
+    const capWrites = db.orders.updateMany.mock.calls
+      .map((call: any) => call[0])
+      .filter((call: any) => call?.data && "refundStatus" in call.data && call.data.refundStatus === null);
+    expect(capWrites).toHaveLength(1);
     expect(tx.orders.updateMany).toHaveBeenCalledTimes(1);
+    // One snapshot, for the one event: the claim's `cancelled`. Nothing is appended for the cap.
+    const projectionWrites = tx.orders.updateMany.mock.calls
+      .map((call: any) => call[0]?.data)
+      .filter((data: any) => data && "stateProjection" in data);
+    expect(projectionWrites).toHaveLength(1);
     // The seller's stock and payout changed even though the refund did not clear,
     // and the buyer is not left with "will be settled shortly" and silence.
     const receivers = db.notifications.create.mock.calls.map((c: any[]) => c[0].data.receiverId);
     expect(receivers).toEqual(["seller-1", "user-1"]);
     expect(db.notifications.create.mock.calls[0][0].data.message).toContain("stock is back");
+  });
+
+  it("records the cap on the column and appends no commitment, because nothing moved", async () => {
+    // The property is the split the 22 Dec decision draws (todo-01MA3WQ01HSKJARSNHSD59VYZA): the log
+    // records what happened to the money, the column is the current figure. This arm moves no money -
+    // it records an obligation - so the column carries the cap and the log carries no `refund_committed`
+    // for it. An earlier version of this cut appended one, handing `recordRefundMovementIn` a movement
+    // of the whole cap while the column moved by zero, which is the module's own definition of an event
+    // the row does not carry; and an admin page renders the fold's `committedMinor` beside the column's
+    // `refundedMinor` (`apps/admin-ui/src/app/order/[id]/page.tsx:204`, `:328`), so the append showed
+    // committed money the column said was not there.
+    processRefund.mockRejectedValue(new Error("timeout"));
+    refundAlreadyIssued.mockResolvedValue("unattributable");
+    await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
+
+    const appended = tx.order_events.create.mock.calls.map((call: any) => call[0]?.data ?? call[0]);
+    expect(appended.filter((event: any) => event?.kind === "refund_committed")).toHaveLength(0);
+
+    // The figure is on the column, which is where a current obligation belongs: baseOrder is 100 EGP
+    // and nothing has settled, so the cap is the whole total in piastres.
+    const written = db.orders.updateMany.mock.calls
+      .map((call: any) => call[0]?.data)
+      .find((data: any) => data && "refundStatus" in data && data.refundStatus === null);
+    expect(written).toBeDefined();
+    expect(written.refundOwedMinor).toBe(10000);
+    expect(written.refundOwedSource).toBe("cap");
+    // And the reader that needs the obligation prices it from that column.
+    const { refundOwedReading } = require("@packages/utils/order-status");
+    expect(refundOwedReading({ ...baseOrder, ...written, refundStatus: null })).toEqual({
+      kind: "priced",
+      owedMinor: 10000,
+    });
+  });
+
+  it("says the cap did not land when the row moves under the arm's write", async () => {
+    // The miss is a real answer, not a silence: the cancellation stands and the buyer is told the
+    // refund is with a person either way, so nothing retries the write - what is lost is the record,
+    // and a cap nobody wrote looks exactly like a cap whose log entry did not land unless the miss is
+    // said out loud.
+    processRefund.mockRejectedValue(new Error("timeout"));
+    refundAlreadyIssued.mockResolvedValue("unattributable");
+    // The arm's write is the one whose data puts the status back to null - the where is the record's
+    // own pin (`refundRecordWhere`), so the data is what names this write.
+    db.orders.updateMany.mockImplementation(async ({ data }: any) =>
+      data && "refundStatus" in data && data.refundStatus === null ? { count: 0 } : { count: 1 },
+    );
+    await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1" });
+
+    const logged = (globalThis as any).__logger.error.mock.calls.map((call: any[]) => String(call[0]));
+    expect(logged.some((line: string) => line.includes("did not land"))).toBe(true);
+  });
+
+  it("appends nothing when the arm records no figure, because a zero commitment is not a fact", async () => {
+    // The other half: a row whose cap prices nothing carries no cap and no event. Without this case
+    // the append above could be firing on every unattributable answer, recording a commitment of
+    // zero on a row that owes nothing.
+    processRefund.mockRejectedValue(new Error("timeout"));
+    refundAlreadyIssued.mockResolvedValue("unattributable");
+    // Nothing left to send: the order's whole payment already went back.
+    await run({ ...baseOrder, status: "Paid", paymentMethod: "Credit Card", paymentIntentId: "pi_1", refundedMinor: 10000 });
+
+    const appended = tx.order_events.create.mock.calls.map((call: any) => call[0]?.data ?? call[0]);
+    expect(appended.filter((event: any) => event?.kind === "refund_committed")).toHaveLength(0);
+    const written = db.orders.updateMany.mock.calls
+      .map((call: any) => call[0]?.data)
+      .find((data: any) => data && "refundStatus" in data && data.refundStatus === null);
+    expect(written).toBeDefined();
+    expect(written.refundOwedMinor).toBeNull();
   });
 
   it("tells the seller the refund was not recorded when the order write fails", async () => {
@@ -1453,9 +1534,11 @@ describe("cancelOrder", () => {
         // And the row itself carries no instruction: the arm could not read the provider, so it
         // writes no queue word at all. It carries the owed figure instead, which is what keeps the
         // money visible without telling a person to pay it.
+        // On the root client, where the arm writes it: one conditional write, no transaction and no
+        // commitment. The cap is the record, and it is the column a later decision reads.
         const written = db.orders.updateMany.mock.calls
           .map((c: any[]) => c[0].data)
-          .find((d: any) => d && "refundStatus" in d);
+          .find((d: any) => d && "refundStatus" in d && d.refundStatus === null);
         expect(written).toBeDefined();
         expect(written.refundStatus).toBeNull();
         expect(REFUND_QUEUE_STATUSES).not.toContain(written.refundStatus);

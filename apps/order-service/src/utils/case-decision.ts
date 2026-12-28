@@ -24,7 +24,7 @@ import {
 import { LEDGER_DIRECTION } from "@packages/utils/seller-ledger";
 import { handPayoutBlockedByDispute } from "@packages/utils/reconciliation-chargeback";
 import { refundCapThisCancelQueues } from "./order-cancel";
-import { caseHandRefundPrice } from "@packages/utils/order-status";
+import { caseHandRefundPrice, refundOwedReading } from "@packages/utils/order-status";
 import {
   HAND_PAYOUT_REFERENCE_REQUIRED,
   handPayoutReference,
@@ -2091,19 +2091,83 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
 
   const alreadyRefunded = Math.max(0, Math.round(order.refundedMinor ?? 0));
   const orderTotalMinor = toMinor(order.total ?? 0);
+  // What this row has promised and not sent, read from the column.
+  //
+  // `refundedMinor` is money committed: a decision's reservation lands there, and so does every
+  // refund that moved. A row can also carry a cap that the committed column never counted, and
+  // then the money is owed outside `refundedMinor`. Two doors write that shape today, and both are
+  // in this cut's own file: the unattributable arm, which records the cap and leaves the status
+  // null because nothing in the row may tell a person to send, and the provider-unreadable-
+  // permanent arm (`orders.ts`, `refundStatus: "manual"`), which records the same cap and the same
+  // refusal stamp. Neither moves `refundedMinor`, so a decision on either row sees the whole
+  // remaining order as capacity and commits money the row already owes.
+  //
+  // One status is inside the committed column and out of the subtraction: `manual_pending`, where the
+  // decision increments `refundedMinor` and writes the cap in one pass, so subtracting the cap there
+  // would count it twice and refuse a legitimate decision. It is excluded by name rather than by a
+  // rule that cannot tell the shapes apart. `unverified` is excluded for a different reason and it is
+  // a named limit of this cut: the provider's answer is unknown there, so what capacity means is a
+  // decision of its own rather than an extension of this subtraction.
+  //
+  // `pending` is NOT one of those, and the column does not cover it. The cancel door's claim
+  // (`order-cancel.ts:462-496`) writes the status, the cap, its source and the settled base and
+  // leaves `refundedMinor` alone, so a pending row carries its cap outside the committed column
+  // exactly as the two arms above do - `refundCapThisCancelQueues` prices that cap off the row's
+  // committed figure as its basis, and at the claim that figure is whatever the row already carried.
+  // It is out of the subtraction because no refunding decision can move money on a pending row at
+  // all: the blocked guard below refuses one ("A refund on this order is already being processed."),
+  // so the capacity cannot change the outcome however it reads. That guard runs after this check,
+  // which is why the exclusion is written down rather than left to the guard: counting the cap here
+  // would swap that sentence for this check's "owes ... nobody has sent yet", which names a hand
+  // payment on a row the cancel door has already queued for the lifecycle job.
+  //
+  // Read from the column and not from the fold: the log is a lifetime total of what happened to the
+  // money, the column is the current figure, and a reader that needs a current obligation takes the
+  // column (todo-01MA3WQ01HSKJARSNHSD59VYZA). `refundOwedReading` is the reading the surfaces
+  // already use for it, so this is the same figure a person sees rather than a second one.
+  // `failed` is not in this list: no door in this file writes a cap with that status, and whether
+  // the cap a failed row carries sits inside the committed column is not measured here. A status
+  // added to this list without that measurement is the shape this cut is fixing, one arm along.
+  // `manual` is in this list, and it is not one shape: two doors write that exact status with a cap.
+  //
+  // The provider-refused arm (`orders.ts`, the provider-unreadable-permanent answer) writes `manual`
+  // and the cap and leaves `refundedMinor` where it was, so the cap is money the committed column
+  // never counted and the capacity has to count it. That entry is held by a case rather than by this
+  // comment: with `manual` out of the list the guard below still refuses a refunding decision on that
+  // row, so no money moves either way, but the person reads "A person is already settling a refund"
+  // instead of the figure the row owes, and the case asserts the sentence rather than the outcome.
+  //
+  // The sweep's hand-off (`settle-pending-refund.ts:975-1010`) writes `manual`, raises
+  // `refundedMinor` to the committed figure and records the cap beside it. There the two figures are
+  // the same remainder seen twice - committed figure and cap, never two debts - so subtracting the
+  // cap as well would count a figure already inside the column. It is inert here for one reason and
+  // it is worth naming: the capacity clamps at zero, and zero is the right answer on a row the sweep
+  // parked for a person to pay - the whole order is already committed to a refund nobody has sent.
+  // The subtraction is right on that shape by clamping, not by construction, which is why the
+  // hand-off shape has its own case asserting the outcome rather than a figure.
+  const CAP_OUTSIDE_COMMITTED_STATES: readonly (string | null)[] = [null, "manual"];
+  const promisedOutsideCommittedMinor = (() => {
+    const status = String(order.refundStatus ?? "").trim();
+    if (!CAP_OUTSIDE_COMMITTED_STATES.includes(status === "" ? null : status)) return 0;
+    const reading = refundOwedReading(order);
+    return reading.kind === "priced" ? reading.owedMinor : 0;
+  })();
+  const capacityMinor = Math.max(0, orderTotalMinor - alreadyRefunded - promisedOutsideCommittedMinor);
   const check = validateDecision({
     outcome: input.outcome,
     amountMinor: input.amountMinor ?? null,
     orderTotalMinor,
-    alreadyRefundedMinor: alreadyRefunded,
+    alreadyRefundedMinor: alreadyRefunded + promisedOutsideCommittedMinor,
   });
   if (!check.ok) {
     await release();
     const message =
       check.reason === "nothing_left"
-        ? "This order has already been refunded in full, so there is nothing left to refund."
+        ? promisedOutsideCommittedMinor > 0
+          ? `This order owes ${(promisedOutsideCommittedMinor / 100).toFixed(2)} EGP that nobody has sent yet, so there is nothing left to refund on it. The figure is the refund a person still has to pay, not money that has gone back: read the payment provider before deciding.`
+          : "This order has already been refunded in full, so there is nothing left to refund."
         : check.reason === "amount_above_total"
-          ? `This order has ${(Math.max(0, orderTotalMinor - alreadyRefunded) / 100).toFixed(2)} EGP left to refund, so a partial refund cannot be more than that.`
+          ? `This order has ${(capacityMinor / 100).toFixed(2)} EGP left to refund, so a partial refund cannot be more than that.`
           : check.reason === "amount_not_positive"
             ? "A partial refund needs an amount above zero, in piastres."
             : "That is not an outcome a case can have.";

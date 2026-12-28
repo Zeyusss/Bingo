@@ -10331,7 +10331,33 @@ export const cancelOrder = async (
         // owed, and dropping the figure is the other failure - and the note says which of the two
         // facts a reader is looking at.
         const carriesOwed = queued.owedMinor !== null && isSendableRefundMinor(queued.owedMinor);
-        await prisma.orders.updateMany({
+        // The cap, and nothing else. Nothing moved here, so there is no movement to record: this arm
+        // records an obligation, not a refund, and `orders.refundedMinor` stays where it was.
+        //
+        // The log gets no `refund_committed` for it, and that is the 22 Dec decision
+        // (todo-01MA3WQ01HSKJARSNHSD59VYZA) rather than an omission: the log records what happened to
+        // the money, the fold is a lifetime total, and the column is the only authoritative current
+        // figure. A commitment appended here would move the fold while the column stood still -
+        // `recordRefundMovementIn`'s own contract is "a caller hands over what it moved", and this arm
+        // moves nothing - and an admin screen renders the fold's `committedMinor` beside the column's
+        // `refundedMinor` on one page (`apps/admin-ui/src/app/order/[id]/page.tsx:204`, `:328`), so
+        // the append would show committed money the column says is not there.
+        //
+        // What a reader needs instead is the obligation this row now carries, and that is the column:
+        // `refundOwedReading` prices it, and the case decision's capacity check reads the same figure
+        // (`case-decision.ts`, "what this row has promised and not sent") so a second decision on this
+        // row cannot commit the same money again.
+        //
+        // One conditional write, on the row this arm read. Its count is read below: a miss means the
+        // row moved under the write, and that is a fact about the record rather than about the
+        // cancellation - so it is logged and not retried, because the stock is back and the buyer is
+        // told the refund is with a person either way. A cap nobody wrote and a cap whose record did
+        // not land look the same from the response, and only this line tells them apart.
+        //
+        // No transaction, deliberately: this arm writes one row and nothing else, so there is no
+        // second write for a transaction to hold together. It had one while it also appended a
+        // commitment, and that append came out on review.
+        const capWrite = await prisma.orders.updateMany({
           where: refundRecordWhere({
             orderId: order.id,
             statusAsRead: order.refundStatus ?? null,
@@ -10352,6 +10378,11 @@ export const cancelOrder = async (
               : "The payment provider's answer for this order could not be attributed to it, and nothing is owed on this cancellation: the order had already had the whole payment returned.",
           },
         });
+        if (capWrite.count !== 1) {
+          logger.error(
+            `Order ${order.id}: the cancellation stands, but the refund record for an unattributable provider answer did not land - the row moved under the write, so nothing here says what is owed.`,
+          );
+        }
         // The cancellation itself stands: the stock is back and the buyer's
         // order is closed. Both sides are told, and the response says what is
         // true - the order is cancelled, the refund is with a person - so the
