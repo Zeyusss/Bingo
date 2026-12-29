@@ -30,6 +30,19 @@ const UNTOUCHED = "tests/unit/account-attempt-limiter.spec.ts";
 const line = (file: string, code: string, message: string, at = 12) => `${file}(${at},7): error ${code}: ${message}`;
 const parse = (...lines: string[]) => parseErrors(lines.join("\n"));
 
+// tests/fixtures is shared with every other suite, so the teardown removes the directory only when
+// this spec's own file left it empty. A bare rmdir throws ENOTEMPTY inside a finally, which replaces
+// the case's own failure with a message about a directory - three cases here did exactly that the
+// moment another cut put a file in there - and a recursive remove would take the other suite's
+// fixtures with it, which is worse than the throw.
+const removeFixturesDirIfEmpty = (dir: string) => {
+  try {
+    fs.rmdirSync(dir);
+  } catch {
+    // Not empty, or already gone: either way the directory is not this spec's to remove.
+  }
+};
+
 describe("typecheck-changed-specs", () => {
   it("fails on an unused const in a changed spec, which is the error the lint gate cannot see", () => {
     // The class three cuts in one night missed: eslint sets no-unused-vars to warn,
@@ -338,7 +351,7 @@ describe("typecheck-changed-specs", () => {
     } finally {
       fs.rmSync(specPath, { force: true });
       fs.rmSync(importPath, { force: true });
-      fs.rmdirSync(path.dirname(importPath), { recursive: false });
+      removeFixturesDirIfEmpty(path.dirname(importPath));
     }
   });
 
@@ -378,7 +391,7 @@ describe("typecheck-changed-specs", () => {
     } finally {
       fs.rmSync(specPath, { force: true });
       fs.rmSync(importPath, { force: true });
-      fs.rmdirSync(path.dirname(importPath), { recursive: false });
+      removeFixturesDirIfEmpty(path.dirname(importPath));
       fs.rmSync(path.join(os.tmpdir(), `uncompared-baseline-${process.pid}-touched.json`), { force: true });
     }
   }, 30000);
@@ -457,7 +470,7 @@ describe("typecheck-changed-specs", () => {
       fs.rmSync(specPath, { force: true });
       fs.rmSync(importPath, { force: true });
       fs.rmSync(evidencePath, { force: true });
-      fs.rmdirSync(path.dirname(importPath), { recursive: false });
+      removeFixturesDirIfEmpty(path.dirname(importPath));
     }
   }, 30000);
 
@@ -566,4 +579,30 @@ describe("typecheck-changed-specs", () => {
     } finally {
       fs.rmSync(file, { force: true });
     }
+  });
+
+  it("leaves a fixtures directory that holds another suite's file alone, instead of throwing in the teardown", () => {
+    // The collision this file used to cause: tests/fixtures is not this spec's directory, and any cut
+    // that puts a file there made the rmdir in three teardowns throw ENOTEMPTY. The throw lands in a
+    // finally, so the case reports a directory instead of its own assertion, and a reader sees a
+    // failure in a spec the cut never touched. The guard removes the directory only when this spec's
+    // file left it empty, and never recursively: a recursive remove would delete the other suite's
+    // fixtures, which is the same collision with a worse ending.
+    const dir = path.join(ROOT, "tests/fixtures");
+    const foreign = path.join(dir, "zz-another-suite-fixture.ts");
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(foreign, "export const x = 1;\n");
+    try {
+      // Another suite's file in there: the directory is not removed, and nothing throws.
+      expect(() => removeFixturesDirIfEmpty(dir)).not.toThrow();
+      expect(fs.existsSync(foreign)).toBe(true);
+    } finally {
+      fs.rmSync(foreign, { force: true });
+    }
+
+    // And when this spec's own file did leave it empty, it still goes: the guard is a guard, not a
+    // no-op. A directory of this case's own, because the real one may still hold someone else's file.
+    const own = fs.mkdtempSync(path.join(os.tmpdir(), "fixtures-own-"));
+    removeFixturesDirIfEmpty(own);
+    expect(fs.existsSync(own)).toBe(false);
   });
