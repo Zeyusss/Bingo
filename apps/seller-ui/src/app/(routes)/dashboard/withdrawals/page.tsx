@@ -386,6 +386,39 @@ export const destinationNameOf = (type?: string | null): string => {
 };
 
 /**
+ * What a destination's name is allowed to occupy, in the page's own font at 14px.
+ *
+ * The name is the seller's own words and nothing bounds it: the form has no `maxLength`,
+ * `destinationRefusal` only refuses an empty one ("Give this destination a name you will
+ * recognise."), and the column is a Mongo string with no length. The picker is a native select,
+ * which cannot wrap, and a native select clips the END of a line - which is the mask, the part that
+ * confirms which account this is. A 57-character name measured 492px of text in a 300px box, 192
+ * over, clipped mid-word with the mask gone entirely.
+ *
+ * A character cap was the first version of this and it was the wrong instrument: 22 characters
+ * only holds for average letters, and twenty-two capital Ws are about 13px each. Widths, then,
+ * from the narrowest width the picker is framed at - 360, where the box measures 270 in the page's
+ * own font: the mask 84, which never gives way; a character 8.5, wider than an average letter
+ * because a name of capitals or digits is the case an average breaks on; and eight pixels held
+ * back. That leaves 20 characters with no suffix. The account name is reserved only when the
+ * comparison below found a twin, because only then is there a suffix to reserve.
+ */
+const PICKER_BOX_PX = 270;
+const PICKER_MASK_PX = 84;
+const PICKER_GLYPH_PX = 8.5;
+const PICKER_SLACK_PX = 8;
+// Fewer characters than this is not a name: below it the name is dropped and the row reads as its
+// mask and the account name, which is what is doing the distinguishing anyway. A four-character
+// stub beside a full account name is noise that reads like a name.
+const PICKER_NAME_MIN = 6;
+
+const pickerNameRoom = (reservedPx: number): number =>
+  Math.floor((PICKER_BOX_PX - PICKER_MASK_PX - reservedPx - PICKER_SLACK_PX) / PICKER_GLYPH_PX);
+
+const fitNameToRoom = (name: string, room: number): string =>
+  name.length <= room ? name : `${name.slice(0, Math.max(1, room - 1)).trimEnd()}\u2026`;
+
+/**
  * The mask to print beside a request's rail, with the rail's own name taken off the front of it.
  *
  * A withdrawal freezes `methodMasked` when it is requested, and some of those frozen strings carry
@@ -487,6 +520,12 @@ type Destination = {
   // unchecked account waits, and the seller is told that here rather than discovering it when
   // a request sits undecided.
   holderName?: string | null;
+  // The name the seller gave this destination when they saved it ("Name this destination",
+  // PayoutDestinationForm.tsx), or null when they left it blank. The endpoint has sent it beside
+  // every row all along - destinationSummaryOf, packages/utils/seller-payout-destinations.ts -
+  // and nothing on this screen read it, so a seller who had named two destinations still saw two
+  // rails with the same mask and no way to tell which was which.
+  label?: string | null;
   verifiedStatus?: string | null;
   // What this rail can do in this deployment: `state` is live, needs_account or unsupported,
   // and `reason` is the sentence a seller reads when it is not live. The screen needs the
@@ -1144,15 +1183,48 @@ const WithdrawalsPage = () => {
   // "••••••••••••" for every one of them. The account name is the only thing on the row that can
   // tell them apart, and it is already printed under the field for the selected row, so naming it
   // in the option adds no fact the screen was withholding.
-  const optionLabelOf = (row: Destination): string => {
-    const identity = `${destinationNameOf(row.type)} · ${row.masked ?? row.identifierMasked ?? ""}`;
-    const twins = liveDestinations.filter(
-      (other) =>
-        `${destinationNameOf(other.type)} · ${other.masked ?? other.identifierMasked ?? ""}` === identity,
-    );
+  const destinationIdentityOf = (row: Destination): string => {
+    const mask = row.masked ?? row.identifierMasked ?? "";
+    const named = String(row.label ?? "").trim();
+    // A row that no writer in this tree produces - `label` is a required column and an empty one is
+    // refused - kept because deleting the arm would render such a row with a leading separator and
+    // no first token. It keeps exactly the wording it had, account-name suffix and all.
+    if (!named) {
+      const base = `${destinationNameOf(row.type)} · ${mask}`;
+      const railTwins = liveDestinations.filter(
+        (other) =>
+          !String(other.label ?? "").trim() &&
+          (other.masked ?? other.identifierMasked ?? "") === mask &&
+          destinationNameOf(other.type) === destinationNameOf(row.type),
+      );
+      const holder = String(row.holderName ?? "").trim();
+      return railTwins.length > 1 && holder ? `${base} · ${holder}` : base;
+    }
+    // The comparison runs on the string the seller sees, not on the raw labels: two names that
+    // differ at the twenty-fifth character render identically once fitted, and comparing the raw
+    // text would find no twin and leave two identical lines with no rescue.
+    const bare = fitNameToRoom(named, pickerNameRoom(0));
+    const twins = liveDestinations.filter((other) => {
+      const otherNamed = String(other.label ?? "").trim();
+      if (!otherNamed) return false;
+      const otherMask = other.masked ?? other.identifierMasked ?? "";
+      return otherMask === mask && fitNameToRoom(otherNamed, pickerNameRoom(0)) === bare;
+    });
     const holder = String(row.holderName ?? "").trim();
-    return twins.length > 1 && holder ? `${identity} · ${holder}` : identity;
+    if (twins.length > 1 && holder) {
+      // The account name is reserved only here, where the comparison found a twin and the suffix is
+      // what tells the two rows apart. The name takes what is left, and gives up entirely when what
+      // is left is not a name.
+      const room = pickerNameRoom((holder.length + 3) * PICKER_GLYPH_PX);
+      return room >= PICKER_NAME_MIN
+        ? `${fitNameToRoom(named, room)} · ${mask} · ${holder}`
+        : `${mask} · ${holder}`;
+    }
+    return `${bare} · ${mask}`;
   };
+  // What the picker's option says for a row: the same string the archive control beside it shows,
+  // so one row is never named two ways on one card.
+  const optionLabelOf = (row: Destination): string => destinationIdentityOf(row);
   // The wait, in the same words the request route answers with: one sentence, from the module
   // that owns the rule, so the screen and the response cannot say two different things.
   const destinationWait = destinationVerificationWait(
@@ -1552,7 +1624,10 @@ const WithdrawalsPage = () => {
                     first rather than discover the stale flag as a bug. */}
                 <PayoutDestinationArchive
                   destinationId={row.id}
-                  label={`${destinationNameOf(row.type)} · ${row.masked ?? row.identifierMasked ?? ""}`}
+                  // The same string the picker shows for this row, so the two controls on this
+                  // card cannot name one destination two ways. The rail is not lost: the
+                  // confirmation names it beside this string.
+                  label={destinationIdentityOf(row)}
                   railName={destinationNameOf(row.type)}
                   // A retired row can receive nothing, so archiving it leaves the seller with no
                   // destination at all only when there is no live one left - and with none that can
@@ -1820,9 +1895,9 @@ const WithdrawalsPage = () => {
                     : savedDestinations.length === 0
                     ? hasArchivedDestination
                       ? // 28 characters, inside the 32 this box was measured at: the same select
-                        // sets "No destination can receive money" (32) at 240px in a ~276px text
-                        // box at 390, so this arm is measured against that budget rather than
-                        // written to fit an idea. The wrapping line under the field carries the
+                        // sets "No destination can receive money" (32) at 240px in a text box
+                        // that measures 300 at 390 and 270 at 360, so this arm is measured against
+                        // that budget rather than written to fit an idea. The wrapping line under the field carries the
                         // requests sentence, because two lines under one picker is a lot of text
                         // for a state where the seller has one thing to do.
                         "Your destination is archived"
@@ -1831,7 +1906,7 @@ const WithdrawalsPage = () => {
                       // place on this screen that cannot wrap, and the long form was clipped
                       // mid-word. Why a rail cannot receive money is stated in the amber block
                       // above, which does wrap.
-                      // Measured at 390: the select's text box is about 276px wide, "No
+                      // Measured: the select's text box is 300 wide at 390 and 270 at 360, "No
                       // destination can receive money right now" sets 310px and clipped mid-word,
                       // and this sets 240px. The words are the ruling's, minus the tail it could
                       // not fit.
@@ -2065,7 +2140,9 @@ const WithdrawalsPage = () => {
               <PayoutDestinationArchive
                 key={selectedDestination.id}
                 destinationId={selectedDestination.id}
-                label={`${destinationNameOf(selectedDestination.type)} · ${selectedDestination.masked ?? selectedDestination.identifierMasked ?? ""}`}
+                // Same string as the picker's option for this row - see the other archive
+                // control above for where the rail goes.
+                label={destinationIdentityOf(selectedDestination)}
                 railName={destinationNameOf(selectedDestination.type)}
                 // The last one that can receive money: no other live row is left in the server's
                 // own list. Every other row on this page is either the one being archived or one

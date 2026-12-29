@@ -26,7 +26,7 @@ jest.mock("react-hot-toast", () => ({
   toast: { success: jest.fn(), error: jest.fn() },
 }));
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import WithdrawalsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
@@ -146,5 +146,130 @@ describe("the destination picker on a mixed list", () => {
       String(option.textContent ?? "").trim(),
     );
     expect(new Set(labels).size).toBe(2);
+  });
+});
+
+describe("a destination the seller named", () => {
+  it("reads as its name, so two rows sharing rail, mask and account name are still two choices", async () => {
+    // The shape the account-name suffix ran out at: rows of one rail with one mask between them
+    // and one account name on all of them, which read as the same words however many there were -
+    // three cloned fixtures read "Vodafone Cash · •••• 2222 · Zeyad Mohamed" and a seller picked
+    // one without knowing which. The name the seller gives a destination when they save it is on
+    // the row already (the endpoint sends `label`), so a named destination reads as its name and
+    // the mask that confirms the account, and only a row nobody named falls back to the rail.
+    serve([
+      row("rent", "Zeyad Mohamed", { label: "Shop rent" }),
+      row("workshop", "Zeyad Mohamed", { label: "Workshop" }),
+      row("unnamed", "Zeyad Mohamed", {}),
+    ]);
+    await renderPage();
+    const select = screen.getByRole("combobox") as HTMLSelectElement;
+
+    const labels = Array.from(select.querySelectorAll("option")).map((option) =>
+      String(option.textContent ?? "").trim(),
+    );
+    expect(labels.length).toBe(3);
+    expect(new Set(labels).size).toBe(3);
+    expect(labels).toContain("Shop rent · ••••••••••••");
+    expect(labels).toContain("Workshop · ••••••••••••");
+    // A blank name is not a name: the unnamed row keeps the rail-and-mask wording it had, and it
+    // needs no account-name suffix here because its identity no longer collides with anything.
+    expect(labels).toContain("Instant bank transfer · ••••••••••••");
+  });
+});
+
+describe("a name longer than the box", () => {
+  it("cuts the name and keeps the mask, because the mask is what says which account it is", async () => {
+    // Nothing bounds what a seller types: the form has no maxLength, the refusal only rejects an
+    // empty name, and the column has no length. This select cannot wrap, so a long name would push
+    // the mask off the end of the line - and the mask is the part that confirms the account.
+    serve([
+      row("long", "Zeyad Mohamed", { label: "The shop rent account for the workshop", masked: "\u2022\u2022\u2022\u2022 5678" }),
+      row("short", "Zeyad Mohamed", { label: "Shop rent", masked: "\u2022\u2022\u2022\u2022 5678" }),
+    ]);
+    await renderPage();
+    const select = screen.getByRole("combobox") as HTMLSelectElement;
+
+    const labels = Array.from(select.querySelectorAll("option")).map((option) =>
+      String(option.textContent ?? "").trim(),
+    );
+    const long = labels.find((label) => label.startsWith("The shop rent"))!;
+    const namePart = long.split(" \u00b7 ")[0];
+    expect(namePart.length).toBe(20);
+    expect(namePart.endsWith("\u2026")).toBe(true);
+    // The mask survives the cut, which is the point of cutting the name rather than the line.
+    expect(long).toContain("\u2022\u2022\u2022\u2022 5678");
+    expect(labels).toContain("Shop rent \u00b7 \u2022\u2022\u2022\u2022 5678");
+  });
+});
+
+  it("still tells two names apart when they truncate to the same characters", async () => {
+    // The cut can make two different names identical - a name is a sentence, and two of them can
+    // share their first 21 characters. The account-name suffix is what catches that, and it has to
+    // survive the cut rather than be assumed to: this is the one place the two rules meet.
+    serve([
+      row("alpha", "Zeyad Mohamed", { label: "Workshop account alpha two", masked: "\u2022\u2022\u2022\u2022 5678" }),
+      row("bravo", "Mona Hassan", { label: "Workshop account alpha one", masked: "\u2022\u2022\u2022\u2022 5678" }),
+    ]);
+    await renderPage();
+    const select = screen.getByRole("combobox") as HTMLSelectElement;
+
+    const labels = Array.from(select.querySelectorAll("option")).map((option) =>
+      String(option.textContent ?? "").trim(),
+    );
+    // Both names are cut to the same 22 characters, so the identity alone no longer separates
+    // them - the account name does, exactly as it did before this cut.
+    // Both names fit to the same twenty characters, so the identity alone no longer separates
+    // them - the account name does, and it costs so much of the box that what is left is not a
+    // name: the row reads as its mask and the account name rather than as a stub.
+    expect(labels.every((label) => !label.includes("Workshop"))).toBe(true);
+    expect(labels.every((label) => label.includes("\u2022\u2022\u2022\u2022 5678"))).toBe(true);
+    expect(labels.length).toBe(2);
+    expect(new Set(labels).size).toBe(2);
+    expect(labels.join(" | ")).toContain("Zeyad Mohamed");
+    expect(labels.join(" | ")).toContain("Mona Hassan");
+  });
+
+describe("one name for one row", () => {
+  it("names the destination the same way in the picker and in every archive control on the card", async () => {
+    // The archive control read the rail while the picker read the seller's name, so one row was
+    // named two ways, one above the other: "Shop rent and utilities for the Maadi branch" above,
+    // "Archive Etisalat Cash · •••• 5432" below. The rail is not lost by the change - it is named
+    // in the archive confirmation, one click in, which is where the precision matters.
+    serve([row("rent", "Zeyad Mohamed", { label: "Shop rent" })]);
+    await renderPage();
+    const select = screen.getByRole("combobox") as HTMLSelectElement;
+
+    const option = Array.from(select.querySelectorAll("option"))
+      .map((node) => String(node.textContent ?? "").trim())
+      .find((text) => text.startsWith("Shop rent"))!;
+    expect(option).toBe("Shop rent · ••••••••••••");
+
+    const archives = screen.getAllByRole("button", { name: /^Archive / });
+    expect(archives.length).toBeGreaterThan(0);
+    for (const archive of archives) {
+      expect(String(archive.textContent ?? "").trim()).toBe(`Archive ${option}`);
+    }
+  });
+});
+
+describe("the confirmation panel", () => {
+  it("answers a question that contains every word of the control that commits it", async () => {
+    // The seam this case exists for: for a named row the trigger and the question carried the
+    // seller's name while the committing button carried the rail, so the seller agreed to
+    // "Shop rent · •••• 5678" and pressed "Archive Instant bank transfer". The trigger cannot
+    // catch it - the trigger and the option come from the same function - so this opens the panel
+    // and reads the two strings that sit side by side in it.
+    serve([row("rent", "Zeyad Mohamed", { label: "Shop rent" })]);
+    await renderPage();
+
+    fireEvent.click(screen.getAllByRole("button", { name: /^Archive / })[0]);
+
+    const question = screen.getByText(/This can't be undone/).textContent ?? "";
+    const commit = screen.getByRole("button", { name: /^Archive / }).textContent ?? "";
+
+    expect(question).toContain("Shop rent");
+    // The rule: every word on the committing control appears verbatim in the question above it.
+    expect(question).toContain(commit.trim());
   });
 });

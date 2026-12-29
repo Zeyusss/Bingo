@@ -23,6 +23,10 @@ export type PayoutDestinationArchiveProps = {
    * The rail alone, without the mask. The button that commits carries this rather than `label`:
    * at 390 the full label wrapped it to two lines and broke the "Keep it" beside it into two
    * stacked words, and two rails still differ by their names.
+   *
+   * The question above that button carries the rail AND the label, so every word on the control
+   * that commits appears verbatim in the question the seller answered. The button stays short
+   * because its width is real; the question is prose and wraps.
    */
   railName: string;
   /**
@@ -100,10 +104,15 @@ export const PayoutDestinationArchive = ({ destinationId, label, railName, leftB
     );
   }
 
+  // The rail is named in the question as well as the row's identity, so that every word on the
+  // control that commits appears above it - but not twice. A row nobody named already carries the
+  // rail as its identity, and "Vodafone Cash · Vodafone Cash · •••• 4750" is not a sentence.
+  const questionName = label.startsWith(railName) ? label : `${railName} · ${label}`;
+
   return (
     <div className="mt-2 rounded-xl border border-gray-200 bg-gray-50 p-3">
       <p className="text-sm text-gray-700">
-        Archive {label}? This can't be undone, and no new withdrawal can use it. Any request
+        Archive {questionName}? This can't be undone, and no new withdrawal can use it. Any request
         already made to it stays on your requests list, where you can see where it stands.
       </p>
       {/* The last destination is the one case where archiving leaves the seller with nowhere for
@@ -147,12 +156,13 @@ export const PayoutDestinationArchive = ({ destinationId, label, railName, leftB
         </p>
       ) : null}
       <div className="mt-2 flex items-center gap-3">
-        {/* The control that commits an irreversible act names the rail it commits, the same
-            string the heading above it and the trigger that opened it carry. Two of these panels
-            can be open at once, and "Archive it" read identically on both while each one archived
-            a different rail - so the panel disambiguated in its heading and then stopped
-            disambiguating at the one control that does the work. It carries the rail and not the
-            full label: the mask is what made the row wrap at 390. */}
+        {/* The control that commits an irreversible act names the rail it commits, and every word
+            it carries appears verbatim in the question above it - the question names the rail and
+            the row's own identity, the button names the rail. Two of these panels can be open at
+            once, and "Archive it" read identically on both while each one archived a different
+            rail, so the panel disambiguated in its heading and then stopped disambiguating at the
+            one control that does the work. It carries the rail and not the full label: the mask is
+            what made the row wrap at 390, and the question is where that has room. */}
         <button
           type="button"
           onClick={archive}
