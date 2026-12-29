@@ -1,8 +1,9 @@
 // The password prompt behind the money routes' refusal.
 //
 // requireRecentReauth (packages/middleware/requireRecentReauth.ts) refuses a withdrawal, a
-// payout destination add or edit, and a cancellation until this session has proved the
-// password within the last fifteen minutes, answering 403 REAUTH_REQUIRED. The way through
+// payout destination add or edit, a cancellation, the delivery step and the COD write-off until
+// this session has proved the password within the last fifteen minutes for that class of
+// action, answering 403 REAUTH_REQUIRED with the class in the body. The way through
 // already exists on the server: POST /re-auth-seller (reAuthSeller in
 // apps/auth-service/src/controllers/auth/password.ts) checks the current password and
 // records the per-session marker the guard reads.
@@ -12,9 +13,14 @@
 // added later is covered without anyone remembering to wire a screen, and the seller answers
 // wherever the refusal lands instead of being sent to a page that does not exist.
 
-export type ReauthPromptState = { open: boolean; reason: string | null };
+export type ReauthPromptState = {
+  open: boolean;
+  reason: string | null;
+  /** The class of action the refusal was about, as the guard named it. */
+  scope: string | null;
+};
 
-let state: ReauthPromptState = { open: false, reason: null };
+let state: ReauthPromptState = { open: false, reason: null, scope: null };
 const listeners = new Set<(next: ReauthPromptState) => void>();
 let waiters: Array<(confirmed: boolean) => void> = [];
 
@@ -45,6 +51,21 @@ export const reauthReasonOf = (error: any): string | null => {
 };
 
 /**
+ * The class of action the refusal was about.
+ *
+ * The guard puts it in the 403 (`scope`), and it is what the confirmation has to be recorded
+ * for: one marker per class, so a confirmation made for one action does not unlock another.
+ * Passed through as the server sent it rather than checked against a list here - the list is
+ * the server's, and a client that second-guessed it would either drop a class the server knows
+ * or invent one it does not. The prompt's copy falls back to a sentence that is true for every
+ * class when this is missing or unfamiliar.
+ */
+export const reauthScopeOf = (error: any): string | null => {
+  const scope = error?.response?.data?.scope;
+  return typeof scope === "string" && scope.trim() ? scope.trim() : null;
+};
+
+/**
  * Take the one replay this request gets.
  *
  * A second 403 after a successful confirmation is a real refusal - a different rule, or a
@@ -62,17 +83,23 @@ export const claimReauthReplay = (error: any, request: any): boolean => {
  * moment. Every caller gets the same answer, so three money calls behind one prompt do not
  * become three prompts.
  */
-export const requestReauth = (reason?: string | null): Promise<boolean> =>
+export const requestReauth = (
+  reason?: string | null,
+  scope?: string | null,
+): Promise<boolean> =>
   new Promise<boolean>((resolve) => {
     waiters.push(resolve);
-    if (!state.open) publish({ open: true, reason: reason ?? null });
+    // The first refusal's reason and class win: a prompt already open is asking for one
+    // confirmation, and a second class refused behind it opens its own prompt when its replay
+    // is refused again rather than being folded into this one.
+    if (!state.open) publish({ open: true, reason: reason ?? null, scope: scope ?? null });
   });
 
 /** The prompt's answer. Nothing else settles a pending ask. */
 export const settleReauth = (confirmed: boolean): void => {
   const settled = waiters;
   waiters = [];
-  publish({ open: false, reason: null });
+  publish({ open: false, reason: null, scope: null });
   settled.forEach((resolve) => resolve(confirmed));
 };
 

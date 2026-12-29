@@ -655,7 +655,7 @@ router.post(
   isSeller,
   sellerCsrf,
   payoutDestinationWriteLimiter,
-  requireRecentReauth,
+  requireRecentReauth("payout_destination"),
   createPayoutDestination
 );
 router.delete(
@@ -664,7 +664,7 @@ router.delete(
   isSeller,
   sellerCsrf,
   payoutDestinationArchiveLimiter,
-  requireRecentReauth,
+  requireRecentReauth("payout_destination"),
   archivePayoutDestination
 );
 router.get(
@@ -680,7 +680,7 @@ router.post(
   isSeller,
   sellerCsrf,
   withdrawalRequestLimiter,
-  requireRecentReauth,
+  requireRecentReauth("payout_destination"),
   requestWithdrawal
 );
 // The queue of what is waiting to be paid. Read-only and masked: an admin cannot edit a
@@ -762,7 +762,7 @@ router.post(
   withdrawalCancelLimiter,
   // Cancelling is a money decision too: it is the seller taking a claim off the queue, and
   // the same guard the request route carries applies to it.
-  requireRecentReauth,
+  requireRecentReauth("payout_destination"),
   sellerCancelWithdrawal
 );
 // The one order the list links to. getOrderDetails already refuses an order whose
@@ -841,6 +841,7 @@ router.put(
   sellerCsrf,
   sellerOrderStatusRateLimiter,
   requireRecentReauthSaying(
+    "order_money",
     "Confirm your password before marking an order delivered: the delivery is what releases this shop's money."
   ),
   updateDeliveryStatus
@@ -1087,6 +1088,7 @@ router.post(
   // step carry (packages/middleware/requireRecentReauth.ts). The admin door below carries
   // requireRecentAdminMfa for the same reason.
   requireRecentReauthSaying(
+    "order_money",
     "Confirm your password before closing an order as never collected: that writes off the money this shop is owed for it."
   ),
   closeUncollectedCodOrder

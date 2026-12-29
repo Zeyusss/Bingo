@@ -58,9 +58,9 @@ beforeEach(() => {
 describe("the marker belongs to one session", () => {
   it("is written with the window as its expiry, and reads back as a time", async () => {
     const at = new Date("2026-12-08T10:00:00Z");
-    await recordRecentAuth({ role: "seller", id: "seller_1", jti: "j1" }, at);
+    await recordRecentAuth({ role: "seller", id: "seller_1", jti: "j1" }, "payout_destination", at);
     expect(redisSet).toHaveBeenCalledWith(
-      "recent-auth:seller:seller_1:j1",
+      "recent-auth:seller:seller_1:j1:payout_destination",
       at.toISOString(),
       "EX",
       RECENT_AUTH_TTL_SECONDS,
@@ -69,15 +69,15 @@ describe("the marker belongs to one session", () => {
 
     redisGet.mockResolvedValue(at.toISOString());
     await expect(
-      recentAuthAt({ role: "seller", id: "seller_1", jti: "j1" }),
+      recentAuthAt({ role: "seller", id: "seller_1", jti: "j1" }, "payout_destination"),
     ).resolves.toEqual(at);
-    expect(redisGet).toHaveBeenCalledWith("recent-auth:seller:seller_1:j1");
+    expect(redisGet).toHaveBeenCalledWith("recent-auth:seller:seller_1:j1:payout_destination");
   });
 
   it("is null when the session never re-authenticated", async () => {
     redisGet.mockResolvedValue(null);
     await expect(
-      recentAuthAt({ role: "seller", id: "seller_1", jti: "j1" }),
+      recentAuthAt({ role: "seller", id: "seller_1", jti: "j1" }, "payout_destination"),
     ).resolves.toBeNull();
   });
 
@@ -98,7 +98,7 @@ describe("the guard on a destination change", () => {
     redisGet.mockResolvedValue(new Date(Date.now() - 5 * 60 * 1000).toISOString());
     const next = jest.fn();
     const res = response();
-    await requireRecentReauth(
+    await requireRecentReauth("payout_destination")(
       request({ refresh: refreshToken({ id: "seller_1", role: "seller", jti: "j1" }) }),
       res,
       next,
@@ -111,7 +111,7 @@ describe("the guard on a destination change", () => {
     redisGet.mockResolvedValue(new Date(Date.now() - 20 * 60 * 1000).toISOString());
     const next = jest.fn();
     const res = response();
-    await requireRecentReauth(
+    await requireRecentReauth("payout_destination")(
       request({ refresh: refreshToken({ id: "seller_1", role: "seller", jti: "j1" }) }),
       res,
       next,
@@ -124,7 +124,7 @@ describe("the guard on a destination change", () => {
   it("refuses a session with no marker at all, and never reads another account's", async () => {
     const next = jest.fn();
     const res = response();
-    await requireRecentReauth(
+    await requireRecentReauth("payout_destination")(
       request({ refresh: refreshToken({ id: "seller_1", role: "seller", jti: "j1" }) }),
       res,
       next,
@@ -136,7 +136,7 @@ describe("the guard on a destination change", () => {
 
     const other = response();
     const otherNext = jest.fn();
-    await requireRecentReauth(
+    await requireRecentReauth("payout_destination")(
       request({ refresh: refreshToken({ id: "seller_2", role: "seller", jti: "j9" }) }),
       other,
       otherNext,
@@ -144,14 +144,14 @@ describe("the guard on a destination change", () => {
     expect(otherNext).not.toHaveBeenCalled();
     expect(other.statusCode).toBe(403);
     // The marker of another account's session is never even looked up for this seller.
-    expect(redisGet).not.toHaveBeenCalledWith("recent-auth:seller:seller_2:j9");
+    expect(redisGet).not.toHaveBeenCalledWith("recent-auth:seller:seller_2:j9:payout_destination");
   });
 
   it("refuses a buyer's refresh token presented on a seller route", async () => {
     redisGet.mockResolvedValue(new Date().toISOString());
     const next = jest.fn();
     const res = response();
-    await requireRecentReauth(
+    await requireRecentReauth("payout_destination")(
       request({ refresh: refreshToken({ id: "seller_1", role: "user", jti: "j1" }) }),
       res,
       next,
@@ -164,7 +164,7 @@ describe("the guard on a destination change", () => {
     redisGet.mockRejectedValue(new Error("redis down"));
     const next = jest.fn();
     const res = response();
-    await requireRecentReauth(
+    await requireRecentReauth("payout_destination")(
       request({ refresh: refreshToken({ id: "seller_1", role: "seller", jti: "j1" }) }),
       res,
       next,
@@ -177,7 +177,7 @@ describe("the guard on a destination change", () => {
   it("answers 401 when the route reaches it with no seller on the request", async () => {
     const next = jest.fn();
     const res = response();
-    await requireRecentReauth(request({ sellerId: null }), res, next);
+    await requireRecentReauth("payout_destination")(request({ sellerId: null }), res, next);
     expect(next).not.toHaveBeenCalled();
     expect(res.statusCode).toBe(401);
   });

@@ -1,10 +1,10 @@
 // When this browser last proved it knows the account's password.
 //
-// Adding or changing a payout destination is the one action that can redirect a seller's
-// money, so a session alone is not enough for it: the seller re-enters the current password
-// first, and this records when, per session, for fifteen minutes. That is the mechanism the
-// destination routes check - not a second login, not an OTP, and not a weaker "you were here
-// a moment ago" that anything can satisfy.
+// Six seller routes ask for the password back: the four that move where the money goes and the
+// two order steps that move it. A session alone is not enough for any of them, so the seller
+// re-enters the current password, and this records when, per session and per class, for fifteen
+// minutes. That is the mechanism those routes check - not a second login, not an OTP, and not a
+// weaker "you were here a moment ago" that anything can satisfy.
 //
 // The session is the refresh token's id. It is the same id the CSRF token is derived from
 // (packages/libs/auth/csrf.ts): login mints one, every refresh mints a new one, logout and
@@ -27,8 +27,44 @@ export const RECENT_AUTH_TTL_SECONDS = 15 * 60;
 
 export type SessionRef = { role: string; id: string; jti: string };
 
-const keyFor = (session: SessionRef) =>
-  `recent-auth:${session.role}:${session.id}:${session.jti}`;
+/**
+ * The two kinds of action a password re-entry can unlock.
+ *
+ * One marker used to cover both, so a seller who confirmed in order to mark a parcel delivered
+ * held a confirmation that also redirected their payouts - and was told so, in a prompt that
+ * named the payout actions. A confirmation is an assertion about one thing; the class is what
+ * keeps it about that thing.
+ *
+ * `payout_destination` is where the money goes: adding or changing a payout destination,
+ * requesting a withdrawal, cancelling one. `order_money` is the order steps that move it:
+ * marking an order delivered (which starts the shop's payout) and closing one as never
+ * collected (which writes off what the shop is owed). Both are money, and neither is the other:
+ * redirecting a payout and asserting a parcel arrived are different assertions by the same
+ * person, and one does not stand in for the other.
+ *
+ * A class added here is carried across a refresh by carrySessionMarkers without further work,
+ * because that function loops over this list rather than naming the keys it knows.
+ */
+export const REAUTH_SCOPES = ["payout_destination", "order_money"] as const;
+
+export type ReauthScope = (typeof REAUTH_SCOPES)[number];
+
+/** Is this one of the classes above? The controller refuses a confirmation that names none. */
+export const isReauthScope = (value: unknown): value is ReauthScope =>
+  typeof value === "string" && (REAUTH_SCOPES as readonly string[]).includes(value);
+
+/**
+ * The key one session's marker for one class lives under.
+ *
+ * The class is a suffix rather than a second key space, so a key written before the split
+ * (`recent-auth:{role}:{id}:{jti}`, with no suffix) matches nothing here. That is deliberate: a
+ * confirmation made under the old marker was made against a prompt that named the payout
+ * actions while the marker also unlocked the delivery step, so it says nothing about which
+ * action the seller meant. Those markers are left to expire rather than migrated or read, and
+ * the seller is asked once more - the one confirmation this cut costs.
+ */
+const keyFor = (session: SessionRef, scope: ReauthScope) =>
+  `recent-auth:${session.role}:${session.id}:${session.jti}:${scope}`;
 
 /**
  * The session a refresh token names, or null when it is not a token this deployment signed.
@@ -54,13 +90,14 @@ export const sessionFromRefreshToken = (
   }
 };
 
-/** Record that this session just proved the password. Written only after a real check. */
+/** Record that this session just proved the password, for one class of action. */
 export const recordRecentAuth = async (
   session: SessionRef,
+  scope: ReauthScope,
   at: Date = new Date(),
 ): Promise<void> => {
   await redis.set(
-    keyFor(session),
+    keyFor(session, scope),
     at.toISOString(),
     "EX",
     RECENT_AUTH_TTL_SECONDS,
@@ -75,8 +112,11 @@ export const recordRecentAuth = async (
  * exactly like a session that never re-authenticated, which is the safe answer but a
  * confusing one to log.
  */
-export const recentAuthAt = async (session: SessionRef): Promise<Date | null> => {
-  const value = await redis.get(keyFor(session));
+export const recentAuthAt = async (
+  session: SessionRef,
+  scope: ReauthScope,
+): Promise<Date | null> => {
+  const value = await redis.get(keyFor(session, scope));
   if (!value) return null;
   const at = new Date(value);
   return Number.isNaN(at.getTime()) ? null : at;
@@ -137,6 +177,12 @@ export const carrySessionMarkers = async (
   from: SessionRef,
   to: SessionRef,
 ): Promise<void> => {
-  await carryKey(keyFor(from), keyFor(to));
+  // Every class, from the list rather than from a set of keys written out here: a class added
+  // to REAUTH_SCOPES is carried without this function changing, and a class dropped from the
+  // loop would lose its marker on the next refresh - a seller asked for the password seconds
+  // after proving it, which is the failure the carry exists to prevent.
+  for (const scope of REAUTH_SCOPES) {
+    await carryKey(keyFor(from, scope), keyFor(to, scope));
+  }
   await carryKey(adminKeyFor(from), adminKeyFor(to));
 };

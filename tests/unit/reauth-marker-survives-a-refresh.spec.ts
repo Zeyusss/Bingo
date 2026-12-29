@@ -144,10 +144,10 @@ beforeEach(() => {
 
 it("keeps a seller's password re-entry through the refresh that rotates the session id", async () => {
   const at = new Date("2026-12-23T10:00:00Z");
-  await recordRecentAuth({ role: "seller", id: "seller-1", jti: "j1" }, at);
+  await recordRecentAuth({ role: "seller", id: "seller-1", jti: "j1" }, "payout_destination", at);
   // Four minutes of the window already spent, so a carry that recomputed the life from the
   // timestamp instead of reading it would be caught by the TTL as well as the time.
-  store.set("recent-auth:seller:seller-1:j1", { value: at.toISOString(), ttl: 4 * 60 });
+  store.set("recent-auth:seller:seller-1:j1:payout_destination", { value: at.toISOString(), ttl: 4 * 60 });
 
   const res = await refreshFrom({
     decoded: { id: "seller-1", role: "seller", jti: "j1" },
@@ -161,16 +161,16 @@ it("keeps a seller's password re-entry through the refresh that rotates the sess
   expect(next).not.toHaveBeenCalled();
   // The whole point: the id the browser now carries still answers with the time the password was
   // proved. Without the carry this is null and the seller is asked again.
-  await expect(recentAuthAt({ role: "seller", id: "seller-1", jti: "j2" })).resolves.toEqual(at);
+  await expect(recentAuthAt({ role: "seller", id: "seller-1", jti: "j2" }, "payout_destination")).resolves.toEqual(at);
   // And the window is not extended by moving it.
-  expect(store.get("recent-auth:seller:seller-1:j2")?.ttl).toBe(4 * 60);
+  expect(store.get("recent-auth:seller:seller-1:j2:payout_destination")?.ttl).toBe(4 * 60);
 });
 
 it("does not resurrect a marker that had already run out", async () => {
   const at = new Date("2026-12-23T09:00:00Z");
   // Written, then out of life: the key is still there with a TTL of zero, which is what Redis
   // reports for a key it is about to drop.
-  store.set("recent-auth:seller:seller-1:j1", { value: at.toISOString(), ttl: 0 });
+  store.set("recent-auth:seller:seller-1:j1:payout_destination", { value: at.toISOString(), ttl: 0 });
 
   await refreshFrom({
     decoded: { id: "seller-1", role: "seller", jti: "j1" },
@@ -180,7 +180,7 @@ it("does not resurrect a marker that had already run out", async () => {
     role: "seller",
   });
 
-  await expect(recentAuthAt({ role: "seller", id: "seller-1", jti: "j2" })).resolves.toBeNull();
+  await expect(recentAuthAt({ role: "seller", id: "seller-1", jti: "j2" }, "payout_destination")).resolves.toBeNull();
 });
 
 it("does not carry a marker whose key has no expiry, because a carry with no life is not one", async () => {
@@ -188,7 +188,7 @@ it("does not carry a marker whose key has no expiry, because a carry with no lif
   // Redis answers -1 for a key that exists with no expiry set. Carrying it would move the marker
   // to the new id with an EX of -1, which is not a window: it is a key with no end, and a
   // password re-entry that never expires is worse than one that expires early.
-  store.set("recent-auth:seller:seller-1:j1", { value: at.toISOString(), ttl: -1 });
+  store.set("recent-auth:seller:seller-1:j1:payout_destination", { value: at.toISOString(), ttl: -1 });
 
   await refreshFrom({
     decoded: { id: "seller-1", role: "seller", jti: "j1" },
@@ -205,7 +205,7 @@ it("does not carry a marker whose key has no expiry, because a carry with no lif
     ([, , mode, ttl]) => mode === "EX" && Number(ttl) <= 0,
   );
   expect(writesWithNoLife).toEqual([]);
-  await expect(recentAuthAt({ role: "seller", id: "seller-1", jti: "j2" })).resolves.toBeNull();
+  await expect(recentAuthAt({ role: "seller", id: "seller-1", jti: "j2" }, "payout_destination")).resolves.toBeNull();
 });
 
 it("carries the admin's code entry across the rotation too, which is what it already did", async () => {
@@ -226,7 +226,7 @@ it("carries the admin's code entry across the rotation too, which is what it alr
 
 it("carries nothing into a role the session was not signed in as", async () => {
   const at = new Date("2026-12-23T10:00:00Z");
-  await recordRecentAuth({ role: "seller", id: "seller-1", jti: "j1" }, at);
+  await recordRecentAuth({ role: "seller", id: "seller-1", jti: "j1" }, "payout_destination", at);
   // A marker on the session that is about to change role, which is what makes this case a test:
   // without it there is nothing to carry and the assertion below holds whether the route's guard
   // is there or not. A guard removal has to red this, or the case is decoration.
@@ -244,7 +244,7 @@ it("carries nothing into a role the session was not signed in as", async () => {
 
   expect([...store.keys()].filter((key) => key.endsWith(":j2"))).toEqual([]);
   // The seller marker written above is untouched by a refresh that was never its session.
-  await expect(recentAuthAt({ role: "seller", id: "seller-1", jti: "j1" })).resolves.toEqual(at);
+  await expect(recentAuthAt({ role: "seller", id: "seller-1", jti: "j1" }, "payout_destination")).resolves.toEqual(at);
   expect(RECENT_AUTH_TTL_SECONDS).toBe(15 * 60);
 });
 
@@ -253,7 +253,7 @@ it("carries nothing into a role the session was not signed in as", async () => {
 // promises was the seller's own memory of it. The case reads the log, which is the only place the
 // difference can be seen: the store alone cannot tell a carry that failed from one never asked for.
 it("records a carry that failed instead of swallowing it, and still finishes the refresh", async () => {
-  store.set("recent-auth:seller:seller-1:j1", {
+  store.set("recent-auth:seller:seller-1:j1:payout_destination", {
     value: new Date("2026-12-23T10:00:00Z").toISOString(),
     ttl: 9 * 60,
   });

@@ -116,7 +116,7 @@ describe("what the guard does", () => {
     const res = response();
     const next = jest.fn();
 
-    await requireRecentReauth(request(), res, next);
+    await requireRecentReauth("payout_destination")(request(), res, next);
 
     expect(next).not.toHaveBeenCalled();
     expect(res.statusCode).toBe(403);
@@ -128,7 +128,7 @@ describe("what the guard does", () => {
     const res = response();
     const next = jest.fn();
 
-    await requireRecentReauth(request(), res, next);
+    await requireRecentReauth("payout_destination")(request(), res, next);
 
     expect(next).toHaveBeenCalledTimes(1);
     expect(res.statusCode).toBe(0);
@@ -139,7 +139,7 @@ describe("what the guard does", () => {
     const res = response();
     const next = jest.fn();
 
-    await requireRecentReauth(request(), res, next);
+    await requireRecentReauth("payout_destination")(request(), res, next);
 
     expect(next).not.toHaveBeenCalled();
     expect(res.statusCode).toBe(503);

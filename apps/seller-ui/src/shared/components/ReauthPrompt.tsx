@@ -4,11 +4,12 @@
 // apps/seller-ui/src/utils/reauth-prompt.ts for why the ask comes from the axios layer
 // rather than from the three screens that can hit it).
 //
-// Two rules it holds to, both of them about not lying to the seller: it says what the
+// Three rules it holds to, all of them about not lying to the seller: it says what the
 // confirmation unlocks and for how long, because "confirm your password" with no stated
-// consequence is a prompt people click through; and it keeps the password for exactly as
-// long as the request that checks it, clearing the field on a failure as well as on
-// success, so a wrong password is retyped rather than sitting in state.
+// consequence is a prompt people click through; it says it for the class of action the seller
+// was stopped on, because one confirmation no longer unlocks the others; and it keeps the
+// password for exactly as long as the request that checks it, clearing the field on a failure
+// as well as on success, so a wrong password is retyped rather than sitting in state.
 import React, { useEffect, useState } from "react";
 import { LAYER } from "@packages/utils/layers";
 import axios from "axios";
@@ -24,25 +25,35 @@ import {
 export const REAUTH_ENDPOINT = "/api/re-auth-seller";
 
 /**
- * What confirming does, in the seller's terms.
+ * What confirming does, in the seller's terms, for each class of action.
  *
  * Fifteen minutes is RECENT_AUTH_TTL_SECONDS (packages/libs/auth/recent-reauth.ts), and
- * "this browser" is the session the marker is keyed by - a confirmation in one tab does not
+ * "this session" is the session the marker is keyed by - a confirmation in one tab does not
  * unlock another device.
  *
- * It names the marker's coverage in two groups rather than the action the seller was stopped
- * on, because one marker covers six doors and the seller is entitled to see all of them: the
- * four that move where the money goes (adding or changing a payout destination, requesting a
- * withdrawal, cancelling one) and the two order steps that move it (marking an order
- * delivered, closing one as never collected). This sentence used to list only the first group
- * and close with "Nothing else changes", which was false over the delivery step and the COD
- * write-off - a seller confirming to mark a parcel delivered was told, in the same dialog,
- * that nothing but a payout destination had changed.
+ * The class is the guard's (packages/libs/auth/recent-reauth.ts), and it arrives in the 403
+ * that opened this prompt. Each sentence names its own class and no other: a seller who
+ * confirmed a payout change is not told anything about the delivery step, and one who confirmed
+ * a delivery is not told they just unlocked a payout change. A scoped sentence can leave the
+ * other class out because it no longer unlocks it, which is what the class buys. The
+ * specific action stays the route's own sentence, rendered above this paragraph
+ * (requireRecentReauthSaying), so the delivery dialog reads an ask and a scope rather than the
+ * same sentence twice.
+ */
+export const REAUTH_UNLOCK_BY_SCOPE: Record<string, string> = {
+  payout_destination:
+    "This is checked against your account once, and it counts for 15 minutes for this session only. It covers where this shop's money is sent: adding, changing or removing a payout destination, requesting a withdrawal, and cancelling one.",
+  order_money:
+    "This is checked against your account once, and it counts for 15 minutes for this session only. It covers the order steps that release or write off this money.",
+};
+
+/**
+ * The paragraph for a refusal that named no class this build knows.
  *
- * The specific action stays the route's sentence, rendered above this one
- * (requireRecentReauthSaying): this paragraph is the coverage, and its last clause says which of
- * the listed actions the seller was actually stopped on, so the delivery door reads an ask and a
- * list rather than the same sentence twice.
+ * The guard always sends one, so this is the defensive path: a prompt that could not tell which
+ * class it was asking about says the whole of what one confirmation can unlock rather than
+ * guessing at half of it. True whichever class it turns out to be, which is the only thing a
+ * fallback may be.
  */
 export const REAUTH_UNLOCK_SENTENCE =
   "This is checked against your account once, and it counts for 15 minutes for this session only. While it lasts it covers two kinds of action: where this shop's money is sent (adding, changing or removing a payout destination, requesting a withdrawal, cancelling one), and the order steps that release or write off that money (marking an order delivered, closing one as never collected).";
@@ -82,7 +93,11 @@ export const reauthFailureSentence = (error: any): string => {
 };
 
 const ReauthPrompt = () => {
-  const [state, setState] = useState<ReauthPromptState>({ open: false, reason: null });
+  const [state, setState] = useState<ReauthPromptState>({
+    open: false,
+    reason: null,
+    scope: null,
+  });
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -116,7 +131,10 @@ const ReauthPrompt = () => {
         (headers) =>
           axios.post(
             `${process.env.NEXT_PUBLIC_SERVER_URL}${REAUTH_ENDPOINT}`,
-            { password: attempt },
+            // The class the refusal named, so the marker is written for that action alone. The
+            // route refuses a confirmation that names none, and its sentence says what to do
+            // about it, which is the one case where this is null.
+            { password: attempt, scope: state.scope },
             { withCredentials: true, headers },
           ),
         "seller",
@@ -159,7 +177,9 @@ const ReauthPrompt = () => {
         </div>
 
         <p className="mt-3 text-xs leading-relaxed text-gray-500">
-          {state.reason ? `${REAUTH_UNLOCK_SENTENCE} ${REAUTH_UNLOCK_CLAUSE}` : REAUTH_UNLOCK_SENTENCE}
+          {`${REAUTH_UNLOCK_BY_SCOPE[state.scope ?? ""] ?? REAUTH_UNLOCK_SENTENCE}${
+            state.reason ? ` ${REAUTH_UNLOCK_CLAUSE}` : ""
+          }`}
         </p>
 
         <form onSubmit={submit} className="mt-4">

@@ -51,7 +51,7 @@ jest.mock("@packages/middleware/authorizeRoles", () => ({
 }));
 jest.mock("@packages/middleware/requireRecentReauth", () => ({
   __esModule: true,
-  requireRecentReauth: pass,
+  requireRecentReauth: () => pass,
   requireRecentReauthSaying: () => pass,
 }));
 

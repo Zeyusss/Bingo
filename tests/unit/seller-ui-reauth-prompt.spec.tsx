@@ -19,13 +19,14 @@ jest.mock("axios", () => ({
 
 import ReauthPrompt, {
   REAUTH_ENDPOINT,
-  REAUTH_UNLOCK_SENTENCE,
+  REAUTH_UNLOCK_BY_SCOPE,
 } from "../../apps/seller-ui/src/shared/components/ReauthPrompt";
 import {
   claimReauthReplay,
   isReauthRequired,
   reauthReasonOf,
   reauthPromptIsOpen,
+  reauthScopeOf,
   requestReauth,
   settleReauth,
   subscribeReauthPrompt,
@@ -33,8 +34,11 @@ import {
 
 const SERVER_URL = "http://localhost:8080";
 
-const refusal = (message = "Confirm your password before changing where your money is sent.") => ({
-  response: { status: 403, data: { message, code: "REAUTH_REQUIRED" } },
+const refusal = (
+  message = "Confirm your password before changing where your money is sent.",
+  scope: string | null = "payout_destination",
+) => ({
+  response: { status: 403, data: { message, code: "REAUTH_REQUIRED", scope } },
 });
 
 beforeEach(() => {
@@ -93,12 +97,13 @@ it("says what confirming unlocks and for how long, then posts the password", asy
 
   let answer = Promise.resolve(false);
   await act(async () => {
-    answer = requestReauth(reauthReasonOf(refusal()));
+    answer = requestReauth(reauthReasonOf(refusal()), reauthScopeOf(refusal()));
   });
 
   const dialog = await screen.findByRole("dialog");
-  expect(dialog.textContent).toContain(REAUTH_UNLOCK_SENTENCE);
-  expect(REAUTH_UNLOCK_SENTENCE).toContain("15 minutes");
+  expect(dialog.textContent).toContain(REAUTH_UNLOCK_BY_SCOPE.payout_destination);
+  expect(REAUTH_UNLOCK_BY_SCOPE.payout_destination).toContain("15 minutes");
+  expect(reauthScopeOf(refusal())).toBe("payout_destination");
   // The route's own sentence, not a rewritten one.
   expect(dialog.textContent).toContain("Confirm your password before changing where your money is sent.");
 
@@ -109,7 +114,12 @@ it("says what confirming unlocks and for how long, then posts the password", asy
 
   await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
   expect(postMock.mock.calls[0][0]).toBe(`${SERVER_URL}${REAUTH_ENDPOINT}`);
-  expect(postMock.mock.calls[0][1]).toEqual({ password: "correct horse battery staple" });
+  // The class the refusal named travels back with the password, so the marker is written for
+  // that action and no other.
+  expect(postMock.mock.calls[0][1]).toEqual({
+    password: "correct horse battery staple",
+    scope: "payout_destination",
+  });
   expect(postMock.mock.calls[0][2].withCredentials).toBe(true);
 
   expect(await answer).toBe(true);

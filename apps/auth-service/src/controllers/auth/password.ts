@@ -11,6 +11,8 @@ import { hashPassword } from "../../utils/password-hash";
 import { tokenVersionBump } from "../../utils/token-version-guard";
 import { REFRESH_COOKIE_BY_ROLE } from "@packages/libs/auth/cookie-options";
 import {
+  ReauthScope,
+  isReauthScope,
   recordRecentAuth,
   sessionFromRefreshToken,
 } from "@packages/libs/auth/recent-reauth";
@@ -370,6 +372,21 @@ export const updateSellerPassword = async (
   }
 };
 
+/**
+ * What the seller is told they confirmed, per class.
+ *
+ * One sentence each, and each names its own class and nothing beyond it: a seller who confirmed
+ * to mark a parcel delivered must not read that they unlocked a payout change, and one who
+ * confirmed a payout change must not read that the delivery step is open. The class is the
+ * thing they proved, so it is the thing the reply names.
+ */
+const REAUTH_CONFIRMED: Record<ReauthScope, string> = {
+  payout_destination:
+    "Confirmed. You can change where this shop's money is sent for the next 15 minutes.",
+  order_money:
+    "Confirmed. You can mark an order delivered or close it as never collected for the next 15 minutes.",
+};
+
 // The seller's password re-entry, for the routes that can move their money.
 //
 // This is the mechanism the payout destination routes check: the seller types the password
@@ -379,7 +396,9 @@ export const updateSellerPassword = async (
 //
 // The session is the seller refresh token's id, read from the signed httpOnly cookie, so
 // the marker belongs to one browser: a re-authentication in one tab does not unlock another
-// device. That id rotates on every refresh, so the refresh route carries the marker to the id
+// device. The class is the action the seller was stopped on, read from the body, so the marker
+// belongs to that action: confirming to mark a parcel delivered leaves the payout destinations
+// where they were, and confirming a payout change leaves the delivery step asking. That id rotates on every refresh, so the refresh route carries the marker to the id
 // it mints, with whatever life is left (carrySessionMarkers in packages/libs/auth/recent-reauth.ts)
 // - without that, a refresh landing seconds after this route wrote the marker ended the window
 // the seller had just proved, and the password was asked for again inside the fifteen minutes
@@ -390,6 +409,25 @@ export const reAuthSeller = async (req: any, res: Response, next: NextFunction) 
     if (!sellerId) {
       return res.status(401).json({ message: "Unauthorized ! Token Missing." });
     }
+
+    // Which action the seller is confirming for. The refusal that opened the prompt carried it
+    // (requireRecentReauth puts it in the 403), and it comes back here so the marker is written
+    // for that class alone.
+    //
+    // A confirmation that names no class, or one this deployment does not know, is refused
+    // rather than recorded. Recording it would write a key nothing reads - the guard would then
+    // refuse the replay, the prompt would open again, and the seller would confirm forever
+    // without ever getting through. The sentence tells a browser running an old build what to
+    // do about it, because that is the only way this happens.
+    const scope = req.body?.scope;
+    if (!isReauthScope(scope)) {
+      return res.status(400).json({
+        success: false,
+        message: "This page is out of date. Reload it and confirm again.",
+        code: "REAUTH_SCOPE_REQUIRED",
+      });
+    }
+
     const password = typeof req.body?.password === "string" ? req.body.password : "";
     if (!password) {
       return next(new ValidationError("Enter your password."));
@@ -433,11 +471,10 @@ export const reAuthSeller = async (req: any, res: Response, next: NextFunction) 
       });
     }
 
-    await recordRecentAuth(session);
+    await recordRecentAuth(session, scope);
     return res.status(200).json({
       success: true,
-      message:
-        "Confirmed. For the next 15 minutes this session can change where this shop's money is sent, and mark an order delivered or close it as never collected.",
+      message: REAUTH_CONFIRMED[scope],
     });
   } catch (error) {
     return next(error);

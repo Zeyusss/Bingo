@@ -1,26 +1,29 @@
 /**
  * @jest-environment jsdom
  */
-// The prompt tells the seller everything one confirmation unlocks, not just the door they hit.
+// The prompt tells the seller what they are confirming, for the class they were stopped on.
 //
-// One marker covers six seller doors (packages/middleware/requireRecentReauth.ts): the four
-// that move where the money goes - add a payout destination, edit one, request a withdrawal,
-// cancel one - and the two order steps that move it, marking an order delivered and closing
-// one as never collected. The prompt's paragraph used to list the first group and close with
-// "Nothing else changes", so a seller stopped on the delivery step read, in the same dialog,
-// that nothing but a payout destination had changed; the COD write-off was not named anywhere
-// in the prompt at all.
+// Six seller doors ask for the password and there are two classes among them: where the money
+// goes (four doors) and the order steps that release or write off it (two). The prompt's
+// paragraph used to list the payout actions and close with "Nothing else changes", so a seller
+// stopped on the delivery step read, in the same dialog, that nothing but a payout destination
+// had changed. Now the class travels in the 403, the paragraph for that class is the one shown,
+// and each paragraph says where its class ends.
 //
-// What the paragraph says now is the shape, and the route's own sentence (above it) names the
-// specific action - which is why the delivery door must not see the delivery named twice.
-import { render, screen, cleanup, act } from "@testing-library/react";
+// The case that matters is not that a string changed: it is that the delivery door tells the
+// seller the delivery is what they are confirming, and the payout door tells them nothing about
+// deliveries. A case that would pass with both doors showing the same paragraph is not that case,
+// which is why the two paragraphs are also compared to each other.
+import { render, screen, cleanup, act, fireEvent, waitFor } from "@testing-library/react";
 
+const postMock = jest.fn();
 jest.mock("axios", () => ({
   __esModule: true,
-  default: { post: jest.fn() },
+  default: { post: (...args: any[]) => postMock(...args) },
 }));
 
 import ReauthPrompt, {
+  REAUTH_UNLOCK_BY_SCOPE,
   REAUTH_UNLOCK_SENTENCE,
 } from "../../apps/seller-ui/src/shared/components/ReauthPrompt";
 import {
@@ -28,14 +31,16 @@ import {
   settleReauth,
 } from "../../apps/seller-ui/src/utils/reauth-prompt";
 
-const DELIVERY = "Confirm your password before marking an order delivered: the delivery is what releases this shop's money.";
-const WRITE_OFF = "Confirm your password before closing an order as never collected: that writes off the money this shop is owed for it.";
+const DELIVERY =
+  "Confirm your password before marking an order delivered: the delivery is what releases this shop's money.";
+const WRITE_OFF =
+  "Confirm your password before closing an order as never collected: that writes off the money this shop is owed for it.";
 const PAYOUT = "Confirm your password before changing where your money is sent.";
 
-const open = async (reason: string | null) => {
+const open = async (reason: string | null, scope: string | null) => {
   render(<ReauthPrompt />);
   await act(async () => {
-    requestReauth(reason);
+    requestReauth(reason, scope);
   });
   return screen.findByRole("dialog");
 };
@@ -50,65 +55,84 @@ afterEach(() => {
   cleanup();
 });
 
-it("names both groups the marker covers and claims nothing narrower", () => {
-  // The window, which the dialog has to state or the prompt is one people click through.
-  expect(REAUTH_UNLOCK_SENTENCE).toContain("15 minutes");
-  // Group one: where the money goes.
-  expect(REAUTH_UNLOCK_SENTENCE).toContain("where this shop's money is sent");
-  // Both order steps, named, because both are gated by the same marker.
-  expect(REAUTH_UNLOCK_SENTENCE).toContain("marking an order delivered");
-  expect(REAUTH_UNLOCK_SENTENCE).toContain("closing one as never collected");
-  // And the three payout actions, so a seller stopped on an order step can see what else the
-  // confirmation they are about to give covers.
-  expect(REAUTH_UNLOCK_SENTENCE).toContain("payout destination");
-  expect(REAUTH_UNLOCK_SENTENCE).toContain("withdrawal");
-  expect(REAUTH_UNLOCK_SENTENCE).toContain("cancelling one");
-  // All three of the payout doors' actions: removing a destination is a route of its own
-  // (DELETE /seller/payout-destinations/:id), and a sentence that names two of the three leaves
-  // a seller stopped there reading about an action they did not take.
-  expect(REAUTH_UNLOCK_SENTENCE).toContain("adding, changing or removing a payout destination");
-  // And the claim that made the old sentence false over those two doors.
-  expect(REAUTH_UNLOCK_SENTENCE).not.toContain("Nothing else changes");
-  expect(REAUTH_UNLOCK_SENTENCE).not.toContain("It unlocks the places your money can be sent");
+it("has a different paragraph for each class, and neither is the other's", () => {
+  const payout = REAUTH_UNLOCK_BY_SCOPE.payout_destination;
+  const order = REAUTH_UNLOCK_BY_SCOPE.order_money;
+
+  expect(payout).not.toEqual(order);
+  // Both state the window the guard enforces.
+  expect(payout).toContain("15 minutes");
+  expect(order).toContain("15 minutes");
+  // Each names its own class and leaves the other one out entirely, which is what the class
+  // buys: a scoped sentence does not have to describe what it does not unlock.
+  expect(payout).toContain("where this shop's money is sent");
+  expect(payout).toContain("adding, changing or removing a payout destination");
+  expect(payout).not.toContain("delivered");
+  expect(order).toContain("order steps that release or write off this money");
+  expect(order).not.toContain("payout destination");
+  expect(order).not.toContain("where this shop's money is sent");
 });
 
-it("tells a seller stopped on the delivery step what else the confirmation unlocks", async () => {
-  const dialog = await open(DELIVERY);
-  // The route's sentence, unchanged, as the first line.
+it("tells a seller stopped on the delivery step that the delivery is what they are confirming", async () => {
+  const dialog = await open(DELIVERY, "order_money");
+
+  // The route's own sentence, which names the action.
   expect(dialog.textContent).toContain(DELIVERY);
-  // The other group, which the old paragraph denied in the same breath.
-  expect(dialog.textContent).not.toContain("Nothing else changes");
-  expect(dialog.textContent).toContain("where this shop's money is sent");
-  // The ask is named once: the route's sentence appears in the dialog a single time, and the
-  // paragraph's list is coverage rather than a second ask.
-  expect(dialog.textContent.split(DELIVERY)).toHaveLength(2);
+  // The paragraph for that class, which says what else it does not open.
+  expect(dialog.textContent).toContain(REAUTH_UNLOCK_BY_SCOPE.order_money);
+  // And nothing about the class it did not unlock.
+  expect(dialog.textContent).not.toContain("payout destination");
+  expect(dialog.textContent).not.toContain("where this shop's money is sent");
+  expect(dialog.textContent).not.toContain(REAUTH_UNLOCK_BY_SCOPE.payout_destination);
+  // The clause that points at the route's sentence, which is there to point at.
   expect(dialog.textContent).toContain("The line above names the one you were asked for.");
 });
 
-it("tells a seller stopped on a payout door about the order steps", async () => {
-  const dialog = await open(PAYOUT);
-  expect(dialog.textContent).toContain(PAYOUT);
-  expect(dialog.textContent).toContain("marking an order delivered");
-  expect(dialog.textContent).toContain("closing one as never collected");
-});
+it("tells a seller stopped on the write-off step the same, because it is the same class", async () => {
+  const dialog = await open(WRITE_OFF, "order_money");
 
-it("tells a seller stopped on the write-off door about the payout group", async () => {
-  const dialog = await open(WRITE_OFF);
   expect(dialog.textContent).toContain(WRITE_OFF);
-  expect(dialog.textContent).toContain("where this shop's money is sent");
+  expect(dialog.textContent).toContain(REAUTH_UNLOCK_BY_SCOPE.order_money);
+  expect(dialog.textContent).not.toContain("payout destination");
 });
 
-it("does not name a payout action, or point at a line that named none, when the refusal arrived with no sentence", async () => {
-  // A 403 REAUTH_REQUIRED without a body: the guard always sends its own words, so this is the
-  // defensive path, and it must not put a money-destination claim on a door it cannot see.
-  const dialog = await open(null);
-  expect(dialog.textContent).not.toContain("changing where your money is sent");
-  // The fallback line is the neutral one, not the payout sentence it used to be.
-  expect(dialog.textContent).toContain("Confirm your password to continue.");
-  // And the paragraph does not point at a line that named no action: "the line above names the
-  // one you were asked for" is false here, which is the whole reason the clause is conditional.
-  expect(dialog.textContent).not.toContain("The line above names the one you were asked for.");
-  // The paragraph itself is still the whole of it, because it is the only thing this dialog can
-  // truthfully say about what a confirmation covers.
+it("tells a seller stopped on a payout door about payouts, and nothing about deliveries", async () => {
+  const dialog = await open(PAYOUT, "payout_destination");
+
+  expect(dialog.textContent).toContain(PAYOUT);
+  expect(dialog.textContent).toContain(REAUTH_UNLOCK_BY_SCOPE.payout_destination);
+  expect(dialog.textContent).not.toContain("marking an order delivered");
+  expect(dialog.textContent).not.toContain("never collected");
+  expect(dialog.textContent).not.toContain(REAUTH_UNLOCK_BY_SCOPE.order_money);
+});
+
+it("says the whole of it when the refusal named no class, rather than half of it", async () => {
+  // The defensive path: a 403 without a class. The paragraph that is true whichever class it
+  // turns out to be, which is the only thing a fallback may be.
+  const dialog = await open(null, null);
+
   expect(dialog.textContent).toContain(REAUTH_UNLOCK_SENTENCE);
+  expect(REAUTH_UNLOCK_SENTENCE).toContain("where this shop's money is sent");
+  expect(REAUTH_UNLOCK_SENTENCE).toContain("marking an order delivered");
+  expect(dialog.textContent).toContain("Confirm your password to continue.");
+  // And it does not point at a line that named no action: the clause is rendered only when the
+  // route's own sentence is there, which is the whole reason it is separate from the paragraph.
+  expect(dialog.textContent).not.toContain("The line above names the one you were asked for.");
+});
+
+it("posts the class it was given, so the marker is written for that action", async () => {
+  postMock.mockResolvedValueOnce({ data: { message: "Confirmed." } });
+  const dialog = await open(DELIVERY, "order_money");
+  expect(dialog).toBeTruthy();
+
+  fireEvent.change(screen.getByLabelText("Your current password"), {
+    target: { value: "correct horse battery staple" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+
+  await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
+  expect(postMock.mock.calls[0][1]).toEqual({
+    password: "correct horse battery staple",
+    scope: "order_money",
+  });
 });

@@ -74,7 +74,7 @@ import { sessionFor } from "../helpers/csrf-session";
 const seller = sessionFor("seller");
 // The marker key recent-reauth derives from this session: role, account, and the refresh token's
 // jti, which the helper mints as `<id>-jti`.
-const MARKER = "recent-auth:seller:seller-1:seller-1-jti";
+const MARKER = "recent-auth:seller:seller-1:seller-1-jti:order_money";
 
 let server: any;
 let base = "";

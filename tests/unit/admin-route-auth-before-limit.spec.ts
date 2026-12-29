@@ -35,7 +35,7 @@ jest.mock("@packages/libs/redis", () => ({
 // seller-delivery-reauth-route.spec.ts and seller-uncollected-cod-reauth-route.spec.ts.
 jest.mock("@packages/middleware/requireRecentReauth", () => ({
   __esModule: true,
-  requireRecentReauth: (_req: any, _res: any, next: any) => next(),
+  requireRecentReauth: () => (_req: any, _res: any, next: any) => next(),
   requireRecentReauthSaying: () => (_req: any, _res: any, next: any) => next(),
 }));
 jest.mock("@packages/libs/logs/structured-logger", () => ({

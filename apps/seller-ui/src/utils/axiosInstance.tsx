@@ -3,7 +3,7 @@ import { requestManager, RequestOptions } from './requestManager';
 import { refreshRecoveryMessage, refreshWasRefused } from '@packages/utils/http/refresh-outcome';
 import { clearSessionRecoveryNotice, setSessionRecoveryNotice } from './session-recovery';
 import { CSRF_HEADER, csrfHeadersFor, isCsrfFailure, withCsrfRetry } from '@packages/libs/auth/csrf-client';
-import { claimReauthReplay, markReauthDeclined, reauthReasonOf, requestReauth } from './reauth-prompt';
+import { claimReauthReplay, markReauthDeclined, reauthReasonOf, reauthScopeOf, requestReauth } from './reauth-prompt';
 import { markToastShown } from './error-toast';
 import { isGenericServerMessage } from '@packages/error-handler/generic-messages';
 import { canRetryMethod } from '@packages/utils/http/retry-policy';
@@ -219,7 +219,7 @@ axiosInstance.interceptors.response.use(
     // second 403 on the replay - a different rule, or a marker that did not stick - is a
     // real refusal that reaches the caller instead of prompting again.
     if (claimReauthReplay(error, originalRequest)) {
-      const confirmed = await requestReauth(reauthReasonOf(error));
+      const confirmed = await requestReauth(reauthReasonOf(error), reauthScopeOf(error));
       if (confirmed) return axiosInstance(originalRequest);
       // Declined: the refusal has been answered by the seller's own cancel, so the caller
       // must not report it as an error beside the prompt that just closed.
