@@ -97,9 +97,9 @@ const isComment = (line) => {
   return t.startsWith("//") || t.startsWith("*") || t.startsWith("/*");
 };
 
-const scan = () => {
+const scan = ({ root = ROOT } = {}) => {
   const files = [];
-  for (const root of ROOTS) walk(path.join(ROOT, root), files);
+  for (const dir of ROOTS) walk(path.join(root, dir), files);
   const findings = [];
   let overlays = 0;
   for (const file of files.sort()) {
@@ -147,7 +147,7 @@ const scan = () => {
       }
     }
   }
-  return { findings, overlays };
+  return { findings, overlays, files: files.length };
 };
 
 // Every numeric z in the tree, not only the ones on a full-viewport surface. Keyed by file and by
@@ -194,9 +194,9 @@ const compareAllow = (found, allow) => {
   return { findings, stale };
 };
 
-const scanLiterals = () => {
+const scanLiterals = ({ root = ROOT } = {}) => {
   const files = [];
-  for (const root of ROOTS) walk(path.join(ROOT, root), files);
+  for (const dir of ROOTS) walk(path.join(root, dir), files);
   const sources = files
     .sort()
     .map((file) => ({ rel: path.relative(ROOT, file).split(path.sep).join("/"), text: fs.readFileSync(file, "utf8") }));
@@ -205,10 +205,21 @@ const scanLiterals = () => {
   return { findings, stale, literals: found.size };
 };
 
-const main = () => {
-  const json = process.argv.includes("--json");
-  const { findings, overlays } = scan();
-  const { findings: literalFindings, stale, literals } = scanLiterals();
+const main = ({ root = ROOT, argv = process.argv } = {}) => {
+  const json = argv.includes("--json");
+  const { findings, overlays, files } = scan({ root });
+  const { findings: literalFindings, stale, literals } = scanLiterals({ root });
+  // Fails closed. A tree this check cannot read is not a tree with no literals in it: if the roots moved,
+  // the walk reads nothing and every rule below is satisfied by an empty population, so the step would go
+  // green on every landing after the move and say nothing. Every guard in this folder that has been through
+  // a review has this line, and this one did not.
+  if (files === 0) {
+    console.error(
+      `check-z-ladder: no file was read under ${ROOTS.join(", ")} at ${root}. That is not a clean tree - ` +
+        "it is a check that measured nothing, so it cannot report one.",
+    );
+    return 1;
+  }
   const total = findings.length + literalFindings.length + stale.length;
   if (json) {
     process.stdout.write(
@@ -248,8 +259,8 @@ const main = () => {
   }
   if (total) return 1;
   console.log(
-    `check-z-ladder: ${overlays} full-viewport surface(s), every one on a rung; ` +
-      `${literals} numeric z site(s), every one a named exception.`,
+    `check-z-ladder: ${files} file(s) read under ${ROOTS.join(", ")}; ${overlays} full-viewport surface(s), ` +
+      `every one on a rung; ${literals} numeric z site(s), every one a named exception.`,
   );
   return 0;
 };
@@ -258,4 +269,4 @@ if (require.main === module) {
   process.exit(main());
 }
 
-module.exports = { scan, scanLiterals, collectLiterals, compareAllow, isComment };
+module.exports = { scan, scanLiterals, collectLiterals, compareAllow, isComment, main };
