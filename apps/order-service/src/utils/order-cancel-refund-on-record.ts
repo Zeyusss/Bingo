@@ -73,7 +73,13 @@ type Readable = {
  */
 export const logMoneyState = async (
   client: Readable,
-  order: { id: string; stateProjection?: unknown; stateVersion?: number | null },
+  order: {
+    id: string;
+    stateProjection?: unknown;
+    stateVersion?: number | null;
+    /** The row's own refund figure, so a row whose log never spoke is not read as 0. */
+    refundedMinor?: number | null;
+  },
 ): Promise<string | null> => {
   const snapshot = readOrderStateProjection(order.stateProjection);
   if (snapshot && projectionIsCurrent(snapshot, order.stateVersion)) {
@@ -82,7 +88,7 @@ export const logMoneyState = async (
   // Both id types (see order-log-rows.ts): this fold decides the refund state a cancelled
   // order reports, and half a log reports the state it had before the refund.
   const events = await readOrderLog(client as unknown as OrderLogRowsClient, order.id);
-  return deriveOrderState(events.map(storedHeadlineEvent))?.moneyState ?? null;
+  return deriveOrderState(events.map(storedHeadlineEvent), order.refundedMinor ?? null)?.moneyState ?? null;
 };
 
 /**

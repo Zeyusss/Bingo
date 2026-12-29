@@ -294,7 +294,7 @@ export const getSellerPayments = async (
       // still unpriced here.
       const owedReading = refundOwedReading(
         order,
-        orderStateForScreen(order.stateProjection, order.stateVersion, []),
+        orderStateForScreen(order.stateProjection, order.stateVersion, [], order.refundedMinor ?? null),
       );
       if (owedReading.kind === "priced") {
         owedTotal += owedReading.owedMinor / 100;
@@ -358,7 +358,7 @@ export const getSellerPayments = async (
           // The same fold, built once and used for both fields: the word and the reading are two
           // readings of one state, and building it twice is how they come to disagree.
           ...(() => {
-            const state = orderStateForScreen(order.stateProjection, order.stateVersion, []);
+            const state = orderStateForScreen(order.stateProjection, order.stateVersion, [], order.refundedMinor ?? null);
             return {
               paymentWord: sellerPaymentWordOf({ ...order, state }),
               owedReading: refundOwedReading(order, state),

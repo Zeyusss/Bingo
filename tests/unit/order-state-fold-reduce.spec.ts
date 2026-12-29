@@ -147,6 +147,8 @@ const PAID: OrderStateFields = {
   moneyState: "paid",
   paymentTerms: "prepaid",
   refundedMinor: 0,
+  // A state whose figure came from nowhere: no event moved it and no column was consulted.
+  refundedMinorSource: "none",
   problemOpen: false,
   problemResolved: false,
   caseOpen: false,
@@ -219,15 +221,15 @@ const EXPECTED: Record<string, Expectation> = {
   refund_settled: {
     from: PAID,
     data: { amountMinor: 25000, full: true },
-    to: { ...PAID, refundedMinor: 25000, moneyState: "refunded" },
+    to: { ...PAID, refundedMinor: 25000, refundedMinorSource: "events", moneyState: "refunded" },
   },
   // The settled movement going back off, and the mirror of `refund_settled` above: the figure drops
   // by what the event carries, the money word is left where it stands, and a movement larger than
   // the figure clamps at zero rather than stating a negative the log cannot support.
   refund_unsettled: {
-    from: { ...PAID, refundedMinor: 25000, moneyState: "partly_refunded" },
+    from: { ...PAID, refundedMinor: 25000, refundedMinorSource: "events", moneyState: "partly_refunded" },
     data: { amountMinor: 25000, refundId: "re_1" },
-    to: { ...PAID, refundedMinor: 0, moneyState: "partly_refunded" },
+    to: { ...PAID, refundedMinor: 0, refundedMinorSource: "events", moneyState: "partly_refunded" },
   },
   refund_failed: { from: PAID, to: { ...PAID, moneyState: "refund_manual" } },
   refund_unverified: { from: PAID, to: { ...PAID, moneyState: "refund_unverified" } },
@@ -356,6 +358,9 @@ describe("what each kind means, written down rather than compared to itself", ()
     expect(applyOrderEvent(PAID, event("refund_settled", 1, { amountMinor: -500 }))).toEqual({
       ...PAID,
       refundedMinor: 0,
+      // The arm still spoke about the figure - it read an amount and clamped it - so the log is
+      // where the 0 came from, not the absence of one.
+      refundedMinorSource: "events",
       moneyState: "partly_refunded",
     });
   });

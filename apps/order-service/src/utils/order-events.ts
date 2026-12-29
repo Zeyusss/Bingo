@@ -40,6 +40,7 @@ import {
   logSilentFields,
   readOrderStateProjection,
   readOrderStateProjectionCarryingNoMark,
+  withColumnRefundedMinor,
 } from "@packages/utils/order-state";
 import type {
   DeterminedOrderStateFields,
@@ -260,6 +261,30 @@ const foldBase = async (
   if (!hasHistory) return EMPTY_ORDER_STATE;
   const folded = await foldLogFields(db, orderId);
   return folded ? folded.fields : EMPTY_ORDER_STATE;
+};
+
+/**
+ * The base a movement arm reads, when the row's figure came from the column.
+ *
+ * An arm that asks `refundedMinor` is asking what the LOG says this order refunded - `chargeback_won`
+ * picks its word from it, and `refund_settled` adds a movement to it - and the column's figure is a
+ * different fact that may be the only record of money that moved. Handing a column figure to one of
+ * those arms records the money twice or answers the word from the wrong account, so a base whose
+ * provenance is `column` is re-read from the log before any event is applied to it. That is the same
+ * figure the read path folds, which is what keeps the snapshot and the page saying one thing.
+ */
+const logConsistentBase = async (
+  db: any,
+  orderId: string,
+  base: OrderStateFields,
+): Promise<OrderStateFields> => {
+  if (base.refundedMinorSource !== "column") return base;
+  const folded = await foldLogFields(db, orderId);
+  return {
+    ...base,
+    refundedMinor: folded ? folded.fields.refundedMinor : 0,
+    refundedMinorSource: "none",
+  };
 };
 
 const alreadyRecorded = async (db: any, key: string) => {
@@ -488,7 +513,7 @@ export const recordOrderEvent = async (
   // rather than the number the caller happened to read.
   const before = await modelOf(db, "orders").findUnique({
     where: { id: event.orderId },
-    select: { stateVersion: true, stateProjection: true, lastEventAt: true },
+    select: { stateVersion: true, stateProjection: true, lastEventAt: true, refundedMinor: true },
   });
   const key = orderEventKey(positionedEvent(event, before));
 
@@ -547,12 +572,20 @@ export const recordOrderEvent = async (
   const heals = logHighest + 1 > landed;
   // The base this event folds onto. Read here rather than above because the answer depends on
   // whether this write is a heal, and a heal folds the log (see `foldBase`).
-  const previous = await foldBase(db, event.orderId, readable, heals, hasHistory);
+  const previous = await logConsistentBase(
+    db,
+    event.orderId,
+    await foldBase(db, event.orderId, readable, heals, hasHistory),
+  );
   // The heal records its own row first, so the log stays continuous: the marker takes the
   // log's next number and this event takes the one after it.
   const seq = heals ? logHighest + 2 : landed;
   const stateProjection = {
-    ...applyOrderEvent(previous, event),
+    // The column answers only where the log did not, and the log here includes the event this
+    // write is recording. Seeding the base with it instead would let a movement arm add the
+    // column's figure to the event's - `refund_settled` sums movements - and record the money
+    // twice on a row that already carried it.
+    ...withColumnRefundedMinor(applyOrderEvent(previous, event), before?.refundedMinor ?? null),
     version: seq,
   };
 
@@ -661,7 +694,7 @@ export const recordOrderEventOnly = async (
     // a row that does carry one would match nothing and drop the write. No caller reaches the
     // heal today (the order's creation is the only one, and its row carries no timestamp and an
     // empty log), which is exactly why this is a word now rather than a cut later.
-    select: { stateVersion: true, stateProjection: true, lastEventAt: true },
+    select: { stateVersion: true, stateProjection: true, lastEventAt: true, refundedMinor: true },
   });
   const key = orderEventKey(positionedEvent(event, before));
   const seen = await alreadyRecorded(db, key);
@@ -701,8 +734,17 @@ export const recordOrderEventOnly = async (
   const readable =
     readOrderStateProjection(before?.stateProjection ?? null) ??
     readOrderStateProjectionCarryingNoMark(before?.stateProjection ?? null);
-  const previous = await foldBase(db, event.orderId, readable, heals, Number(versionAsRead ?? 0) > 0);
-  const stateProjection = { ...applyOrderEvent(previous, event), version: seq };
+  const previous = await logConsistentBase(
+    db,
+    event.orderId,
+    await foldBase(db, event.orderId, readable, heals, Number(versionAsRead ?? 0) > 0),
+  );
+  const stateProjection = {
+    // Same order as the other writer, and for the same reason: the column is a fallback for a
+    // figure the log never named, so it lands after the event, never under it.
+    ...withColumnRefundedMinor(applyOrderEvent(previous, event), before?.refundedMinor ?? null),
+    version: seq,
+  };
 
   const moved = await modelOf(db, "orders").updateMany({
     // The same pin as `recordOrderEvent`, for the same reason.

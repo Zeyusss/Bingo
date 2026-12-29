@@ -186,10 +186,16 @@ const readAs = (row: Record<string, any>) => {
   db.__tx.orders.findUnique.mockImplementation(async (args: any) => project(row, args?.select));
 };
 
+// The reads that price the payout, told apart from every other order read the settle takes.
+//
+// `refundedMinor` alone stopped being the discriminator when the event writer's own row read began
+// selecting that column to seed a snapshot's provenance: that read carries `stateProjection` and is
+// not pricing anything. A payout read is a money read and never a snapshot read, so the filter names
+// both halves rather than widening the assertion to cover a read it was never about.
 const pricedReads = () =>
   db.__tx.orders.findUnique.mock.calls
     .map(([args]: any[]) => args?.select)
-    .filter((select: any) => select && "refundedMinor" in select);
+    .filter((select: any) => select && "refundedMinor" in select && !("stateProjection" in select));
 
 const settle = (reference = "vodafone-1") =>
   settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference });

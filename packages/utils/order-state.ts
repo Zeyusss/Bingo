@@ -521,6 +521,21 @@ export type DerivedOrderState = {
   caseOpen: boolean;
   refundedMinor: number;
   /**
+   * Where the figure above came from: the log, the order's column, or nowhere.
+   *
+   * The fold can only move `refundedMinor` from events, and a row written before those events
+   * existed carries the figure in `orders.refundedMinor` with nothing in its log. Reading the fold
+   * alone on such a row answers 0 - "nothing came back" - over money that did. So the figure keeps
+   * its number and gains this beside it: `events` when an arm moved it, `column` when no arm did and
+   * the order's own column carries the figure, `none` when neither does.
+   *
+   * The column wins only where the log is silent. A row whose log has a `refund_settled` is read
+   * from the log even if the column disagrees, because the log is the account of what happened and
+   * the column is a running total a writer keeps; where the two disagree the replay is the check
+   * that reports it, and this field is what lets a reader see which one it was given.
+   */
+  refundedMinorSource: "events" | "column" | "none";
+  /**
    * What the log says the shop still has committed to give back, whether or not it has moved: the
    * sum of `refund_committed` amounts less the movements every `refund_released` took back off it.
    * Null when no commitment in the log carried a figure - which is a
@@ -645,6 +660,12 @@ export type OrderStateFields = {
   paymentTerms: "cod" | "prepaid" | null;
   refundedMinor: number;
   /**
+   * Where `refundedMinor` came from. See DerivedOrderState: the log moves the figure, the order's
+   * column is the fallback for a row whose log never spoke, and `none` is a row that carries
+   * neither.
+   */
+  refundedMinorSource: "events" | "column" | "none";
+  /**
    * What the log says is still committed, not moved. Null means no figure was priced. See
    * DerivedOrderState.
    */
@@ -682,6 +703,7 @@ export const EMPTY_ORDER_STATE: OrderStateFields = {
   moneyState: "unpaid",
   paymentTerms: null,
   refundedMinor: 0,
+  refundedMinorSource: "none",
   committedMinor: null,
   problemOpen: false,
   problemResolved: false,
@@ -1003,6 +1025,9 @@ export const applyOrderEvent = (
     case "refund_settled":
       return next({
         refundedMinor: state.refundedMinor + Math.max(0, Math.round(Number(data.amountMinor ?? 0))),
+        // The log has spoken about the figure, so it is the log a reader is being given - whatever
+        // the column says, and whether or not this arm moved it by zero.
+        refundedMinorSource: "events",
         moneyState: data.full === true ? "refunded" : "partly_refunded",
       });
     case "refund_unsettled": {
@@ -1025,7 +1050,10 @@ export const applyOrderEvent = (
       const priced = typeof released === "number" && Number.isFinite(released);
       if (!priced) return next({});
       const movement = Math.max(0, Math.round(released));
-      return next({ refundedMinor: Math.max(0, state.refundedMinor - movement) });
+      return next({
+        refundedMinor: Math.max(0, state.refundedMinor - movement),
+        refundedMinorSource: "events",
+      });
     }
     case "refund_failed":
       return next({ moneyState: "refund_manual" });
@@ -1108,16 +1136,55 @@ const derivedOf = (fields: OrderStateFields): DerivedOrderState => {
     wasCancelled: fields.wasCancelled,
     unattributedAt: fields.unattributedAt,
     refundedMinor: fields.refundedMinor,
+    refundedMinorSource: fields.refundedMinorSource,
     committedMinor: fields.committedMinor,
     unknownKinds: fields.unknownKinds,
   };
 };
 
-export const deriveOrderState = (events: StoredOrderEvent[]): DerivedOrderState | null => {
+/**
+ * The fold, with the order's own column standing in where the log is silent.
+ *
+ * `columnRefundedMinor` is what `orders.refundedMinor` holds on the row being read, when the caller
+ * has the row. It is used only when no arm moved the figure: a log that settled a refund is the
+ * account of what happened, and the column is a running total a writer keeps, so the log wins where
+ * the two disagree and the replay is what reports the disagreement.
+ *
+ * Absent or null means the caller has no row in hand - a replay over stored events, or a fold of a
+ * log on its own - and the figure then stays whatever the log said, with `none` beside it.
+ */
+export const deriveOrderState = (
+  events: StoredOrderEvent[],
+  columnRefundedMinor?: number | null,
+): DerivedOrderState | null => {
   if (!events || events.length === 0) return null;
 
   const ordered = [...events].sort((a, b) => Number(a.seq ?? 0) - Number(b.seq ?? 0));
-  return derivedOf(ordered.reduce((state, event) => applyOrderEvent(state, event), EMPTY_ORDER_STATE));
+  const folded = ordered.reduce((state, event) => applyOrderEvent(state, event), EMPTY_ORDER_STATE);
+  return derivedOf(withColumnRefundedMinor(folded, columnRefundedMinor));
+};
+
+/**
+ * The column's figure, for a fold the log never spoke to about it.
+ *
+ * A row written before the refund events existed carries `orders.refundedMinor` with nothing in its
+ * log, and the fold alone answers 0 over money that moved. This is the one place that fallback
+ * happens, so the number and its provenance cannot be set apart from each other.
+ *
+ * A column holding 0 is still the column: the figure is zero because the column says so, which is a
+ * different fact from a row that carries no figure at all (`none`).
+ */
+export const withColumnRefundedMinor = (
+  state: OrderStateFields,
+  columnRefundedMinor: number | null | undefined,
+): OrderStateFields => {
+  if (state.refundedMinorSource !== "none") return state;
+  if (typeof columnRefundedMinor !== "number" || !Number.isFinite(columnRefundedMinor)) return state;
+  return {
+    ...state,
+    refundedMinor: Math.max(0, Math.round(columnRefundedMinor)),
+    refundedMinorSource: "column",
+  };
 };
 
 /**
@@ -1195,6 +1262,15 @@ export const readOrderStateProjection = (
   if (!stringOrNull(raw.status) || !stringOrNull(raw.deliveryStatus)) return null;
   if (!stringOrNull(raw.paymentTerms)) return null;
   if (typeof raw.refundedMinor !== "number" || !Number.isFinite(raw.refundedMinor)) return null;
+  // Where the figure came from. A snapshot written before this field existed was written from a fold
+  // that could only move the figure from events, so `events` is the truth about it rather than a
+  // default that flatters the row - which is the opposite of the rule `unattributedAt` follows below,
+  // and for a reason: answering `column` there would claim the snapshot had read a column it never
+  // read, while answering `events` here claims only what was true of every snapshot that could exist.
+  const refundedMinorSource = "refundedMinorSource" in raw ? raw.refundedMinorSource : "events";
+  if (refundedMinorSource !== "events" && refundedMinorSource !== "column" && refundedMinorSource !== "none") {
+    return null;
+  }
   // A snapshot without this field is a snapshot this build cannot read, and null sends the reader
   // back to the order's log - the same rule as `wasDelivered` and `wasCancelled`, and the same
   // cost: those rows re-fold on their next read. Absent is not null here, and the difference is the
@@ -1242,6 +1318,7 @@ export const readOrderStateProjection = (
     moneyState: moneyState as OrderMoneyState,
     paymentTerms: raw.paymentTerms as "cod" | "prepaid" | null,
     refundedMinor: raw.refundedMinor,
+    refundedMinorSource: refundedMinorSource as "events" | "column" | "none",
     committedMinor: committedMinor as number | null,
     problemOpen: raw.problemOpen as boolean,
     problemResolved: raw.problemResolved as boolean,
@@ -1272,6 +1349,7 @@ export const ORDER_STATE_FIELD_KEYS: readonly (keyof OrderStateFields)[] = [
   "moneyState",
   "paymentTerms",
   "refundedMinor",
+  "refundedMinorSource",
   "committedMinor",
   "problemOpen",
   "problemResolved",
@@ -1302,6 +1380,11 @@ export const logSilentFields = (
   const out: Partial<OrderStateFields> = {};
   for (const key of ORDER_STATE_FIELD_KEYS) {
     if (determined[key]) continue;
+    // Provenance is not a fact a snapshot can hand on. The figure is carried forward, and where it
+    // came from has to be recomputed for the row being written: a heal that copied `events` off a
+    // snapshot would claim the log spoke about a figure it never named, which is the one thing this
+    // field exists to stop. The caller re-derives it from the fold it just did, plus the column.
+    if (key === "refundedMinorSource") continue;
     (out as Record<string, unknown>)[key] = snapshot[key];
   }
   return out;
@@ -1382,18 +1465,33 @@ export const projectionIsCurrent = (
 export const moneyStateOfStoredRow = (row: {
   stateProjection?: unknown;
   stateVersion?: unknown;
-}): string | null => orderStateForScreen(row.stateProjection, row.stateVersion, [])?.moneyState ?? null;
+  /**
+   * The row's own refund figure. Inert on this path and passed anyway, because the fold here is
+   * over an EMPTY log and `deriveOrderState` answers null before it ever looks at a column: the
+   * figure is what the parameter means, not what this reader uses. The alternative - an optional
+   * parameter - would let a screen that folds a real log forget it and read 0 over money that moved.
+   */
+  refundedMinor?: number | null;
+}): string | null => orderStateForScreen(row.stateProjection, row.stateVersion, [], row.refundedMinor ?? null)?.moneyState ?? null;
 
 export const orderStateForScreen = (
   storedProjection: unknown,
   stateVersion: unknown,
   events: StoredOrderEvent[],
+  /**
+   * What `orders.refundedMinor` holds on this row. Required rather than optional, and for the reason
+   * a default would hide: a caller that forgot it would read the fold alone and answer 0 over a row
+   * whose column carries the figure, which is the defect this parameter exists to remove. Every
+   * caller has the row, so every caller can pass it; `null` is the statement that the row carries
+   * no figure, not the statement that the caller did not look.
+   */
+  columnRefundedMinor: number | null,
 ): DerivedOrderState | null => {
   const projection = readOrderStateProjection(storedProjection);
   if (projection && projectionIsCurrent(projection, stateVersion)) {
     return deriveOrderStateFromProjection(projection);
   }
-  return deriveOrderState(events);
+  return deriveOrderState(events, columnRefundedMinor);
 };
 
 /**

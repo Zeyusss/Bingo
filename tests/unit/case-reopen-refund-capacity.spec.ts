@@ -729,7 +729,9 @@ describe("the screen's money state comes from the log, not the row's status colu
       orderId: "order-1",
     }));
     // No usable projection: the screen falls back to the log, which is the arm that has to be right.
-    const state = orderStateForScreen(null, null, events);
+    // The fourth argument is the row's refund figure: this fixture has no row, so null - the
+    // statement that the row carries no figure, not that the caller did not look.
+    const state = orderStateForScreen(null, null, events, null);
 
     expect(state?.moneyState).toBe("manual_pending");
     expect(moneyOutcomeOf({ moneyState: state?.moneyState, refundStatus: null, refundedMinor: null, refundSettledMinor: null, totalMajor: null, refundUnattributedAt: null }).kind).toBe("owed");

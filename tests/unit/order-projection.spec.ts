@@ -461,6 +461,10 @@ const DERIVED_STATE_KEYS = [
   "problemOpen",
   "problemResolved",
   "refundedMinor",
+  // The provenance of the figure. It is part of the state a reader is handed, so a payload that
+  // carries every field of the fold carries this one too - and a reader given a number without it
+  // cannot tell a folded figure from a column read.
+  "refundedMinorSource",
   "status",
   "unknownKinds",
   "unattributedAt",
@@ -1711,7 +1715,10 @@ describe("the state a route answers with when the row carries a snapshot", () =>
     const order = await runDetail("seller");
 
     expect(order.state.deliveryStatus).toBe("Packed");
-    expect(order.state).toEqual(deriveOrderState(log as any));
+    // The route folds the log with the row's own column beside it, so the expectation does too:
+    // this log never settles a refund, and a fold without the column would answer 0/"none" over a
+    // row whose column carries the figure.
+    expect(order.state).toEqual(deriveOrderState(log as any, fullOrderRow().refundedMinor ?? null));
     expect(order.state).not.toEqual(deriveOrderStateFromProjection(stale));
   });
 });

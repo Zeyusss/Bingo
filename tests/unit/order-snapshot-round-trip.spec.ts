@@ -83,43 +83,43 @@ describe("a stored snapshot and the three keys whose absence sends the reader to
     const absent = snapshot({}, "committedMinor");
     expect("committedMinor" in absent).toBe(false);
     // Absent: the snapshot is unreadable, so the answer is the log's 1,500.
-    expect(orderStateForScreen(absent, VERSION, COMMITTED)?.committedMinor).toBe(1500);
+    expect(orderStateForScreen(absent, VERSION, COMMITTED, null)?.committedMinor).toBe(1500);
     expect(readOrderStateProjection(absent)).toBeNull();
 
     // Present and null: the answer is the snapshot's, and the log is not consulted. This is the
     // half that reds a reader which falls back on null as well as on absence.
     const nulled = snapshot({ committedMinor: null });
     expect("committedMinor" in nulled).toBe(true);
-    expect(orderStateForScreen(nulled, VERSION, COMMITTED)?.committedMinor).toBeNull();
+    expect(orderStateForScreen(nulled, VERSION, COMMITTED, null)?.committedMinor).toBeNull();
   });
 
   it("wasDelivered: absent falls back to the log, false is read as the recorded fact", () => {
     const absent = snapshot({}, "wasDelivered");
     expect("wasDelivered" in absent).toBe(false);
-    expect(orderStateForScreen(absent, VERSION, DELIVERED)?.wasDelivered).toBe(true);
+    expect(orderStateForScreen(absent, VERSION, DELIVERED, null)?.wasDelivered).toBe(true);
     expect(readOrderStateProjection(absent)).toBeNull();
 
     const recorded = snapshot({ wasDelivered: false });
     expect("wasDelivered" in recorded).toBe(true);
-    expect(orderStateForScreen(recorded, VERSION, DELIVERED)?.wasDelivered).toBe(false);
+    expect(orderStateForScreen(recorded, VERSION, DELIVERED, null)?.wasDelivered).toBe(false);
   });
 
   it("wasCancelled: absent falls back to the log, false is read as the recorded fact", () => {
     const absent = snapshot({}, "wasCancelled");
     expect("wasCancelled" in absent).toBe(false);
-    expect(orderStateForScreen(absent, VERSION, CANCELLED)?.wasCancelled).toBe(true);
+    expect(orderStateForScreen(absent, VERSION, CANCELLED, null)?.wasCancelled).toBe(true);
     expect(readOrderStateProjection(absent)).toBeNull();
 
     const recorded = snapshot({ wasCancelled: false });
     expect("wasCancelled" in recorded).toBe(true);
-    expect(orderStateForScreen(recorded, VERSION, CANCELLED)?.wasCancelled).toBe(false);
+    expect(orderStateForScreen(recorded, VERSION, CANCELLED, null)?.wasCancelled).toBe(false);
   });
 
   it("a snapshot whose version is behind the row falls back too, and the keys are not the reason", () => {
     // The other way to be unreadable, held so the cases above cannot pass on a reader that ignores
     // the version: a current snapshot and a stale one are told apart here.
     const stale = snapshot({ version: VERSION - 1 });
-    expect(orderStateForScreen(stale, VERSION, COMMITTED)?.committedMinor).toBe(1500);
+    expect(orderStateForScreen(stale, VERSION, COMMITTED, null)?.committedMinor).toBe(1500);
     // And the fold the log produces is the thing that answered, not a defaulted snapshot.
     expect(deriveOrderState(COMMITTED)?.committedMinor).toBe(1500);
   });

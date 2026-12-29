@@ -48,14 +48,24 @@ describe("the fields a heal carries over", () => {
     expect([...ORDER_STATE_FIELD_KEYS].sort()).toEqual(Object.keys(EMPTY_ORDER_STATE).sort());
   });
 
-  it("carries the snapshot's answer for every field the log did not decide", () => {
+  it("carries the snapshot's answer for every field the log did not decide, but never its provenance", () => {
     // Nothing determined: every listed field comes from the snapshot, so a field missing from the
-    // list is a field this returns undefined for and the caller then resets.
+    // list is a field this returns undefined for and the caller then resets - with one exception,
+    // and it is the exception this case exists to pin.
     const carried = logSilentFields(snapshot, {});
 
     for (const key of ORDER_STATE_FIELD_KEYS) {
+      if (key === "refundedMinorSource") continue;
       expect(carried[key]).toEqual(snapshot[key]);
     }
+
+    // The figure is carried and where it came from is not. A snapshot's provenance describes the
+    // write that produced it; handing it to the row being written would claim the log spoke about a
+    // figure it never named, which is the one thing the field exists to stop. The caller recomputes
+    // it from the fold it just did plus the column, so `undefined` here is the contract rather than
+    // an omission - and a change that starts inheriting it again reds this line.
+    expect(carried.refundedMinor).toBe(snapshot.refundedMinor);
+    expect(carried.refundedMinorSource).toBeUndefined();
   });
 
   it("takes the fold's answer for a field the log did decide, and the snapshot's for the rest", () => {

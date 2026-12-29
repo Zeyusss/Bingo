@@ -25,6 +25,8 @@ import {
   deriveOrderState,
   orderAxisOf,
   isTerminalHeadline,
+  moneyStateOfStoredRow,
+  readOrderStateProjection,
   type DerivedOrderState,
   type StoredOrderEvent,
 } from "@packages/utils/order-state";
@@ -523,5 +525,88 @@ describe("the order axis, read from the folded fields", () => {
     ]);
     expect(orderAxisOf(state)).toBe("cancelled");
     expect(state.deliveryStatus).toBe("Delivered");
+  });
+});
+
+// A refund figure that exists only as a column.
+//
+// The fold can only move `refundedMinor` from events, and the orders written before those events
+// existed carry the figure in `orders.refundedMinor` with nothing in their log. Folding such a row
+// alone answered 0 - "nothing came back" - over money that did. The figure now keeps its number and
+// gains where it came from, and the fallback happens in one place so the two cannot disagree.
+describe("a refund figure the log never named comes from the order's column, and says so", () => {
+  const settled = (amountMinor: number) =>
+    ev(2, "refund_settled", { data: { amountMinor, full: false } } as Partial<StoredOrderEvent>);
+
+  it("takes the column when the log says nothing about the figure", () => {
+    const state = deriveOrderState([ev(1, "order_placed")], 12_000)!;
+    expect(state.refundedMinor).toBe(12_000);
+    expect(state.refundedMinorSource).toBe("column");
+  });
+
+  it("keeps the log's figure when an arm moved it, whatever the column holds", () => {
+    // The log is the account of what happened; the column is a running total a writer keeps. Where
+    // they disagree the log wins and the replay is what reports the disagreement - so this case
+    // pins the direction rather than leaving it to whichever value was read last.
+    const state = deriveOrderState([ev(1, "order_placed"), settled(5_000)], 99_999)!;
+    expect(state.refundedMinor).toBe(5_000);
+    expect(state.refundedMinorSource).toBe("events");
+  });
+
+  it("answers none when neither the log nor the column carries a figure", () => {
+    const state = deriveOrderState([ev(1, "order_placed")], null)!;
+    expect(state.refundedMinor).toBe(0);
+    expect(state.refundedMinorSource).toBe("none");
+  });
+
+  it("folds the log alone when the caller has no row in hand", () => {
+    // The replay over stored events has no column to fall back to, and an absent argument says so
+    // rather than passing a 0 that would read as a figure the row does not carry.
+    const state = deriveOrderState([ev(1, "order_placed")])!;
+    expect(state.refundedMinor).toBe(0);
+    expect(state.refundedMinorSource).toBe("none");
+  });
+
+  it("reads a snapshot written before the field as events, and a column figure as column", () => {
+    const base = {
+      version: 3,
+      status: "Confirmed",
+      deliveryStatus: null,
+      moneyState: "paid",
+      paymentTerms: "prepaid",
+      refundedMinor: 4_000,
+      committedMinor: null,
+      problemOpen: false,
+      problemResolved: false,
+      caseOpen: false,
+      wasDelivered: false,
+      wasCancelled: false,
+      unattributedAt: null,
+      unknownKinds: [],
+    };
+    // Every snapshot that could exist before this field was written from a fold that only moved the
+    // figure from events, so `events` is the truth about it rather than a flattering default.
+    expect(readOrderStateProjection(base)?.refundedMinorSource).toBe("events");
+    expect(readOrderStateProjection({ ...base, refundedMinorSource: "column" })?.refundedMinorSource).toBe("column");
+    // A value this build does not know is not a source, and the snapshot is refused rather than read
+    // with a guessed provenance.
+    expect(readOrderStateProjection({ ...base, refundedMinorSource: "guess" })).toBeNull();
+  });
+});
+
+// A stored row with no events and a figure in its column.
+//
+// The list readers price a row from its snapshot and never fold a log. This case asks what they get
+// when there is no usable snapshot and the column holds money: not a state, and not `none` either -
+// `null`, which is the documented "the columns are all there is" answer a caller falls back from.
+describe("a stored row with no events and a figure in its column", () => {
+  it("answers null rather than a money state, so the caller falls back to the columns", () => {
+    const answered = moneyStateOfStoredRow({ stateProjection: null, stateVersion: 0, refundedMinor: 12_000 });
+    expect(answered).toBeNull();
+    // The figure is not lost: the fold it would have read takes the column when it has events to
+    // fold. This is the shape a caller with a log gets, and it is why the pass above is inert rather
+    // than wrong.
+    expect(deriveOrderState([ev(1, "order_placed")], 12_000)!.moneyState).toBe("unpaid");
+    expect(deriveOrderState([ev(1, "order_placed")], 12_000)!.refundedMinor).toBe(12_000);
   });
 });

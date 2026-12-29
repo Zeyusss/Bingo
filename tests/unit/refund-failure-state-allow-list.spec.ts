@@ -42,6 +42,9 @@ const stateWith = (moneyState: MoneyFactState): DerivedOrderState => ({
   problemResolved: false,
   caseOpen: false,
   refundedMinor: 0,
+  // No event in this literal's order ever named the figure, so the provenance says so rather than
+  // claiming the log decided it: `none` is the third answer, not a missing one.
+  refundedMinorSource: "none",
   // The commitment figure this cut added to the derived state. Null, not zero: this literal
   // describes an order whose commitment was never priced, and a zero here would say something
   // the fold did not decide.

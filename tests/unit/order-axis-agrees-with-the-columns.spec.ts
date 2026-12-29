@@ -164,7 +164,7 @@ describe("the derived axis and the columns the fold projects", () => {
     // A row with no events is not "confirmed". Every axis value is a fact about an order the fold
     // has seen, and this one it has not.
     expect(deriveOrderState([])).toBeNull();
-    expect(orderStateForScreen(null, 0, [])).toBeNull();
+    expect(orderStateForScreen(null, 0, [], null)).toBeNull();
   });
 
   it("says a row with no log is the step its record shows, not its progress", () => {

@@ -99,7 +99,7 @@ describe("the state snapshot", () => {
     expect(readOrderStateProjection(withoutTheField)).toBeNull();
 
     // And the fallback answers with the ending, from the log the row still carries.
-    const state = orderStateForScreen(withoutTheField, 2, [placed, cancelled] as any);
+    const state = orderStateForScreen(withoutTheField, 2, [placed, cancelled] as any, null);
     expect(state?.wasCancelled).toBe(true);
     expect(state?.status).toBe("Cancelled");
   });
@@ -141,7 +141,7 @@ describe("the state snapshot", () => {
 
     // And the cost the guard's comment states, measured rather than asserted: the reader re-folds
     // the row's own log and the figure survives, which is what makes refusing the snapshot safe.
-    const state = orderStateForScreen(withoutTheField, 1, [committed] as any);
+    const state = orderStateForScreen(withoutTheField, 1, [committed] as any, null);
     expect(state?.committedMinor).toBe(15_000);
   });
 
@@ -236,7 +236,7 @@ describe("what a screen gets", () => {
 
   it("answers from the snapshot when its stamp is the row's version", () => {
     const snapshot = projectOrderState(null, placed, 2);
-    const state = orderStateForScreen(snapshot, 2, log);
+    const state = orderStateForScreen(snapshot, 2, log, null);
 
     // The snapshot says nothing about the packing, and it is the answer: the row is at
     // version 2 and the snapshot claims to be that fold. This is the path the seller
@@ -246,13 +246,13 @@ describe("what a screen gets", () => {
 
   it("answers from the log when the snapshot is stale, absent, or unreadable", () => {
     for (const stored of [projectOrderState(null, placed, 1), null, { version: 2 }, "nonsense"]) {
-      const state = orderStateForScreen(stored, 2, log);
+      const state = orderStateForScreen(stored, 2, log, null);
       expect(state!.deliveryStatus).toBe("Packed");
     }
   });
 
   it("answers null for a row with no log and no usable snapshot", () => {
-    expect(orderStateForScreen(null, 0, [])).toBeNull();
+    expect(orderStateForScreen(null, 0, [], null)).toBeNull();
   });
 });
 

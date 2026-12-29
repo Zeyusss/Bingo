@@ -4702,7 +4702,7 @@ export const getSellerOrders = async (
         ...orderResponse(order, orderLineView("seller")),
         orderHeadline: readHeadlineForOrder(
           order,
-          orderStateForScreen(order.stateProjection, order.stateVersion, eventsByOrder.get(order.id) ?? []),
+          orderStateForScreen(order.stateProjection, order.stateVersion, eventsByOrder.get(order.id) ?? [], order.refundedMinor ?? null),
           casesByOrder.get(order.id),
           handPaidOrders.has(order.id),
           cancellationForHeadline(eventsByOrder.get(order.id) ?? []),
@@ -5573,7 +5573,7 @@ export const getOrderDetails = async (
     // Both id types (see order-log-rows.ts): the screen folds this into the state it shows.
     const orderEventRows = await readOrderLog(prisma, orderId);
     const events = orderEventRows.map(storedHeadlineEvent);
-    const state = orderStateForScreen(order.stateProjection, order.stateVersion, events);
+    const state = orderStateForScreen(order.stateProjection, order.stateVersion, events, order.refundedMinor ?? null);
     const { cancelledBy, cancelledRefunded, cancelledCause } = cancellationForHeadline(events);
     const orderSupport: BuyerOrderSupport = mayReadSupport
       ? await readBuyerOrderSupport(
@@ -5827,6 +5827,7 @@ export const updateDeliveryStatus = async (
       (existingOrder as any).stateProjection,
       (existingOrder as any).stateVersion,
       headEvents,
+      (existingOrder as any).refundedMinor ?? null,
     );
     const headStatus = headState?.status ?? existingOrder.status;
     const headDeliveryStatus = headState?.deliveryStatus ?? existingOrder.deliveryStatus ?? "Ordered";
@@ -6126,6 +6127,7 @@ export const reverseDeliveryStep = async (
       (order as any).stateProjection,
       (order as any).stateVersion,
       (await readOrderLog(prisma, orderId)).map(storedHeadlineEvent),
+      (order as any).refundedMinor ?? null,
     );
     if (
       order.status === "Cancelled" ||
@@ -6315,6 +6317,7 @@ export const confirmDeliveryReceived = async (
       (order as any).stateProjection,
       (order as any).stateVersion,
       (await readOrderLog(prisma, orderId)).map(storedHeadlineEvent),
+      (order as any).refundedMinor ?? null,
     );
     const receivedDelivery = receivedHead?.deliveryStatus ?? order.deliveryStatus;
     if (receivedDelivery !== "Delivered") {
@@ -7079,6 +7082,7 @@ export const disputeDelivery = async (
       (order as any).stateProjection,
       (order as any).stateVersion,
       (await readOrderLog(prisma, orderId)).map(storedHeadlineEvent),
+      (order as any).refundedMinor ?? null,
     );
     const disputeDelivery = disputeHead?.deliveryStatus ?? order.deliveryStatus;
     if (disputeDelivery !== "Delivered") {
@@ -7256,7 +7260,7 @@ export const getUserOrders = async (
         // Folded once and read twice: the headline the row prints and the stage the
         // profile strip counts. Two folds of one order is two answers, which is the defect
         // this list has already paid for once.
-        const state = orderStateForScreen(order.stateProjection, order.stateVersion, eventsByOrder.get(order.id) ?? []);
+        const state = orderStateForScreen(order.stateProjection, order.stateVersion, eventsByOrder.get(order.id) ?? [], order.refundedMinor ?? null);
         return {
         ...orderResponse(order, orderListSelect("buyer")),
         // The same headline the order's own page prints, from the same function and the
@@ -7399,7 +7403,7 @@ export const getRecentOrders = async (
       const events = recentEventsByOrder.get(order.id) ?? [];
       const orderHeadline = readHeadlineForOrder(
         order,
-        orderStateForScreen(order.stateProjection, order.stateVersion, events),
+        orderStateForScreen(order.stateProjection, order.stateVersion, events, order.refundedMinor ?? null),
         recentCasesByOrder.get(order.id),
         recentHandPaid.has(order.id),
         cancellationForHeadline(events),
@@ -7619,7 +7623,7 @@ export const getAdminOrders = async (
               {
                 ...order,
                 refundSweepStopped: refundSweepStoppedBy(order),
-                state: orderStateForScreen(order.stateProjection, order.stateVersion, []),
+                state: orderStateForScreen(order.stateProjection, order.stateVersion, [], order.refundedMinor ?? null),
               },
               order.status,
             ) ?? order.status;
@@ -10051,7 +10055,7 @@ export const cancelOrder = async (
     const cancelLogEvents = (
       await readOrderLog(prisma, orderId)
     ).map(storedHeadlineEvent);
-    if (cancelledInLogRefusesCancel(orderStateForScreen(order.stateProjection, order.stateVersion, cancelLogEvents))) {
+    if (cancelledInLogRefusesCancel(orderStateForScreen(order.stateProjection, order.stateVersion, cancelLogEvents, order.refundedMinor ?? null))) {
       return sendApiError(res, 409, "This order is already cancelled.");
     }
 

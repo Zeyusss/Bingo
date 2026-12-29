@@ -44,8 +44,17 @@ import { stringKeyedOrderIds, withShopScope } from "@packages/utils/shop-scoped-
  * log only when the snapshot cannot prove it is current, which for a list means "the columns are
  * all there is", exactly where these readers were before the snapshot existed.
  */
-const stateOfRow = (order: { stateProjection?: unknown; stateVersion?: unknown }) =>
-  orderStateForScreen(order.stateProjection, order.stateVersion, []);
+const stateOfRow = (order: {
+  stateProjection?: unknown;
+  stateVersion?: unknown;
+  /**
+   * The row's refund figure. A list row whose snapshot is missing or stale falls back to the log,
+   * which these readers never load - so the column is the only figure there is, and reading the
+   * fold without it answers 0 over money that moved.
+   */
+  refundedMinor?: number | null;
+}) =>
+  orderStateForScreen(order.stateProjection, order.stateVersion, [], order.refundedMinor ?? null);
 
 /** The unattributed mark as the rest of the money code reads it: the column, then the fold. */
 const markedUnattributed = (order: {
@@ -691,7 +700,7 @@ export async function fetchShopRecentOrders(sellerId: string, limit = 5) {
 
   return orders.map((order) => {
     const events = eventsByOrder.get(order.id) ?? [];
-    const state = orderStateForScreen(order.stateProjection, order.stateVersion, events);
+    const state = orderStateForScreen(order.stateProjection, order.stateVersion, events, order.refundedMinor ?? null);
     const orderHeadline = readHeadlineForOrder(
       order,
       state,

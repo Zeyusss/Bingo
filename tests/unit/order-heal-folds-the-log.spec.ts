@@ -41,6 +41,12 @@ const staleSnapshot: OrderStateProjection = {
   moneyState: "unpaid",
   paymentTerms: null,
   refundedMinor: 0,
+  // A projection literal has to name every field the reader requires, provenance included. This
+  // one names the fold's answer, because the order it describes was placed and nothing else: the
+  // log decided the zero. What the parser does with a snapshot written before the field existed is
+  // a separate case in order-projection.spec.ts, and the heal path below never reads this field -
+  // it folds the log, then seeds the column.
+  refundedMinorSource: "events",
   problemOpen: false,
   problemResolved: false,
   caseOpen: false,
@@ -53,13 +59,20 @@ const staleSnapshot: OrderStateProjection = {
   unknownKinds: [],
 };
 
-const writer = (snapshot: unknown, version: number | null = 1) => {
+const writer = (
+  snapshot: unknown,
+  version: number | null = 1,
+  refundedMinor: number | null = null,
+  // The log the fake database answers with. A case about a log of its own passes one; the rest fold
+  // the module-level `log`.
+  events: any[] = log,
+) => {
   const created: any[] = [];
   const updates: any[] = [];
   const db: any = asTransactionHandle({
     orders: {
       findUnique: async (args: any) => {
-        const row: Record<string, any> = { stateVersion: version, stateProjection: snapshot, lastEventAt: at };
+        const row: Record<string, any> = { stateVersion: version, stateProjection: snapshot, lastEventAt: at, refundedMinor };
         const select = args?.select;
         if (!select) return row;
         const out: Record<string, any> = {};
@@ -74,7 +87,7 @@ const writer = (snapshot: unknown, version: number | null = 1) => {
     // The helper keys its store by order id, so the seed names the order this spec writes to.
     $runCommandRaw: rawCommandDouble({ o1: version ?? 0 }),
     order_events: {
-      findMany: async () => log,
+      findMany: async () => events,
       findUnique: async () => null,
       create: async (args: any) => {
         created.push(args.data);
@@ -109,7 +122,7 @@ it("stamps the log's own answer on a healed row, so the screen does not read a s
   // The screen's own answer, not an internal field: the snapshot the heal wrote, read the way
   // `orderStateForScreen` reads it, is the same state the log folds to - paid, delivered, and the
   // headline the fold chooses.
-  const shown = orderStateForScreen(written, written.version, log as any);
+  const shown = orderStateForScreen(written, written.version, log as any, null);
   expect(shown).toEqual(deriveOrderState(logWithTheWrite as any));
   expect(shown?.moneyState).toBe("paid");
   expect(shown?.wasDelivered).toBe(true);
@@ -155,8 +168,114 @@ it("heals the same way on the writer that records only the event", async () => {
 
   expect(out).toEqual({ count: 1, seq: 5 });
   const written = updates[0].data.stateProjection;
-  const shown = orderStateForScreen(written, written.version, log as any);
+  const shown = orderStateForScreen(written, written.version, log as any, null);
   expect(shown).toEqual(deriveOrderState(logWithTheWrite as any));
   expect(shown?.moneyState).toBe("paid");
   expect(shown?.wasDelivered).toBe(true);
+});
+
+it("stamps the row's answer on a healed row whose log never named the figure", async () => {
+  // The decision this case exists to hold: a heal stamps the ROW's answer, not the log's. The log
+  // here never speaks about the refund figure and the row's column carries 120.00, so a heal that
+  // stamped the log's answer would write 0 onto a row whose column holds a real number - the heal
+  // manufacturing the exact defect it was called to remove, and worse than the stale snapshot
+  // because it looks freshly computed. The provenance is what makes the answer unambiguous.
+  const { db, updates } = writer(staleSnapshot, 1, 12_000);
+  const out = await append(db);
+
+  expect(out).toEqual({ count: 1, seq: 5 });
+  const written = updates[0].data.stateProjection;
+  expect(written.refundedMinor).toBe(12_000);
+  expect(written.refundedMinorSource).toBe("column");
+
+  // And the screen reading that snapshot answers the same figure with the same provenance, rather
+  // than folding to 0 over money that moved.
+  const shown = orderStateForScreen(written, written.version, log as any, 12_000);
+  expect(shown?.refundedMinor).toBe(12_000);
+  expect(shown?.refundedMinorSource).toBe("column");
+});
+
+it("stamps the row's answer on a log-only heal too, so neither writer manufactures a zero", async () => {
+  // The second writer's heal is the one a fix aimed at the first would miss: `recordOrderEventOnly`
+  // has its own fold base and its own seed. The log is silent about the figure here and the row's
+  // column holds 120.00, so a heal that stamped the log's answer alone would write 0 over money
+  // that moved, at a version the screen trusts.
+  const { db, updates } = writer(staleSnapshot, 1, 12_000);
+  const out = await recordOrderEventOnly(db, {
+    orderId: "o1",
+    kind: "packed",
+    actorType: "seller",
+    discriminator: "pack-1",
+  } as any);
+
+  expect(out).toEqual({ count: 1, seq: 5 });
+  const written = updates[0].data.stateProjection;
+  expect(written.refundedMinor).toBe(12_000);
+  expect(written.refundedMinorSource).toBe("column");
+});
+
+it("writes the same word the read path folds, when the arm that picks it reads the figure", async () => {
+  // `chargeback_won` decides `moneyState` from `refundedMinor` as it stands when the arm runs. A row
+  // whose figure came from the column carries that figure in its snapshot, and on the read path the
+  // column arrives after the arm has run - so the arm sees the log's own figure. A writer that
+  // handed it the snapshot's column figure would answer the same row with a different word, and the
+  // snapshot is what every later reader trusts. The two paths are asserted against each other rather
+  // than against a literal, because agreeing is the property.
+  const placed = [
+    { orderId: "o1", seq: 1, kind: "order_placed", actorType: "buyer", at: new Date("2026-12-01"), data: null },
+  ];
+  const fromTheColumn = { ...staleSnapshot, refundedMinor: 30_000, refundedMinorSource: "column" as const };
+  const { db, updates } = writer(fromTheColumn, 1, 30_000, placed);
+
+  const out = await recordOrderEvent(
+    db,
+    { orderId: "o1", kind: "chargeback_won", actorType: "system", discriminator: "cb-1" } as any,
+    { where: { id: "o1" }, data: {} },
+  );
+  expect(out).toEqual({ count: 1, seq: 2 });
+
+  const written = updates[0].data.stateProjection;
+  const read = deriveOrderState(
+    [...placed, { orderId: "o1", seq: 2, kind: "chargeback_won", actorType: "system", at, data: null }] as any,
+    30_000,
+  );
+  expect(written.moneyState).toBe(read?.moneyState);
+  expect(written.refundedMinor).toBe(read?.refundedMinor);
+  expect(written.refundedMinorSource).toBe(read?.refundedMinorSource);
+  expect(written.moneyState).toBe("paid");
+});
+
+it("keeps the facts the log never determined when it re-reads the base from the log", async () => {
+  // The base is re-read from the log for ONE reason: a movement arm must not be handed the column's
+  // figure. Everything else the row holds has to survive that, and the log alone cannot answer for a
+  // field no event ever determined - a case that is open, a problem a person raised, a commitment
+  // made by a path that appends nothing. So the re-read takes the fold's figure and nothing else.
+  const placed = [
+    { orderId: "o1", seq: 1, kind: "order_placed", actorType: "buyer", at: new Date("2026-12-01"), data: null },
+  ];
+  const carried = {
+    ...staleSnapshot,
+    refundedMinor: 30_000,
+    refundedMinorSource: "column" as const,
+    problemOpen: true,
+    caseOpen: true,
+    committedMinor: 5_000,
+  };
+  const { db, updates } = writer(carried, 1, 30_000, placed);
+
+  await recordOrderEvent(
+    db,
+    { orderId: "o1", kind: "chargeback_won", actorType: "system", discriminator: "cb-9" } as any,
+    { where: { id: "o1" }, data: {} },
+  );
+
+  const written = updates[0].data.stateProjection;
+  // The facts the log never determined are the snapshot's, untouched.
+  expect(written.problemOpen).toBe(true);
+  expect(written.caseOpen).toBe(true);
+  expect(written.committedMinor).toBe(5_000);
+  // And the figure is the log's answer with the column's provenance, not a blank.
+  expect(written.refundedMinor).toBe(30_000);
+  expect(written.refundedMinorSource).toBe("column");
+  expect(written.moneyState).toBe("paid");
 });
