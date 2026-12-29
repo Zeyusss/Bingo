@@ -161,6 +161,7 @@ import {
   REFUND_PROVIDER_UNREAD_NOTE,
   REFUND_PROVIDER_REFUSED_NOTE,
 } from "../../utils/processRefund";
+import { manualReasonHasNoState } from "@packages/utils/refund-manual-reason";
 import {
   buyerRefundCopy,
   handPayoutRecordedCopy,
@@ -6738,15 +6739,18 @@ export const resolveDeliveryDispute = async (
         refundMessage = result?.message;
         refundManualReason = result?.manualReason ?? null;
         // The send's own answer, in the vocabulary the column takes: the provider paid it out, or it
-        // took the refund and has not paid it out yet. Anything else on this arm is a `manualReason`,
-        // which is a different fact and leaves the reading null.
+        // took the refund and has not paid it out yet.
         if (result?.refunded) refundProviderStateWritten = "succeeded";
         else if (result?.pending) refundProviderStateWritten = "inflight";
-        // A refused CHECK, not a refused send: `provider-unreadable-permanent` is written by the
-        // pre-flight `refunds.list` read answering permanently - a refused key, an invalid request.
-        // Nothing was sent on this arm. It stays as a writer because the fact is real (the provider
-        // would not even be asked), but the arm the column's own comment describes - an attempt
-        // made, an answer given, no money sent - arrives as a throw and is read in the catch below.
+        // Every other result is a `manualReason`, and the reading follows whether the provider was
+        // asked. The reasons that mean it was asked and gave no usable state - it could not be read
+        // now or for good, or the answer could not be attributed to this order - are
+        // `MANUAL_REASONS_WITHOUT_A_STATE` in `packages/utils/refund-manual-reason.ts`, the one place
+        // that answers it: the sweep's `providerStateOnHandOver` reads the same table. `unknown` is what it writes for
+        // them, and it is dated by the write below. The rest leave null, and null says nobody asked,
+        // which is true of `provider-refused-send` (an answer about the send, not the refund's
+        // state) and of `no-provider` (nobody was asked).
+        else if (manualReasonHasNoState(result?.manualReason)) refundProviderStateWritten = "unknown";
       } catch (refundError) {
         logger.error(`Dispute refund failed for order ${order.id}: ${(refundError as Error)?.message}`);
         // The send's own refusal is a throw, not a result, so the `manualReason` read above never
@@ -10392,6 +10396,13 @@ export const cancelOrder = async (
                 // stays null because no send was refused; this column is how a reader can tell the
                 // two apart without inferring anything from an absence.
                 refundRefusalKind: "refused_check",
+                // The provider WAS asked: this arm exists because `refunds.list` answered. So the
+                // reading is `unknown` and it is dated, the same answer the sweep writes for the
+                // same response (`providerStateOnHandOver`, settle-pending-refund.ts:694) and the
+                // same one the record write below gives the returned spelling of this reason. Null
+                // here said nobody asked, which is the opposite of what this arm knows.
+                refundProviderState: "unknown",
+                refundProviderReadAt: new Date(),
                 ...(refusedQueued.owedMinor === null || !isSendableRefundMinor(refusedQueued.owedMinor)
                   ? { refundOwedMinor: null, refundOwedSource: null, refundSettledBaseMinor: null }
                   : {
@@ -11042,9 +11053,24 @@ export const cancelOrder = async (
       // probe above is the only arm that read the provider itself; a send that answered answers by
       // its own result. Nothing is written when neither happened - a reason says why a person is
       // needed, not what the provider holds.
+      //
+      // The exception is a reason that means the provider was ASKED and gave no usable state. The
+      // send returns `manual` with one of those when its own pre-flight `refunds.list` did not answer
+      // (processRefund.ts:358-405) - a return rather than a throw, so the catch above, and its own
+      // check, never run and the row lands here. Null would say nobody asked, which is the opposite.
+      // The list is `MANUAL_REASONS_WITHOUT_A_STATE` in `packages/utils/refund-manual-reason.ts`, the
+      // one place that answers this: the sweep's `providerStateOnHandOver` reads the same table, so
+      // the doors cannot answer one provider reading differently. A read time is written with it because the write below
+      // dates every non-null reading. None of these is a refusal, so `refusalKind` stays null.
       const providerReading =
         refundProviderStateRead ??
-        (refundResult?.refunded ? "succeeded" : refundResult?.pending ? "inflight" : null);
+        (refundResult?.refunded
+          ? "succeeded"
+          : refundResult?.pending
+            ? "inflight"
+            : refundStatus === "manual" && manualReasonHasNoState(manualReason)
+              ? "unknown"
+              : null);
       if (!refundStatus) return { refundStatus, refundProviderRefusedAt: refusedAt, refundRefusalKind: refusalKind };
       if (!totalReadsAsMoney) {
         return {

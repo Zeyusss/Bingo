@@ -548,6 +548,70 @@ describe("a card order cancelled for the buyer", () => {
     expect(res.json.mock.calls[0][0]).toMatchObject({ resolution: "cancel-refund", refundStatus: "refunded" });
   });
 
+  it("writes the provider's reading as unknown when the pre-flight could not read it", async () => {
+    // The returned arm of this door. `processRefund` catches its own pre-flight `refunds.list`
+    // failure and returns `manual` / `provider-unreadable` rather than throwing, so the probe in the
+    // catch never runs and the row is written from the result. The reading is `unknown` - the
+    // provider was asked and gave no state - which is what the sweep writes for the same answer and
+    // what the cancel door writes for it. Before this it was null, and null says nobody asked.
+    mockProcessRefund.mockResolvedValue({
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "provider-unreadable",
+      message: "The payment provider could not be read, so no refund was sent; a person has to check the provider and settle it.",
+    });
+
+    await run("cancel-refund", card);
+
+    expect(refundRecordData()).toMatchObject({
+      refundStatus: "manual",
+      refundProviderState: "unknown",
+      refundProviderReadAt: expect.any(Date),
+      refundRefusalKind: null,
+    });
+  });
+
+  it("writes the provider's reading as unknown when a live refund's share could not be attributed", async () => {
+    // `provider-partial` on this door: the same list the cancel door reads, so the same reading.
+    mockProcessRefund.mockResolvedValue({
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "provider-partial",
+      message: "A refund at the provider could not be attributed to this order, so a person has to settle it.",
+    });
+
+    await run("cancel-refund", card);
+
+    expect(refundRecordData()).toMatchObject({
+      refundStatus: "manual",
+      refundProviderState: "unknown",
+      refundProviderReadAt: expect.any(Date),
+      refundRefusalKind: null,
+    });
+  });
+
+  it("writes the provider's reading as unknown when its answer could not be attributed to any order", async () => {
+    // `provider-unattributable`, the fourth reason in the list, on the second door.
+    mockProcessRefund.mockResolvedValue({
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "provider-unattributable",
+      message: "The provider's refunds could not be attributed to any order, so a person has to settle it.",
+    });
+
+    await run("cancel-refund", card);
+
+    expect(refundRecordData()).toMatchObject({
+      refundStatus: "manual",
+      refundProviderState: "unknown",
+      refundProviderReadAt: expect.any(Date),
+      refundRefusalKind: null,
+    });
+  });
+
   it("hands the settled refund to the wallet's writer, so the seller's earning comes back out", async () => {
     await run("cancel-refund", card);
 
@@ -689,8 +753,10 @@ describe("a card order cancelled for the buyer", () => {
       // The kind this route can name: the refusal arrived as a throw from the send, so the row says
       // which refusal it carries instead of leaving a reader to infer it from the stamp.
       refundRefusalKind: "refused_send",
-      // The provider's last reading, written with the status even on this arm: it holds a reason
-      // rather than a state, so the reading is null - and null is a reading too, it says nobody asked.
+      // The provider's last reading: a refused SEND is an answer about the send, not a state it
+      // reported for this refund, and nothing read the refund itself. Null is the reading that says
+      // no state was read - and on this arm that is true, which it was not on the refused-check arm
+      // below.
       refundProviderState: null,
       refundProviderReadAt: null,
     });
@@ -753,10 +819,12 @@ describe("a card order cancelled for the buyer", () => {
       // operator's caveat are both silent on a row where a person has to read the provider before
       // paying. The sweep and the cancel door write the same value for the same answer.
       refundRefusalKind: "refused_check",
-      // The provider's last reading, written with the status even on this arm: it holds a reason
-      // rather than a state, so the reading is null - and null is a reading too, it says nobody asked.
-      refundProviderState: null,
-      refundProviderReadAt: null,
+      // The provider's last reading, written with the status even on this arm. This arm exists
+      // because `refunds.list` answered, so the provider WAS asked and gave no state: `unknown`, and
+      // dated. It used to be null here, with the comment above calling that "nobody asked" - which
+      // was false on the one arm whose whole existence is that somebody asked and was refused.
+      refundProviderState: "unknown",
+      refundProviderReadAt: expect.any(Date),
     });
   });
 
