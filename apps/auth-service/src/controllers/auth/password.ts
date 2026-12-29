@@ -436,7 +436,8 @@ export const reAuthSeller = async (req: any, res: Response, next: NextFunction) 
     await recordRecentAuth(session);
     return res.status(200).json({
       success: true,
-      message: "Confirmed. You can change your payout details for the next 15 minutes.",
+      message:
+        "Confirmed. For the next 15 minutes this session can change where this shop's money is sent, and mark an order delivered or close it as never collected.",
     });
   } catch (error) {
     return next(error);

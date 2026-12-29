@@ -29,9 +29,32 @@ export const REAUTH_ENDPOINT = "/api/re-auth-seller";
  * Fifteen minutes is RECENT_AUTH_TTL_SECONDS (packages/libs/auth/recent-reauth.ts), and
  * "this browser" is the session the marker is keyed by - a confirmation in one tab does not
  * unlock another device.
+ *
+ * It names the marker's coverage in two groups rather than the action the seller was stopped
+ * on, because one marker covers six doors and the seller is entitled to see all of them: the
+ * four that move where the money goes (adding or changing a payout destination, requesting a
+ * withdrawal, cancelling one) and the two order steps that move it (marking an order
+ * delivered, closing one as never collected). This sentence used to list only the first group
+ * and close with "Nothing else changes", which was false over the delivery step and the COD
+ * write-off - a seller confirming to mark a parcel delivered was told, in the same dialog,
+ * that nothing but a payout destination had changed.
+ *
+ * The specific action stays the route's sentence, rendered above this one
+ * (requireRecentReauthSaying): this paragraph is the coverage, and its last clause says which of
+ * the listed actions the seller was actually stopped on, so the delivery door reads an ask and a
+ * list rather than the same sentence twice.
  */
 export const REAUTH_UNLOCK_SENTENCE =
-  "This is checked against your account once, and it counts for 15 minutes for this session only. It unlocks the places your money can be sent: adding or changing a payout destination, requesting a withdrawal, and cancelling one. Nothing else changes.";
+  "This is checked against your account once, and it counts for 15 minutes for this session only. While it lasts it covers two kinds of action: where this shop's money is sent (adding, changing or removing a payout destination, requesting a withdrawal, cancelling one), and the order steps that release or write off that money (marking an order delivered, closing one as never collected).";
+
+/**
+ * The clause that points at the route's own sentence.
+ *
+ * Rendered only when that sentence is there to point at. It is not part of the paragraph above
+ * because the paragraph is also the answer to a refusal that arrived with no sentence, and on
+ * that path "the line above names the one you were asked for" would name nothing.
+ */
+export const REAUTH_UNLOCK_CLAUSE = "The line above names the one you were asked for.";
 
 /**
  * The sentence the seller reads when the check did not pass.
@@ -130,12 +153,14 @@ const ReauthPrompt = () => {
               Confirm your password
             </h2>
             <p className="mt-1 text-sm text-gray-600">
-              {state.reason ?? "Confirm your password before changing where your money is sent."}
+              {state.reason ?? "Confirm your password to continue."}
             </p>
           </div>
         </div>
 
-        <p className="mt-3 text-xs leading-relaxed text-gray-500">{REAUTH_UNLOCK_SENTENCE}</p>
+        <p className="mt-3 text-xs leading-relaxed text-gray-500">
+          {state.reason ? `${REAUTH_UNLOCK_SENTENCE} ${REAUTH_UNLOCK_CLAUSE}` : REAUTH_UNLOCK_SENTENCE}
+        </p>
 
         <form onSubmit={submit} className="mt-4">
           <label htmlFor="reauth-password" className="text-sm font-medium text-gray-700">
