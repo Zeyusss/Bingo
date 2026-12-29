@@ -55,7 +55,12 @@ export type BuyerRefundState =
   // A row the provider refused outright. Not a stored status - `manual_refused` is derived from the
   // status plus the stamp - but a buyer has to hear it as its own fact, because the generic hand-over
   // words read as a choice rather than as the fallback it is.
-  | "manual_refused";
+  | "manual_refused"
+  // A row whose refund was never sent because the provider's own record could not be read. The
+  // refusal arm's sentence says "the provider refused our request", and on this arm nothing was
+  // asked: the request that failed was ours to read their record. A buyer waiting for money is
+  // told the platform was refused when the platform never asked.
+  | "manual_unchecked";
 
 // The promise a manual refund makes, in each voice, in one place: the buyer's
 // notification, the seller's line and the dispute notice, which goes to both,
@@ -345,6 +350,15 @@ export const buyerRefundCopy: Record<
           // The record cannot name the rail either - see cashRefundSentence above - so the sentence
           // says who pays and what will not appear on the card.
           `${openingClause(options)}. ${MANUAL_REFUND_PROMISE_BUYER} Our team pays these back by hand rather than through your payment method.`,
+  }),
+
+  manual_unchecked: (options) => ({
+    // The same title as the refusal arm, because it is true of both facts: a person has to look at
+    // this refund. The sentence is not the refusal's. Nothing was sent on this arm, so "the provider
+    // refused our request" attributes a refusal to a request that was never made - what failed was
+    // our read of the provider's own record, and asking again will not change it.
+    title: "Your refund needs a person",
+    message: `${openingClause(options)}. We could not read your payment provider's record of this refund, and asking again will not change that. We cannot yet say whether the money has already gone back; nothing automatic will send it, and a person will check before anything is paid.`,
   }),
 
   manual_refused: (options) => ({

@@ -1417,6 +1417,21 @@ describe("a provider record that cannot be read, permanently", () => {
     expect(listed).toContain(manualWrite.data.refundStatus);
     expect(manualWrite.data.refundProviderRefusedAt).toEqual(expect.any(Date));
   });
+
+  it("tells the buyer the provider's record could not be read, not that a refund was refused", async () => {
+    // The refusal sentence says "The provider refused our request". On this arm no refund was ever
+    // sent: the request that failed was this pass reading the provider's own record. A buyer waiting
+    // for money read a refusal the platform never received.
+    const deps = makeDeps({ refundAlreadyIssued: jest.fn().mockResolvedValue("provider-unreadable-permanent") });
+
+    await settlePendingRefund(makeOrder(), deps);
+
+    const [message] = messages(deps);
+    expect(message).toContain("could not read your payment provider's record");
+    expect(message).not.toContain("refused our request");
+    // The title is the one that is true of both facts, and it does not change with the sentence.
+    expect(titles(deps)).toEqual(["Your refund needs a person"]);
+  });
 });
 
 // A provider nobody could read is a question, not a settlement.

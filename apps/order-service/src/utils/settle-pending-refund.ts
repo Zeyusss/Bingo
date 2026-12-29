@@ -1260,9 +1260,11 @@ export const settlePendingRefund = async (
     deps.logger.error(
       `[order-lifecycle] Order ${order.id} is Cancelled with a pending refund whose provider record could not be read (a permanent failure, not an outage); nothing was sent, nothing is retried, and a person has to send it.`,
     );
-    // The refusal sentence, not the "still confirming" one: the provider answered and no sweep will ask
-    // again, so a buyer told the refund is being watched is being told something untrue.
-    await notifyBuyer('manual_refused');
+    // Its own state, not the refusal's: the provider answered nothing about a refund, because no
+    // refund was sent - what failed was this pass's read of their record. The refusal sentence says
+    // "the provider refused our request", which on this arm attributes a refusal to a request that
+    // was never made, to a buyer who is waiting for money.
+    await notifyBuyer('manual_unchecked');
     return { state: 'manual' };
   }
 

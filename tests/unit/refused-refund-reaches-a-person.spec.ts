@@ -14,7 +14,10 @@
 //     rather than after a day;
 //   - a second pass does not overwrite the note (the conditional write loses, and nothing is written);
 //   - the hand-over arm keeps a stamp the row arrived with, and the note that belongs to it;
-//   - the buyer hears the refusal sentence, not the "still confirming" one.
+//   - the buyer hears that the provider's record could not be read, not that a refund was refused
+//     and not the "still confirming" one. The refusal sentence says "the provider refused our
+//     request", and on this arm no refund was ever sent: the request that failed was this pass
+//     reading the provider's record.
 //
 // Not held here: the queue route itself. Driving `getRefundsNeedingAttention` needs the shop/seller/user
 // chain its include requires, which is a fixture the row's own measurement built separately; what this
@@ -286,7 +289,7 @@ it("keeps a stamp the row arrived with at the nothing-to-refund hand-off, and wr
   expect(write.data.refundNote).toBe(PROVIDER_REFUSED_REFUND_NOTE);
 });
 
-it("tells the buyer the provider refused, not that the refund is still being confirmed", async () => {
+it("tells the buyer the provider's record could not be read, not that a refund was refused", async () => {
   const deps = makeDeps();
   await settlePendingRefund(order() as any, deps as any);
 
@@ -294,8 +297,13 @@ it("tells the buyer the provider refused, not that the refund is still being con
   // already gone back, and the sentence below disclaims exactly that claim. The title is the one
   // true of both facts, and it is the same word the order list prints for this row.
   expect(titles(deps)).toContain("Your refund needs a person");
-  expect(messages(deps).join("\n")).toContain(HAND_REFUND_OWED_AFTER_PROVIDER_REFUSAL_SENTENCE);
+  const said = messages(deps).join("\n");
+  // The sentence this arm used to send: it says the provider refused our request, and on this arm
+  // nothing was asked of it. What failed was our read of their record, which is what the buyer is
+  // told now - the sentence is the arm's own, not the send refusal's.
+  expect(said).toContain("could not read your payment provider's record");
+  expect(said).not.toContain(HAND_REFUND_OWED_AFTER_PROVIDER_REFUSAL_SENTENCE);
   // The sentence that was false here: the provider answered, and no sweep asks again.
-  expect(messages(deps).join("\n")).not.toContain(REFUND_PENDING_SENTENCE);
+  expect(said).not.toContain(REFUND_PENDING_SENTENCE);
   expect(titles(deps)).not.toContain("We are still confirming your refund");
 });
