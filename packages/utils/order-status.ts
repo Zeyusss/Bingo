@@ -307,7 +307,21 @@ export const netRevenueOf = (order: {
   refundStatus: string | null;
   refundUnattributedAt: Date | string | null;
   refundSettledMinor: number | null;
-}): number => {
+}, /**
+   * What the order's own log says moved, when the caller holds a fold: `settledRefundOfStoredRow`'s
+   * answer, or null when there is no fold in hand.
+   *
+   * A second parameter rather than a field of the object above, because that object's fields are
+   * required on purpose - an optional one collapses "the caller did not select this column" into
+   * "the row holds nothing". This is a different kind of input: a fold the caller either has or does
+   * not, and null says which.
+   *
+   * It is read on the `refunded` arm only, and only in place of the column: the column is capped at
+   * the order's total, so on an order refunded past its value it stops short of the money that went
+   * back, and revenue priced from it keeps money the shop returned. The fold's figure is the sum of
+   * `refund_settled` amounts, which is exactly what left.
+   */
+settledFromFoldMinor: number | null = null): number => {
   const total = Number(order.total ?? 0);
   const recorded = order.refundedMinor ?? null;
   const settled = order.refundSettledMinor ?? null;
@@ -326,7 +340,12 @@ export const netRevenueOf = (order: {
   // It is also what every row written before the column was read by, so those rows keep
   // the answer they always had: nothing on them says which of their refunds were partials.
   if (order.refundStatus === "refunded") {
-    return recorded === null ? 0 : total - recorded / 100;
+    // The fold first, when the caller has one: the column is capped at the order's total, so a
+    // refund that settled past it leaves the column short of the money that went back and the
+    // order reading as revenue it did not keep. The column is the fallback, not the other way
+    // round: a row with no snapshot is priced exactly as it was before.
+    const figure = settledFromFoldMinor ?? recorded;
+    return figure === null ? 0 : total - figure / 100;
   }
 
   // What actually left, when the row carries it. This is the field that says money moved
@@ -374,8 +393,12 @@ export const netRevenueOf = (order: {
  *     is silent is exactly where the columns are allowed to speak, and `columnsSpeakForMoney`
  *     already owns that decision for the readers that ask "did money arrive".
  *
- * The direction is down, toward 0, and only ever down: this can lower an overstated column figure,
- * never raise one. A figure that reads high is the one that misleads a seller about what they kept.
+ * The direction is down, and it can now go past 0: this lowers an overstated column figure and never
+ * raises one, and on a row the fold prices higher than the column - a refund that settled past the
+ * order's total, where the column is capped at the total - the figure goes negative. That is not an
+ * accident of arithmetic to be clamped away: money went out that the shop never took, and a seller
+ * reading 0 there is being told they kept money they gave back. A figure that reads high is the one
+ * that misleads a seller about what they kept.
  */
 export const revenueOf = (
   order: {
@@ -386,6 +409,7 @@ export const revenueOf = (
     refundSettledMinor: number | null;
   },
   moneyState: string | null | undefined,
+  settledFromFoldMinor: number | null = null,
 ): number => {
   // The fields by name, for the same reason as the call below: a callee handed the row it inspects
   // cannot be seen to read any of it.
@@ -395,7 +419,7 @@ export const revenueOf = (
     refundStatus: order.refundStatus,
     refundUnattributedAt: order.refundUnattributedAt,
     refundSettledMinor: order.refundSettledMinor,
-  });
+  }, settledFromFoldMinor);
   const fold = String(moneyState ?? "");
   if (fold !== "refunded" && fold !== "partly_refunded") return priced;
   const columnPricesARefund =

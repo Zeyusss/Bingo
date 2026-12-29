@@ -55,7 +55,7 @@
 // The remedy for such a row is a backfill, not a second definition of the fee
 // computed at render time.
 import { revenueOf } from "./order-status";
-import { moneyStateOfStoredRow } from "./order-state";
+import { moneyStateOfStoredRow, settledRefundOfStoredRow } from "./order-state";
 import { isCashOnDelivery } from "./payment-method";
 
 export type OrderMoney = {
@@ -182,7 +182,11 @@ export const orderMoneyOf = (order: {
   stateProjection?: unknown;
   stateVersion?: unknown;
 }): OrderMoney => {
-  const netRevenue = revenueOf(order, moneyStateOfStoredRow(order));
+  // The fold's settled figure rides beside the fold's money state, from the same snapshot: the
+  // seller's earning and the clawback sized from it must price the money that went back, and the
+  // column is capped at the order's total. A row with no snapshot answers null here and is priced
+  // from the column exactly as it was before.
+  const netRevenue = revenueOf(order, moneyStateOfStoredRow(order), settledRefundOfStoredRow(order));
   const totalMinor = totalMinorOf(order.total);
   const feeMinor = recordedFeeMinor(order, Math.round(netRevenue * 100), totalMinor);
   const platformFee = feeMinor === null ? null : feeMinor / 100;

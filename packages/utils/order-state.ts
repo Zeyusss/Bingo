@@ -1474,6 +1474,31 @@ export const moneyStateOfStoredRow = (row: {
   refundedMinor?: number | null;
 }): string | null => orderStateForScreen(row.stateProjection, row.stateVersion, [], row.refundedMinor ?? null)?.moneyState ?? null;
 
+/**
+ * The settled refund figure the row's own fold carries: money that MOVED, not money committed.
+ *
+ * The seller's money readers price from `orders.refundedMinor`, which is the commitment column, and
+ * the writers cap it at the order's total. A refund that settled past the total therefore leaves the
+ * column short of the money that actually went back, and a reader holding only the columns prices the
+ * order as keeping money it gave back. The fold keeps the settled sum under its own `refundedMinor`,
+ * and this is that figure, read from the same stored snapshot `moneyStateOfStoredRow` reads.
+ *
+ * Null means "no fold in hand", and that is a different statement from zero: a row with no snapshot,
+ * or one whose fold carried the column's figure rather than an event's, cannot answer this, and the
+ * caller prices from the column exactly as it did before. Only a fold that an event moved counts -
+ * `refundedMinorSource === "events"` - because a fold whose source is the column is carrying the
+ * commitment figure under the settled name, which is the confusion this reader exists to avoid.
+ */
+export const settledRefundOfStoredRow = (row: {
+  stateProjection?: unknown;
+  stateVersion?: unknown;
+  refundedMinor?: number | null;
+}): number | null => {
+  const state = orderStateForScreen(row.stateProjection, row.stateVersion, [], row.refundedMinor ?? null);
+  if (!state || state.refundedMinorSource !== "events") return null;
+  return Math.max(0, Math.round(Number(state.refundedMinor ?? 0)));
+};
+
 export const orderStateForScreen = (
   storedProjection: unknown,
   stateVersion: unknown,
