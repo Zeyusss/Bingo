@@ -105,6 +105,14 @@ export const ORDER_LEDGER_SELECT = {
   refundSettledMinor: true,
   refundStatus: true,
   refundUnattributedAt: true,
+  // The order's fold, which is the only place the money that MOVED survives a capped column:
+  // `refundedMinor` stops at the order's total, so a refund that settled past it leaves the column
+  // short, and the earning this planner turns into a wallet row - and the reversal sized from it -
+  // would be short by the same amount. `sellerEarningMinorOf` prices from the fold when the row
+  // carries one, so the select is what decides whether it can. `settledViewOf` spreads its subject,
+  // so both fields ride through to the reversal and to the `stillOwed` read below unchanged.
+  stateProjection: true,
+  stateVersion: true,
   fundsHeldBy: true,
   // The loss a person recorded on the order. The chargeback debit is derived from it
   // as well as from the disputed status, so a sync that cannot see it writes nothing.

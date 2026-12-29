@@ -18,6 +18,7 @@ jest.mock("@packages/libs/prisma", () => ({
 import { ORDER_LEDGER_SELECT } from "../../apps/order-service/src/utils/seller-ledger-write";
 import {
   earningEntryFor,
+  reversalEntryFor,
   sellerEarningMinorOf,
   type OrderForLedger,
 } from "../../packages/utils/seller-ledger";
@@ -72,6 +73,62 @@ describe("the projection the ledger queries with", () => {
     const row = project(waivedOrder(), withoutMarker);
     expect(sellerEarningMinorOf(row)).toBeNull();
     expect(earningEntryFor(row)).toBeNull();
+  });
+
+  it("selects the fold, so a refund that settled past the total is clawed back in full", () => {
+    // The shape the refund-column cap produces: 800.00 charged, 900.00 settled, the column stopped
+    // at the order's total. The earning credit is the 800.00 the order was worth; the reversal has
+    // to take back the 900.00 that moved, or the shop keeps 100.00 it gave back. `refundedMinor`
+    // alone cannot say that, and the fold can.
+    expect(ORDER_LEDGER_SELECT.stateProjection).toBe(true);
+    expect(ORDER_LEDGER_SELECT.stateVersion).toBe(true);
+
+    const overRefunded = {
+      ...waivedOrder(),
+      total: 800,
+      refundedMinor: 80_000,
+      refundSettledMinor: 90_000,
+      refundStatus: "refunded",
+      stateVersion: 3,
+      stateProjection: {
+        status: "Paid",
+        deliveryStatus: "Delivered",
+        moneyState: "refunded",
+        paymentTerms: null,
+        refundedMinor: 90_000,
+        refundedMinorSource: "events",
+        committedMinor: null,
+        problemOpen: false,
+        problemResolved: false,
+        caseOpen: false,
+        wasDelivered: true,
+        wasCancelled: false,
+        unattributedAt: null,
+        unknownKinds: [],
+        version: 3,
+      },
+    };
+
+    const row = project(overRefunded, ORDER_LEDGER_SELECT);
+    // 800.00 charged and 900.00 given back: the order kept -100.00.
+    expect(sellerEarningMinorOf(row)).toBe(-10_000);
+    // The reversal is the credit less what the order is worth now: 800.00 - (-100.00).
+    const reversal = reversalEntryFor(row, 80_000, { reversalSeq: 1 });
+    expect(reversal).not.toBeNull();
+    expect(reversal!.entryType).toBe("sale_reversal");
+    expect(reversal!.amountMinor).toBe(90_000);
+
+    // And the control: without the fold in the select, the same row prices from the capped column
+    // and the debit is short by exactly the excess. This is the state of the file before this cut,
+    // kept as a case so dropping the snapshot again fails here rather than in a seller's balance.
+    const withoutFold = Object.fromEntries(
+      Object.entries(ORDER_LEDGER_SELECT).filter(
+        ([key]) => key !== "stateProjection" && key !== "stateVersion",
+      ),
+    );
+    const capped = project(overRefunded, withoutFold);
+    expect(sellerEarningMinorOf(capped)).toBe(0);
+    expect(reversalEntryFor(capped, 80_000, { reversalSeq: 1 })!.amountMinor).toBe(80_000);
   });
 
   it("keeps the marker in the money select the payments screens read", () => {

@@ -88,6 +88,18 @@ export type OrderForLedger = {
   refundSettledMinor: number | null;
   refundStatus: string | null;
   refundUnattributedAt: Date | string | null;
+  /**
+   * The order's fold snapshot and the version it was taken at, when the caller's select carries them.
+   *
+   * The money readers price the refund that MOVED from the fold and the column only as a fallback,
+   * because the column is capped at the order's total. A ledger select without these prices the
+   * earning from the capped column, so the wallet credit and the reversal sized from it are short by
+   * the excess - which is why `ORDER_LEDGER_SELECT` carries them and this type has to be able to
+   * hold them. Optional, because a caller that read the columns alone is a caller that gets the
+   * column's answer, which is the documented fallback rather than a missing field.
+   */
+  stateProjection?: unknown;
+  stateVersion?: unknown;
   fundsHeldBy?: string | null;
   /**
    * What a person recorded the bank took on this order, written by the
