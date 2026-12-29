@@ -707,7 +707,13 @@ const ReconciliationQueuePage = () => {
           The count alone would be a number with nothing behind it: the ids are what someone
           repairs the rows from, and they are only in the log otherwise. */}
       {!loading && !error && skipped > 0 && rows.length > 0 && (
-        <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+        // role="status" rather than alert: this is produced by a read that resolves after paint, so
+        // a screen-reader user already on the page hears nothing when it appears, and it should be
+        // announced at the next pause rather than interrupt the row the operator is reading.
+        <div
+          role="status"
+          className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+        >
           <p>
             {skipped === 1
               ? "1 order on this page was skipped: the queue could not read enough of the row to show it."
@@ -716,7 +722,18 @@ const ReconciliationQueuePage = () => {
             repaired.
           </p>
           {skippedIds.length > 0 && (
-            <p className="mt-1 break-all font-mono text-xs">{skippedIds.join(", ")}</p>
+            // One id per line, not one wrapped paragraph. `break-all` split an id wherever the line
+            // ran out, so at 390 a 24-character id arrived as two fragments and could not be copied
+            // as the handle someone repairs the row from - and twenty ids became thirteen lines of
+            // monospace inside the banner. A list keeps each id one token, and the count stays in
+            // the sentence above it.
+            <ul className="mt-1 space-y-0.5 font-mono text-xs">
+              {skippedIds.map((id) => (
+                <li key={id} className="break-words">
+                  {id}
+                </li>
+              ))}
+            </ul>
           )}
         </div>
       )}

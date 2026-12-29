@@ -8,7 +8,7 @@
 // source: the action's label, the order reference being a way to reach the order,
 // the default reason not filling a column, the payment method in words, and an
 // empty queue not drawn as a table with a pager.
-import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { hrefIsServed } from "@packages/utils/spec-tree";
 import { join } from "path";
 
@@ -427,10 +427,38 @@ describe("a lost-claim order", () => {
       expect(screen.getByText(/2 orders on this page were skipped/)).toBeTruthy(),
     );
     expect(screen.getByText(/stay out of the list until that is repaired/)).toBeTruthy();
-    // The ids, because the count alone is a number with nothing behind it.
-    expect(screen.getByText(/ord_01HZX9AAAAAAA1, ord_01HZX9AAAAAAA2/)).toBeTruthy();
+    // The ids, because the count alone is a number with nothing behind it - and one element each,
+    // so an id arrives as one token rather than as the fragments a wrapped paragraph produced.
+    expect(screen.getByText("ord_01HZX9AAAAAAA1")).toBeTruthy();
+    expect(screen.getByText("ord_01HZX9AAAAAAA2")).toBeTruthy();
     // And the queue is not reported as empty: a row rendered.
     expect(screen.queryByText(/Nothing is waiting for a decision/)).toBeNull();
+  });
+
+  // The ids are the handle someone repairs the rows from, so each has to arrive as one token and
+  // the notice has to reach a screen reader that was already on the page when it appeared.
+  it("prints each skipped id as its own token, in a notice a screen reader is told about", async () => {
+    http.get.mockResolvedValue({
+      data: {
+        success: true,
+        orders: [row({ recordRefusal: recordRefusalForQueue(row()) })],
+        total: 1,
+        skipped: 2,
+        skippedOrderIds: ["ord_01HZX9AAAAAAA1", "ord_01HZX9AAAAAAA2"],
+      },
+    });
+    render(<ReconciliationQueuePage />);
+
+    const notice = await screen.findByRole("status");
+    expect(notice.textContent).toContain("2 orders on this page were skipped");
+
+    // One element per id: `join(", ")` in a `break-all` paragraph split an id wherever the line ran
+    // out, so a phone showed fragments of a handle rather than the handle.
+    const ids = within(notice)
+      .getAllByRole("listitem")
+      .map((item) => String(item.textContent ?? "").trim());
+    expect(ids).toEqual(["ord_01HZX9AAAAAAA1", "ord_01HZX9AAAAAAA2"]);
+    expect(notice.textContent).not.toContain("ord_01HZX9AAAAAAA1, ord_01HZX9AAAAAAA2");
   });
 
   // A page whose every row was skipped answers orders: [] with the count at the limit. Read as
