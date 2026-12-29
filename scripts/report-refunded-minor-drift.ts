@@ -1,6 +1,7 @@
 #!/usr/bin/env -S npx ts-node
 /// <reference types="node" />
-// Report the orders whose `refundedMinor` column carries a figure its own log does not support.
+// Report the orders whose refund figures disagree with their own log, and say which of the
+// disagreements a repair may touch.
 //
 // The heal that keeps the column and the log saying one thing fires on an append: `logConsistentBase`
 // (order-events.ts) re-reads a `column`-provenance base from the log, and it is called only from the
@@ -10,45 +11,86 @@
 //
 //   npx ts-node -r tsconfig-paths/register scripts/report-refunded-minor-drift.ts
 //
+// TWO FIGURES CARRY THE SAME NAME, AND THE OLD REPORT COMPARED THEM.
+//
+// `orders.refundedMinor` is money committed: what the shop has promised to give back against this
+// order's value, settled or not. The fold's `refundedMinor` is money that MOVED - it sums
+// `refund_settled` amounts and nothing else - and `order-events-replay.ts` says in its own comment
+// that the two must not be compared: "comparing the column against the fold compared committed
+// against settled and reported the reservation model as drift. Nothing watches `refundedMinor` in
+// this check and nothing should."
+//
+// So this pass compares the pair that means one thing on both sides: `orders.refundSettledMinor`,
+// money that moved, against the fold's settled sum. That is the only comparison where a repair is a
+// cache refresh, and the only column this pass ever proposes a figure for.
+//
+// The commitment column is still reported, because a figure nothing accounts for is a person's to
+// read, but it is never given a repair. Three facts are read to place it:
+//
+//   - `refundOwedMinor`, the row's own statement of what a person still has to send;
+//   - the log's `committedMinor`, the sum of `refund_committed` amounts it has not released;
+//   - the order's `total`, the ceiling the column cannot pass. The writers cap the increment at the
+//     room left (`recordRefundedMinor`), so a column above the total is not a stale cache - it is the
+//     one state the cap exists to prevent.
+//
 // Population: orders whose `refundedMinor` is not null AND which carry at least one `order_events`
 // row. The first condition is the shape this row is about; the second is what makes a fold possible
 // at all - a row with no log has no account to compare the column against, and folding the identity
 // would report every one of those rows as drift against a zero nobody ever wrote.
 //
-// Per row: fold the log, compare with the column, and split the disagreement by PROVENANCE rather
-// than by the size of the delta:
+// Per row, the first of these that applies:
 //
-//   - equal                     -> clean, counted, not listed;
-//   - different, source `events` -> the log spoke, so a repair would be a cache refresh to a figure
-//                                   the log supports: the writable set;
-//   - different, source `column` or `none`
-//                               -> the log is silent, and order-events.ts's own comment says the
-//                                   column's figure "may be the only record of money that moved".
-//                                   Writing a fold's zero over it would erase that record: the
-//                                   read-only set.
+//   - the settled column and the settled fold disagree, and the log spoke -> `writable`: the marker
+//     is a stale cache of a figure the log supports, and the repair writes `refundSettledMinor`.
+//     A row carrying a reservation is not excluded: repairing the marker cannot erase the
+//     commitment, because the commitment is the other column and this pass never writes it.
+//   - the settled column and the settled fold disagree, and the log is silent -> `readOnly`: the
+//     column's figure may be the only record of money that moved, and a fold's zero must not be
+//     written over it.
+//   - the commitment column disagrees with what the two accounts price -> `readOnly`. A commitment
+//     is not a cache of anything, so the repair is a decision and belongs to a person.
+//   - the accounts price more than the order's total and the column sits at the total -> `capped`.
+//     Not drift and not clean: the excess is money that went back past this order's value, the
+//     writers name it in a warning and a `refund_over_total` case event, and a reader of this report
+//     should meet it. Nothing here proposes a repair: setting the column to the folded figure is
+//     exactly the state the cap removes.
+//   - everything else agrees -> `clean`, counted and not listed.
 //
 // The two figures side by side are the whole product: they tell a reader whether a future write
-// would be a refresh or a decision. This script writes nothing, and a spec asserts that with a db
-// double whose update and updateMany throw.
+// would be a refresh, a decision, or a figure the order's own ceiling explains. This script writes
+// nothing, and a spec asserts that with a db double whose update and updateMany throw.
 //
 // Exit 0 whatever it finds - this is a report, not a gate. It exits non-zero only when the pass
 // could not run at all, because a crash is not a report.
 import prisma from "@packages/libs/prisma";
 import { readOrderLog } from "@packages/utils/order-log-rows";
 import { foldLogState } from "@packages/utils/order-state";
+import { orderTotalMinorOf } from "@packages/utils/order-total-minor";
 
 /** How many orders one page asks for. Fixed, so two runs read the same pages in the same order. */
 export const PAGE_SIZE = 200;
 
 export type DriftRow = {
   orderId: string;
-  /** What the column carries. */
+  /** What the commitment column carries (`orders.refundedMinor`). */
   columnMinor: number;
-  /** What the order's own log folds to. */
+  /** What the settled column carries (`orders.refundSettledMinor`), or null when it holds nothing. */
+  settledColumnMinor: number | null;
+  /** What the order's own log says moved (the fold's `refundedMinor`). */
   foldedMinor: number;
+  /** What the log says is promised and not moved (the fold's `committedMinor`), or null when unpriced. */
+  committedFoldedMinor: number | null;
+  /** Money the row says is promised and has not moved: the row's own debt, or what its two columns say. */
+  reservationMinor: number;
+  /** The order's total in minor units, when it prices one. The ceiling the column cannot pass. */
+  ceilingMinor: number | null;
   source: "events" | "column" | "none";
   /** Column minus fold, signed: positive is a column counting money the log does not have. */
   deltaMinor: number;
+  /** The part of the two accounts that is past the order's total. Zero unless the row is capped. */
+  excessMinor: number;
+  /** The column a `writable` row's repair would write. Absent on every other set. */
+  repairsColumn?: "refundSettledMinor";
 };
 
 /**
@@ -68,17 +110,47 @@ export const provenanceOf = (
   return typeof columnMinor === "number" && Number.isFinite(columnMinor) ? "column" : "none";
 };
 
+/** The figures a row's classification is decided from, each one read rather than inferred twice. */
+export type DriftInput = {
+  source: DriftRow["source"];
+  columnMinor: number;
+  settledColumnMinor: number | null;
+  foldedMinor: number;
+  committedFoldedMinor: number | null;
+  owedMinor: number | null;
+  ceilingMinor: number | null;
+};
+
 /**
- * Which set a disagreement belongs to. The split is on provenance, never on the size of the delta: a
- * log that spoke is a cache to refresh, a log that is silent is a record nothing here may overwrite.
+ * Which set a row belongs to. The split is on what each figure MEANS, never on the size of the
+ * delta: a marker that is behind its log is a cache to refresh, a commitment that disagrees with its
+ * accounts is a decision, and a figure the order's own ceiling explains is neither.
  */
 export const driftSet = (
-  provenance: DriftRow["source"],
-  columnMinor: number,
-  foldedMinor: number,
-): "clean" | "writable" | "readOnly" => {
-  if (columnMinor === foldedMinor) return "clean";
-  return provenance === "events" ? "writable" : "readOnly";
+  input: DriftInput,
+): "clean" | "writable" | "capped" | "readOnly" => {
+  const settledColumn = input.settledColumnMinor ?? 0;
+  // The one comparison that is like for like: money that moved, column against log.
+  if (settledColumn !== input.foldedMinor) {
+    return input.source === "events" ? "writable" : "readOnly";
+  }
+  // What is promised and has not moved. The row states it twice - as the debt a person still has to
+  // send, and as the distance between its own two columns - and the log states it once. The largest
+  // of the three, because any one of them saying so is enough for the column to carry it.
+  const statedMinor = Math.max(input.owedMinor ?? 0, input.committedFoldedMinor ?? 0);
+  const inferredMinor = Math.max(0, input.columnMinor - settledColumn);
+  const reservationMinor = Math.max(statedMinor, inferredMinor);
+  // A figure nothing states is a person's to read: the log never moved it and the row never said
+  // what is owed, so the column may be the only record of money that really went back.
+  if (statedMinor === 0 && inferredMinor > 0) return "readOnly";
+  // What the two accounts price for the commitment column, and never past the order's own value.
+  const pricedMinor = input.foldedMinor + reservationMinor;
+  const expectedMinor =
+    input.ceilingMinor === null ? pricedMinor : Math.min(pricedMinor, input.ceilingMinor);
+  if (input.columnMinor !== expectedMinor) return "readOnly";
+  // The ceiling is what bound the column: the excess is money past the order's value, and a repair
+  // that wrote the folded figure would put the column back above the total.
+  return input.ceilingMinor !== null && pricedMinor > input.ceilingMinor ? "capped" : "clean";
 };
 
 export type DriftReport = {
@@ -87,11 +159,15 @@ export type DriftReport = {
   /**
    * Rows inside `read` that carry a column figure and no `order_events` at all. They are outside the
    * population rather than clean, and they are counted here so the printed line adds up: without it a
-   * reader adding the four numbers gets a smaller total than `read` and no field to explain the gap.
+   * reader adding the numbers gets a smaller total than `read` and no field to explain the gap.
    */
   noLog: number;
   clean: number;
+  /** The settled marker is behind its log. The repair writes `refundSettledMinor`, never the column. */
   writable: DriftRow[];
+  /** The column is at the order's total and the accounts price more. No repair is proposed. */
+  capped: DriftRow[];
+  /** A disagreement a person decides: the log is silent, or a commitment disagrees with its accounts. */
   readOnly: DriftRow[];
 };
 
@@ -102,6 +178,14 @@ type Options = {
 
 const signed = (value: number) => (value > 0 ? `+${value}` : String(value));
 
+/** The settled column, read as the figure it is: absent is "nothing written", not a zero it holds. */
+const settledColumnOf = (value: unknown): number | null =>
+  value === null || value === undefined ? null : Math.max(0, Math.round(Number(value)));
+
+/** A figure the fold may carry as null, which is "no commitment priced" rather than zero. */
+const figureOrNull = (value: unknown): number | null =>
+  value === null || value === undefined ? null : Math.max(0, Math.round(Number(value)));
+
 /**
  * Fold every order in the population and split what disagrees. Read-only by construction: the only
  * client calls this makes are `orders.findMany` and the log read, and the spec proves it.
@@ -110,17 +194,38 @@ export const reportRefundedMinorDrift = async (
   db: any,
   { pageSize = PAGE_SIZE, out = (line: string) => process.stdout.write(`${line}\n`) }: Options = {},
 ): Promise<DriftReport> => {
-  const report: DriftReport = { read: 0, noLog: 0, clean: 0, writable: [], readOnly: [] };
+  const report: DriftReport = {
+    read: 0,
+    noLog: 0,
+    clean: 0,
+    writable: [],
+    capped: [],
+    readOnly: [],
+  };
   let cursor: string | null = null;
   for (;;) {
     // Oldest first by id, one fixed page at a time: a report over a collection this size cannot read
     // it in one answer, and a cursor keeps two runs over a moving collection from double-reading.
-    const page: { id: string; refundedMinor: number | null }[] = await db.orders.findMany({
+    const page: {
+      id: string;
+      refundedMinor: number | null;
+      refundSettledMinor: number | null;
+      refundOwedMinor: number | null;
+      total: number | null;
+    }[] = await db.orders.findMany({
       where: {
         refundedMinor: { not: null },
         ...(cursor === null ? {} : { id: { gt: cursor } }),
       },
-      select: { id: true, refundedMinor: true },
+      // Every column the classification reads, selected here: a figure the query did not ask for
+      // would reach the split as "nothing written" and be classified as a row that holds nothing.
+      select: {
+        id: true,
+        refundedMinor: true,
+        refundSettledMinor: true,
+        refundOwedMinor: true,
+        total: true,
+      },
       orderBy: { id: "asc" },
       take: pageSize,
     });
@@ -130,7 +235,7 @@ export const reportRefundedMinorDrift = async (
       const events = await readOrderLog(db, row.id);
       // No log is outside the population, not a clean row: there is no account to compare against.
       // Counted on its own line so the summary adds up - `read` is what the query returned, and the
-      // other three numbers describe only the rows that had an account to fold.
+      // other numbers describe only the rows that had an account to fold.
       if (!events || events.length === 0) {
         report.noLog += 1;
         continue;
@@ -141,22 +246,51 @@ export const reportRefundedMinorDrift = async (
       // What the LOG says, without the column's fallback: comparing a figure the column supplied with
       // the column would call every silent row clean and the report would be empty by construction.
       const foldedMinor = Math.max(0, Math.round(Number(folded.fields.refundedMinor ?? 0)));
+      const committedFoldedMinor = figureOrNull(folded.fields.committedMinor);
+      const settledColumnMinor = settledColumnOf(row.refundSettledMinor);
+      const owedMinor = figureOrNull(row.refundOwedMinor);
+      // The order's own ceiling, and null when its total prices nothing: a total of zero or below, or
+      // one that is not a number, is not a limit any writer applied.
+      const totalMinor = orderTotalMinorOf(row.total);
+      const ceilingMinor = Number.isFinite(totalMinor) && totalMinor > 0 ? totalMinor : null;
       // The provenance rides the folded STATE, not the record of which fields were determined: an arm
       // that moved the figure sets `refundedMinorSource: "events"` on the state it returns.
       const source = provenanceOf(folded.fields.refundedMinorSource === "events", row.refundedMinor);
-      const set = driftSet(source, columnMinor, foldedMinor);
+      const set = driftSet({
+        source,
+        columnMinor,
+        settledColumnMinor,
+        foldedMinor,
+        committedFoldedMinor,
+        owedMinor,
+        ceilingMinor,
+      });
       if (set === "clean") {
         report.clean += 1;
         continue;
       }
+      const reservationMinor = Math.max(
+        owedMinor ?? 0,
+        committedFoldedMinor ?? 0,
+        Math.max(0, columnMinor - (settledColumnMinor ?? 0)),
+      );
+      const pricedMinor = foldedMinor + reservationMinor;
       const entry: DriftRow = {
         orderId: row.id,
         columnMinor,
+        settledColumnMinor,
         foldedMinor,
+        committedFoldedMinor,
+        reservationMinor,
+        ceilingMinor,
         source,
         deltaMinor: columnMinor - foldedMinor,
+        excessMinor:
+          ceilingMinor === null ? 0 : Math.max(0, pricedMinor - ceilingMinor),
+        ...(set === "writable" ? { repairsColumn: "refundSettledMinor" as const } : {}),
       };
       if (set === "writable") report.writable.push(entry);
+      else if (set === "capped") report.capped.push(entry);
       else report.readOnly.push(entry);
     }
     cursor = page[page.length - 1].id;
@@ -164,18 +298,24 @@ export const reportRefundedMinorDrift = async (
   }
 
   out(
-    `refundedMinor drift: read ${report.read} (no log ${report.noLog}), clean ${report.clean}, writable ${report.writable.length}, read-only ${report.readOnly.length}`,
+    `refundedMinor drift: read ${report.read} (no log ${report.noLog}), clean ${report.clean}, writable ${report.writable.length}, capped ${report.capped.length}, read-only ${report.readOnly.length}`,
   );
   // The writable set first: it is the one a later cut can act on, and a reader scanning the output
-  // should meet the rows it can repair before the rows it cannot.
+  // should meet the rows it can repair before the rows it cannot. Every line carries both pairs, so a
+  // row with a second disagreement on it is still visible under the set it landed in.
   for (const row of report.writable) {
     out(
-      `${row.orderId}  column ${row.columnMinor}  folded ${row.foldedMinor}  source ${row.source}  delta ${signed(row.deltaMinor)}  writable`,
+      `${row.orderId}  column ${row.columnMinor}  settled column ${row.settledColumnMinor ?? "not written"}  folded ${row.foldedMinor}  reservation ${row.reservationMinor}  delta ${signed(row.deltaMinor)}  writable (repair refundSettledMinor to ${row.foldedMinor})`,
+    );
+  }
+  for (const row of report.capped) {
+    out(
+      `${row.orderId}  column ${row.columnMinor}  settled column ${row.settledColumnMinor ?? "not written"}  folded ${row.foldedMinor}  reservation ${row.reservationMinor}  ceiling ${row.ceilingMinor}  excess +${row.excessMinor}  capped (the column is at the order's total)`,
     );
   }
   for (const row of report.readOnly) {
     out(
-      `${row.orderId}  column ${row.columnMinor}  folded ${row.foldedMinor}  source ${row.source}  delta ${signed(row.deltaMinor)}  read-only`,
+      `${row.orderId}  column ${row.columnMinor}  settled column ${row.settledColumnMinor ?? "not written"}  folded ${row.foldedMinor}  reservation ${row.reservationMinor}  delta ${signed(row.deltaMinor)}  read-only (a person decides)`,
     );
   }
   return report;
