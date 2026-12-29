@@ -233,6 +233,20 @@ describe("the body's shas", () => {
     expect(quotedFences(QUOTED(withPull), "2841").size).toBeGreaterThan(0);
   });
 
+  it("does not let a second fence inherit the first fence's pull", () => {
+    // Two fences: the first carries the command naming another pull, the second has no command line
+    // and carries a sha. The pulls named inside a fence are per-fence, so the second fence's sha is
+    // this body's claim and has to be reported. Without the reset between fences the second one
+    // inherits `--pull 2835` and is exempted - and every case in this file stayed green, which is
+    // why this one exists.
+    const twoFences = `${QUOTED("$ node scripts/check-body-shas.mjs --pull 2835")}\n\`\`\`\nthe second run printed 8b28dfa2\n\`\`\`\n`;
+    const { ok, problems } = checkBodyShas(twoFences, known, { pull: "2841" });
+    expect(ok).toBe(false);
+    expect(problems.some((problem: any) => problem.kind === "STALE_SHA" && /8b28dfa2/.test(problem.message))).toBe(
+      true,
+    );
+  });
+
   it("does not excuse a fence whose command names this pull, because a body quoting itself is claiming", () => {
     const { ok } = checkBodyShas(QUOTED("$ node scripts/check-body-shas.mjs --pull 2841"), known, { pull: "2841" });
     expect(ok).toBe(false);

@@ -162,8 +162,12 @@ const quotedFences = (body, pull) => {
   lines.forEach((line, index) => {
     if (FENCE.test(line)) {
       if (start === -1) {
+        // No reset here: `pulls` is only non-empty while a fence is open, and opening a second fence
+        // means the first has closed - which resets it below. The reset used to sit here as well,
+        // and it was unreachable: removing either line left the other covering for it, so no
+        // mutation could red and no case could pin it. One reset, in the close path, and a case that
+        // reds when it goes.
         start = index;
-        pulls = [];
       } else {
         close(index + 1);
         start = -1;
