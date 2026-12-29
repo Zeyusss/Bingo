@@ -41,12 +41,84 @@ type Triggers = {
 };
 
 /**
+ * The pieces of a flow collection, split at the commas that separate them.
+ *
+ * A comma inside a nested `{...}`, `[...]` or a quoted string separates that collection's own
+ * items, so splitting on every comma would cut `push: {branches: [master, 'merge/**']}` in two and
+ * lose the second pattern.
+ */
+const splitFlow = (body: string): string[] => {
+  const parts: string[] = [];
+  let current = "";
+  let depth = 0;
+  let quote: string | null = null;
+  for (const char of body) {
+    if (quote) {
+      current += char;
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      current += char;
+      continue;
+    }
+    if (char === "{" || char === "[") depth += 1;
+    if (char === "}" || char === "]") depth -= 1;
+    if (char === "," && depth === 0) {
+      parts.push(current);
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  parts.push(current);
+  return parts.map((part) => part.trim()).filter(Boolean);
+};
+
+/** The `key: value` entries of a `{...}` flow mapping, at its own depth. */
+const flowEntries = (flow: string): { key: string; value: string }[] =>
+  splitFlow(flow.trim().replace(/^\{/, "").replace(/\}$/, "")).map((pair) => {
+    const at = pair.indexOf(":");
+    const key = (at === -1 ? pair : pair.slice(0, at)).trim().replace(/^["']|["']$/g, "");
+    return { key, value: at === -1 ? "" : pair.slice(at + 1).trim() };
+  });
+
+/**
+ * The keys under a flow-mapping trigger.
+ *
+ * `{paths: ['apps/**']}` answers `["paths"]` and a bare `pull_request:` answers `[]`, which is the
+ * same distinction the block spelling draws: `[]` means the trigger is there with nothing under it,
+ * `null` means there is no trigger to read.
+ */
+const flowMappingKeys = (value: string): string[] =>
+  value.startsWith("{") ? flowEntries(value).map((entry) => entry.key).filter(Boolean) : [];
+
+/** The branch patterns of a flow-mapping push trigger, or `[]` when it carries none (every branch). */
+const flowBranchPatterns = (value: string): string[] => {
+  if (!value.startsWith("{")) return [];
+  const branches = flowEntries(value).find((entry) => entry.key === "branches");
+  if (!branches) return [];
+  return branches.value
+    .replace(/^\[|\]$/g, "")
+    .split(",")
+    .map((branch) => branch.trim().replace(/^["']|["']$/g, ""))
+    .filter(Boolean);
+};
+
+/**
  * The `on:` block of one workflow, as the two facts this row is about.
  *
- * `on` can be a bare string (`on: push`), an inline list (`on: [push, pull_request]`) or a map.
- * Only in the map form can a trigger carry `branches:`, and that key belongs to the trigger it
- * is nested under - which is why the block is read by indent rather than by "the first
- * `branches:` after `push:`".
+ * `on` can be a bare string (`on: push`), an inline list (`on: [push, pull_request]`) or a map,
+ * and the map can be written two ways: as a block, or as one flow mapping on the `on:` line
+ * (`on: {push: {branches: [master]}, pull_request:}`). Only in the map form can a trigger carry
+ * `branches:`, and that key belongs to the trigger it is nested under - which is why the block is
+ * read by indent rather than by "the first `branches:` after `push:`".
+ *
+ * The flow mapping is read here rather than refused, because a workflow written that way is a
+ * correct workflow: it runs on every pull request. Reading it as a bare scalar - which is what
+ * anything that only knows the two single-token spellings does - named it silent, and a guard that
+ * reds on valid input teaches people to stop reading it. Row 3508's sibling.
  */
 const readTriggers = (text: string): Triggers => {
   const lines = text.split("\n");
@@ -65,6 +137,21 @@ const readTriggers = (text: string): Triggers => {
         // Flow style carries no child keys, so a workflow written this way has a pull_request
         // trigger with nothing under it - and it does run on pull requests.
         pullRequestKeys: onPullRequest ? [] : null,
+      };
+    }
+    if (value.startsWith("{")) {
+      // The flow mapping: every trigger on one line, with commas inside the nested braces and
+      // brackets that belong to the trigger they sit in, not to the map.
+      const entries = flowEntries(value);
+      const pullRequestEntry = entries.find((entry) => entry.key === "pull_request");
+      const pushEntry = entries.find((entry) => entry.key === "push");
+      return {
+        pushBranches: pushEntry ? flowBranchPatterns(pushEntry.value) : null,
+        pullRequest: Boolean(pullRequestEntry),
+        // `pull_request:` with nothing after it is the same answer as a block trigger with nothing
+        // under it: present, no keys. `pull_request: {paths: [...]}` carries the keys the block
+        // spelling would have put on their own lines.
+        pullRequestKeys: pullRequestEntry ? flowMappingKeys(pullRequestEntry.value) : null,
       };
     }
     // A bare scalar: `on: push`. One trigger, no filters.
@@ -200,6 +287,66 @@ describe("the workflow trigger reader", () => {
   it("keeps a pull_request trigger that has paths and types", () => {
     const text = ["on:", "  pull_request:", "    types: [opened, edited]", "    paths:", "      - 'apps/**'", "jobs: {}"].join("\n");
     expect(readTriggers(text)).toEqual({ pushBranches: null, pullRequest: true, pullRequestKeys: ["types", "paths"] });
+  });
+
+  it("reads one trigger written three ways as one behaviour, not three that happen to agree", () => {
+    // The three spellings of the same workflow: a block map, a flow sequence, and a flow mapping.
+    // They are asserted together because the row that added the flow mapping was a reader that knew
+    // the other two and answered "no pull_request trigger" for this one - a false red on a correct
+    // workflow, which is worse than no guard, because it teaches people the guard is noise. One
+    // table, so a fourth spelling has one place to join.
+    const spellings = [
+      { form: "block", text: ["on:", "  push:", "    branches: [master]", "  pull_request:", "jobs: {}"].join("\n") },
+      { form: "flow sequence", text: ["on: [push, pull_request]", "jobs: {}"].join("\n") },
+      { form: "flow mapping", text: ["on: {push: {branches: [master]}, pull_request:}", "jobs: {}"].join("\n") },
+    ];
+    for (const { form, text } of spellings) {
+      const triggers = readTriggers(text);
+      expect({ form, pullRequest: triggers.pullRequest, keys: triggers.pullRequestKeys }).toEqual({
+        form,
+        pullRequest: true,
+        keys: [],
+      });
+      expect({ form, silent: !triggers.pullRequest }).toEqual({ form, silent: false });
+    }
+    // And the push filter is the same fact in the two spellings that can carry one. The flow
+    // sequence cannot: it has no room for a nested key, which is a fact about the spelling rather
+    // than a different answer from this reader.
+    expect(spellings.slice(0, 1).map(({ text }) => readTriggers(text).pushBranches)).toEqual([["master"]]);
+    expect(spellings.slice(2).map(({ text }) => readTriggers(text).pushBranches)).toEqual([["master"]]);
+    expect(spellings.slice(1, 2).map(({ text }) => readTriggers(text).pushBranches)).toEqual([[]]);
+  });
+
+  it("reads a branch filter inside the flow mapping, commas and quotes included", () => {
+    // The commas inside the nested brackets belong to the list, not to the map: a splitter that cut
+    // on every comma would read `branches: [master` and drop the second pattern, and the branch
+    // sentence derived from it would then be a sentence about one branch.
+    const text = ["on: {push: {branches: [master, 'merge/**']}, pull_request:}", "jobs: {}"].join("\n");
+    expect(readTriggers(text)).toEqual({ pushBranches: ["master", "merge/**"], pullRequest: true, pullRequestKeys: [] });
+  });
+
+  it("still names a flow mapping that carries no pull_request key", () => {
+    // The failure direction that matters for a parser fix: becoming permissive. A flow mapping with
+    // only a push trigger runs on no pull request, and must be named by the same predicate the rule
+    // below uses - not excused because the line happened to contain a brace.
+    const text = ["on: {push: {branches: [master]}}", "jobs: {}"].join("\n");
+    const triggers = readTriggers(text);
+    expect({ pullRequest: triggers.pullRequest, keys: triggers.pullRequestKeys }).toEqual({ pullRequest: false, keys: null });
+    const named = [{ name: "probe-shape.yml", triggers }]
+      .filter((workflow) => !workflow.triggers.pullRequest && !Object.keys(NOT_ON_PULL_REQUESTS).includes(workflow.name))
+      .map((workflow) => workflow.name);
+    expect(named).toEqual(["probe-shape.yml"]);
+  });
+
+  it("reads a pull_request filter written inside the flow mapping", () => {
+    // The same distinction the block spelling draws, in one line: `{paths: [...]}` carries a key,
+    // and a bare `pull_request:` carries none. Both are present triggers, which is the answer that
+    // decides the silent rule.
+    const filtered = ["on: {pull_request: {paths: ['apps/**']}}", "jobs: {}"].join("\n");
+    const bare = ["on: {push: {branches: [master]}, pull_request: }", "jobs: {}"].join("\n");
+    expect(readTriggers(filtered).pullRequestKeys).toEqual(["paths"]);
+    expect(readTriggers(bare).pullRequestKeys).toEqual([]);
+    expect(readTriggers(bare).pullRequest).toBe(true);
   });
 });
 
