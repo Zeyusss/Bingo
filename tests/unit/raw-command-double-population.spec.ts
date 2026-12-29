@@ -330,6 +330,49 @@ describe("text that resembles an import is not an import", () => {
     expect(otherBinding["tests/unit/x.spec.ts"]).toBeUndefined();
   });
 
+  it("leaves out a file that holds the module and reads a different member", () => {
+    // The negative half of the binding fix, and the half that is easy to get wrong: widening the
+    // binding set must not record a file as using the double because it holds the module. A false red
+    // on the snapshot is the poisoned-record direction - someone accepts it with `--write` and the
+    // record then claims a use that does not exist.
+    const heldReadOther = usingOf([
+      {
+        path: "tests/unit/x.spec.ts",
+        source:
+          'const helper = require("../helpers/raw-command");\n' +
+          'helper.resetRawCommandDoubles();\n' +
+          'const { resetRawCommandDoubles } = helper;\n',
+      },
+    ]);
+    expect(heldReadOther["tests/unit/x.spec.ts"]).toBeUndefined();
+  });
+
+  it("leaves out a file that holds the module through jest.requireMock and reads a different member", () => {
+    const mockReadOther = usingOf([
+      {
+        path: "tests/unit/x.spec.ts",
+        source:
+          'const mock = jest.requireMock("../helpers/raw-command");\n' +
+          'mock.resetRawCommandDoubles();\n',
+      },
+    ]);
+    expect(mockReadOther["tests/unit/x.spec.ts"]).toBeUndefined();
+  });
+
+  it("leaves out a .then callback that reads a member outside the family", () => {
+    // The generalised negative half of the `.then` fix: the callback binds the module, so a read of
+    // something else through it is still not a use of the double. A reader that counted the binding
+    // as a use would red on the snapshot, and a false red accepted with `--write` is the face of the
+    // v2 defect that outlives the bug.
+    const thenOther = usingOf([
+      {
+        path: "tests/unit/x.spec.ts",
+        source: 'import("../helpers/raw-command").then((m) => m.resetRawCommandDoubles());\n',
+      },
+    ]);
+    expect(thenOther["tests/unit/x.spec.ts"]).toBeUndefined();
+  });
+
   it("reads a .tsx spec, so a suite written in tsx does not leave the population in silence", () => {
     const tsx = usingOf([
       {
