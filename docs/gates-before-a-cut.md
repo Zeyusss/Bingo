@@ -1,0 +1,101 @@
+# The gates a cut has to pass
+
+A PR body's gates line is typed by whoever cut it. The set of checks the `main` job runs is larger
+than anything anyone types, and the difference is where landings break: on 2026-12-29 two cuts were
+pushed with a step red that the body's gates line did not list - a money-refusal surface check, then
+an optional-column filter whose pin moved when the cut edited the function it pins - and both were
+caught by a reviewer rather than by the cutter.
+
+So the source is the workflow, not a list.
+
+```
+node tools/run-main-gates.mjs
+```
+
+It reads `.github/workflows/ci.yml`, selects every step of the `main` job whose `run:` invokes `node`
+on a path under `scripts/` - whatever comes before it, an inline environment assignment or a heap
+flag - and executes those lines exactly as written, because the arguments and the environment are part
+of the check. 37 of the job's 47 steps are selected at the head this was cut against; the other ten
+start jest, nx or tsc directly and are not this tool's.
+
+Read the output by its labels:
+
+- `PASS` - it ran and exited 0.
+- `FAIL` - it exited non-zero. Its command and the last twelve lines of output are printed under it,
+  so a reader can repeat the command rather than guess at it.
+- `ALLOW` - it failed, and its name or command was given to `--allow`. An exception is only an
+  exception if it is in the command a reviewer can repeat; `--allow` needs at least four characters,
+  because a one-letter needle would exempt most of the job and still print as deliberate.
+- `SKIP` - it was selected and not run, with the reason. Four reasons, and every one is printed:
+  - **it is gated**: CI runs it only when an earlier step's outcome matches, and this tool cannot
+    evaluate that (`Name the failing cases` is gated on the unit suite having failed);
+  - **its run block is more than one command**: running the fragment the tool recognises would judge
+    a file an earlier command was meant to write (`Lint` is `npx nx`, `npx eslint`, then the
+    summary);
+  - **it is a type gate** (`scripts/typecheck-*`): it compiles the tree with a 6GB heap and belongs
+    to the type-check commands below, which a cut runs itself;
+  - **it reads a file that is not here** (`--log`, `-o`, `--report`): an earlier step in the job
+    writes it, and `unit-summary.js` exits 0 on a missing log while saying it counted nothing.
+- `RUNTIME` - it refused this runtime rather than judging the tree, read off the Node floor's own
+  sentence (`This repository targets Node <n> ...`). Every process that shells into jest refuses with
+  that text, and `check-node-version.js` is the only place it is written.
+
+A scan that selected nothing exits 2, because a scan that matched nothing has judged nothing. The
+first version of this tool printed `PASS` for a lint that never ran: it kept the `node scripts/`
+fragment of the `Lint` step, which is the summary alone, and a report file already on disk was judged
+as a lint. A reviewer fabricated the report to see what it would say, and it said `PASS`. Every
+label above exists because of a green that judged nothing.
+
+## What is not in it
+
+The job also runs the unit and integration suites, the type gates and ESLint. Those are their own
+instruments with their own commands, and this tool does not replace them:
+
+- `npx jest -c jest.unit.config.js <files>` for the specs a cut touches, plus every suite that
+  imports the changed module;
+- `node --max-old-space-size=3072 scripts/typecheck-changed-specs.js --base <sha>` and
+  `scripts/typecheck-changed-tests.js --base <sha>`;
+- `node --max-old-space-size=3072 node_modules/typescript/bin/tsc -p <app>/tsconfig.app.json --noEmit`
+  for the service the cut touches;
+- ESLint itself. Its step is `SKIP` here, and a green from this tool is not a lint that happened.
+
+On a box that is not the pinned Node, every check that shells into jest fails for the runner and not
+for the code, and **the spec a cut adds is unverified until CI runs it**. Two red checks and a suite
+that will not start look like a broken sandbox, and the easy reading - "these are probably fine" - is
+the one that ships a spec nobody ran. `ALLOW_UNSUPPORTED_NODE` is for a deliberate exception and is
+not a way to make the `RUNTIME` label go away.
+
+The next increment is those four: the job already names their commands, so the work is deciding what
+a local run of jest, tsc and ESLint can stand for without the artifacts the job produces around
+them - not finding out what to run.
+
+## The six scripts that fail when invoked any other way
+
+A blanket `--strict` across the guard manifest is the wrong instrument, because six scripts are about
+how they are called rather than about the tree. Each of these needs what its workflow line already
+gives it:
+
+| script | what it needs |
+| --- | --- |
+| `check-deploy-env.js` | `COOKIE_SAME_SITE` and `REFRESH_TOKEN_SECRET` set inline |
+| `check-attribution-names.js` | `--range <a..b>`, or `--field <label>` with `--file` or `--text` |
+| `check-job-timezones.js` | no argument: it defaults to the repository root, so a bare run is the real one and `--strict` is read as a path |
+| `lint-summary.mjs` | an ESLint report path, not a flag |
+| `check-node-version.js` | Node at the version `.nvmrc` pins; on any other it refuses and says so |
+| `repair-refunded-minor-double-count.mjs` | `--self-check`, or a database for its real run |
+
+That table is the six that fail when *invoked* differently. The `SKIP` reasons above are about a step
+this tool cannot run whole, which is a different fact.
+
+## Before a cut is reported
+
+A cut is not delivered by naming its head. The bundle lives in the cutter's filesystem and reaches the
+landing hand only through whoever relays it, so "it is at `<sha>`, bundle attached" is the whole of
+the claim: if the attachment did not arrive, the head does not exist on the other side, however
+precisely it was named. On 2026-12-29 the landing hand reported searching 45 repositories and 145
+bundles on its own side and finding none of three cuts, because the paths looked the same and the
+filesystems were not.
+
+Run the tool, then the suites and type gates above, then write the gates line from what the commands
+printed - not from what was run last time. A gates line is a claim a reviewer will check by running
+the same commands, and the only way it stays true is if it is copied from their output.

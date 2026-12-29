@@ -100,6 +100,23 @@ sounds verified.
 
 `GITHUB_TOKEN=... node scripts/check-body-shas.mjs --pull <n>` reads every sha in a pull request's body and exits 1 unless each one is the head, the base, the tree, the patch-id, or sits on a reviewer's `Reviewed-by:` line - which names the head it signed, and is not always the head being merged - and unless every `git diff --name-status <base>..<head>` line in the body ends at the current head. The exemption is the verdict lines and nothing else: `### Signed` sits near the end of a body, so exempting everything after it would exempt the tail, which is where an edit lands when it appends rather than replaces. Run it beside the file-list check, before the same push. On 25 December two stale shas reached a body that way: the header still said `2e4ce511..610b38c` and the provenance line still carried head `610b38c0...` and patch-id `3df2fac3...` from a cut the branch had left behind, both left by edits applied to a copy of the body older than the last PATCH. Neither broke a gate, and both sent a reader to a head that no longer existed.
 
+## The gates a cut runs come from the workflow
+
+A body's gates line is typed by whoever cut it, and the set of checks the `main` job runs is larger
+than anything anyone types. On 2026-12-29 two cuts in a row shipped with a step red that the gates
+line did not mention - a money-refusal surface check, then an optional-column filter whose pin moved
+when the cut edited the function it pins - because the cutter ran the checks they remembered.
+
+    node tools/run-main-gates.mjs
+
+runs every step of the `main` job that invokes `node` on a `scripts/` path - 37 of its 47, with the
+workflow's own arguments and inline environment - and labels each one `PASS`, `FAIL`, `ALLOW` (failed,
+and named on the command line as an environment exception), `SKIP` (selected and not run, with the
+reason: gated by CI, a run block of more than one command, a type gate, or a file an earlier step
+writes) or `RUNTIME` (it refused this Node rather than judging the tree). Write the gates line from
+what those commands printed. `docs/gates-before-a-cut.md`
+has the details, including the six scripts that fail when invoked any other way and what each needs.
+
 ## What "green" means
 
 - lint, build and typecheck always run.
