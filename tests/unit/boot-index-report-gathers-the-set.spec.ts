@@ -114,6 +114,49 @@ it("starts when every probe answers, logging one line each in the order they ran
   ]);
 });
 
+it("starts every probe before waiting on any of them, so an unreachable database costs one timeout", async () => {
+  // The cost this measures is the one the row is about: awaited one at a time, a database that is
+  // unreachable rather than merely unindexed waits out the driver's connect timeout once per probe
+  // before the boot refuses. The assertion is the start-before-settle order rather than a stopwatch,
+  // because a threshold would be a flaky proxy for the property and this is the property.
+  const events: string[] = [];
+  const probes: IndexProbe[] = Array.from({ length: 8 }, (_, index) => ({
+    what: `probe ${index}`,
+    check: async () => {
+      events.push(`start ${index}`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      events.push(`settle ${index}`);
+      throw new IndexPrerequisiteError(`probe ${index} is missing`);
+    },
+  }));
+
+  await expect(requireIndexesAtBoot(probes, log)).rejects.toThrow(/refuses to start: 8 of 8/);
+
+  const starts = events.filter((event) => event.startsWith("start"));
+  const firstSettle = events.findIndex((event) => event.startsWith("settle"));
+  expect(starts).toHaveLength(8);
+  // All eight started before the first of them settled. Awaited in sequence this is 1: start 0,
+  // settle 0, start 1 - which is the shape that waits out the timeout eight times.
+  expect(firstSettle).toBe(8);
+});
+
+it("logs the probes that passed in declaration order, not in the order they settled", async () => {
+  // The reviewer's measured log is one line per probe in the order the probes are declared. A set
+  // that reported as each one settled would reorder it here, on a boot where the first probe is the
+  // slow one - which is exactly a boot someone is reading to match the log against the list.
+  const slow = (what: string, line: string, delay: number): IndexProbe => ({
+    what,
+    check: async () => {
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      return line;
+    },
+  });
+  const probes = [slow("a", "a in place", 20), slow("b", "b in place", 1), slow("c", "c in place", 1)];
+
+  await expect(requireIndexesAtBoot(probes, log)).resolves.toBeUndefined();
+  expect(log.mock.calls.map(([line]) => line)).toEqual(["a in place", "b in place", "c in place"]);
+});
+
 it("rethrows a probe that could not check, rather than reporting it as a missing index", async () => {
   const probes: IndexProbe[] = [
     present("coupon_user_usage unique index", "coupon_user_usage unique index in place: one"),

@@ -63,13 +63,24 @@ export const requireIndexesAtBoot = async (
   log: (line: string) => void,
 ): Promise<void> => {
   const failures: string[] = [];
-  for (const probe of probes) {
-    try {
-      log(await probe.check());
-    } catch (error) {
-      if (!(error instanceof IndexPrerequisiteError)) throw error;
-      failures.push(`${probe.what}: ${error.message}`);
+  // Every probe starts before any of them is awaited. The checks were awaited one at a time, so a
+  // database that was unreachable rather than merely unindexed cost the driver's connect timeout
+  // once per probe: a person restarting a service against a down database waited minutes for a
+  // message they already knew. Started together, the eight attempts share one timeout.
+  //
+  // Reported in declaration order and not in the order they settled: the log a reviewer measured
+  // is eight lines in the order the probes are declared, and a set that reported settlement order
+  // would reorder it on exactly the boots where a reader is trying to match the log to the list.
+  const results = await Promise.allSettled(probes.map((probe) => probe.check()));
+  for (const [index, result] of results.entries()) {
+    if (result.status === "fulfilled") {
+      log(result.value);
+      continue;
     }
+    // A probe that could not check is not a missing index: it is rethrown unchanged, in
+    // declaration order, so a database that is down is never reported as one that needs a script.
+    if (!(result.reason instanceof IndexPrerequisiteError)) throw result.reason;
+    failures.push(`${probes[index].what}: ${result.reason.message}`);
   }
   if (failures.length === 0) {
     for (const probe of probes) {
