@@ -717,7 +717,7 @@ describe("row 598: resolveDeliveryDispute acts when the refund record cannot be 
   // reaches a provider, a pending refund carries the provider's acceptance, and a
   // refund the provider refused is the manual one. The words are the only place any
   // of that reaches a person, and no case read them before.
-  it("tells both sides a cash refund has to be sent by hand, not that it was refunded", async () => {
+  it("tells both sides a refund has to be sent by hand, not that it was refunded", async () => {
     const { double } = await runDispute({
       failRecord: false,
       overrides: { paymentMethod: "Cash on Delivery", paymentIntentId: null },
@@ -727,7 +727,7 @@ describe("row 598: resolveDeliveryDispute acts when the refund record cannot be 
       // The dispute resolving is what makes a cash refund owed, not what pays it. The arm said
       // "is settled by hand", which reads as money already moved, and a buyer acting on that
       // would be waiting for a payout nobody had started.
-      expect(notice.message).toContain("the cash refund has to be sent by hand");
+      expect(notice.message).toContain("the refund has to be sent by hand");
       expect(notice.message).not.toContain("is settled by hand");
       // A buyer who paid at the door is not waiting on a card refund, and the
       // refunded arm would tell them a statement is coming.

@@ -6602,10 +6602,11 @@ export const resolveDeliveryDispute = async (
                   // This route is only reachable with an open delivery dispute, and `disputeDelivery`
                   // (:7084, :7091) refuses unless the parcel is Delivered, the order is cash on
                   // delivery, and the status is Pending. So a cash order at Pending with a dispute on
-                  // it is one the seller delivered and the buyer never confirmed: the cash was
-                  // collected, and a refund of it is owed. The old condition skipped exactly those
-                  // rows, and the buyer was told the cash refund had to be sent by hand while nothing
-                  // recorded it - ORD-1003, 3,200.00 EGP, measured at 0cf2f001: status Cancelled,
+                  // it is one the seller delivered and the buyer never confirmed: a refund is owed.
+                  // Whether the courier's cash reached the platform is the row's own `cashRemittedAt`,
+                  // not something this comment can assume either way. The old condition skipped exactly
+                  // those rows, and the buyer was told the cash refund had to be sent by hand while
+                  // nothing recorded it - ORD-1003, 3,200.00 EGP, measured at 0cf2f001: status Cancelled,
                   // every refund column null, and a null status is on no queue
                   // (`REFUND_QUEUE_LISTED_STATUSES` is manual, manual_pending, unverified).
                   //
@@ -6626,7 +6627,18 @@ export const resolveDeliveryDispute = async (
                         refundNote: !Number.isFinite(orderTotalMinor(order.total))
                           ? "The order's total could not be read, so the amount to hand back has to be priced by a person."
                           : isCashOnDeliveryOrder(order.paymentMethod)
-                            ? "Cash on delivery: the cash is with the seller, so the refund has to be sent by hand."
+                            ? // Three facts behind this note: the method, the shop's own mark that the parcel
+                              // was delivered, the buyer's report of a problem - and a fourth the row carries,
+                              // `cashRemittedAt`, written by `recordCashRemittance` when the courier's cash
+                              // reached the platform. "The cash is with the seller" was a claim about money
+                              // nothing here establishes, and "the record does not say the cash was collected"
+                              // became the same overreach once that column can be set. So the note reads the
+                              // column: a recorded remittance is dated, an unrecorded one says only that, and
+                              // both keep the shop attribution and the instruction to check with the shop,
+                              // because it is the note a person reads while deciding whether to pay out.
+                              (order as any).cashRemittedAt
+                                ? `Cash on delivery: the shop marked the parcel delivered and the buyer reported a problem. The courier's cash for this order was recorded on ${formatDay((order as any).cashRemittedAt)}, so check with the shop before sending this refund by hand.`
+                                : "Cash on delivery: the shop marked the parcel delivered and the buyer reported a problem. The cash is not recorded as collected, so check with the shop before sending this refund by hand."
                             : "The refund was sent to the payment provider and has not settled yet.",
                         // What still has to be sent. refundedMinor is written as
                         // the whole order total by every path that commits a
@@ -7100,6 +7112,13 @@ export const resolveDeliveryDispute = async (
     // seller about the buyer's, so the clause is written in the voice of whoever
     // is being told.
     const cancelledLead = `Order ${orderReferenceOf(order)}: the delivery dispute was resolved for the buyer. The order is cancelled`;
+    // The cash arm reads the row's own remittance record: `cashRemittedAt` is written by
+    // `recordCashRemittance` when the courier's cash reached the platform, and this order is fetched
+    // whole, so the field is in hand. Dated through `formatDay` for the same reason every other money
+    // day in this file is: a record stamped after local midnight is a day early read in UTC.
+    const disputeRefundContext = {
+      cashRecordedOn: (order as any).cashRemittedAt ? formatDay((order as any).cashRemittedAt) : null,
+    };
     const buyerMessage =
       resolution === "delivered"
         ? `Order ${orderReferenceOf(order)}: the delivery was confirmed, so the order is paid out to the seller and no longer on hold.`
@@ -7107,7 +7126,7 @@ export const resolveDeliveryDispute = async (
           // so one order reads the same way whichever path cancelled it.
           refundUnknown
           ? buyerRefundCopy.pending({ orderId: order.id, orderNumber: order.orderNumber, method: refundMethodFor(order) }).message
-          : `${cancelledLead}${disputeRefundClause[refundState]("buyer")}.`;
+          : `${cancelledLead}${disputeRefundClause[refundState]("buyer", disputeRefundContext)}.`;
     // The seller does not get the buyer's promise with it: the confirmation the
     // pending message promises is sent to the buyer alone when the sweep settles
     // the refund, so the seller's line says only what is known.
@@ -7115,7 +7134,7 @@ export const resolveDeliveryDispute = async (
       ? `Order ${orderReferenceOf(order)}: the delivery dispute was resolved for the buyer. The order is cancelled and its refund has not been confirmed with the payment provider yet.`
       : resolution === "delivered"
         ? buyerMessage
-        : `${cancelledLead}${disputeRefundClause[refundState]("seller")}.`;
+        : `${cancelledLead}${disputeRefundClause[refundState]("seller", disputeRefundContext)}.`;
     try {
       const receivers = [order.userId, order.shop?.sellerId].filter(Boolean) as string[];
       for (const receiverId of receivers) {

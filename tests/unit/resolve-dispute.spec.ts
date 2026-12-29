@@ -150,6 +150,70 @@ describe("resolveDeliveryDispute", () => {
     expect(String(data.refundNote)).toMatch(/cash on delivery/i);
   });
 
+  it("does not tell the person sending the refund that the cash is with the seller", async () => {
+    // The note used to read "Cash on delivery: the cash is with the seller, so the refund has to be
+    // sent by hand." The three facts behind it are the method, the shop's own mark that the parcel
+    // was delivered, and the buyer's report of a problem - cash on delivery has no provider, and no
+    // column records a collection. So the sentence named money that nothing here establishes, on the
+    // one screen a person reads while deciding whether to pay it back.
+    await run("cancel-refund", { ...disputed, status: "Paid", total: 250, paymentMethod: "COD" });
+
+    const note = String(db.orders.updateMany.mock.calls[0][0].data.refundNote);
+    expect(note).not.toMatch(/cash is with the seller/i);
+    // What it says instead: whose mark it was, and what to do about it.
+    expect(note).toMatch(/the shop marked the parcel delivered/i);
+    expect(note).toMatch(/check with the shop/i);
+  });
+
+  it("dates the remittance when the row records the courier's cash", async () => {
+    // `cashRemittedAt` is a column on the order, written by `recordCashRemittance` when the courier's
+    // cash reached the platform, and this route fetches the order whole. So "the cash is not recorded
+    // as collected" is false on a row that records it: the note and the notice both read the column.
+    await run("cancel-refund", {
+      ...disputed,
+      status: "Paid",
+      total: 250,
+      paymentMethod: "COD",
+      cashRemittedAt: new Date("2026-12-28T21:00:00Z"),
+    });
+
+    const note = String(db.orders.updateMany.mock.calls[0][0].data.refundNote);
+    expect(note).toMatch(/recorded on/i);
+    expect(note).not.toMatch(/not recorded as collected/i);
+    // The attribution and the instruction stay in this arm too: they are what the person acts on.
+    expect(note).toMatch(/the shop marked the parcel delivered/i);
+    expect(note).toMatch(/check with the shop/i);
+
+    // The two readers get different sentences, which is the ruling: the seller's ledger is gated on
+    // this same column, so the date tells them nothing they cannot see and they are who checks with
+    // the courier; the buyer's copy carries no date, because the column is staff-only and a date in a
+    // refund notice reads as progress on a refund that has not been sent.
+    // Typed, because the mock is `any` and an untyped array leaves the two `find` callbacks below
+    // without a parameter type under tests/tsconfig.specs.json's noImplicitAny - which jest never
+    // compiles, so the suites stay green while the spec type-check is red.
+    type Notice = { receiver: string; message: string };
+    const sent: Notice[] = db.notifications.create.mock.calls.map((call: any) => ({
+      receiver: String(call[0]?.data?.receiverId),
+      message: String(call[0]?.data?.message),
+    }));
+    const seller = sent.find((entry: Notice) => entry.receiver === "seller-1");
+    const buyer = sent.find((entry: Notice) => entry.receiver === "buyer-1");
+    expect(buyer && seller).toBeTruthy();
+    expect(seller!.message).toMatch(/recorded on/i);
+    expect(seller!.message).toMatch(/the refund has to be sent by hand/i);
+    expect(buyer!.message).not.toMatch(/recorded on/i);
+    expect(buyer!.message).not.toMatch(/not recorded as collected/i);
+    expect(buyer!.message).toMatch(/the refund has to be sent by hand/i);
+  });
+
+  it("says the cash is not recorded when the row records no remittance", async () => {
+    await run("cancel-refund", { ...disputed, status: "Paid", total: 250, paymentMethod: "COD", cashRemittedAt: null });
+
+    const note = String(db.orders.updateMany.mock.calls[0][0].data.refundNote);
+    expect(note).toMatch(/not recorded as collected/i);
+    expect(note).not.toMatch(/recorded on/i);
+  });
+
   it("prices a card row as a provider refund, with the note that says so", async () => {
     // The other side of the same write, so the arm cannot pass by answering "manual" to
     // everything: a card refund does go back through the provider.
@@ -279,8 +343,8 @@ describe("resolveDeliveryDispute", () => {
     // The sentence this case replaces read the Pending status as proof the cash was never collected.
     // It is true of the buyer's own cancel and false here: `disputeDelivery` refuses unless the parcel
     // is Delivered, the order is cash on delivery, and the status is Pending, so a disputed cash row
-    // at Pending is one that was delivered and never confirmed. The cash is with the seller and the
-    // refund is owed.
+    // at Pending is one the shop marked delivered and the buyer never confirmed. That is the mark, not
+    // a collection - the note below says which of the two it is.
     await run("cancel-refund", { ...disputed, total: 250 });
 
     const data = db.orders.updateMany.mock.calls[0][0].data;
@@ -292,7 +356,9 @@ describe("resolveDeliveryDispute", () => {
       refundOwedSource: "cap",
       refundSettledBaseMinor: 0,
     });
-    expect(String(data.refundNote)).toMatch(/cash is with the seller/i);
+    // The note names the method and the shop's mark, and does not claim a collection; the case above
+    // pins the sentence itself.
+    expect(String(data.refundNote)).toMatch(/cash on delivery/i);
     // The queue's own list, imported rather than retyped: the obligation is on a queue, which is the
     // half the buyer's sentence never had.
     expect(REFUND_QUEUE_LISTED_STATUSES).toContain(data.refundStatus);
@@ -318,7 +384,7 @@ describe("resolveDeliveryDispute", () => {
     const data = db.orders.updateMany.mock.calls[0][0].data;
     expect(data.refundStatus).toBe("manual");
     expect(data.refundOwedMinor).toBe(250_00);
-    expect(data.refundNote).toMatch(/cash is with the seller/i);
+    expect(data.refundNote).toMatch(/cash on delivery/i);
   });
 
   it("marks the row unverified, with its event, when the refund call is lost and the probe cannot read the provider", async () => {
@@ -945,7 +1011,7 @@ describe("a cash order written in another form", () => {
     expect(mockProcessRefund).not.toHaveBeenCalled();
     expect(refundRecordWrites()).toHaveLength(0);
     const message = db.notifications.create.mock.calls[0][0].data.message as string;
-    expect(message).toContain("cash refund has to be sent by hand");
+    expect(message).toContain("the refund has to be sent by hand");
   });
 });
 
