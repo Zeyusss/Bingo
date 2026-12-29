@@ -12,6 +12,17 @@ import { LAYER } from "@packages/utils/layers";
 // not lookalikes such as /inboxes or /inbox-old.
 export const SCROLL_TO_TOP_HIDDEN_ROUTES = ["/inbox"];
 
+// The corner this control occupies, as numbers and not only as classes. It is fixed at
+// `bottom-24 right-6` and measures `w-12 h-12`, so it covers the band from 96 to 144 above the
+// viewport's bottom edge, 48 wide. A page whose content can come to rest in that band has to
+// reserve it: on a 390 phone the last row of the buyer's order-items card put its price at
+// x238-x353, y687-y743 while this control sat at x318-x366, y700-y748, 35px across and 43px down,
+// over the EGP at the end of the figure. The numbers are declared here so a page can reserve the
+// band without repeating them, and the class-name assertions beside them keep the two in step.
+export const SCROLL_TO_TOP_SIZE_PX = 48;
+export const SCROLL_TO_TOP_BOTTOM_PX = 96;
+export const SCROLL_TO_TOP_BAND_PX = SCROLL_TO_TOP_SIZE_PX + SCROLL_TO_TOP_BOTTOM_PX;
+
 export const hidesScrollToTop = (pathname: string | null | undefined): boolean =>
   !!pathname &&
   SCROLL_TO_TOP_HIDDEN_ROUTES.some((route) => pathname === route || pathname.startsWith(`${route}/`));

@@ -17,6 +17,9 @@ jest.mock("next/navigation", () => ({ usePathname: () => mockPathname }));
 import ScrollToTopButton, {
   hidesScrollToTop,
   SCROLL_TO_TOP_HIDDEN_ROUTES,
+  SCROLL_TO_TOP_BAND_PX,
+  SCROLL_TO_TOP_BOTTOM_PX,
+  SCROLL_TO_TOP_SIZE_PX,
 } from "../../apps/user-ui/src/shared/components/homepage/ScrollToTopButton";
 
 afterEach(cleanup);
@@ -57,5 +60,26 @@ describe("where the scroll-to-top button is mounted", () => {
     expect(hidesScrollToTop("/inbox-old")).toBe(false);
     expect(hidesScrollToTop("/dashboard/inbox")).toBe(false);
     expect(hidesScrollToTop("/")).toBe(false);
+  });
+});
+
+// The numbers a page needs in order to reserve the corner this control occupies. They are declared
+// beside the classes, so a page can reserve the band without repeating them - and they are pinned
+// here against the classes they describe, because a constant that drifts from its class is worse
+// than no constant: a page would reserve a band the control no longer occupies.
+describe("the band the control occupies", () => {
+  it("is declared in numbers that match the classes on the button", () => {
+    mockPathname = "/";
+    Object.defineProperty(window, "scrollY", { value: 500, configurable: true });
+    render(<ScrollToTopButton />);
+    const classes = String(screen.getByLabelText("Scroll to top").className).split(/\s+/);
+
+    // bottom-24 is 6rem and w-12/h-12 are 3rem, at the 16px root this app sets.
+    expect(classes).toContain("bottom-24");
+    expect(classes).toContain("w-12");
+    expect(classes).toContain("h-12");
+    expect(SCROLL_TO_TOP_BOTTOM_PX).toBe(96);
+    expect(SCROLL_TO_TOP_SIZE_PX).toBe(48);
+    expect(SCROLL_TO_TOP_BAND_PX).toBe(SCROLL_TO_TOP_SIZE_PX + SCROLL_TO_TOP_BOTTOM_PX);
   });
 });

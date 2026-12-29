@@ -48,6 +48,7 @@ import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 import { MARKETPLACE_TIME_ZONE, businessDayWindow } from "@packages/utils/day-window";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 import { formatDay } from "@packages/utils/date";
+import { SCROLL_TO_TOP_BAND_PX } from "../../../../shared/components/homepage/ScrollToTopButton";
 
 // Every date this page names is a day in the buyer's life, not a day in UTC.
 //
@@ -1170,7 +1171,18 @@ const page = () => {
     blockRefundFigures.some((figure) => figure.value !== "" && line.includes(figure.value));
 
   return (
-    <div className="max-w-5xl mx-auto px-4 py-10">
+    <div
+      data-testid="order-page"
+      className="max-w-5xl mx-auto px-4 pt-10"
+      // The fixed scroll-to-top control covers the band from 96 to 144 above the bottom edge of the
+      // viewport, 48 wide, and this page's last row can come to rest under it: at 390 the price
+      // "1,550.00 EGP" sat at x238-x353, y687-y743 while the control sat at x318-x366, y700-y748,
+      // over the currency. The page reserves the band - the control's height plus its offset, and
+      // sixteen more so the row is not merely touching it - rather than moving, hiding or fading a
+      // control people use. It is reserved at every height, because the condition is removed rather
+      // than adjusted for one phone.
+      style={{ paddingBottom: SCROLL_TO_TOP_BAND_PX + 16 }}
+    >
       <OrderIdLine order={order} />
       {/* One status line, then the sentences the fold's state produces. The five
           step bar that used to stand here mapped one column onto five strings and
