@@ -654,10 +654,12 @@ describe("closing a lost chargeback", () => {
     expect(write.data.chargebackLostMinor).toBe(48700);
   });
 
-  it("throws, and rolls the whole close back, when the disputed status cannot be cleared", async () => {
-    // The loss and the status write are one commit: if the status cannot be cleared
-    // the loss must not stand either, or the order reads "disputed" with a loss on it,
-    // which is the same dead end in a smaller form. So it is thrown loudly.
+  it("answers the moved-on 409, and rolls the whole close back, when the disputed status cannot be cleared", async () => {
+    // The loss and the status write are one commit: if the status cannot be cleared the loss must
+    // not stand either, or the order reads "disputed" with a loss on it. The throw is what rolls the
+    // transaction back. What changed is the answer: the clear is scoped to `refundStatus: "disputed"`,
+    // so a miss means the refund status moved off it - the row moving, which the marker names - and
+    // the person gets a sentence to act on instead of a 500.
     db.orders.findUnique.mockResolvedValue(lostChargebackOrder({ refundStatus: "disputed" }));
     db.orders.updateMany
       .mockResolvedValueOnce({ count: 1 })
@@ -665,9 +667,11 @@ describe("closing a lost chargeback", () => {
 
     const { res, next } = await call();
 
-    expect(statusOf(res)).not.toBe(200);
-    expect(next).toHaveBeenCalled();
-    expect(String((next.mock.calls[0][0] as Error)?.message)).toContain("nothing was written");
+    expect(statusOf(res)).toBe(409);
+    expect(refusal(res)).toContain("no longer matches the reconciliation row");
+    expect(next).not.toHaveBeenCalled();
+    // Rolled back: the writes after the miss never ran.
+    expect(db.audit_logs.create).not.toHaveBeenCalled();
   });
 
   it("refuses an order that is not stamped", async () => {

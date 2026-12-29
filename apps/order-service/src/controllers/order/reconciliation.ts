@@ -1105,7 +1105,12 @@ export const closeLostChargeback = async (
             select: { refundStatus: true },
           });
           if ((current?.refundStatus ?? null) !== null) {
-            throw new Error(
+            // The marker, not a plain error: the re-arm missed because the refund status is no
+            // longer the one this close read, which is the row moving and is the fact the marker's
+            // sentence names. Nothing was written either way - the throw rejects the transaction,
+            // and the re-arm is inside it - so the person can be told to reload rather than given a
+            // 500. This is the arm the live harness reached.
+            throw new ChargebackCloseMovedOn(
               `order ${order.id} was not holding the manual_pending this close read, so its hand-refund notice was not cleared and nothing was written`,
             );
           }
@@ -1234,7 +1239,11 @@ export const closeLostChargeback = async (
           actorId: req.user.id,
         });
         if (!released.ok && released.reason === "conflict") {
-          throw new Error(
+          // The release's compare-and-set missed on the refund status it read, so the row moved -
+          // the marker's own terms - and the release wrote nothing. Its refusal carries the status
+          // it saw for a sentence that named it; this route answers one sentence for every arm
+          // where the row moved, which is what keeps them from disagreeing with each other.
+          throw new ChargebackCloseMovedOn(
             `order ${order.id} moved while the hand refund this close cancelled was being released, so nothing was written`,
           );
         }
@@ -1395,7 +1404,16 @@ export const closeLostChargeback = async (
           data: { refundStatus: null },
         });
         if (unstamped.count !== 1) {
-          throw new Error(
+          // The write is scoped to `{ id, refundStatus: "disputed" }`, so it can miss for two
+          // reasons and no others: the refund status is no longer the one this close read, or the
+          // order is gone. Both are the marker's opening fact - the order no longer matches the
+          // reconciliation row this close read - and the sentence's specifics (nothing on the order
+          // was changed, the loss was not recorded, the refund it would have cancelled was left
+          // alone, the hand-refund notice was not cleared) hold on the rollback either way. This arm
+          // used to answer a 500 on the reading that the truth here was "it could not be cleared"
+          // rather than "the row moved"; a clear that misses on a status clause misses because the
+          // status is not the value it read, which is the same fact in the marker's own terms.
+          throw new ChargebackCloseMovedOn(
             `the row moved while the chargeback loss was being recorded on order ${order.id}, so its disputed refund status was not cleared and nothing was written`,
           );
         }
@@ -1412,6 +1430,13 @@ export const closeLostChargeback = async (
           data: { lostMinor: amountMinor, lostAt: now, recordedBy: req.user.id },
         });
         if (recordedLoss.count !== 1) {
+          // Deliberately a plain error, and therefore a 500. Nothing was written - the throw
+          // rejects the transaction - but the marker's sentence would be false in the part that
+          // matters: this order's status, stamp and refund did not move, a dispute record the route
+          // read a moment ago is gone. Reloading cannot be promised to help, because the route
+          // cannot tell a record someone deleted from one this build never found, and a refusal that
+          // tells a person to retry something that cannot work is worse than an alarm. The row this
+          // serves records that as a legitimate outcome rather than a gap.
           throw new Error(
             `the dispute record for ${disputeId} on order ${order.id} was not there to carry the loss, so nothing was written`,
           );
@@ -1466,6 +1491,10 @@ export const closeLostChargeback = async (
         },
       );
       if (lossEvent.count !== 1 && lossEvent.seq === null) {
+        // Also deliberately plain. The claim is pinned to the row this transaction has just written,
+        // so a miss means the row it claimed is not the row it read - a deleted or replaced order -
+        // rather than a status, stamp or refund that moved under a read. That is a defect, not a
+        // race, and "reload and act again" would be advice nobody can stand behind. It stays loud.
         throw new Error(
           `the log claim for the loss on order ${order.id} matched nothing, so the loss was not written to its log and nothing was written`,
         );
@@ -1563,9 +1592,12 @@ export const closeLostChargeback = async (
     });
   } catch (error) {
     // A compare-and-set miss is this route's own 409: the row moved under the read and the
-    // transaction that would have written the loss rolled back, so the sentence is true.
-    // Everything else - the release's own refusal, the disputed status, the log claim, the
-    // dispute record - stays loud through next(error).
+    // transaction that would have written the loss rolled back, so the sentence is true. Every arm
+    // that misses on a status, stamp or refund clause raises the marker for that reason. Two arms
+    // do not - the dispute record's absence and the log claim - and they stay loud through
+    // next(error) with the reason recorded beside each throw: their cause is not the row moving, and
+    // a sentence that offered "reload and act again" for them would be advice we cannot stand
+    // behind.
     if (isChargebackCloseMovedOn(error)) {
       return sendApiError(res, 409, CHARGEBACK_CLOSE_MOVED_ON);
     }

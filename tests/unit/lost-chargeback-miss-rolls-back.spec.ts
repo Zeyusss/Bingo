@@ -222,10 +222,11 @@ describe("a lost-chargeback close whose compare-and-set misses", () => {
     expect(lossWrite()?.args.data.chargebackLostMinor).toBe(48700);
   });
 
-  it("still sends every other in-transaction miss to next(error), not to the 409", async () => {
-    // The disputed status is a different write with its own refusal. The marker must not
-    // swallow it: a route that answered this with the moved-on sentence would be claiming
-    // the row moved when the truth is that it could not be cleared.
+  it("answers the moved-on 409 when the disputed status it clears has already changed", async () => {
+    // The clear is scoped to `refundStatus: "disputed"`, so a miss can only mean the status moved
+    // off it: another writer decided something about this order's refund. That is the row moving,
+    // and the marker names it. The arm used to answer a 500 on the reading that the truth was "it
+    // could not be cleared" - but a miss on a status clause is a status that changed.
     updateAnswer = (args) => {
       const data = args.data ?? {};
       if ("refundStatus" in data && data.refundStatus === null && !("chargebackLostMinor" in data)) {
@@ -236,15 +237,53 @@ describe("a lost-chargeback close whose compare-and-set misses", () => {
 
     const { res, next } = await call(row({ refundStatus: "disputed" }));
 
-    expect(next).toHaveBeenCalledTimes(1);
-    expect(String((next.mock.calls[0][0] as Error)?.message)).toContain("nothing was written");
-    expect(statusOf(res)).not.toBe(409);
+    expect(statusOf(res)).toBe(409);
+    expect(messageOf(res)).toBe(MOVED_ON);
+    expect(next).not.toHaveBeenCalled();
     expect(committed).toEqual([]);
   });
 
+  it("answers the moved-on 409 when the notice re-arm finds the refund status already changed", async () => {
+    // The re-arm is scoped to `manual_pending` and then re-reads the status to decide whether the
+    // miss is benign. Here it is not: the row is no longer holding the hand refund this close read,
+    // which is the arm the live harness reached. Nothing was written - the throw rejects the
+    // transaction - so the person can be told to reload instead of handed a 500.
+    updateAnswer = (args) => ("refundNotifiedAt" in (args.data ?? {}) ? { count: 0 } : { count: 1 });
+    txRow = { refundStatus: "refunded" };
+
+    const { res, next } = await call(row());
+
+    expect(statusOf(res)).toBe(409);
+    expect(messageOf(res)).toBe(MOVED_ON);
+    expect(next).not.toHaveBeenCalled();
+    expect(committed).toEqual([]);
+    // The arm was reached rather than skipped: the re-arm is what missed.
+    expect(rearmWrite()?.args.data).toEqual({ refundNotifiedAt: null });
+  });
+
+  it("answers the moved-on 409 when the release's own compare-and-set misses", async () => {
+    // A reservation with a settled base, so the close releases before it writes, and the release's
+    // guarded decrement is the write that misses. Its refusal names the refund status it saw; this
+    // route answers the one sentence for every arm where the row moved.
+    countAnswer = () => 1;
+    txRow = row({ refundedMinor: 48700, refundStatus: "manual_pending", refundOwedMinor: 48700, refundSettledBaseMinor: 48700, refundSettledMinor: 0 });
+    updateAnswer = (args) => ("refundedMinor" in (args.data ?? {}) ? { count: 0 } : { count: 1 });
+
+    const { res, next } = await call(row({ refundOwedMinor: 48700, refundSettledBaseMinor: 48700, refundSettledMinor: 0 }));
+
+    expect(statusOf(res)).toBe(409);
+    expect(messageOf(res)).toBe(MOVED_ON);
+    expect(next).not.toHaveBeenCalled();
+    expect(committed).toEqual([]);
+    // The arm was reached: the release's own decrement is the write that missed.
+    expect(attempted.some((w) => "refundedMinor" in (w.args?.data ?? {}))).toBe(true);
+  });
+
   it("still sends a miss on the dispute record to next(error)", async () => {
-    // Row 1281's write: the loss has to land on the dispute row it belongs to. A miss there
-    // is a real fault, not the row moving, and it stays loud.
+    // Row 1281's write: the loss has to land on the dispute row it belongs to. A miss there is a
+    // record that is gone, not this order's status, stamp or refund moving, so the moved-on
+    // sentence would be false in the part that matters and "reload and act again" would be advice
+    // nobody can stand behind. This is the arm that deliberately keeps its 500.
     db.chargeback_disputes.findFirst.mockResolvedValue({ state: "lost" });
     db.chargeback_disputes.updateMany.mockResolvedValue({ count: 0 });
 
@@ -253,5 +292,19 @@ describe("a lost-chargeback close whose compare-and-set misses", () => {
     expect(next).toHaveBeenCalledTimes(1);
     expect(String((next.mock.calls[0][0] as Error)?.message)).toContain("nothing was written");
     expect(statusOf(res)).not.toBe(409);
+  });
+
+  it("still sends a miss on the order's log claim to next(error)", async () => {
+    // The claim is pinned to the row this transaction has just written, so a miss means the row it
+    // claimed is not the row it read - a deleted or replaced order - rather than a status, stamp or
+    // refund that moved under a read. That is a defect rather than a race, and it stays loud.
+    updateAnswer = (args) => (args.where?.needsReconciliationAt === null ? { count: 0 } : { count: 1 });
+
+    const { res, next } = await call(row());
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(String((next.mock.calls[0][0] as Error)?.message)).toContain("log claim");
+    expect(statusOf(res)).not.toBe(409);
+    expect(committed).toEqual([]);
   });
 });
