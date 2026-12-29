@@ -15,8 +15,8 @@
 // Six sites can still write the column null, and they are named here so the number can be re-read
 // rather than trusted: orders.ts:3173 (with `watchedByTheJob ? "pending" : "manual"`), orders.ts:6813
 // (`refundRefusedByProvider ? new Date() : null`, the dispute route's own record), orders.ts:9567
-// (with `refundStatus: null`), orders.ts:10317 (the cancel door's refused check, which writes the kind
-// and no stamp), orders.ts:10954 and its two return arms (with `manual`) and case-decision.ts:2674
+// (with `refundStatus: null`), orders.ts (the cancel door's refused check, which writes the kind
+// and no stamp), orders.ts:10954 and its two return arms (with `manual`) and case-decision.ts:2670
 // (with `manual`). Before this pass's three hand-overs stopped clearing, there were eight; the
 // hand-off is one of the three that stopped, not a special case beside them.
 //

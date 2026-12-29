@@ -119,7 +119,7 @@ export const caseOrderHeldMessage = (orderId: string, caseId: string, reason: Ca
  * The refundStatus arm is a rule about pending refunds, not a second race arm: a case
  * may not open on an order whose refund is pending, whoever queued it. "pending" is
  * what refundRecord(false, ...) writes when the provider has not confirmed - it is the
- * refund queue's state, written at orders.ts:1005, :1044 and :1144 and shared.ts:444,
+ * refund queue's state, written at orders.ts:1005, :1044 and :1144 and shared.ts,
  * and a row in it is money already committed to going back. A case opened on such a
  * row gets a decision that refunds the buyer a second time under the case's key, which
  * is the same double payment the race produces by a different road.

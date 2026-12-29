@@ -1,7 +1,7 @@
 // What the retry settle adds to the marker when the row settled while the sweep was deciding.
 //
 // The retry arm records a refund it has just asked the provider to send, and the figure it moves
-// is what that pass sent (`owedMinor`), not the order's remainder (settle-pending-refund.ts:1236).
+// is what that pass sent (`owedMinor`), not the order's remainder (settle-pending-refund.ts).
 // That figure used to be handed to the marker writer as a caller-built object, whose arm (an
 // absolute set on a row with no marker, an increment on a row with one) was decided from the row
 // the sweep loaded. The writer's where is pinned to the figure its OWN transaction read, so a row

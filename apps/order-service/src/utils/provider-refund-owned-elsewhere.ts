@@ -127,7 +127,7 @@ export const orderCarriesARefundRecord = (order: any): boolean => {
  * carrying a DIFFERENT identity than this run's reaches a close only if another writer priced a
  * pending row, and four other modules refuse to. `DISPUTE_SETTLED_OR_OWED_STATES` includes `pending`
  * (`chargeback-order-writes.ts:47-53`), the case decision's manual write is guarded on
- * `statusAsRead: null` (`case-decision.ts:2568-2573`), and the cancel's manual arm pins the status it
+ * `statusAsRead: null` (`case-decision.ts`), and the cancel's manual arm pins the status it
  * read behind a claim that requires no `refundStatus`. If a fifth writer ever prices a pending row,
  * this predicate answers "mine" for it and its close notes its own movement - which is why the
  * identity is a required argument rather than an optional one.
@@ -233,7 +233,7 @@ export const providerRefundOwnedElsewhereNote = (input: {
       // `pending` is deliberately not used on either arm: it means the provider accepted a refund and
       // has not paid it out, which is a third thing neither arm is.
       refundOutcome: input.refunded ? "refunded" : "manual",
-      // The two fields `refundRecordRefusalsOf` (`orders.ts:9440`) reads to compose the sentence an
+      // The two fields `refundRecordRefusalsOf` (`orders.ts`) reads to compose the sentence an
       // admin sees: the reason, and the state that refused the write. With the kind above, this note
       // now renders in the order's refusal block instead of being a settlement nobody could see.
       reason: "settled_elsewhere",

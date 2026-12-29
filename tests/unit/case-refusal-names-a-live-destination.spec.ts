@@ -4,7 +4,7 @@
 // answer as the toast, and its waiting panel prints the same reason's sentence from
 // `BUYER_REASON_SENTENCES`. The case page has no "Message the seller" control in any state - the
 // message form lives on the order page and renders only while `canMessageSeller` holds there
-// (`page.tsx:992-998`) - so a sentence that tells the buyer to press it sends them to a button
+// (`page.tsx`) - so a sentence that tells the buyer to press it sends them to a button
 // that is not on the screen they are reading. Three of these sentences did exactly that, in states
 // where the buyer had already sent the one message the button sends.
 //
@@ -15,7 +15,7 @@ import { CASE_OPEN_REFUSALS } from "../../apps/order-service/src/utils/case-open
 import { BUYER_REASON_SENTENCES } from "../../apps/order-service/src/utils/case-rules";
 import { CASE_NOTE_TOO_SHORT_TO_OPEN } from "@packages/utils/case-note";
 
-// The control's own label, as the order page renders it (`page.tsx:1214`), in the imperative.
+// The control's own label, as the order page renders it (`page.tsx`), in the imperative.
 // "after you first message the seller" is a statement about the rule and does not match: the
 // pattern needs a sentence boundary or a comma before the verb, which is what an instruction has.
 const NAMES_THE_CONTROL = /(?:^|[.!?,]\s+)(?:and\s+)?message the seller/i;

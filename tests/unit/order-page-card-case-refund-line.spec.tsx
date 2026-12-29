@@ -474,7 +474,7 @@ it.each([
   // like one: `refundLineFor` does not branch on `method` for either of these states, so
   // `refundLineFor(state, "card")` and `refundLineFor(state, "cash")` are the same string and no
   // assertion could tell them apart. What keeps the card voice from reaching a cash buyer is the
-  // page's own gate - `cardCaseState` is built behind `!cashOrder` (`page.tsx:346`), cash has its
+  // page's own gate - `cardCaseState` is built behind `!cashOrder` (`page.tsx`), cash has its
   // own line at `:355` and its own block below - and that gate is pinned by
   // `tests/unit/order-page-cash-refund-line.spec.tsx`, which renders cash orders and reds two of its
   // cases when the `!cashOrder` condition is removed. It is not pinned here: this file builds no cash

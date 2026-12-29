@@ -8,7 +8,7 @@ import { LAYER } from "@packages/utils/layers";
  * The product's tags, as a list.
  *
  * The column is `String[]` in the schema and every writer normalises to an array before it stores
- * (the admin update route splits a comma-separated request at products.ts:411-415), so the shape
+ * (the admin update route splits a comma-separated request at products.ts), so the shape
  * that reaches this modal from the products list is an array. This used to call `product.tags.split`
  * on the raw value: on an array that throws `split is not a function` on mount, and React aborts the
  * render, so the whole admin page went to "Something went wrong" and the modal never appeared - a

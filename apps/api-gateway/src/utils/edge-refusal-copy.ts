@@ -7,7 +7,7 @@
 // next, and none of our objects' names.
 //
 // One difference the sentences have to carry, because it is the failure mode a better-sounding
-// sentence would hide. `express.json` is mounted above every route mount (`main.ts:196`), and the
+// sentence would hide. `express.json` is mounted above every route mount (`main.ts`), and the
 // only mount above it is the Stripe webhook, which takes raw bytes. So a body-parser refusal
 // means no handler ran and the request was not acted on, and the first two sentences say that.
 // The catch-all at the bottom of the same file is reached only by an error thrown in gateway code,

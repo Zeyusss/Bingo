@@ -10,7 +10,7 @@
 // and every boot after that returns as soon as it sees the index (:433).
 //
 // The repair is the hourly reconcile, and it does repair it: the write is
-// direction-agnostic (`data: { usedCount: item.rows }`, coupon-usage-reconcile.ts:249-250)
+// direction-agnostic (`data: { usedCount: item.rows }`, coupon-usage-reconcile.ts)
 // and a counter above the row count is one of the `differing` coupons it fixes.
 //
 // This case pins both halves. It is here so the limitation is a fact with a test rather

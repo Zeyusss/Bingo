@@ -710,7 +710,7 @@ describe("the commitment reaches the money axis", () => {
 describe("the screen's money state comes from the log, not the row's status column", () => {
   // The other half of the same claim, and the reason the two cases above are enough for the buyer's
   // screen: `getOrderDetails` reads `order_events`, maps them with `storedHeadlineEvent` and derives
-  // with `orderStateForScreen` (orders.ts:4672 and :4679), so the state the screen shows is the fold's
+  // with `orderStateForScreen` (orders.ts:4706 and :4679), so the state the screen shows is the fold's
   // and never the `status` column. A decision leaves that column at Paid; the log is what moved.
   //
   // Stated about the derivation rather than about the endpoint, because the derivation is what a later

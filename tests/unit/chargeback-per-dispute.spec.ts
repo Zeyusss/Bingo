@@ -282,7 +282,7 @@ describe("a second dispute's win cannot draw the first dispute's debit", () => {
 });
 
 describe("the rows the arm reads come from the caller's transaction", () => {
-  // The read this pins: `recordedRowsOf` (seller-ledger-write.ts:547) reads
+  // The read this pins: `recordedRowsOf` (seller-ledger-write.ts:552) reads
   // `client.ledger_entries.findMany` - the handle the caller passed - and the per-dispute arm
   // sizes each debit from what that read says was already taken. Moving the read to the global
   // client reds nothing else in the unit suite (189 suites, 3299 cases, measured), because every

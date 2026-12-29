@@ -1,7 +1,7 @@
 // The item image in the abandoned-cart email.
 //
 // The template rendered `<img src="<%= item.image || 'https://via.placeholder.com/80' %>">`,
-// and the sender sets `image` to `product.images[0].url || null` (order-lifecycle.job.ts:806)
+// and the sender sets `image` to `product.images[0].url || null` (order-lifecycle.job.ts:909)
 // - so any item whose product has no image, or whose product row is gone, put a
 // via.placeholder.com URL in a buyer's inbox. That service has been unreliable for years: the
 // buyer gets a broken-image box in the one email whose job is to bring them back, and a third

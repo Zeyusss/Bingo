@@ -132,8 +132,8 @@ describe("the card's three answers agree with the total's", () => {
 
   it("says a pending second refund needs checking too, because the release matches pending", () => {
     // `pending` is not proof the queue still owns the refund: the release matches
-    // `reservationHoldingStatusClause`, which includes `pending` (`case-release.ts:68-73,
-    // 96-101`), and it clears the cap without changing the status (`case-decision.ts:705-714`).
+    // `reservationHoldingStatusClause`, which includes `pending` (`case-release.ts:74-79,
+    // 102-107`), and it clears the cap without changing the status (`case-decision.ts:705-714`).
     const summary = partialWithSecondRefund("pending");
     expect(summary.statusText).toBe("Paid, partly refunded, another refund to check");
     expect(summary.note).toBe(UNPRICED_NOTE);
@@ -389,7 +389,7 @@ describe("a capless refund says where its figure would come from", () => {
 
   it("keeps the check, because the refund may already have gone back", () => {
     // The pricing fact must not read as permission to send: a capless row cannot say whether
-    // a queue still owns it or its reservation was released (`case-release.ts:68-73,96-101`).
+    // a queue still owns it or its reservation was released (`case-release.ts:74-79,102-107`).
     expect(capless("manual").note).toMatch(/Check the order before sending anything/);
     expect(capless("manual_pending").note).toMatch(/Check the order before sending anything/);
   });

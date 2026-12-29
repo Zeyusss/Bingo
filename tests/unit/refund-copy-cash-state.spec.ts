@@ -10,7 +10,7 @@
 //    provider and can appear on a statement. This test fails the day that
 //    sentence would ship.
 //
-// 2. The delivery-dispute builder's `pending` call at orders.ts:3129 omits the
+// 2. The delivery-dispute builder's `pending` call at orders.ts:3141 omits the
 //    method too. That path cannot be reached with cash at all: `refundUnknown` is
 //    assigned only inside the `!isCashOnDeliveryOrder(...)` block at :3016. So it
 //    is pinned at the source, which is weaker than a behavioural test and is

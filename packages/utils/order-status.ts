@@ -764,9 +764,9 @@ export const refundOwedReading = (
     // figure while the order's own log held the figure.
     //
     // Deliberately NOT the clear that records a person's figure: that one writes the cap
-    // (`cases.ts:3050`, `refundOwedMinor: owedMinor`) in the same write that gates its append, so
+    // (`cases.ts:3053`, `refundOwedMinor: owedMinor`) in the same write that gates its append, so
     // it has a column to price and never arrives here. The route that nulls the cap is
-    // `clearRefundOwed` (`cases.ts:3541`), a different function, and it appends no commitment.
+    // `clearRefundOwed` (`cases.ts:3540`), a different function, and it appends no commitment.
     const fromLog = owedFromLogMinor(log);
     if (fromLog === null) return { kind: "unpriced" };
     // Zero is `none`, the same answer the cap arm gives a covered cap: a commitment the log priced
@@ -920,7 +920,7 @@ export const caseHandRefundPrice = (row: {
   // A row whose status says the refund settled and whose marker is absent records the
   // outcome and not the money. `refundRecord(true, total)` leaves that shape: it writes
   // "refunded" with the committed figure and no marker (orders.ts:1205, 1244, 1344, 2568
-  // and shared.ts:444). The lifecycle sweep used to leave it too, and does not any more:
+  // and shared.ts). The lifecycle sweep used to leave it too, and does not any more:
   // the provider answered for the order's own total, so it writes the marker with the
   // status (settle-pending-refund.ts:292 and :461). The marker
   // is the figure everything below subtracts, so an absent one reads as zero and prices

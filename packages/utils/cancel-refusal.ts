@@ -153,7 +153,7 @@ export type CancelRefundRecord = RefundSettledForThePage & {
  * Whether a cancellation has nothing left to send, and so writes no refund record at all.
  *
  * Two things, not one. The door refuses any order that already carries a refund status
- * (`orders.ts:7840`, `refundStateRefusesCancel`), so today this arm only runs on a statusless row.
+ * (`orders.ts`, `refundStateRefusesCancel`), so today this arm only runs on a statusless row.
  * The status test is here because a relaxation of that refusal would hand this arm a
  * `manual_pending` row, and writing no record on such a row would drop it out of the queue - the
  * queue selects `manual` and `manual_pending` - and leave the debt it carries invisible, since the

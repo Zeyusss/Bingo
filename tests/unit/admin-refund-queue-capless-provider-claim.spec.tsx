@@ -3,7 +3,7 @@
 // The row, measured on a live drive of /dashboard/refunds: refundStatus manual_pending,
 // refundedMinor 25000, refundSettledMinor 0, no refundOwedMinor, openCaseId null, and a case on
 // the order at manual_pending + decided. That case is what puts the row here
-// (`settleThroughCase`, orders.ts:6583), and the cell read it as "Paid by the provider" with the
+// (`settleThroughCase`, orders.ts), and the cell read it as "Paid by the provider" with the
 // body "The payment provider already sent this refund..." - on a row where nothing had been sent.
 //
 // The arm the screen already has for an unknown amount is the true one, and four rows down on the

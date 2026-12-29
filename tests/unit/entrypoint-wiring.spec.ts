@@ -7,7 +7,7 @@
 // the call, so deleting a single line leaves the suite green. Measured, not assumed:
 // with the case-sweep lock at case-sweep.job.ts:337 deleted, the four specs covering
 // that file passed 44 of 44; and the shop-refund-index unit spec never reads main.ts,
-// so removing the assertShopRefundIndex call at main.ts:138 leaves its 7 cases green.
+// so removing the assertShopRefundIndex call at main.ts leaves its 7 cases green.
 //
 // Driving the entrypoint needs a database, redis and the scheduler, so this is a
 // source pin, the shape tests/unit/seller-ledger-repair-wiring.spec.ts:12-19 and

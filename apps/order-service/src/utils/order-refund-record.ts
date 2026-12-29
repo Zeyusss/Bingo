@@ -38,7 +38,7 @@ import type { Prisma } from "@prisma/client";
 //   - the admin's and the seller's refund figures take the COLUMN, for the same reason.
 //   - the nightly replay does NOT compare them: it compares refundSettledMinor against the fold,
 //     because comparing the column against the fold reported the reservation model as drift
-//     (order-events-replay.ts:258-276).
+//     (order-events-replay.ts).
 //
 // The rule for the next person adding a reader: a figure about now takes the column, a sentence
 // about what happened takes the fold. And for the next person adding a writer: every recorder that

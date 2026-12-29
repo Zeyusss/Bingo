@@ -1947,7 +1947,7 @@ const moneyLineOf = (
       // #1328's pair, not a second sentence: the settled figure and the total, then
       // the line under it saying when the money shows up. The comparison needs both
       // figures, so a total we do not have is a sentence we do not print - the rule
-      // partialRefundOf applies to the column path (refund-status.ts:253-268).
+      // partialRefundOf applies to the column path (refund-status.ts).
       if (totalMinor === null || !Number.isFinite(totalMinor) || totalMinor <= 0) return [];
       const refundedMinor = Number(state.refundedMinor || 0);
       // The guard, and it is a separate protection rather than a variant of the sentence:

@@ -1731,7 +1731,7 @@ export const settlePendingRefund = async (
     // saying the attempt failed and returned "pending", so a refund the provider answered and
     // refused sat in the retry queue for a question that cannot change, and a refund whose answer
     // was lost - the money may have moved with it - sat there reading exactly the same. The closes
-    // have asked the marker since #2741 (`orders.ts:1418`, `:1794`, `shared.ts:469`); this is the
+    // have asked the marker since #2741 (`orders.ts:1418`, `:1794`, `shared.ts`); this is the
     // same question on the arm that retries.
     if (hasProviderRefundRefusal(error)) {
       // The provider answered and said it will not send this refund. Nothing moved, a retry cannot

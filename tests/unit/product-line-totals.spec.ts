@@ -18,7 +18,7 @@ import { fetchProductLineTotals } from "../../apps/order-service/src/utils/produ
 const db = prisma as any;
 
 // A COPY of the rounding the dashboard applies to each product row, at
-// apps/order-service/src/controllers/order/analytics.ts:126 (`revenueEarned`).
+// apps/order-service/src/controllers/order/analytics.ts:131 (`revenueEarned`).
 // It must track that line; the last test pins the line's text so a change there
 // fails this spec instead of leaving these numbers testing their own arithmetic.
 const reportedByDashboard = (revenue: number): number => Math.round(revenue * 100) / 100;

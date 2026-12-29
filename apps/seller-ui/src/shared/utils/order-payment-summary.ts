@@ -159,7 +159,7 @@ const unpricedRefundSentence = (status: string | null | undefined): string => {
   // refund, and this arm is the one with no cap - so nothing here separates a row the queue
   // still owns from one whose reservation was released. `pending` is not the separation
   // either: the release matches `reservationHoldingStatusClause`, which includes `pending`
-  // (`case-release.ts:68-73,96-101`), and it clears cap, base and note without changing the
+  // (`case-release.ts:74-79,102-107`), and it clears cap, base and note without changing the
   // status (`case-decision.ts:705-714`). So every state in this arm gets the check, and
   // `failed` keeps the one fact it does prove - the attempt did not go through.
   const check =
@@ -398,7 +398,7 @@ export const orderPaymentSummary = (
   // "partly refunded", in the neutral colour, with no figure - so a row that took a
   // partial refund and then had another refund queued read as a finished refund
   // while a second one was waiting to be sent. The partial settles without touching
-  // `refundStatus` (order-refund-record.ts:145-175) and the queue writes its cap
+  // `refundStatus` (order-refund-record.ts:1337-1345) and the queue writes its cap
   // beside it, so both facts sit on one row.
   //
   // The owed figure is therefore read here, before this arm, and when it is
@@ -437,8 +437,8 @@ export const orderPaymentSummary = (
       // It says what the fields prove, which is less than "another refund outstanding".
       // Without a cap nothing on the row says a queue still owns the second refund: the
       // released-reservation writer produces exactly this shape beside a settled partial
-      // (`case-decision.ts:705-714`), and it matches `pending` too (`case-release.ts:68-73,
-      // 96-101`), so no status in this arm separates a queued refund from a released one.
+      // (`case-decision.ts:685-714`), and it matches `pending` too (`case-release.ts:74-79,
+      // 102-107`), so no status in this arm separates a queued refund from a released one.
       // The settled figure stays either way - it is money that went back - and the second
       // refund gets the same sentence the plain arm prints, so the caveat cannot be lost by
       // taking this early return.
@@ -515,14 +515,14 @@ export const orderPaymentSummary = (
       // No figure here, and the note says why in the row's own terms: this row records no
       // amount for the refund, so the card cannot name one - and a zero would read as
       // settled, which is the mistake the admin queue avoids by answering null
-      // (`refundOutstanding`, apps/admin-ui/src/utils/refund-queue.ts:201-220).
+      // (`refundOutstanding`, apps/admin-ui/src/utils/refund-queue.ts).
       //
       // The sentence says what the row actually knows. `failed` knows the attempt did not go
       // through, so "could not be sent automatically" is true - but it does not follow that
       // someone is waiting to send it, so even `failed` ends in the same check. Every other
       // state here knows only that no amount is recorded: the obligation may already have
       // been released, and `pending` is no exception because the release matches it too
-      // (`case-release.ts:68-73,96-101`). `unverified` never reaches this arm - it
+      // (`case-release.ts:76-79,102-107`). `unverified` never reaches this arm - it
       // is `verifying`, above - because a provider that has not answered may already have
       // put the money back.
       note: unpricedRefundSentence(refundStatus),

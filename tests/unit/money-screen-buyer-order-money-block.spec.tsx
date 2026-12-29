@@ -210,7 +210,7 @@ it("prints the money that moved, and only that, under its own label", async () =
  * `manual_refused` is not in REFUND_STATES because nothing writes it - `refundStatusOf` derives it
  * from `manual` plus `refundProviderRefusedAt`. So the walker above cannot reach it, and without
  * this case the buyer's page could stop answering it with nothing red. The payload is the ordinary
- * `manual` row with the stamp the refusal door writes (orders.ts:6476), which is what the page
+ * `manual` row with the stamp the refusal door writes (orders.ts), which is what the page
  * receives in production.
  * ------------------------------------------------------------------------------------------- */
 describe("a refund the provider refused", () => {

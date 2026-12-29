@@ -57,7 +57,7 @@
 //
 // The scoped config extends the pinned `tests/tsconfig.specs.json` and lists the changed files, so
 // the imports they pull in are compiled with the same resolution every spec gets. That was measured
-// at 2.4 seconds on the dev box, and it catches an injected type error at `raw-command.ts:175` with
+// at 2.4 seconds on the dev box, and it catches an injected type error at `raw-command.ts` with
 // exit 2.
 //
 // Two outputs are the point of the step, not decoration:

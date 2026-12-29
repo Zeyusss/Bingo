@@ -225,8 +225,8 @@ export const processRefund = async (
    * alone rather than record a refusal as an outcome.
    *
    * Only a caller that SUPPLIES a figure can receive it. Four of the five callers pass no
-   * `amountMinor` at all - the replaced-session arm (orders.ts:1306), the seller-unavailable arm
-   * (:1502), the dispute refund (:5541) and the captured-but-cannot-complete arm (shared.ts:424),
+   * `amountMinor` at all - the replaced-session arm (orders.ts:1323), the seller-unavailable arm
+   * (:1502), the dispute refund (:5541) and the captured-but-cannot-complete arm (shared.ts),
    * each of which hands `total: 0` and lets the call price the whole intent - so the guard above
    * is never reached for them and this field cannot be set. That is structural rather than an
    * oversight, and it is why they do not read it.

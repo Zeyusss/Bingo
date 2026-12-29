@@ -5,7 +5,7 @@
 // is owed, so the queue's cap never reached the card: the seller was told that
 // refund was done while a second one waited to be sent, in the colour the file
 // reserves for a refund that is over. Both facts can sit on one row - a partial
-// refund settles without touching `refundStatus` (order-refund-record.ts:145-175),
+// refund settles without touching `refundStatus` (order-refund-record.ts:1337-1345),
 // and the queue writes its cap beside it.
 //
 // So that arm now carries both: the words the owed arm uses, the same `owed`

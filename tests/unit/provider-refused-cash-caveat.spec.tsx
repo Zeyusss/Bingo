@@ -3,8 +3,8 @@
  */
 // The buyer's page on a cash order whose refund the provider refused and a person then paid.
 //
-// The payload's `refundFailed` was computed from the raw stamp (`orders.ts:5368`), so a settled row
-// still carried it. The page prints its own failure sentence for a cash order - `page.tsx:393`,
+// The payload's `refundFailed` was computed from the raw stamp (`orders.ts`), so a settled row
+// still carried it. The page prints its own failure sentence for a cash order - `page.tsx`,
 // `cashOrder && order?.refundFailed === true ? refundFailedLine(order) : null` - and the view's own
 // caveat is null on the settled arm, so nothing suppressed it. The buyer read "an automatic attempt
 // was made and did not go through" over a refund that had gone back.

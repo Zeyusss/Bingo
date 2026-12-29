@@ -8140,10 +8140,10 @@ export const getRefundsNeedingAttention = async (
         },
         {
           // `not: null`, not `isSet: true`: Prisma's isSet matches a field that holds an explicit
-          // null, and the clear writes exactly that (`clearUnattributedRefund`, `cases.ts:2712`, sets
+          // null, and the clear writes exactly that (`clearUnattributedRefund`, `cases.ts:2746`, sets
           // `refundUnattributedAt: null`). So every order ever cleared stayed in this queue for ever.
           // Measured on a real mongod and written down twice in this tree before this line departed
-          // from it - `seller-ledger-write.ts:1164-1169` for `fundsFrozenAt`, and
+          // from it - `seller-ledger-write.ts` for `fundsFrozenAt`, and
           // `dispute-stamp-sweep.ts` uses `{ isSet: true, not: null }` at four sites. Absent is
           // matched by `isSet: false` and not by `isSet: true`; explicit null is matched by both.
           refundUnattributedAt: { not: null },
@@ -8195,7 +8195,7 @@ export const getRefundsNeedingAttention = async (
         //
         // The shape is deliberately narrow: no status, a person's source, and a positive figure.
         // Every other row that carries a person's figure carries a status with it - a case's hand
-        // refund writes `manual_pending` on the order (`case-decision.ts:2792`), a settled payout
+        // refund writes `manual_pending` on the order (`case-decision.ts:2790`), a settled payout
         // writes `refunded` - so the status clause is what keeps this arm off a case-owned row and
         // off a row another arm already lists. Without it this would be a second selector for a
         // population that already has one.
@@ -11121,7 +11121,7 @@ export const cancelOrder = async (
         // left to commit, while the rest of this record - the status, the cap of zero, the base the
         // cap is measured from - still lands, so the row is still listed in the refund queue and
         // still a person's to read. It is the omission the obligation writer already makes, though
-        // not on the same condition: `recordRefundObligation` (order-refund-record.ts:497-509)
+        // not on the same condition: `recordRefundObligation` (order-refund-record.ts)
         // withholds the figures whenever any refund figure on the row is above zero and writes only
         // `refundStatus: "pending"`, because that write is closing a window and pricing nothing;
         // this write withholds only when `refundedMinor` is above the total, because below the
@@ -11367,7 +11367,7 @@ export const cancelOrder = async (
  * happened, it is a close of one whose money did not.
  *
  * What it writes is the existing `order_closed` fact, which sets the status and leaves the delivery
- * step alone (`applyOrderEvent`, order-state.ts:493-494) - the parcel stays Delivered, so the
+ * step alone (`applyOrderEvent`, order-state.ts) - the parcel stays Delivered, so the
  * buyer's page keeps saying it arrived (S2's `wasDelivered`). It writes no refund columns: a cash
  * order that was never paid has nothing to give back, and `order-cancel.ts`'s paid-only branch is
  * the same rule on the other door. The money state stays `unpaid`, and under a cancelled headline

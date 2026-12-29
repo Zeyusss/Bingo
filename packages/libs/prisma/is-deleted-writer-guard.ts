@@ -24,7 +24,7 @@
 // is refused for the same reason.
 //
 // So a create names the field. The honest limit: nothing in the tree produces an absent row
-// today - there are three creates on these two models (`products.ts:115`, `seller.ts:291` and
+// today - there are three creates on these two models (`products.ts`, `seller.ts:291` and
 // the slug-retry at `:300`) and all three were relying on the default - so this is a guard
 // against the next writer, not a repair of the current ones. The repair for rows that are
 // already absent is the backfill `unset.ts` names and which has not been run.

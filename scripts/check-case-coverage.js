@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Every money write that guards itself with a compare-and-set has a case that asserts the guard.
 //
-// `sameNumberAsRead` (order-refund-record.ts:225) and `refundableFrom` (settle-pending-refund.ts:41)
+// `sameNumberAsRead` (order-refund-record.ts:264) and `refundableFrom` (settle-pending-refund.ts:64)
 // are what make a money write a compare-and-set: the write refuses when the column moved since the
 // read. A case for such a write has to assert the guard itself, not only its outcome - a double that
 // answers `{ count: 1 }` whatever the where says passes with the guard deleted, which is how the

@@ -2,7 +2,7 @@
 // describes, or not at all.
 //
 // Both closes in reconciliation.ts answer the money question in a durable write and then
-// call writeAuditLog after it. `writeAuditLog` is best effort by design (audit-log.ts:75-97):
+// call writeAuditLog after it. `writeAuditLog` is best effort by design (audit-log.ts:103-107):
 // it catches its own failure, logs it and returns, so a failing audit collection leaves a
 // closed order - or a recorded chargeback loss - with no independent record that anyone
 // decided it. The person's name and reason are on the order, but the audit log's copy, the

@@ -2224,9 +2224,9 @@ await check("a provider silent on the reads cannot hold a refund request open ei
   //
   // A 502 asserts no shape at all, and the reason is that the route's 502 is three exits
   // which leave three different states by design:
-  //   `reverted`          orders.ts:5833 - the undo transaction committed, so the order is
+  //   `reverted`          orders.ts - the undo transaction committed, so the order is
   //                       back as it was with refundStatus null (orders.ts:5681);
-  //   `blocked`           orders.ts:5846 - the undo rolled back, so the cancel's own
+  //   `blocked`           orders.ts - the undo rolled back, so the cancel's own
   //                       refundStatus "pending" (order-cancel.ts:158) stands and the
   //                       reconciliation job retries it, handing it to a person after 24h;
   //   `changed-elsewhere` orders.ts:5840 - the undo's updateMany matched nothing, so the

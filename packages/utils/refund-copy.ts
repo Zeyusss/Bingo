@@ -955,7 +955,7 @@ export const PART_REFUND_HAND_STATE_SENTENCE = "Part of this order is paid back 
  *    prints the row's total, and the buyer's order detail takes `stateSentence` instead;
  * 2. the refund reader's `line` on a `partial` view, which the headline composes with the figures
  *    when `line` is null - held by the same call sites;
- * 3. the string the buyer's order page composes itself for its money block, page.tsx:828, from
+ * 3. the string the buyer's order page composes itself for its money block, page.tsx, from
  *    `refundView.line ?? partialRefundSentence(...)` - NOT held by this cut. That page prints the
  *    block's own figures beside it, so the sentence is not a second vocabulary there, but nothing
  *    in the type stops another surface copying that composition.

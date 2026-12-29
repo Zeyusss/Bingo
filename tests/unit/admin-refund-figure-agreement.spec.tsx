@@ -3,7 +3,7 @@
  */
 // Row 1354's invariant, pinned from both sides.
 //
-// The admin order detail prints what a refund committed (page.tsx:307) and the
+// The admin order detail prints what a refund committed (page.tsx) and the
 // reconciliation queue classifies the same order from the same field
 // (refund-queue.ts / reconciliation/page.tsx rowMoney). Two readers, one field, and
 // nothing said they agree: each could have started reading `refundSettledMinor`, or a

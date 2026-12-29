@@ -576,7 +576,7 @@ describe("the historical set, as a report", () => {
     expect(db.orders.findMany).toHaveBeenCalledTimes(1);
     expect(db.ledger_entries.findMany).toHaveBeenCalledTimes(1);
     // The two types are read off the writers: a card earning is `sale_earning`
-    // (packages/utils/seller-ledger.ts:45) and a COD settlement is `cod_settlement`
+    // (packages/utils/seller-ledger.ts) and a COD settlement is `cod_settlement`
     // (case-decision.ts:461). A list of "earning" matches nothing in this tree, and
     // "missing" is the answer that invites paying someone twice.
     const ledgerQuery: any = (db.ledger_entries.findMany as any).mock.calls[0][0];

@@ -974,7 +974,7 @@ export const settleManualRefund = async (input: {
         },
         // The status moves with the figures, so the order stops carrying a stale
         // `manual_pending` token. It is not a queue leak: the order-side queue arm excludes
-        // a recorded loss (`chargebackLossAbsentWhere`, orders.ts:5898-5912), and the case
+        // a recorded loss (`chargebackLossAbsentWhere`, orders.ts), and the case
         // arm drops the row the moment this transaction writes the case `manual_settled`.
         // What the stale token does is misdescribe the order to every other reader of the
         // column, and it leaves the row in a state the settle and reopen routes both refuse.
@@ -2152,7 +2152,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
   // row, so no money moves either way, but the person reads "A person is already settling a refund"
   // instead of the figure the row owes, and the case asserts the sentence rather than the outcome.
   //
-  // The sweep's hand-off (`settle-pending-refund.ts:975-1010`) writes `manual`, raises
+  // The sweep's hand-off (`settle-pending-refund.ts:1020-1049`) writes `manual`, raises
   // `refundedMinor` to the committed figure and records the cap beside it. There the two figures are
   // the same remainder seen twice - committed figure and cap, never two debts - so subtracting the
   // cap as well would count a figure already inside the column. It is inert here for one reason and

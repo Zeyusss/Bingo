@@ -834,7 +834,7 @@ describe("refundReason", () => {
 
   it("names the case's own state, which on these rows is decided and not open", () => {
     // Row 3850. The sentence described the case as "still open", and the arm that puts a row on
-    // this queue selects `refundStatus: "manual_pending", status: "decided"` (orders.ts:7408) -
+    // this queue selects `refundStatus: "manual_pending", status: "decided"` (orders.ts) -
     // so not one row in the population the sentence prints for has an open case. The word was
     // doing duty for "there is a case you still have to deal with", which is a fair thing for a
     // queue note to mean and the wrong thing for it to say: an admin who reads "still open" and
@@ -1623,7 +1623,7 @@ describe("which queue rows a person can settle", () => {
     // list. And no loss clause, because this is a display arm: a drifted row that also carries a
     // recorded loss is still a row where the two records disagree, and the hand-payout guard refuses
     // the payout on the loss. Only the refused case is excluded, because nothing is owed there.
-    // `not: null`, not `isSet: true`: the clear writes an explicit null (`cases.ts:2712`), and isSet
+    // `not: null`, not `isSet: true`: the clear writes an explicit null (`cases.ts:2709`), and isSet
     // matches that, so the old clause listed every order that had ever been cleared. This is the
     // filter that sorts a drifted row from an ordinary one, so it has to be the clause that matches a
     // value and not the one that also matches the cleared shape.

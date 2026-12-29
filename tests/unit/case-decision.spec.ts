@@ -463,7 +463,7 @@ describe("a case is decided once", () => {
   });
 
   it("does not subtract a cap the sweep's hand-off already put inside the committed column", async () => {
-    // The row `settle-pending-refund.ts:975-1010` writes: `manual`, `refundedMinor` raised to the
+    // The row `settle-pending-refund.ts:1020-1049` writes: `manual`, `refundedMinor` raised to the
     // committed figure, and the cap recorded beside it. The cap is inside the column there, so a
     // decision on that row is refused for having nothing left by the column alone - not by the cap
     // counted a second time. This case is the one that stops `manual` being added to the subtraction
@@ -5024,7 +5024,7 @@ describe("a release never lowers a refunded row (row 2035)", () => {
     expect(rowAtWrite.refundSettledMinor).toBe(50_00);
   });
 
-  // Each state the code says a reservation can sit in (case-release.ts:68), named one by one:
+  // Each state the code says a reservation can sit in (case-release.ts:74-79), named one by one:
   // four silent passes would not say which state each case pins.
   //
   // What this block is for: the release still working on every state it is allowed on. It is

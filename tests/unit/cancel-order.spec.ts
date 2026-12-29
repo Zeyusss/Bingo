@@ -872,7 +872,7 @@ describe("cancelOrder", () => {
     expect(refundOwedReading(claimed)).toEqual({ kind: "priced", owedMinor: 10000 });
     // The claim's write, not the arm's. `tx.orders.updateMany` is the projection write
     // `recordOrderEvent` makes inside the claim's transaction (`order-cancel.ts:404`), and it sets
-    // `pending`; the arm's own write goes through the bare client at `orders.ts:10142`, because the
+    // `pending`; the arm's own write goes through the bare client at `orders.ts:10119`, because the
     // refund attempt runs after the claim has committed. So this case measures the claim, which is
     // what its title is about - the cap it leaves on the row - and the arm's write is the case below.
     const { REFUND_QUEUE_LISTED_STATUSES } = require("../../apps/order-service/src/utils/refund-queue-statuses");
@@ -881,7 +881,7 @@ describe("cancelOrder", () => {
   });
 
   it("writes the cancel door's provider-unreadable-permanent row as manual, on a status the refund queue lists", async () => {
-    // The arm at `orders.ts:10126` is the only branch onto this rail that writes `manual`, and no
+    // The arm at `orders.ts` is the only branch onto this rail that writes `manual`, and no
     // case drove it: the case above mounts the same fixture shape but asserts on the claim's write.
     // Two clients, two facts - the claim writes `pending` on `tx` inside the transaction that
     // cancels the order, and the arm writes `manual` on the bare client after that commit, because

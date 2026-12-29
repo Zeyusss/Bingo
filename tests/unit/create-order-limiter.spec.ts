@@ -1,5 +1,5 @@
 // Row 191, the order-service half. The route had no limiter of its own, which is
-// what CodeQL's js/missing-rate-limiting flagged at main.ts:43.
+// what CodeQL's js/missing-rate-limiting flagged at main.ts.
 //
 // These tests boot the real route - the limiter, the raw body parser and
 // createOrder - on a listening server, so what is asserted is the status a

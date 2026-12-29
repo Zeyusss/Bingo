@@ -6,7 +6,7 @@
  * on the order page. So a sentence here may name only what the case page itself offers - the
  * contact page, which every screen reaches at both widths - and never the "Message the seller"
  * button, which lives on the order page and only renders while `canMessageSeller` holds
- * (`page.tsx:992-998`: no support link, no open report, and a refund limit on the order). Three of
+ * (`page.tsx`: no support link, no open report, and a refund limit on the order). Three of
  * these sentences named it anyway, in states where the buyer had already sent the one message the
  * button sends, so the sentence sent them back to a control that was not there. Row 3019 is the
  * same defect in this route's note refusal, and its sentences were recut to the contact page; this

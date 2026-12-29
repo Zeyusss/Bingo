@@ -72,7 +72,7 @@ export const receiptConfirmClaimWhere = (
   opts: {
     /**
      * What the column held when the gate read it. Required, because it is the fact this claim can
-     * lose: the reversal path guards and moves `deliveryStatus` (`orders.ts:5561`), so a row whose
+     * lose: the reversal path guards and moves `deliveryStatus` (`orders.ts`), so a row whose
      * step moved between the read and the write must not take a confirmation. It is a different
      * value from the step the gate accepted - the gate may accept on the log's head while the
      * column lags - and neither is derivable from the other, so both are named.

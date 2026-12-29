@@ -9,7 +9,7 @@
 // post that would not publish and no reason why.
 //
 // The data was already on the wire: the admin list selects `isDeleted` and
-// `isBlocked` on the author (packages/libs/user-view.ts:218-231, used at
+// `isBlocked` on the author (packages/libs/user-view.ts:215-217, used at
 // apps/blog-service/src/controllers/blog.ts:243). The block was the admin-ui
 // type, which declared the author as { name, email }.
 //

@@ -244,7 +244,7 @@ it("says a cancelled order still has a refund it has not sent", async () => {
   const label = screen.getByText("Cancelled, refund pending");
   expect(String(label.className).split(/\s+/)).toContain("text-yellow-600");
   // No cap on the row, so nothing proves the queue still owns this refund - the release
-  // matches `pending` too (`case-release.ts:68-73,96-101`) - and the card sends the seller
+  // matches `pending` too (`case-release.ts:74-79,102-107`) - and the card sends the seller
   // to the order instead of promising a send.
   expect(screen.getByText(/Check the order before sending anything/)).toBeTruthy();
   expect(screen.queryByText(/queued and has not been sent yet/)).toBeNull();

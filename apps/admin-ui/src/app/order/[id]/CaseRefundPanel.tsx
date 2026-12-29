@@ -1126,7 +1126,7 @@ export default function CaseRefundPanel({
   //
   //   "permanent" - the order reads refunded with nothing settled behind it. No current
   //   writer produces that shape: every write of the status pairs it with the marker now
-  //   (orders.ts:1282, 1333 and 1445 and shared.ts:462 spread `refunded ?
+  //   (orders.ts:1282, 1333 and 1445 and shared.ts spread `refunded ?
   //   settledRefundRecord(order) : refundRecord(...)`, and the promotion at orders.ts:2783
   //   writes the marker through settledMarkerFor in the same write as the status). It
   //   survives only on rows written before the two were paired, and a case can still be

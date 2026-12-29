@@ -177,7 +177,7 @@ describe("the provider-side close yields a refund a case or a person owns", () =
     expect(event.data.note).toContain("manual_pending");
     expect(event.data.note).toContain("250.00");
     expect(event.discriminator).toContain("evt_1");
-    // The payload the order's refusal block reads (`refundRecordRefusalsOf`, `orders.ts:9440`): the
+    // The payload the order's refusal block reads (`refundRecordRefusalsOf`, `orders.ts`): the
     // four fields, in the vocabulary the sentence is composed from. Before this the note was a
     // settlement, so it never reached that block and its own sentence was never rendered anywhere.
     expect(event.data.refundOutcome).toBe("refunded");

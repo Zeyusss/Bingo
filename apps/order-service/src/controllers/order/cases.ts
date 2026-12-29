@@ -608,7 +608,7 @@ export const answerHelpRequest = async (req: any, res: Response, next: NextFunct
     });
     // The order's number, read here because both the chat line and the notice below name the
     // order, and this is the sentence a buyer may paste back into search: the hex fragment it
-    // used to carry matches nothing there (order-number.ts:35 takes "ORD-1042", "ord1042" or
+    // used to carry matches nothing there (order-number.ts takes "ORD-1042", "ord1042" or
     // "1042"). One column on one read, before the transaction that writes the answer.
     const answeredOrder = await prisma.orders.findUnique({
       where: { id: helpRequest.orderId },
@@ -1420,8 +1420,9 @@ export const caseNoteRefusal = (status: CaseNoteRefusedStatus): string => {
  *
  * Where the way in is depends on the width, and that is why the sentence names the page rather
  * than pointing at a link. At `lg` and up the link is in the top bar on every route
- * (`TopBar.tsx:46`, whose own root is `hidden lg:flex` at `TopBar.tsx:12`). Below `lg` it is in
- * the drawer: the mobile bar's menu button opens `SidebarMobile` (`Header.tsx:73-76`, rendered at
+ * (`TopBar.tsx:12`, whose root is `hidden lg:flex`; the `/contact` link is inside it). Below
+ * `lg` it is in the drawer: the mobile bar's menu button opens `SidebarMobile` (`Header.tsx`,
+ * rendered at
  * `Header.tsx:178`), and the drawer's menu tab carries `/contact` (`SidebarMobile.tsx:48`). So
  * "use the contact page" is true at both widths, and a sentence pointing at a link in one fixed
  * place would be true at one.
@@ -3178,7 +3179,7 @@ export const clearUnattributedRefund = async (req: Request, res: Response) => {
         // only writer that recorded money and left the refund status untouched as well as
         // the marker, and that pair is what made the row priceable: the four provider-close
         // sites that write money without a marker (orders.ts:1224, :1273, :1382 and
-        // shared.ts:454) write the status in the same statement, and where it says
+        // shared.ts) write the status in the same statement, and where it says
         // "refunded" with no marker caseHandRefundPrice already refuses the row as
         // unprovable (order-status.ts:404-418) rather than pricing it. A row this route
         // left alone had neither field moved: it still said "manual_pending", so the payout

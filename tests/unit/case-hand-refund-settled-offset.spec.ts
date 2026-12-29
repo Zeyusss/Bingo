@@ -592,7 +592,7 @@ it("makes the order's fold read the money as back, which is the sentence the buy
   // Before this row the fold saw no settled refund on the order at all and said the money was still
   // owed; now it reads the payout. It says "partly_refunded" rather than "refunded" because this
   // fixture's decision is 300.00 of a 1000.00 order - the fold words "refunded" off the event's own
-  // `full` (order-state.ts:681), which is true when the marker reaches the order's total.
+  // `full` (order-state.ts), which is true when the marker reaches the order's total.
   expect(state?.moneyState).toBe("partly_refunded");
   expect(state?.moneyState).not.toBe("refund_pending");
 });

@@ -695,7 +695,7 @@ it("prints the server's sentence even when the row's own reason is above it, bec
 
 it("names the settled figure on a row that has one and no total, instead of denying it", async () => {
   // The second shape rowMoney sends to this cell: a settled figure with no order total to compare it
-  // against (page.tsx:216-221). That row carries money by definition - settled > 0 is what puts it
+  // against (page.tsx). That row carries money by definition - settled > 0 is what puts it
   // here - so a sentence saying "the settled figure is not recorded here" denies the figure it was
   // classified by. Rendered with total 0, refundSettledMinor 10000 and refundOwedMinor 30000, the
   // cell read exactly that. The old sentence was wrong here too, which is why this is a shape the
@@ -720,7 +720,7 @@ it("names the settled figure on a row that has one and no total, instead of deny
 it("keeps the decided-status row on the sentence it has, and never states a zero as owed", async () => {
   // The arm boundary, pinned because nothing held it: widening the owed arm to `owed >= 0` reds
   // nothing on the cases above and is not harmless. rowMoney reaches this cell from a decided refund
-  // status with no figures at all (page.tsx:227), and the widened arm swallows that row, so the
+  // status with no figures at all (page.tsx), and the widened arm swallows that row, so the
   // cell reads "This order records 0.00 EGP as owed back to the buyer" - the same class of false
   // sentence the owed arm exists to remove, one arm over.
   //

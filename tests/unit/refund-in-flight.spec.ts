@@ -78,7 +78,7 @@ describe("isRefundState", () => {
   });
 
   it("is the same reading the hand-payout question was hand-writing", () => {
-    // `isHandPayoutStatus` was this function written out with a cast (refund-copy.ts:313). The two
+    // `isHandPayoutStatus` was this function written out with a cast (refund-copy.ts). The two
     // must answer together for every state, because one of them is now the other.
     for (const value of HAND_PAYOUT_ARMS.states) {
       expect(isRefundState(value, HAND_PAYOUT_ARMS.states)).toBe(true);

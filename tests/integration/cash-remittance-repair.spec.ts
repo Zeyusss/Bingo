@@ -349,7 +349,7 @@ it("writes the second reversal when a first partial refund is already recorded",
 it("counts a repair only when a row was written, not when the writer was called", async () => {
   const { shop } = await makeShop();
   // A remitted cash order whose earning row is missing is what the pass's first arm selects
-  // (`sellerLedgerCashEarningWhere`, seller-ledger-repair.job.ts:161-176), so the writer is called
+  // (`sellerLedgerCashEarningWhere`, seller-ledger-repair.job.ts:196-197), so the writer is called
   // for this order and, under the switch below, answers "nothing written". An order without a
   // remittance is the mirror population: the pass counts it and never calls the writer, so a case
   // built on one proves nothing about the counter.

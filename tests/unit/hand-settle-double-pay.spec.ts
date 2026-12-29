@@ -881,7 +881,7 @@ describe("the marker the sweep writes when it settles a refund", () => {
   it("sends a row refundRecord closed to a person, because it records the outcome and not the money", () => {
     // The trade this guard makes, named here so it is not discovered in production.
     // refundRecord(true, total) is the full-refund writer on four paths (orders.ts:1205,
-    // 1244, 1344 and shared.ts:444), and it writes "refunded" with the committed figure
+    // 1244, 1344 and shared.ts), and it writes "refunded" with the committed figure
     // and no marker. Before this change a hand payout on one of those rows paid the whole
     // decision over a refund the provider had already made; now it answers unprovable and
     // a person checks at the provider. That is a live path turned into a refusal, on

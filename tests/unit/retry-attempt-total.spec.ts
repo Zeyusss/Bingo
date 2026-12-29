@@ -28,7 +28,7 @@ const catchAll500 = { response: { status: 500, data: { code: "INTERNAL_SERVER_ER
 const managerRepeats = requestManager.MAX_RETRIES;
 
 // One send plus the repeats the manager grants a GET. `enqueue` passes `this.MAX_RETRIES`
-// explicitly (requestManager.ts:225), so the app never takes `resolveRetries`' own default
+// explicitly (requestManager.ts), so the app never takes `resolveRetries`' own default
 // parameter; that parameter is passed here for the same reason the app passes it.
 const sendsPerAttempt = 1 + resolveRetries({ method: "GET" }, {}, managerRepeats);
 

@@ -271,7 +271,7 @@ export const statementLabelOf = (type?: string | null): string => {
  * Which of the two movements this row records - or neither.
  *
  * The column has no closed set of values in the schema, and the writer refuses anything but
- * "credit" and "debit" (`ledgerDirectionOf`, packages/utils/seller-ledger.ts:119, called at
+ * "credit" and "debit" (`ledgerDirectionOf`, packages/utils/seller-ledger.ts:128, called at
  * seller-ledger-write.ts:110), so a value this screen does not recognise is a row that did not
  * come from that writer. The screen then says it does not know instead of picking: the old test
  * treated everything that was not exactly "debit" as a credit, so a row reading "Debit" or

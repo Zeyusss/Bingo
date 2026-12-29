@@ -464,7 +464,7 @@ it("stands the headline's cash sentence down when the payload carries its code",
 // Whether the buyer's page prints "an automatic attempt was made and did not go through" is a question
 // about the fact it is given, and the pair below is what says so. The first row carries no fact at all:
 // a cash order, no stamp, no case decision, and money partly back - and the page must print nothing,
-// because on a cash order the view is silent at refund-status.ts:636 unless a case decided no refund,
+// because on a cash order the view is silent at refund-status.ts unless a case decided no refund,
 // so the only printer is the cash fallback and its input is false. The second carries a live fact - a
 // case whose refund status is failed - and must print, because that is a refusal that has not been
 // dealt with rather than a stamp that outlived its settlement.
@@ -499,7 +499,7 @@ it("prints the failure sentence when a case says the refund failed", async () =>
 // The live shape: a cash order the provider refused, the stamp on the row, and no case. The caveat
 // paragraph is rendered at :1599 and gated only on the paragraph being non-null - the money-fact
 // gate above it governs the refund LINE, not this paragraph, and conflating the two produced a false
-// negative on this cut. On this row the view is silent (refund-status.ts:636 short-circuits every
+// negative on this cut. On this row the view is silent (refund-status.ts short-circuits every
 // cash order), replacesRefusal is false, and the paragraph's only source is the cash fallback, which
 // reads the payload flag, which is built from the stamp.
 //

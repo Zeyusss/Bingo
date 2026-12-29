@@ -34,7 +34,7 @@ describe("a provider that refused to answer the check", () => {
     expect(providerRefusedRefund(refusedCheck)).toBe(false);
     expect(operatorRefundCaveatOf(refusedCheck)).toBeNull();
     // The admin's word and the buyer's sentence both come from this one reader: the projection
-    // sends `manual_refused` only where `providerRefusedRefund` is true (`orders.ts:5597`), and the
+    // sends `manual_refused` only where `providerRefusedRefund` is true (`orders.ts:5627`), and the
     // buyer's status is `refundStatusOf`, which is the same pairing. So the row's own word stays the
     // hand-refund word it earned - a person still has to check the provider and send it.
     expect(refundStatusOf(refusedCheck)).toBe("manual");

@@ -1,5 +1,5 @@
 // A provider that answers "I will not send this refund" writes `refundStatus: "manual"` plus
-// `refundProviderRefusedAt` (orders.ts:6404-6480), and the buyer used to read the same sentence a
+// `refundProviderRefusedAt` (orders.ts), and the buyer used to read the same sentence a
 // cash dispute reads - "our team has been told and will review it" - as though a person had chosen
 // to pay by hand rather than a card refund having been attempted and refused.
 //

@@ -322,7 +322,7 @@ describe("reopening a cash case", () => {
     // conflict and for NoSuchTransaction, and both rolled back. It is a label and not a code, and
     // two arms catch it - the predicate this route calls, `isWriteConflict` in
     // @packages/utils/write-conflict, which lists the label beside P2034, code 112 and codeName
-    // WriteConflict, and the route's own `transientLabel` clause at cases.ts:1941-1943. Measured
+    // WriteConflict, and the route's own `transientLabel` clause at cases.ts. Measured
     // by mutation, not by reading: deleting the route clause alone leaves this file green, because
     // the predicate answers true for the label on its own. So the case pins that the label is
     // caught, not which arm catches it - which is what its title says. The clause stays as a guard

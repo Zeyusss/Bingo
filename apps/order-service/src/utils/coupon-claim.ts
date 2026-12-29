@@ -30,7 +30,7 @@ import type { PrismaClient } from "@prisma/client";
 // coupon they never used is row 828. The sentence has to be right about both ways
 // that checkout can end: a cancelled or expired checkout has its claim released
 // and the use comes back, while a completed one converts the claim into a
-// redemption (shared.ts:765-770) and the use stays spent. Promising the use back
+// redemption (shared.ts) and the use stays spent. Promising the use back
 // on completion would let the buyer run that checkout expecting the code to
 // return.
 const logger = createLogger("order-service");
@@ -946,7 +946,7 @@ export const releaseCouponClaim = async ({
   //
   // Every caller that ends a session without a sale catches the error and leaves the
   // claim to its expiry: order-lifecycle.job.ts:214, payment.ts:1016, payment.ts:1526,
-  // payment.ts:1690, checkout.ts:158, checkout.ts:214 (and shared.ts:473, which logs
+  // payment.ts:1690, checkout.ts:158, checkout.ts:214 (and shared.ts, which logs
   // the failure without that promise). The sweep cannot honour it: it hands back the
   // rows it deletes, and this row would already be gone. So the promise those logs
   // make is only true when the delete and the give-back land together or not at all.
@@ -986,7 +986,7 @@ export const releaseCouponClaim = async ({
   // A client that is already a transaction has no $transaction of its own. Every
   // caller today passes the root client, so this is the branch that keeps that fact
   // from becoming a requirement of the signature. canTransact is the file's one
-  // definition of that question (wallet-lock.ts:83), and its docstring says the only
+  // definition of that question (wallet-lock.ts), and its docstring says the only
   // clients that cannot transact are test doubles - which is a better reason for this
   // branch than a second copy of the typeof check would be.
   return canTransact(prisma) ? prisma.$transaction(release) : release(prisma);

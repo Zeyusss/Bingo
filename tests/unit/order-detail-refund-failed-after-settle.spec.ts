@@ -12,7 +12,7 @@
 // and what this file pins is that the route asks it.
 //
 // WHAT THIS CLOSES, AND WHAT IT DOES NOT. The row this cut was opened for named the buyer's page as
-// the live path: `cashRefundCaveat` at page.tsx:413 computed from the payload's raw flag and used at
+// the live path: `cashRefundCaveat` at page.tsx computed from the payload's raw flag and used at
 // :421 as `refundCaveatOf(refundView) ?? cashRefundCaveat`. Page-level cases were written for it and
 // none is here, because none red with the defect put back. Four fixtures were tried - a cash order
 // with the stamp and no case row, the same with refundStatus manual, the same with refundStatus

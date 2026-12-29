@@ -656,7 +656,7 @@ describe("the cancel itself", () => {
 });
 
 // Row 3. The veto lives in the state module, but the buyer's page builds its own view
-// (page.tsx:684) rather than rendering the server's headline, so the module taking the column is
+// (page.tsx) rather than rendering the server's headline, so the module taking the column is
 // not enough: the page's own call has to pass it, and these two cases are what says so. The first
 // reds if the argument is dropped; the second reds if the line is deleted instead.
 describe("a refunded order the row says was delivered", () => {

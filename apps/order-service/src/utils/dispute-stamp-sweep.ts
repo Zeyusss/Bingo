@@ -110,7 +110,7 @@ export type DisputeStampSweepDeps = {
    * `chargebackLostMinor`, which is the column being repaired - so the amount comes from the source rather than from
    * the figure under repair.
    *
-   * It is not a guard on the outcome: `seller-ledger-write.ts:662` skips only a dispute whose state is `won`, and an
+   * It is not a guard on the outcome: `seller-ledger-write.ts:691` skips only a dispute whose state is `won`, and an
    * open or `closed_other` dispute is debited by that writer by design. The state gate in this pass is therefore the
    * whole of the protection against writing a debit for a loss the bank did not keep, and it must not be relaxed on
    * the strength of the writer refusing anything.

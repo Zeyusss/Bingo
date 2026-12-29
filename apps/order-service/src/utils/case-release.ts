@@ -67,7 +67,7 @@ export { HOLDING_CASE_STATUSES } from "./case-rules";
  * This list is not the only copy, and the others are further away than the two guards in
  * case-decision.ts. The same four statuses are spelled inline at case-decision.ts:640 and
  * :1700, at dispute-stamp-sweep.ts:114, at order-expiry-decision.ts:236 with "disputed"
- * added, and inverted as `notIn` at orders.ts:2489 and :2728. Six copies is why the name
+ * added, and inverted as `notIn` at orders.ts and :2728. Six copies is why the name
  * exists; the ones that are not this constant should adopt it when they are next touched,
  * so a seventh value cannot land in five places and miss two.
  */
@@ -607,7 +607,7 @@ export type ReleaseBacklogRow = {
  * The ledger entry types that pay a seller for an order.
  *
  * A card order's money becomes the seller's as `sale_earning` - the wallet's own name
- * for it, at packages/utils/seller-ledger.ts:45 - and a cash order's as `cod_settlement`
+ * for it, at packages/utils/seller-ledger.ts - and a cash order's as `cod_settlement`
  * (case-decision.ts:461, orders.ts:4253). Both spellings matter: reading only
  * "cod_settlement" reports every card order as missing, and reading a type nothing
  * writes reports every order as missing. "Missing" is the answer that invites paying
