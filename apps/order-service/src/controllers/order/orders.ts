@@ -11042,9 +11042,24 @@ export const cancelOrder = async (
       // probe above is the only arm that read the provider itself; a send that answered answers by
       // its own result. Nothing is written when neither happened - a reason says why a person is
       // needed, not what the provider holds.
+      //
+      // `provider-unreadable` is the exception, and it is the arm this column exists for. The send
+      // returns `manual` with that reason when its own pre-flight `refunds.list` could not be read
+      // (processRefund.ts:384-405), which is a return rather than a throw - so the catch above, and
+      // its own check, never run, and the row lands here. Somebody did ask and got nothing: null
+      // would say nobody asked, which is the opposite, and it is what this row said before. The
+      // sweep records the same answer as `unknown` (`providerStateOnHandOver`), and a read time is
+      // written with it because the write below dates every non-null reading. It is not a refusal -
+      // nothing was refused - so `refusalKind` above stays null on this arm.
       const providerReading =
         refundProviderStateRead ??
-        (refundResult?.refunded ? "succeeded" : refundResult?.pending ? "inflight" : null);
+        (refundResult?.refunded
+          ? "succeeded"
+          : refundResult?.pending
+            ? "inflight"
+            : refundStatus === "manual" && manualReason === "provider-unreadable"
+              ? "unknown"
+              : null);
       if (!refundStatus) return { refundStatus, refundProviderRefusedAt: refusedAt, refundRefusalKind: refusalKind };
       if (!totalReadsAsMoney) {
         return {

@@ -1026,6 +1026,45 @@ describe("cancelOrder", () => {
     ).toHaveLength(0);
   });
 
+  it("writes the provider's reading as unknown, with its time, when the send's pre-flight could not read it", async () => {
+    // The returned arm, not the thrown one. `processRefund` catches its own pre-flight
+    // `refunds.list` failure and returns `manual` with `manualReason: "provider-unreadable"`, so the
+    // catch in this door never runs, its own check never runs, and the row is written below with
+    // `refundStatus: "manual"`. Before this, both provider columns were null on that row - the shape
+    // of a cancellation nobody asked the provider about - while the sweep recorded the same answer
+    // as `unknown`. Measured on ORD-1047: manual, null, null, null.
+    processRefund.mockResolvedValue({
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "provider-unreadable",
+      message: "The payment provider could not be read, so no refund was sent; a person has to check the provider and settle it.",
+    });
+    const order = {
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    };
+
+    const { res } = await run(order);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const manual = tx.orders.updateMany.mock.calls
+      .map((call: any) => call[0]?.data)
+      .filter((data: any) => data?.refundStatus === "manual");
+    expect(manual).toHaveLength(1);
+    // Asked and could not tell, which is a fact about the money; null is nobody asked.
+    expect(manual[0].refundProviderState).toBe("unknown");
+    // Written with the reading, because the write dates every non-null one. This is the reason the
+    // fix is one expression rather than a second field.
+    expect(manual[0].refundProviderReadAt).toBeInstanceOf(Date);
+    // Nothing was refused: a transient read failure is not a refusal, and a kind here would make
+    // `providerRefusedRefund` tell the buyer the provider refused a refund nobody refused.
+    expect(manual[0].refundRefusalKind).toBeNull();
+  });
+
   it("aborts the whole undo when the stock cannot be taken back, and says the order stays cancelled", async () => {
     processRefund.mockRejectedValue(new Error("provider down"));
     refundAlreadyIssued.mockResolvedValue("not-issued");
