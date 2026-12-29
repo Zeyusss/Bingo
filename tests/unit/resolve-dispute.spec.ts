@@ -80,9 +80,32 @@ const refundRecordWrites = () =>
   db.orders.updateMany.mock.calls.filter(
     (call: any[]) => call[0]?.data && "refundStatus" in call[0].data && call[0].data.status === undefined,
   );
+// The refund columns this door writes, and nothing else.
+//
+// The write now goes through the order-event writer, so its `data` also carries the fold's own
+// bookkeeping (`stateProjection`, `lastEventAt`) that the log append is what earns. Those are the
+// writer's, not this door's record: a case here is about the refund fields, and a whole-object
+// comparison would red on the writer's fields rather than on the fact it names. Absence still
+// shows, which is what the arm that omits `refundedMinor` asserts.
+const REFUND_RECORD_KEYS = [
+  "refundStatus",
+  "refundedMinor",
+  "refundNote",
+  "refundOwedMinor",
+  "refundOwedSource",
+  "refundSettledBaseMinor",
+  "refundProviderState",
+  "refundProviderReadAt",
+  "refundProviderRefusedAt",
+  "refundRefusalKind",
+] as const;
 const refundRecordData = () => {
   const writes = refundRecordWrites();
-  return writes[writes.length - 1]?.[0]?.data;
+  const data = writes[writes.length - 1]?.[0]?.data;
+  if (!data) return data;
+  return Object.fromEntries(
+    REFUND_RECORD_KEYS.filter((key) => key in data).map((key) => [key, data[key]]),
+  );
 };
 
 const makeRes = () => {
@@ -118,9 +141,12 @@ beforeEach(() => {
   // The raw command's store lives as long as this file's mocked client, so it starts each case
   // where that case's row is: the writer refuses a reply that is not the number its own read computed.
   resetRawCommandDoubles();
-  // A fresh version double each case: two of them replace it with the versionless one for a request
-  // that appends twice, and an assignment on this shared client would otherwise outlive its case.
-  db.$runCommandRaw = require("../helpers/raw-command").rawCommandDouble();
+  // A fresh version double each case, and it is the VERSIONLESS one: this suite's `orders.findUnique`
+  // returns a fixture with no `stateVersion`, so every append computes version 1 and a double that
+  // climbs would answer 2 on the second write and be refused as a duplicate seq. This door appends
+  // twice on a resolved refund - `dispute_resolved` and the movement - which is exactly the shape
+  // that double is documented for.
+  db.$runCommandRaw = require("../helpers/raw-command").versionlessRawCommandDouble();
   jest.clearAllMocks();
   db.orders.updateMany.mockResolvedValue({ count: 1 });
   db.order_items.findMany.mockResolvedValue([{ productId: "p1", quantity: 2 }]);
@@ -617,6 +643,75 @@ it("restocks without driving totalSales negative on an old order", async () => {
   expect(db.products.updateMany).toHaveBeenLastCalledWith({
     where: { id: "p1" },
     data: { stock: { increment: 2 } },
+  });
+});
+
+describe("the movement a resolved dispute makes, in the order's log", () => {
+  // Row todo-01MB13CKYZ2D11DF194WNDACCY: this door raised `refundedMinor` and appended only
+  // `dispute_resolved`, so the column carried money the log had never heard of and the fold's
+  // `committedMinor` - what the screens read beside the column and what a later decision caps
+  // against - stayed behind it by the whole refund.
+  const movements = () =>
+    db.order_events.create.mock.calls
+      .map((call: any[]) => call[0].data)
+      .filter((data: any) => data?.kind === "refund_settled" || data?.kind === "refund_committed");
+
+  it("appends the settled movement when the provider paid the refund out", async () => {
+    const card = { ...disputed, paymentMethod: "Credit Card", paymentIntentId: "pi_1", total: 250 };
+    mockProcessRefund.mockResolvedValue({ refunded: true, pending: false, message: "refunded" });
+
+    await run("cancel-refund", card);
+
+    expect(movements()).toHaveLength(1);
+    expect(movements()[0]).toMatchObject({
+      kind: "refund_settled",
+      // The movement is the room this door filled, which on a row carrying nothing is the total.
+      data: { amountMinor: 25_000, full: true },
+      // The resolution and the row's position, so a second dispute resolved later is a second
+      // movement rather than a retry of this one.
+      idempotencyKey: expect.stringContaining("dispute:cancel-refund"),
+    });
+  });
+
+  it("appends the commitment when the refund is a person's to send", async () => {
+    const card = { ...disputed, paymentMethod: "Credit Card", paymentIntentId: "pi_1", total: 250 };
+    mockProcessRefund.mockResolvedValue({
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "provider-unreadable",
+      message: "The payment provider could not be read, so no refund was sent.",
+    });
+
+    await run("cancel-refund", card);
+
+    expect(movements()).toHaveLength(1);
+    // The window is the fold's word for which route owes the money, the same one the cancel
+    // claim writes: a commitment in the `manual` window reads as money a person owes, not as
+    // money on its way back.
+    expect(movements()[0]).toMatchObject({
+      kind: "refund_committed",
+      data: { amountMinor: 25_000, window: "manual" },
+    });
+  });
+
+  it("appends nothing when the row already holds the whole total", async () => {
+    // The movement is priced from the re-read, not from the route's first read, so a row that
+    // already carries the money leaves nothing to move - and a movement of zero is not a fact
+    // the log can carry. The status still lands; the log simply has no money to record.
+    const card = {
+      ...disputed,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+      total: 250,
+      refundedMinor: 25_000,
+    };
+    mockProcessRefund.mockResolvedValue({ refunded: true, pending: false, message: "refunded" });
+
+    await run("cancel-refund", card);
+
+    expect(movements()).toHaveLength(0);
+    expect(refundRecordData().refundStatus).toBe("refunded");
   });
 });
 
@@ -1275,6 +1370,9 @@ const matches = (where: any, row: Record<string, any>): boolean => {
   // at the provider and absent from the row: the figure and the reason belong on the order's log.
   it("writes the refused record to the order's own log", async () => {
     db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    // This case appends twice on a row `holdRow` keeps versioned - `dispute_resolved` and the
+    // refused record - so the double has to climb with the row it models rather than answer 1 twice.
+    db.$runCommandRaw = require("../helpers/raw-command").rawCommandDouble();
     const row = holdRow(paidCard);
     // The provider settles the refund while the route is between its read and its write, and the
     // row it lands on already records a settled refund: nothing is written over it.
@@ -1309,6 +1407,8 @@ const matches = (where: any, row: Record<string, any>): boolean => {
   // must not take the resolution down with it, so what this case holds is both halves: the sentence
   // names the order, the reason and the thrown cause, and the resolution still completed.
   it("reports a refused record whose append threw, and still resolves the dispute", async () => {
+    // Two appends on a versioned row, for the reason above.
+    db.$runCommandRaw = require("../helpers/raw-command").rawCommandDouble();
     db.users.findFirst.mockResolvedValue({ id: "admin-1" });
     const row = holdRow(paidCard);
     mockProcessRefund.mockImplementation(async () => {

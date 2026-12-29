@@ -6995,7 +6995,47 @@ export const resolveDeliveryDispute = async (
               refundSettledBaseMinor: refundOutcome === "refunded" ? null : refundSettledMinor,
             }),
             client,
-            undefined,
+            // The movement this door makes, in the order's log.
+            //
+            // Row todo-01MB13CKYZ2D11DF194WNDACCY: this write raised `refundedMinor` and appended
+            // only `dispute_resolved`, so the column carried money the log had never heard of. The
+            // fold's `committedMinor` is what every screen reads beside the column and what a later
+            // decision caps against, and on a resolved dispute it stayed behind the column by the
+            // whole refund - the same shape the cancel route closed by handing its record write a
+            // builder (`cancelOrder`'s `committedEvent`).
+            //
+            // The amount is the room this door is filling, not the order's total: the columns are
+            // written from a re-read inside the writer, and `refundedMinor` may already carry money
+            // a case committed. So the movement is `total - what the row already holds`, which is 0
+            // on a row already at or above its total - and 0 appends nothing, because a write that
+            // moved no money has no movement to record.
+            //
+            // The kind follows the outcome, which is the same split the fold makes: `refunded` is
+            // money that went back (`refund_settled`, with `full` saying whether this closed the
+            // order), and `manual` is money a person still owes (`refund_committed` in the `manual`
+            // window). One kind for both would tell the fold that a hand refund had already left.
+            ({ refundedMinor }: { refundedMinor: number }) => {
+              const movedMinor = Math.max(0, totalMinorForRecord - refundedMinor);
+              if (movedMinor === 0) return undefined;
+              return {
+                orderId,
+                kind: refundOutcome === "refunded" ? "refund_settled" : "refund_committed",
+                actorType: "admin",
+                actorId: req.user?.id ?? null,
+                // The resolution, and the row's own position through `position: "rowVersion"`: a
+                // second dispute on this order resolved later is a second movement, and a key built
+                // from the resolution alone would make it read as a retry of the first.
+                discriminator: `dispute:${resolution}`,
+                position: "rowVersion",
+                data:
+                  refundOutcome === "refunded"
+                    ? {
+                        amountMinor: movedMinor,
+                        full: refundedMinor + movedMinor >= totalMinorForRecord,
+                      }
+                    : { amountMinor: movedMinor, window: "manual" },
+              };
+            },
             saw,
           );
           // Keep the reservation until the debit replacing it commits. A local
@@ -8699,7 +8739,7 @@ export const recordRefundOnOrder = async (
   // the same read the columns are priced from - the figures below, not the ones the route read
   // at the top of the request. An event built at the call site would be a second instant, and
   // the log and the column could then commit two different amounts (row 1300).
-  event?: (figures: { refundedMinor: number; refundSettledMinor: number }) => OrderEventInput,
+  event?: (figures: { refundedMinor: number; refundSettledMinor: number }) => OrderEventInput | undefined,
   // What the re-read found, handed back to a caller that has to explain the refusal. "settled-elsewhere"
   // is the answer for three different states, and the sentence an admin reads names which one, so the
   // caller cannot reconstruct it from the return value alone - and must not re-read the row to guess,
@@ -8752,6 +8792,9 @@ export const recordRefundOnOrder = async (
   // columns and the event in one transaction under the same where, so a row that moved
   // writes neither and a row that did not writes both. Without one this is the write it
   // has always been.
+  // A builder that answers undefined says nothing moved, and nothing is appended: a movement of
+  // zero is not a fact the log can carry (recordRefundMovementIn's own rule). The columns are still
+  // written, because a status write is not a movement.
   const fact = event ? event(figures) : null;
   const written = fact
     ? await recordOrderEventIn(client, fact, projection)
