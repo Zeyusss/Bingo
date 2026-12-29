@@ -397,6 +397,9 @@ type CronRow = {
   category: string;
   schedule: string;
   frequency: string;
+  // True when `frequency` is the expression rather than a sentence, which is what the page reads to
+  // print it in the schedule's own font.
+  frequencyIsExpression: boolean;
   registered: boolean;
 };
 
@@ -452,7 +455,12 @@ describe("the row's FREQUENCY", () => {
     expect(row.frequency).toBe("Every 45 minutes");
   });
 
-  it("is the expression when a payload predates the label, not a blank cell", async () => {
+  it("carries the expression and says so, rather than leaving the cell empty", async () => {
+    // A payload from a build that predates the label has no words to show, and a dash in that cell
+    // read as missing data - its title, the only thing saying what it meant, is unreachable on a
+    // phone. So the frequency carries the expression and `frequencyIsExpression` says which it is,
+    // and the page prints it in the schedule's own font: the two cells are visibly the same kind of
+    // token, which is what keeps the repeat from reading as a label that failed (row 2043).
     const jobs = await rows(
       [
         {
@@ -468,6 +476,49 @@ describe("the row's FREQUENCY", () => {
     if (!row) throw new Error("the payload has no row for order_mark_abandoned");
 
     expect(row.frequency).toBe("*/45 * * * *");
+    expect(row.frequencyIsExpression).toBe(true);
+    expect(row.schedule).toBe("*/45 * * * *");
+  });
+
+  it("carries the expression when the payload has no label key at all", async () => {
+    // The payload the controller's own comment describes: a build that predates the label. There is
+    // no `label` key, so `label === null` is false and the flag used to say "words" - which printed
+    // the expression in the body font, the label-that-failed reading the flag exists to prevent.
+    const jobs = await rows(
+      [
+        {
+          id: "order-mark-abandoned",
+          expression: "*/45 * * * *",
+          service: "order-service",
+        } as { id: string; expression: string; service: string },
+      ],
+      ["order_mark_abandoned"],
+    );
+    const row = jobs.find((job) => job.id === "order_mark_abandoned");
+    if (!row) throw new Error("the payload has no row for order_mark_abandoned");
+
+    expect(row.frequency).toBe("*/45 * * * *");
+    expect(row.frequencyIsExpression).toBe(true);
+  });
+
+  it("says the frequency is words when the service published words", async () => {
+    const jobs = await rows(
+      [
+        {
+          id: "order-mark-abandoned",
+          expression: "*/45 * * * *",
+          service: "order-service",
+          label: "Every 45 minutes",
+        },
+      ],
+      ["order_mark_abandoned"],
+    );
+    const row = jobs.find((job) => job.id === "order_mark_abandoned");
+    if (!row) throw new Error("the payload has no row for order_mark_abandoned");
+
+    // The flag is what tells the page to use the schedule's font, so a sentence must never carry it.
+    expect(row.frequency).toBe("Every 45 minutes");
+    expect(row.frequencyIsExpression).toBe(false);
   });
 
   it("describes a registered job nobody has written a paragraph for", async () => {
@@ -496,5 +547,47 @@ describe("the row's FREQUENCY", () => {
 
     expect(row.registered).toBe(false);
     expect(row.frequency).toBe("When the drop breaker trips");
+  });
+});
+
+// Row 2043: a step wider than its field printed a confident wrong label.
+//
+// Cron keeps only the values that fall inside a field, so `*/90` in minutes fires at :00 and
+// `*/40` in day-of-month fires on the 1st - while the label said "Every 90 minutes" and "Every 40
+// days" about a job doing neither. The scan above could not catch it: it reds on a null, and a
+// collapsed step described itself perfectly confidently. So the bound lives in the describer, and
+// these drive the shapes that used to pass.
+describe("a step wider than its own field", () => {
+  it("refuses a minute step wider than an hour, which cron collapses to :00", () => {
+    // Measured at the head this was cut against: both read "Every 90 minutes" and "Every 61
+    // minutes", and both fire once an hour at :00.
+    expect(describeSchedule("*/90 * * * *")).toBeNull();
+    expect(describeSchedule("*/61 * * * *")).toBeNull();
+  });
+
+  it("refuses a day-of-month step wider than a month, which cron collapses to the 1st", () => {
+    // Read "Every 40 days at 00:00 UTC" at the head this was cut against, for a job that fires
+    // on the 1st of each month.
+    expect(describeSchedule("0 0 */40 * *", "UTC")).toBeNull();
+  });
+
+  it("still describes a step that fits its field, including one exactly as wide as the field", () => {
+    expect(describeSchedule("*/30 * * * *")).toBe("Every 30 minutes");
+    // Minutes start at 0, so `*/60` leaves :00 alone and a job firing at :00 every hour really does
+    // fire every 60 minutes: that field's bound is its width.
+    expect(describeSchedule("*/60 * * * *")).toBe("Every 60 minutes");
+    // The widest day step the tree actually uses.
+    expect(describeSchedule("0 14 */2 * *", "UTC")).toBe("Every 2 days at 14:00 UTC");
+  });
+
+  it("refuses a day-of-month step that leaves one fire, where the field's width would have allowed it", () => {
+    // Day-of-month starts at 1, so `*/31` leaves the 1st and nothing else - the same one fire a
+    // month that `*/32` produces, and `*/32` was already refused. A bound of the field's width would
+    // have described it as "every 31 days" for a job that fires 28 to 31 days apart.
+    expect(describeSchedule("0 9 */31 * *", "Africa/Cairo")).toBeNull();
+    expect(describeSchedule("0 9 */32 * *", "Africa/Cairo")).toBeNull();
+    // And the step below it is still described: approximate across month ends is a different defect,
+    // and refusing it here would be this bound doing another row's work.
+    expect(describeSchedule("0 9 */30 * *", "Africa/Cairo")).toBe("Every 30 days at 09:00 Cairo");
   });
 });

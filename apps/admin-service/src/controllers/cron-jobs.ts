@@ -177,6 +177,10 @@ type CronJobRow = {
   description: string;
   schedule: string;
   frequency: string;
+  // True when `frequency` is the expression rather than a sentence, because the describer refused
+  // the schedule. The page prints it in the schedule's own font, so the two cells read as the same
+  // token instead of one value and one failed label.
+  frequencyIsExpression: boolean;
   service: string;
   category: string;
   isActive: boolean;
@@ -305,12 +309,21 @@ const buildCronJobs = async (): Promise<CronJobRow[]> => {
           id,
           name: display?.name ?? id,
           description: display?.description ?? "No description recorded for this job id yet.",
-          // The schedule is the expression the service registered, not a copy, and the words
-          // for it travelled from the same call that registered it. A registry payload from a
-          // build that predates that label still has the expression, which is true even where
-          // it is not plain language, so it is the fallback rather than a blank cell.
+          // The schedule is the expression the service registered, not a copy, and the words for it
+          // travelled from the same call that registered it.
+          //
+          // When the describer refused there are no words, and the frequency carries the expression
+          // rather than a dash: a dash read as missing data, and on a phone its title - the only
+          // thing saying what it meant - cannot be reached. Saying the true thing twice costs a
+          // reader nothing; saying nothing once costs them the fact that there is a schedule at all.
+          // What keeps the repeat from reading as a label that failed is the font, which is why the
+          // row says so in a field rather than leaving the page to guess by comparing strings
+          // (row 2043). The test is `!entry.label` and not `label === null`: a payload from a build
+          // that predates the label has no key at all, which is exactly the payload this comment
+          // describes, and a null test let that one through in the body font.
           schedule: entry?.expression ?? "",
           frequency: entry ? entry.label ?? entry.expression : display?.frequency ?? "",
+          frequencyIsExpression: Boolean(entry && !entry.label),
           service: entry?.service ?? UNREGISTERED,
           category: display?.category ?? UNDESCRIBED,
           isActive: Boolean(entry),

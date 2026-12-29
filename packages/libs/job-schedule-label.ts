@@ -55,12 +55,43 @@ const single = (raw: string): number | null => {
   return Number(raw);
 };
 
+// The widest step each field can honestly describe. A step is only a cadence while it fits inside
+// its own field, and for a field that starts at 1 the honest bound is one less than the field's
+// width: `*/31` in day-of-month leaves the 1st and nothing else (1 + 31 = 32, outside the field),
+// so the job fires once a month, 28 to 31 days apart - and "every 31 days" is a sentence about a
+// schedule it does not have. `*/30` leaves the 1st and the 31st and is described (it is approximate
+// across month ends, which is its own row and not this bound's business).
+//
+// Minutes start at 0, so the same arithmetic does not apply there: `*/60` leaves :00 alone and a job
+// that fires at :00 every hour really does fire every 60 minutes. So that field keeps its width.
+const FIELD_WIDTH = {
+  minute: 60,
+  hour: 24,
+  dayOfMonth: 30,
+  month: 12,
+  dayOfWeek: 7,
+} as const;
+
+type FieldName = keyof typeof FIELD_WIDTH;
+
 // A step over the whole field: `*/15` in minutes, `*/2` in days.
-const stepOf = (raw: string): number | null => {
+//
+// A step wider than its field is not a cadence. Cron keeps the values that fall inside the field
+// and drops the rest, so `*/90` in minutes fires at :00 and nothing else, and `*/40` in
+// day-of-month fires on the 1st of each month - while a label built from the number says "every 90
+// minutes" and "every 40 days" about a job that does neither (row 2043). Refused rather than
+// described, because the reader has no way to tell a true cadence from a collapsed one: both read
+// as a confident sentence.
+//
+// The bound is the widest step that still leaves more than one fire in the field: the field's width
+// for a field that starts at 0, and one less for day-of-month, which starts at 1.
+const stepOf = (raw: string, field: FieldName): number | null => {
   const match = /^\*\/(\d+)$/.exec(raw);
   if (!match) return null;
   const value = Number(match[1]);
-  return Number.isInteger(value) && value >= 1 ? value : null;
+  if (!Number.isInteger(value) || value < 1) return null;
+  if (value > FIELD_WIDTH[field]) return null;
+  return value;
 };
 
 // The zone as a person says it: the last segment of an IANA name, which turns
@@ -97,7 +128,7 @@ export const describeSchedule = (
   // tree has one. Refusing it is the honest half of not having written that arm.
   if (monthField !== "*") return null;
 
-  const everyMinutes = stepOf(minuteField);
+  const everyMinutes = stepOf(minuteField, "minute");
   if (everyMinutes !== null) {
     // A step in minutes is a cadence only while the other fields are wide open; with an
     // hour pinned it is "four times inside that hour", which is a different sentence.
@@ -125,7 +156,7 @@ export const describeSchedule = (
 
   if (dayOfMonthField === "*" && dayOfWeekField === "*") return `Daily at ${at}`;
 
-  const everyDays = stepOf(dayOfMonthField);
+  const everyDays = stepOf(dayOfMonthField, "dayOfMonth");
   if (everyDays !== null) {
     if (dayOfWeekField !== "*") return null;
     return `Every ${everyDays} days at ${at}`;

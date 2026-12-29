@@ -16,6 +16,9 @@ interface CronJob {
   description: string;
   schedule: string;
   frequency: string;
+  // True when `frequency` is the expression rather than a sentence: the describer refused this
+  // schedule, so the cell prints it in the schedule's own font.
+  frequencyIsExpression?: boolean;
   service: string;
   category: string;
   isActive: boolean;
@@ -675,7 +678,17 @@ export default function CronJobsPage() {
                           <div className="break-words font-mono">{job.schedule || "unknown"}</div>
                         </td>
                         <td className="px-3 py-4 text-xs text-gray-900">
-                          <div className="break-words">{job.frequency}</div>
+                          {/* No plain-language reading of this schedule, so the cell carries the
+                              expression - the true thing, twice, rather than nothing once - in the
+                              schedule's own font. Mono is what keeps the repeat from reading as a
+                              label that failed: the two cells are visibly the same kind of token. */}
+                          <div className="break-words" data-testid="cron-frequency">
+                            {job.frequencyIsExpression ? (
+                              <span className="font-mono">{job.frequency}</span>
+                            ) : (
+                              job.frequency
+                            )}
+                          </div>
                         </td>
                         <td className="px-3 py-4 text-xs text-gray-900">
                           {formatDuration(job.lastDuration)}
@@ -933,7 +946,14 @@ export default function CronJobsPage() {
                   <p><span className="font-medium">Service:</span> {selectedJob.service}</p>
                   <p><span className="font-medium">Category:</span> {selectedJob.category}</p>
                   <p><span className="font-medium">Schedule:</span> {selectedJob.schedule}</p>
-                  <p><span className="font-medium">Frequency:</span> {selectedJob.frequency}</p>
+                  <p>
+                    <span className="font-medium">Frequency:</span>{" "}
+                    {selectedJob.frequencyIsExpression ? (
+                      <span className="font-mono">{selectedJob.frequency}</span>
+                    ) : (
+                      selectedJob.frequency
+                    )}
+                  </p>
                   <p>
                     <span className="font-medium">Status:</span>{" "}
                     {getStatusBadge(selectedJob.status, selectedJob.lastDetails, "panel")}
