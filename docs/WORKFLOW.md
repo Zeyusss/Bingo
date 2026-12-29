@@ -128,6 +128,36 @@ has the details, including the six scripts that fail when invoked any other way 
   (audit row 474). `npx nx affected -t lint test build` is not a test gate until real targets exist.
 - Do not report a PR as tested because an empty suite passed.
 
+### A run's state is read from two endpoints, not one
+
+A workflow run's status is reported from the API, and one response can be hours out of date. On
+2026-12-29 a lane read `runs/<id>/jobs` at 19:45 and got `in_progress` for `ui-flows` on the head
+that was master; it reported a hung job and a timeout that was not gating, and a row was filed on
+it. The run had finished green at 17:46:54, and `commits/<sha>/check-runs` said so the whole time -
+the same endpoint that lane had used minutes earlier on another pull.
+
+So before a run's state is reported, or acted on, read it from two places: the run's own
+`runs/<id>` or `runs/<id>/jobs`, and `commits/<sha>/check-runs` for the same job name. A
+disagreement is not a tie to break: it means the run is not settled, so do not land on it. Re-read
+both once the run's own endpoint has had a minute to catch up, and if they still disagree, say so in
+the report with both readings and the times. The failure this prevents is not "the API lies" - it is
+a lane reporting a state while holding the second source in its hand.
+
+### A piped exit code is not a gate result
+
+`node scripts/x.js --strict 2>&1 | tail -3; echo $?` prints `tail`'s status, so a red run reads as
+0. That command is an example and the shape is wider than it: any gate whose output is piped, with
+`$?` read after the pipe, reports the last stage and not the check. Take the code from the program:
+no pipe at all with the output captured separately, which cannot be got wrong; `set -o pipefail`
+before the pipeline, in bash or zsh; or `${PIPESTATUS[0]}` after it, in bash, when the pipeline has
+already run. On 2026-12-29 this put a wrong number in a lane's report about a guard that had exited
+1, and the same reading is how a manifest mutation can look like a pass.
+
+Reading the code correctly is half of it, and 2 is not 1: a check that could not run is not a check
+that failed, and this file says what a 2 is worth in two places below - the pre-push hook, where
+exit 2 prints a warning and lets the push through, and the `typecheck-changed-apps.js` paragraph,
+where 2 means the check could not run and 2 is never a pass.
+
 ### A green jest run is not a compile
 
 The unit transform is ts-jest with `diagnostics: false` and `isolatedModules: true`, so it
