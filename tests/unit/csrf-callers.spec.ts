@@ -323,7 +323,10 @@ describe("the caller scan", () => {
     fs.writeFileSync(
       path.join(root, "scripts/csrf-callers-allowlist.json"),
       JSON.stringify([
-        { file: "apps/demo-ui/src/opaqueTarget.ts", call: "someOtherCall()", line: 999, reason: "stale entry" },
+        // The anchor is the statement the call would sit in, and no call in that file is that
+        // statement: an entry keyed on a line number would have gone on clearing whatever the line
+        // happened to hold after the next edit above it (row 2107).
+        { file: "apps/demo-ui/src/opaqueTarget.ts", call: "someOtherCall()", anchor: "const response = await someOtherCall();", reason: "stale entry" },
       ]),
     );
 
@@ -334,8 +337,71 @@ describe("the caller scan", () => {
     expect(code).toBe(1);
   });
 
-  it("fails an allowlist entry with no line, which would clear every call worded the same", () => {
-    // Two identically worded calls in one file, and one entry without a line: it
+  it("keeps clearing the same call after a line is added above it, and stops when the call changes", () => {
+    // The property the key needs, driven rather than argued: an anchored entry survives an edit that
+    // moves the call down a file, and stops clearing it the moment the call itself changes. A key on
+    // a line number passes the first half and fails the second by passing it too - it goes on
+    // clearing whatever the line happens to hold (row 2107).
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-anchor-survives-"));
+    materialise(FIXTURES, root);
+    const file = path.join(root, "apps/demo-ui/src/anchoredRead.ts");
+    fs.writeFileSync(file, ['export const readHealth = (url: string) => fetch(url);', ""].join("\n"));
+
+    // The call as the scan records it, so the entry is worded the way a reviewer would copy it.
+    const first = scanCsrfCallers(root);
+    const call = first.undecidedRaw.find((entry: any) => entry.file.endsWith("anchoredRead.ts")) as any;
+    expect(call).toBeTruthy();
+
+    fs.mkdirSync(path.join(root, "scripts"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "scripts/csrf-callers-allowlist.json"),
+      JSON.stringify([{ file: call.file, call: call.text, anchor: call.sourceLine, reason: "reviewed as safe" }]),
+    );
+    // Scoped to this file: the fixture tree carries other undecided calls, and this case is about
+    // one entry and one call.
+    expect(scanCsrfCallers(root).undecided.filter((line: string) => line.includes("anchoredRead.ts")).length).toBe(0);
+
+    // A line above it, which is the edit that cost three pulls in one night.
+    fs.writeFileSync(
+      file,
+      ["// a line somebody added above the call", 'export const readHealth = (url: string) => fetch(url);', ""].join("\n"),
+    );
+    expect(scanCsrfCallers(root).undecided.filter((line: string) => line.includes("anchoredRead.ts")).length).toBe(0);
+
+    // And the call changes shape: the entry stops clearing it, and the entry itself is reported as
+    // matching nothing rather than lying in wait for a future call worded the same way.
+    fs.writeFileSync(
+      file,
+      ['export const readHealth = (url: string) => fetch(url, { method: "POST" });', ""].join("\n"),
+    );
+    const after = scanCsrfCallers(root);
+    expect(after.undecided.filter((line: string) => line.includes("anchoredRead.ts")).length).toBe(1);
+    expect(after.unusedAllowlist.length).toBe(1);
+  });
+
+  it("still treats an entry keyed on a line number as unkeyed, because that key moves", () => {
+    // The shape this cut replaces, kept as a case so nobody reintroduces it: an entry carrying a
+    // line and no anchor clears nothing, and the call it was meant to clear stays undecided.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-line-key-"));
+    materialise(FIXTURES, root);
+    const file = path.join(root, "apps/demo-ui/src/lineKeyedRead.ts");
+    fs.writeFileSync(file, ['export const readHealth = (url: string) => fetch(url);', ""].join("\n"));
+    const first = scanCsrfCallers(root);
+    const call = first.undecidedRaw.find((entry: any) => entry.file.endsWith("lineKeyedRead.ts")) as any;
+
+    fs.mkdirSync(path.join(root, "scripts"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "scripts/csrf-callers-allowlist.json"),
+      JSON.stringify([{ file: call.file, call: call.text, line: call.line, reason: "keyed on a line" }]),
+    );
+
+    const result = scanCsrfCallers(root);
+    expect(result.unkeyedAllowlist.length).toBe(1);
+    expect(result.undecided.filter((line: string) => line.includes("lineKeyedRead.ts")).length).toBe(1);
+  });
+
+  it("fails an allowlist entry with no anchor, which would clear every call worded the same", () => {
+    // Two identically worded calls in one file, and one entry without an anchor: it
     // cleared both and the run passed, so one review answered for two calls - and
     // for every other call someone words the same way later.
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-unkeyed-"));
@@ -367,6 +433,152 @@ describe("the caller scan", () => {
     expect(result.allowedUndecided).toEqual([]);
     expect(result.undecided.length).toBe(2);
     expect(code).toBe(1);
+  });
+
+  it("fails an anchored entry that clears more than one call, because that is a review of none", () => {
+    // The hole the anchor alone left open, and the reason the count exists. An anchor names a
+    // statement shape, not a call instance: two functions whose calls are worded identically
+    // produce the same statement text, so one entry matches both, each call finds exactly one
+    // entry, and both clear. On that count the statement was worse than the line number it
+    // replaced, which could only ever clear one call - and the run was green while one review
+    // answered for two.
+    //
+    // A bare root rather than the fixture tree, so the exit code below can only come from the
+    // count: every other list the report fails on is empty here.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-twin-statements-"));
+    fs.mkdirSync(path.join(root, "apps/demo-ui/src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "apps/demo-ui/src/twinStatements.ts"),
+      [
+        "export const one = (url: string) => {",
+        "  return fetch(url);",
+        "};",
+        "export const two = (url: string) => {",
+        "  return fetch(url);",
+        "};",
+        "",
+      ].join("\n"),
+    );
+
+    // Both calls are undecided, and they are the same statement - which is exactly what makes one
+    // entry clear both.
+    const first = scanCsrfCallers(root);
+    expect(first.undecidedRaw.length).toBe(2);
+    expect(first.undecidedRaw[0].sourceLine).toBe(first.undecidedRaw[1].sourceLine);
+
+    fs.mkdirSync(path.join(root, "scripts"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "scripts/csrf-callers-allowlist.json"),
+      JSON.stringify([
+        {
+          file: first.undecidedRaw[0].file,
+          call: first.undecidedRaw[0].text,
+          anchor: first.undecidedRaw[0].sourceLine,
+          reason: "reviewed as safe",
+        },
+      ]),
+    );
+
+    const result = scanCsrfCallers(root);
+    const errors: string[] = [];
+    const code = report(root, () => undefined, (line: string) => errors.push(line));
+
+    // The hole, visible before the count is read: one entry cleared both calls and neither was
+    // left open, so every check that ran the other way round passed.
+    expect(result.allowedUndecided.length).toBe(2);
+    expect(result.undecided).toEqual([]);
+    // And the count is what reds it, not an incidentally stale entry: the entry matched two
+    // calls, so it is not in the unused list either.
+    expect(result.unusedAllowlist).toEqual([]);
+    expect(result.overClearedAllowlist.length).toBe(1);
+    expect(result.overClearedAllowlist[0]).toContain("clears 2 calls");
+    expect(errors.join("\n")).toContain("clear more than one call");
+    // Nothing else in this tree is wrong, so the code below is the count's alone.
+    expect(result.violations).toEqual([]);
+    expect(result.unusedAllowlist).toEqual([]);
+    expect(result.unkeyedAllowlist).toEqual([]);
+    expect(result.unresolvedRoutes).toEqual([]);
+    expect(result.suppressed).toEqual([]);
+    expect(result.unusedSuppressed).toEqual([]);
+    expect(code).toBe(1);
+  });
+
+  it("keeps clearing an allow-listed call when a comment is added at the end of its own line", () => {
+    // The key is the line's text, and it was sliced from the file as read - so a comment at the
+    // end of the call's own line became part of the anchor, and adding one cost a bump: the
+    // line-number key's defect one level narrower. A comment above the call already cost
+    // nothing; a comment on the line now costs nothing either, and the whole run is green.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-anchor-trailing-comment-"));
+    fs.mkdirSync(path.join(root, "apps/demo-ui/src"), { recursive: true });
+    const file = path.join(root, "apps/demo-ui/src/commentedRead.ts");
+    fs.writeFileSync(file, ["export const readHealth = (url: string) => fetch(url);", ""].join("\n"));
+
+    const first = scanCsrfCallers(root);
+    expect(first.undecidedRaw.length).toBe(1);
+
+    fs.mkdirSync(path.join(root, "scripts"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "scripts/csrf-callers-allowlist.json"),
+      JSON.stringify([
+        {
+          file: first.undecidedRaw[0].file,
+          call: first.undecidedRaw[0].text,
+          anchor: first.undecidedRaw[0].sourceLine,
+          reason: "reviewed as safe",
+        },
+      ]),
+    );
+
+    // A comment on the call's own line, which used to be part of the anchor.
+    fs.writeFileSync(
+      file,
+      ["export const readHealth = (url: string) => fetch(url); // the health read", ""].join("\n"),
+    );
+
+    const result = scanCsrfCallers(root);
+    const code = report(root, () => undefined, () => undefined);
+
+    expect(result.undecided).toEqual([]);
+    expect(result.allowedUndecided.length).toBe(1);
+    expect(result.unusedAllowlist).toEqual([]);
+    expect(result.overClearedAllowlist).toEqual([]);
+    expect(code).toBe(0);
+  });
+
+  it("reads the anchor from the comment-blanked line, and still reds when the call itself changes", () => {
+    // The other direction, so the fix cannot be a lenient one: the recorded anchor is the line
+    // with the comment blanked, not the line with the comment tolerated, and a call that changes
+    // shape still stops matching. Blanking is not stripping the call's own arguments either -
+    // string contents stay in the anchor, which the seller-ui entry depends on.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "csrf-anchor-blanked-line-"));
+    fs.mkdirSync(path.join(root, "apps/demo-ui/src"), { recursive: true });
+    const file = path.join(root, "apps/demo-ui/src/annotatedRead.ts");
+    const annotated = 'export const readHealth = (url: string) => fetch(url, { headers: { accept: "text/plain" } }); // the health read';
+    fs.writeFileSync(file, [annotated, ""].join("\n"));
+
+    const first = scanCsrfCallers(root);
+    const call = first.undecidedRaw[0];
+    expect(call.sourceLine).toBe(
+      'export const readHealth = (url: string) => fetch(url, { headers: { accept: "text/plain" } });',
+    );
+
+    fs.mkdirSync(path.join(root, "scripts"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, "scripts/csrf-callers-allowlist.json"),
+      JSON.stringify([{ file: call.file, call: call.text, anchor: call.sourceLine, reason: "reviewed as safe" }]),
+    );
+    expect(scanCsrfCallers(root).undecided).toEqual([]);
+
+    // The call changes shape under the same comment: the entry stops clearing it, and the entry
+    // itself is reported as matching nothing rather than lying in wait.
+    fs.writeFileSync(
+      file,
+      ['export const readHealth = (url: string) => fetch(url, { method: "POST" }); // the health read', ""].join("\n"),
+    );
+    const after = scanCsrfCallers(root);
+    expect(after.undecided.length).toBe(1);
+    expect(after.unusedAllowlist.length).toBe(1);
+    expect(after.overClearedAllowlist).toEqual([]);
   });
 
   it("counts a block-bodied wrapper only when the call forwards its parameter", () => {

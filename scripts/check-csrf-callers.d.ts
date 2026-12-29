@@ -31,6 +31,8 @@ export interface UndecidedCall {
   file: string;
   line: number;
   text: string;
+  /** The text of the physical line the call starts on, comments blanked: the allowlist's key. */
+  sourceLine: string;
 }
 
 /** A call-shaped token the stripper removed, with the rule that removed it. */
@@ -57,6 +59,8 @@ export interface CsrfScanResult {
   undecided: string[];
   allowedUndecided: string[];
   unusedAllowlist: string[];
+  /** Entries that clear more than one call, so none of those calls was reviewed. */
+  overClearedAllowlist: string[];
   unkeyedAllowlist: string[];
   /** The undecided calls themselves, before the allowlist is applied. */
   undecidedRaw: UndecidedCall[];

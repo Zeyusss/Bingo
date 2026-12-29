@@ -466,6 +466,14 @@ const scanCsrfCallers = (root) => {
     // same index - only the matching text changes.
     const source = fs.readFileSync(file, "utf8");
     const code = stripCommentsAndStrings(source);
+    // The same file with comments blanked and string contents kept, which is what an
+    // allowlist anchor is read from. Read from `source`, a comment at the end of the
+    // call's own line became part of the anchor, so adding one cost a bump - the
+    // line-number key's defect one level narrower. Comments out because a comment is not
+    // part of the call; string contents kept because the anchor is copied from the file
+    // by a reviewer and a call's arguments are mostly strings. Same length, same
+    // newlines, so an index into `code` is the same index here.
+    const uncommented = stripComments(source);
     // What the strip removed that looked like a call. A call-shaped token inside a
     // comment, a string, a regex literal or a template's own text is not a call a
     // browser runs, so it is not a violation - but it is also exactly what a swallow
@@ -563,7 +571,13 @@ const scanCsrfCallers = (root) => {
       if (hit) {
         violations.push(`${where} writes to a guarded path (${hit.where}) with no CSRF token`);
       } else if (!isLiteral || (routeHit && callerMethod === null)) {
-        undecided.push({ where, file: path.relative(root, file), line: lineNo, text: args });
+        // The physical line the call starts on, read from the comment-blanked source and kept
+        // for the allowlist to key on: a line's text survives every edit above it, which a line
+        // number does not, and a comment on the line or above it is not part of the call.
+        const lineStart = uncommented.lastIndexOf("\n", match.index) + 1;
+        const lineBreak = uncommented.indexOf("\n", match.index);
+        const sourceLine = uncommented.slice(lineStart, lineBreak === -1 ? uncommented.length : lineBreak).trim();
+        undecided.push({ where, file: path.relative(root, file), line: lineNo, text: args, sourceLine });
       }
     }
   }
@@ -587,9 +601,33 @@ const normalise = (text) => text.replace(/\s+/g, " ").trim();
 // An entry names the call it clears, not a word that happens to appear in it. A
 // substring match on "url" cleared a POST appended to the same file, with the
 // read fetcher's reason attached - a blanket wearing a review's clothes. The key
-// is the file plus the call's whole argument text, so a different call in the
-// same file does not match, and a call that changes stops matching and goes back
-// to failing the run. The line is carried for a reader, not for the match.
+// is the file, the call's whole argument text, and the text of the physical line
+// the call starts on, read from the comment-blanked source. A comment above the
+// call changes nothing, a comment at the end of its own line changes nothing, and a
+// call that changes stops matching and goes back to failing the run.
+//
+// It was keyed on the line number, and that key moved under every neighbouring
+// edit: three comment lines above an allow-listed call took three pulls' worth of
+// bumps in one night (205 -> 208 -> 222), each one a review of nothing. A line's
+// text survives the line moving and does not survive the call being edited, which
+// is the pair of properties a key needs - a key that survives any edit is as bad as
+// one that survives none (row 2107).
+//
+// Two limits, written as limits rather than as strengths:
+//
+//   - It is a line, not a call. Two calls whose physical lines read the same -
+//     `return fetch(url);` in two functions - produce the same anchor, so one entry
+//     matches both and clears both. A reviewer who read the first has answered for
+//     the second, and for every later call anyone words the same way in that file.
+//     On that count the line's text is worse than the line number it replaced, which
+//     could only ever clear one call. The count below is what refuses it: an entry
+//     that clears more than one call fails the run.
+//   - It is the call's first line, so a call whose arguments run past that line
+//     anchors on a fragment of them. The seller-ui fetcher's arguments run to line 10
+//     and its entry anchors on `const response = await fetch(url, {`, so any reformat
+//     of that first line - even moving `url` down one - breaks the entry. It is still
+//     the better key, because a reformat is a visible edit and the number moved under
+//     edits nobody looked at, but it is a limit and not a property.
 const splitAllowlisted = (root, undecided) => {
   const file = path.join(root, "scripts/csrf-callers-allowlist.json");
   const entries = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : [];
@@ -604,10 +642,13 @@ const splitAllowlisted = (root, undecided) => {
           candidate.file === call.file &&
           typeof candidate.call === "string" &&
           normalise(candidate.call) === normalise(call.text) &&
-          // A file can hold two identically worded calls, and the line is the only
-          // thing that tells them apart. An entry with no line cleared every one of
-          // them, so the line is required and an entry without it clears nothing.
-          candidate.line === call.line,
+          // An entry with no anchor cleared every call in the file worded the same way, so
+          // an anchor is required and an entry without one clears nothing. The anchor does
+          // not finish the job on its own: it is the line's text, so two calls whose lines
+          // read identically match the same entry. That is the first limit stated above the
+          // function, and the per-entry count below is what catches it.
+          typeof candidate.anchor === "string" &&
+          normalise(candidate.anchor) === normalise(call.sourceLine),
       );
     if (hit.length === 1) {
       matches[hit[0].position] += 1;
@@ -624,21 +665,35 @@ const splitAllowlisted = (root, undecided) => {
   // guards.js already fails on an entry that matches no route; the same rule here.
   const unused = entries
     .map((entry, position) => ({ entry, position }))
-    .filter(({ entry, position }) => Number.isInteger(entry.line) && matches[position] === 0)
+    .filter(({ entry, position }) => typeof entry.anchor === "string" && matches[position] === 0)
     .map(({ entry }) => `${entry.file} "${normalise(String(entry.call ?? "")).slice(0, 60)}" matches no call`);
-  // An entry without a line is reported on its own, because the defect is the
+  // The other direction, and the hole the statement key left open: two calls whose
+  // statements are textually identical each find exactly one matching entry, so both
+  // clear and no call is claimed by two entries - every check above passes while one
+  // review answers for two calls. So the count runs the other way as well: an entry
+  // that clears more than one call is a review of none of them, and it fails the run
+  // rather than warning.
+  const overCleared = entries
+    .map((entry, position) => ({ entry, position }))
+    .filter(({ position }) => matches[position] > 1)
+    .map(
+      ({ entry, position }) =>
+        `${entry.file} "${normalise(String(entry.call ?? "")).slice(0, 60)}" clears ${matches[position]} calls, so it is a review of none of them`,
+    );
+  // An entry without an anchor is reported on its own, because the defect is the
   // missing key rather than a stale entry: it clears every call in the file
   // worded the same way, which is a review of none of them.
   const unkeyed = entries
-    .filter((entry) => !Number.isInteger(entry.line))
+    .filter((entry) => typeof entry.anchor !== "string")
     .map(
       (entry) =>
-        `${entry.file} "${normalise(String(entry.call ?? "")).slice(0, 60)}" has no line, so it would clear every call worded the same way in that file`,
+        `${entry.file} "${normalise(String(entry.call ?? "")).slice(0, 60)}" has no anchor, so it would clear every call worded the same way in that file`,
     );
   return {
     undecided: open,
     allowedUndecided: allowed,
     unusedAllowlist: unused,
+    overClearedAllowlist: overCleared,
     unkeyedAllowlist: unkeyed,
     undecidedRaw: undecided,
   };
@@ -771,6 +826,10 @@ const report = (root, out = console.log, err = console.error) => {
     err(`${result.unusedAllowlist.length} allowlist entr(ies) match no call, so they clear nothing and are not a review:`);
     for (const entry of result.unusedAllowlist) err(`  ! ${entry}`);
   }
+  if (result.overClearedAllowlist.length) {
+    err(`${result.overClearedAllowlist.length} allowlist entr(ies) clear more than one call, so they are a review of none of them:`);
+    for (const entry of result.overClearedAllowlist) err(`  ! ${entry}`);
+  }
   if (result.unkeyedAllowlist.length) {
     err(`${result.unkeyedAllowlist.length} allowlist entr(ies) carry no line, so they are not a review of any one call:`);
     for (const entry of result.unkeyedAllowlist) err(`  ! ${entry}`);
@@ -788,6 +847,7 @@ const report = (root, out = console.log, err = console.error) => {
     result.unusedSuppressed.length ||
     result.unkeyedSuppressed.length ||
     result.unusedAllowlist.length ||
+    result.overClearedAllowlist.length ||
     result.unkeyedAllowlist.length ||
     result.unresolvedRoutes.length
   ) {
