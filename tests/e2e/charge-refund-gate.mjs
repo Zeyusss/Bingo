@@ -25,6 +25,13 @@
 // one a genuine provider outage produces - and the status assertion on the call log
 // names it as a 404 rather than leaving it to be deduced from a plausible note.
 
+// The address id every fixture order carries. It has to be ObjectId-shaped: `address.id` is
+// `@db.ObjectId`, and `getOrderDetails` reads the address by this value whenever it is set, so the
+// bare string it used to be ("addr") made that read raise P2023 and the error middleware answer 400
+// "Invalid id." on a route that was working. No address row holds this id, so the read finds nothing
+// and the order renders without one - which is all a fixture order has.
+const FIXTURE_ADDRESS_ID = "000000000000000000000000";
+
 export const chargeRefundGateChecks = async ({ check, expect, prisma, stripeStub, run, state, gateway, signStripe, freshIp }) => {
   const product = state.productA;
   const total = product.regular_price;
@@ -50,7 +57,7 @@ export const chargeRefundGateChecks = async ({ check, expect, prisma, stripeStub
         paymentMethod: "Credit Card",
         paymentIntentId: intentId,
         sessionId: `sess-${run}-gate-${tag}`,
-        shippingAddressId: "addr",
+        shippingAddressId: FIXTURE_ADDRESS_ID,
         shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
         items: { create: [{ productId: product.id, quantity: 1, price: product.regular_price, selectedOptions: {} }] },
       },
