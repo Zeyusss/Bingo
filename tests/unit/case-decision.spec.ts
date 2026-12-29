@@ -5075,6 +5075,51 @@ describe("a release never lowers a refunded row (row 2035)", () => {
     expect(row.refundedMinor).toBe(0);
   });
 
+  it("hands the writer the figure the release took off a pooled row, not the zero a whole release gives", async () => {
+    // The one figure at this site that nothing pinned: `value`. Setting it to 0 in the source left
+    // the whole file green, because every other drive here releases the case's whole reservation -
+    // where 0 is the right answer - and the row moves by the writer's own arithmetic rather than by
+    // this number. So a site could hand over 0 while the money moved correctly, and the movement it
+    // appends to the log would say nothing came off.
+    //
+    // The shape that tells them apart is a pooled row: 900.00 committed against a case whose last
+    // decision was 80.00. `reserved` is the row's figure, `releaseMinor` is capped at the decision,
+    // so the release takes 80.00 and the site hands over 820.00. An over-total row cannot do this
+    // here: the decision gate refuses it before the release ("nothing_left"), which the case above
+    // pins at the boundary, so a drive of this arm with that shape would have to go around the gate.
+    const writer = require("../../apps/order-service/src/utils/refunded-minor-write");
+    writer.writeRefundedMinor.mockClear();
+    const lostAt = new Date("2026-12-07T09:00:00Z");
+    const row = arrange(
+      storedOrder({
+        total: 1000,
+        refundedMinor: 900_00,
+        refundStatus: "manual_pending",
+        chargebackLostAt: lostAt,
+        chargebackLostMinor: 80_00,
+      }),
+    );
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "open",
+      refundStatus: "manual_pending",
+      decisionAmountMinor: 80_00,
+    });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: true });
+    // What the site handed over: the pooled figure it priced from, and what actually came off it.
+    const handed = writer.writeRefundedMinor.mock.calls[0][0];
+    expect(handed.expectMinor).toBe(900_00);
+    expect(handed.value).toBe(820_00);
+    // What the row carries afterwards: the outcome, rather than the call.
+    expect(row.refundedMinor).toBe(820_00);
+    expect(row.refundOwedMinor).toBeNull();
+    expect(row.refundSettledBaseMinor).toBeNull();
+    expect(row.refundNote).toBeNull();
+  });
+
   it("refuses the lost-chargeback release when the row moved under the claim, and leaves it where it is", async () => {
     // The reviewer's drive at this site: the transaction read 80.00 and priced the release from it,
     // the row is at 60.00 when the writer reads it, and the write must match nothing. The weaker
