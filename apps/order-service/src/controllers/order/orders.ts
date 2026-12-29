@@ -4380,10 +4380,11 @@ export const createOrder = async (
       const failed = refundStatus === "failed" || refundStatus === "canceled";
       // The order the refund was issued for, stamped into the refund's metadata by
       // processRefund. A refund with no order on it names no row to touch, and a session
-      // refund stamps a session key rather than an order id, which matches no row either.
+      // refund stamps a session key rather than an order id, which matches no row either -
+      // so it is where the search starts, not the population.
       const refundOrderId =
         typeof refund?.metadata?.orderId === "string" ? refund.metadata.orderId : "";
-      if (failed && refundId && refundOrderId) {
+      if (failed && refundId) {
         const amountMinor = Math.max(0, Math.round(Number(refund?.amount ?? 0)));
         // The payment, from the failure's own refund object, read once: the release checks an id-less
         // movement against it (the amount alone cannot separate two refunds of one figure) and the
@@ -4394,48 +4395,121 @@ export const createOrder = async (
             : typeof (refund?.payment_intent as any)?.id === "string"
               ? (refund.payment_intent as any).id
               : null;
+        // Row todo-01MA25Y7EWQEKJPA4XJ512K0MA: one provider refund can cover several orders - a
+        // session refund is the ordinary case - and processRefund stamps ONE order id into the
+        // metadata. Lowering only that order left every sibling counting the money as settled with
+        // nothing that ever corrects it: their markers stayed high, a later hand payout on those
+        // orders priced as covered, and the buyer never got that share. Silent, on a row where every
+        // screen agreed with itself.
+        //
+        // So the refund's own id comes first and it is the population, not a hint: every order whose
+        // entries name it is lowered by its own entry's amount, and the tombstone rides the same
+        // update, so a redelivery of this failure finds the id tombstoned and does nothing.
+        // The id alone, and deliberately not narrowed by the payment: `orders.paymentIntentId` is
+        // nullable, and the order this row exists to find is the one whose own column is blank while
+        // its entries name the refund. Narrowing by the column would drop exactly the silent sibling
+        // and keep the easy case. The payment narrows a movement, not an order.
+        const namedOrders = await prisma.orders.findMany({
+          where: { refundSettledIds: { has: refundId } },
+          select: { id: true },
+          orderBy: { id: "asc" },
+        });
+        const orderIds = namedOrders.map((row) => row.id);
+        // The named order runs last when the id arm already covered it, and on its own when the
+        // refund's metadata is the only thing that names it: that is the arm this handler had
+        // before, matching an id-less entry by payment and amount.
+        if (refundOrderId && !orderIds.includes(refundOrderId)) orderIds.push(refundOrderId);
         type Lowered = Awaited<ReturnType<typeof lowerSettledMarkerForFailedRefund>>;
-        let outcome: Lowered | null = null;
-        // Two attempts, and only for a lost claim: a conflict is another writer landing on the
-        // same row at the same moment, and the second read sees what the winner committed.
-        for (let attempt = 1; attempt <= 2; attempt += 1) {
-          outcome = await prisma.$transaction((tx: Prisma.TransactionClient) =>
-            lowerSettledMarkerForFailedRefund({
-              tx,
-              orderId: refundOrderId,
-              refundId,
-              amountMinor,
-              paymentIntentId: refundPaymentIntentId,
-            }),
-          );
-          if (outcome.ok || outcome.reason !== "conflict") break;
+        let released = 0;
+        let unidentified = 0;
+        for (const orderId of orderIds) {
+          // A sibling whose row names the refund on its id list but records no entry for it cannot
+          // have its share priced: the only figure left is the refund's own, and on a refund that
+          // spans orders that is nobody's share. Before the population widened this shape was
+          // harmless - the only order it could reach was the one the event named. So it is read
+          // first and paged rather than lowered, and the row is left exactly as it was.
+          if (orderId !== refundOrderId) {
+            const sibling = await prisma.orders.findFirst({
+              where: { id: orderId, refundSettledIds: { has: refundId } },
+              select: { refundSettledMovements: true },
+            });
+            const entries: any[] = Array.isArray((sibling as any)?.refundSettledMovements)
+              ? (sibling as any).refundSettledMovements
+              : [];
+            const namesIt = entries.some(
+              (entry: any) => typeof entry?.refundId === "string" && entry.refundId === refundId,
+            );
+            if (!namesIt) {
+              unidentified += 1;
+              logger.warning(
+                `Stripe refund ${refundId} on payment ${refundPaymentIntentId ?? "unknown"} is ${refundStatus} at ${amountMinor} minor units, and order ${orderId} names it without recording what it counted for it. Nothing was released: a person has to price that order's share.`,
+              );
+              continue;
+            }
+          }
+          let outcome: Lowered | null = null;
+          // Two attempts, and only for a lost claim: a conflict is another writer landing on the
+          // same row at the same moment, and the second read sees what the winner committed.
+          for (let attempt = 1; attempt <= 2; attempt += 1) {
+            outcome = await prisma.$transaction((tx: Prisma.TransactionClient) =>
+              lowerSettledMarkerForFailedRefund({
+                tx,
+                orderId,
+                refundId,
+                amountMinor,
+                paymentIntentId: refundPaymentIntentId,
+              }),
+            );
+            if (outcome.ok || outcome.reason !== "conflict") break;
+          }
+          if (outcome?.ok) {
+            released += 1;
+            // Both figures: what came off and what the order records now. The delta is the one a
+            // person checking a release needs - a line that printed only the result could not show an
+            // over- or under-release to anyone who did not already know the prior marker.
+            logger.warning(
+              `Stripe refund ${refundId} is ${refundStatus} after it was counted as settled: order ${orderId} no longer counts ${outcome.releasedMinor} minor units as settled and now records ${outcome.settledMinor}.`,
+            );
+          } else if (outcome?.reason === "unidentified_movement") {
+            // The money is counted and cannot be proven to be this refund's, so nobody's code takes
+            // it off: a person does, and this line is what tells them which entries stand.
+            unidentified += 1;
+            logger.warning(
+              `Stripe refund ${refundId} on payment ${refundPaymentIntentId ?? "unknown"} is ${refundStatus} at ${amountMinor} minor units, and order ${orderId} holds ${outcome.candidates.length} settled movement(s) of that amount with no refund id (landed ${outcome.candidates
+                .map((candidate) => candidate.landedMinor)
+                .join(", ")}). Nothing was released: a person has to decide which entry this refund was.`,
+            );
+          } else if (outcome?.reason === "nothing_to_release") {
+            // Three truths, none of them an error: the refund never raised this order's marker,
+            // it was already lowered, or the row predates the id lists and cannot say what it
+            // counted. Said at info, because a redelivery of a failure lands here by design.
+            logger.info(
+              `Stripe refund ${refundId} is ${refundStatus} and order ${orderId} records no settled money for it; nothing was lowered.`,
+            );
+          } else {
+            // A claim that could not be won in two attempts is not an answer about this refund.
+            // Throwing hands the event back to Stripe, whose retry is safe: the lower is a claim
+            // on the refund's own id, so a retry of a lowering that did land finds nothing.
+            throw new Error(
+              `Could not lower the settled marker of order ${orderId} for refund ${refundId}: another write kept winning the row.`,
+            );
+          }
         }
-        if (outcome?.ok) {
-          logger.warning(
-            `Stripe refund ${refundId} is ${refundStatus} after it was counted as settled: order ${refundOrderId} no longer counts ${amountMinor} minor units as settled and now records ${outcome.settledMinor}.`,
-          );
-        } else if (outcome?.reason === "unidentified_movement") {
-          // The money is counted and cannot be proven to be this refund's, so nobody's code takes it
-          // off: a person does, and this line is what tells them which entries stand.
-          logger.warning(
-            `Stripe refund ${refundId} on payment ${refundPaymentIntentId ?? "unknown"} is ${refundStatus} at ${amountMinor} minor units, and order ${refundOrderId} holds ${outcome.candidates.length} settled movement(s) of that amount with no refund id (landed ${outcome.candidates
-              .map((candidate) => candidate.landedMinor)
-              .join(", ")}). Nothing was released: a person has to decide which entry this refund was.`,
-          );
-        } else if (outcome?.reason === "nothing_to_release") {
-          // Three truths, none of them an error: the refund never raised this order's marker,
-          // it was already lowered, or the row predates the id lists and cannot say what it
-          // counted. Said at info, because a redelivery of a failure lands here by design.
-          logger.info(
-            `Stripe refund ${refundId} is ${refundStatus} and order ${refundOrderId} records no settled money for it; nothing was lowered.`,
-          );
-        } else {
-          // A claim that could not be won in two attempts is not an answer about this refund.
-          // Throwing hands the event back to Stripe, whose retry is safe: the lower is a claim
-          // on the refund's own id, so a retry of a lowering that did land finds nothing.
-          throw new Error(
-            `Could not lower the settled marker of order ${refundOrderId} for refund ${refundId}: another write kept winning the row.`,
-          );
+        // The page, and only where neither arm could reach the money: no order's entries name this
+        // refund and no order has tombstoned it, so the figure is counted somewhere the id cannot
+        // reach - an id-less writer, a drift entry, a movement recorded from a figure. An amount is
+        // genuinely unapportionable there, which is why this is a line for a person rather than a
+        // guess: it carries the payment, the refund and the amount. The tombstone is read rather
+        // than assumed, so a redelivery of a failure already handled here stays quiet.
+        if (released === 0 && unidentified === 0 && namedOrders.length === 0) {
+          const tombstoned = await prisma.orders.count({
+            where: { refundFailedIds: { has: refundId } },
+          });
+          if (tombstoned === 0) {
+            logger.warning(
+              `Stripe refund ${refundId} on payment ${refundPaymentIntentId ?? "unknown"} is ${refundStatus} at ${amountMinor} minor units, and no order's settled entries name it. The money is counted somewhere this id cannot reach: a person has to find it by the payment and the amount.`,
+            );
+          }
         }
       }
       await redis.set(`stripe-event:${event.id}`, "processed", "EX", 86400);

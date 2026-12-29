@@ -735,7 +735,7 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
   paymentIntentId?: string | null;
   now?: Date;
 }): Promise<
-  | { ok: true; settledMinor: number }
+  | { ok: true; settledMinor: number; releasedMinor: number }
   | { ok: false; reason: "nothing_to_release" }
   | {
       ok: false;
@@ -958,7 +958,9 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
       refundId: input.refundId,
     },
   });
-  return { ok: true, settledMinor: lowered };
+  // Both figures, because a caller that says what happened has to say what changed to get there:
+  // a line that prints only the new marker cannot show an over- or under-release.
+  return { ok: true, settledMinor: lowered, releasedMinor: Math.max(0, Math.round(releaseAmountMinor)) };
 };
 
 /**
