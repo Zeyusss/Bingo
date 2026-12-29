@@ -29,6 +29,15 @@ type Triggers = {
   pushBranches: string[] | null;
   /** Whether the workflow runs on pull_request at all. */
   pullRequest: boolean;
+  /**
+   * The keys under the pull_request trigger, or null when there is no pull_request trigger.
+   *
+   * `null` and `[]` are different answers and that distinction is the point: `[]` means the trigger
+   * is there with nothing under it, `null` means there is nothing to read. A reader that returned
+   * `[]` for both made an inline `pull_request: {paths: [...]}` read as "no keys" - absence inferred
+   * from a failed search, which is the defect row 3508's sibling row is about.
+   */
+  pullRequestKeys: string[] | null;
 };
 
 /**
@@ -49,10 +58,21 @@ const readTriggers = (text: string): Triggers => {
     const value = inline[1].trim();
     if (value.startsWith("[")) {
       const names = value.replace(/^\[|\]$/g, "").split(",").map((n) => n.trim().replace(/^["']|["']$/g, ""));
-      return { pushBranches: names.includes("push") ? [] : null, pullRequest: names.includes("pull_request") };
+      const onPullRequest = names.includes("pull_request");
+      return {
+        pushBranches: names.includes("push") ? [] : null,
+        pullRequest: onPullRequest,
+        // Flow style carries no child keys, so a workflow written this way has a pull_request
+        // trigger with nothing under it - and it does run on pull requests.
+        pullRequestKeys: onPullRequest ? [] : null,
+      };
     }
     // A bare scalar: `on: push`. One trigger, no filters.
-    return { pushBranches: value === "push" ? [] : null, pullRequest: value === "pull_request" };
+    return {
+      pushBranches: value === "push" ? [] : null,
+      pullRequest: value === "pull_request",
+      pullRequestKeys: value === "pull_request" ? [] : null,
+    };
   }
 
   // The map form. Keys of the map are the first non-blank, non-comment lines deeper than `on:`.
@@ -71,8 +91,35 @@ const readTriggers = (text: string): Triggers => {
 
   let pushBranches: string[] | null = null;
   let pullRequest = false;
+  let pullRequestKeys: string[] | null = null;
   for (const trigger of triggers) {
-    if (trigger.key === "pull_request") pullRequest = true;
+    if (trigger.key === "pull_request") {
+      pullRequest = true;
+      // The inline mapping spelling: `pull_request: {paths: ['apps/**']}`. Reading only a block
+      // would report "no keys" for it, which is the false answer this extension exists to stop.
+      const inlineMap = /^pull_request:\s*\{(.*)\}\s*(#.*)?$/.exec(lines[trigger.from].trim());
+      if (inlineMap) {
+        pullRequestKeys = inlineMap[1]
+          .split(",")
+          .map((pair) => pair.trim().replace(/:.*$/, "").replace(/^["']|["']$/g, ""))
+          .filter(Boolean);
+      } else {
+        pullRequestKeys = [];
+        // Only the keys at the trigger's own child indent: the block-list items under `paths:` are a
+        // deeper indent and are values, not keys.
+        let childIndent: number | null = null;
+        for (let j = trigger.from + 1; j < lines.length; j += 1) {
+          const line = lines[j];
+          if (/^\s*$/.test(line) || /^\s*#/.test(line)) continue;
+          const indent = line.length - line.replace(/^\s*/, "").length;
+          if (indent <= trigger.indent) break;
+          if (childIndent === null) childIndent = indent;
+          if (indent !== childIndent) continue;
+          const key = line.trim().replace(/:.*$/, "").replace(/^["']|["']$/g, "");
+          if (key) pullRequestKeys.push(key);
+        }
+      }
+    }
     if (trigger.key !== "push") continue;
     pushBranches = [];
     // Everything nested under this trigger, until the next key at the same indent.
@@ -100,7 +147,7 @@ const readTriggers = (text: string): Triggers => {
       }
     }
   }
-  return { pushBranches, pullRequest };
+  return { pushBranches, pullRequest, pullRequestKeys };
 };
 
 const readWorkflow = (file: string) => readTriggers(readFileSync(join(workflowsDir, file), "utf8"));
@@ -110,48 +157,148 @@ describe("the workflow trigger reader", () => {
   // this repository could be written as, and the two that have broken earlier readers are the
   // last two.
   it("reads a bare scalar trigger", () => {
-    expect(readTriggers("on: push\njobs: {}\n")).toEqual({ pushBranches: [], pullRequest: false });
+    expect(readTriggers("on: push\njobs: {}\n")).toEqual({ pushBranches: [], pullRequest: false, pullRequestKeys: null });
   });
 
   it("reads an inline list of triggers", () => {
     expect(readTriggers("on: [push, pull_request]\njobs: {}\n")).toEqual({
       pushBranches: [],
       pullRequest: true,
+      pullRequestKeys: [],
     });
   });
 
   it("reads a block list of branch patterns", () => {
     const text = ["on:", "  push:", "    branches:", "      - master", "      - 'merge/**'", "  pull_request:", "jobs: {}"].join("\n");
-    expect(readTriggers(text)).toEqual({ pushBranches: ["master", "merge/**"], pullRequest: true });
+    expect(readTriggers(text)).toEqual({ pushBranches: ["master", "merge/**"], pullRequest: true, pullRequestKeys: [] });
   });
 
   it("reads an inline list of branch patterns", () => {
     const text = ["on:", "  push:", "    branches: [master]", "  pull_request:", "    branches: [master]", "jobs: {}"].join("\n");
-    expect(readTriggers(text)).toEqual({ pushBranches: ["master"], pullRequest: true });
+    expect(readTriggers(text)).toEqual({ pushBranches: ["master"], pullRequest: true, pullRequestKeys: ["branches"] });
   });
 
   it("does not take a sibling trigger's branches: for push", () => {
     // The shape that broke a reader: `pull_request` carries a `branches:` key, and a reader
     // that looks for "the next branches:" after `push:` finds this one.
     const text = ["on:", "  push:", "  pull_request:", "    branches: [master]", "jobs: {}"].join("\n");
-    expect(readTriggers(text)).toEqual({ pushBranches: [], pullRequest: true });
+    expect(readTriggers(text)).toEqual({ pushBranches: [], pullRequest: true, pullRequestKeys: ["branches"] });
   });
 
   it("does not depend on the triggers being indented two spaces", () => {
     // The other shape that broke a reader: the first key sits at an indent a hardcoded depth
     // does not expect. The reader takes the indent of the first non-comment line.
     const text = ["on:", "    push:", "      branches:", "        - master", "    pull_request:", "jobs: {}"].join("\n");
-    expect(readTriggers(text)).toEqual({ pushBranches: ["master"], pullRequest: true });
+    expect(readTriggers(text)).toEqual({ pushBranches: ["master"], pullRequest: true, pullRequestKeys: [] });
   });
 
   it("ignores comments and blank lines inside the block", () => {
     const text = ["on:", "  # a comment at the trigger indent", "  push:", "    branches:", "      # why this branch", "      - master", "", "  pull_request:", "jobs: {}"].join("\n");
-    expect(readTriggers(text)).toEqual({ pushBranches: ["master"], pullRequest: true });
+    expect(readTriggers(text)).toEqual({ pushBranches: ["master"], pullRequest: true, pullRequestKeys: [] });
   });
 
   it("keeps a pull_request trigger that has paths and types", () => {
     const text = ["on:", "  pull_request:", "    types: [opened, edited]", "    paths:", "      - 'apps/**'", "jobs: {}"].join("\n");
-    expect(readTriggers(text)).toEqual({ pushBranches: null, pullRequest: true });
+    expect(readTriggers(text)).toEqual({ pushBranches: null, pullRequest: true, pullRequestKeys: ["types", "paths"] });
+  });
+});
+
+// The rule this extension adds, and the list that is its only way out. A pull request trigger that
+// carries a filter decides which pull requests the workflow EXISTS for, so a change that matches none
+// of them produces no run - and an absent check reads as a passing one. `types:` is not a filter: it
+// is the default event set spelled out, so it is allowed.
+//
+// Four spellings, not three. `paths` and `paths-ignore` are the two forms of the path filter and
+// `branches` and `branches-ignore` the two forms of the branch filter; GitHub allows one of each pair
+// on an event, never both, so a list that carries both path spellings and only one branch spelling
+// looks deliberate and misses half the branch rule. That is what happened here: `branches-ignore` on
+// `e2e.yml` left every case green until the case below existed.
+const FILTER_KEYS = ["paths", "paths-ignore", "branches", "branches-ignore"];
+
+// Two workflows run without a pull request trigger on purpose, and each says why here. The count is
+// asserted below: a fourth entry reds, so an addition cannot be made quietly. Neither the count nor
+// the reason length can tell a correct fourth exception from an incorrect one - a person still has to
+// read it - but together they make one impossible to add by accident.
+const NOT_ON_PULL_REQUESTS: Record<string, { reason: string }> = {
+  "master-flows-alert.yml": {
+    reason: "watches other workflows' runs on master, so there is no pull request for it to run on",
+  },
+  "objectid-gate.yml": {
+    reason: "a manual gate: workflow_dispatch only, run by a person against a database they choose",
+  },
+};
+
+const filtersOn = (file: string): string[] => {
+  const keys = readWorkflow(file).pullRequestKeys;
+  return keys === null ? ["<no pull_request trigger>"] : keys.filter((key) => FILTER_KEYS.includes(key));
+};
+
+describe("a pull request trigger that filters", () => {
+  it("carries no path or branch filter on the two workflows whose comments say so", () => {
+    for (const file of ["e2e.yml", "ui-e2e.yml"]) {
+      expect({ file, filters: filtersOn(file) }).toEqual({ file, filters: [] });
+    }
+  });
+
+  it("reads a filter written in an inline mapping, which a block-only reader answers 'no keys' to", () => {
+    const inline = ["on:", "  pull_request: {paths: ['apps/**']}", "jobs: {}"].join("\n");
+    expect(readTriggers(inline).pullRequestKeys).toEqual(["paths"]);
+    expect(readTriggers(inline).pullRequestKeys).not.toBeNull();
+  });
+
+  it("does not read a comment as a key, which is what the row that asked for this is about", () => {
+    const text = ["on:", "  # No `paths:` on the pull request, on purpose.", "  pull_request:", "jobs: {}"].join("\n");
+    expect(text.includes("paths:")).toBe(true);
+    expect(readTriggers(text).pullRequestKeys).toEqual([]);
+  });
+
+  it("does not read a comment at the block's own indent as a key", () => {
+    const text = ["on:", "  pull_request:", "    # no paths here, on purpose", "jobs: {}"].join("\n");
+    expect(readTriggers(text).pullRequestKeys).toEqual([]);
+  });
+
+  it("lets a flow-style trigger through, because a workflow written that way does run on pull requests", () => {
+    const flow = ["on: [push, pull_request]", "jobs: {}"].join("\n");
+    const triggers = readTriggers(flow);
+    expect({ pullRequest: triggers.pullRequest, keys: triggers.pullRequestKeys }).toEqual({
+      pullRequest: true,
+      keys: [],
+    });
+    expect({ filters: (triggers.pullRequestKeys ?? []).filter((key) => FILTER_KEYS.includes(key)) }).toEqual({ filters: [] });
+  });
+
+  it("names `branches-ignore` as a filter, the other spelling of the branch filter", () => {
+    // The same shape as the `branches` case above, and a separate case on purpose: `branches` and
+    // `branches-ignore` are alternatives GitHub does not allow on one event, so a single case cannot
+    // hold both. A reader that named `branches` and not this one reported a filtered pull request
+    // trigger as carrying no filter.
+    const text = ["on:", "  pull_request:", "    branches-ignore: [master]", "jobs: {}"].join("\n");
+    expect(readTriggers(text).pullRequestKeys).toEqual(["branches-ignore"]);
+    expect((readTriggers(text).pullRequestKeys ?? []).filter((key) => FILTER_KEYS.includes(key))).toEqual(["branches-ignore"]);
+  });
+
+  it("lets `types:` through, because it is the default event set spelled out and not a filter", () => {
+    const text = ["on:", "  pull_request:", "    types: [opened, synchronize]", "jobs: {}"].join("\n");
+    expect(readTriggers(text).pullRequestKeys).toEqual(["types"]);
+    expect(readTriggers(text).pullRequestKeys?.filter((key) => FILTER_KEYS.includes(key))).toEqual([]);
+  });
+
+  it("finds every workflow that never runs on a pull request, unless the list names it with a reason", () => {
+    const names = readdirSync(workflowsDir).filter((f: string) => f.endsWith(".yml"));
+    const allowed = Object.keys(NOT_ON_PULL_REQUESTS);
+    expect(allowed).toHaveLength(2);
+    for (const name of allowed) {
+      expect({ name, reason: NOT_ON_PULL_REQUESTS[name].reason.trim().length > 60 }).toEqual({ name, reason: true });
+      expect({ name, exists: names.includes(name) }).toEqual({ name, exists: true });
+    }
+    const silent = names.filter((name: string) => !readWorkflow(name).pullRequest && !allowed.includes(name));
+    expect(silent).toEqual([]);
+    // And the list does not rot: an exemption on a workflow that has since gained a pull_request
+    // trigger is a dead entry, and it silently widens what the list excuses. The UI reviewer's
+    // finding, and the assertion that closes it.
+    for (const name of allowed) {
+      expect({ name, stillExempt: !(readWorkflow(name).pullRequest) }).toEqual({ name, stillExempt: true });
+    }
   });
 });
 
