@@ -414,7 +414,7 @@ describe("the failed-refund release, against a real server", () => {
     });
 
     const outcome = await release(orderId, "re_old", 5000);
-    expect(outcome).toEqual({ ok: true, settledMinor: 25_000 });
+    expect(outcome).toEqual({ ok: true, settledMinor: 25_000, releasedMinor: 5_000 });
 
     const after = await readRelease(orderId);
     expect(after.refundSettledMinor).toBe(25_000);
@@ -422,6 +422,33 @@ describe("the failed-refund release, against a real server", () => {
     expect(after.refundSettledMovements).toEqual([]);
     expect(after.refundSettledIds).toEqual([]);
     expect(after.refundFailedIds).toEqual(["re_old"]);
+  });
+
+  it("releases the row's own figure, not the ask, when the marker sits below the entry", async () => {
+    // The clamp, through the door. Every case above asks for exactly what the row carries, so in
+    // all of them `marker - lowered` and the amount asked are the same number and none can tell the
+    // two apart. This row's marker is smaller than the entry that recorded it - the shape a case
+    // decision leaves behind when it records a figure the provider never sent - so the release has
+    // nothing to lower and must report the row's 3,000 as released, not the 5,000 it was asked for.
+    const orderId = rowId();
+    await prisma.orders.create({
+      data: row(orderId, {
+        refundStatus: "refunded",
+        refundedMinor: 5000,
+        refundSettledMinor: 3000,
+        refundSettledIds: ["re_clamp"],
+        refundSettledMovements: [{ refundId: "re_clamp", amountMinor: 5000, landedMinor: 3000 }],
+        refundFailedIds: [],
+      }),
+    });
+
+    const outcome = await release(orderId, "re_clamp", 5000);
+    expect(outcome).toEqual({ ok: true, settledMinor: 0, releasedMinor: 3000 });
+
+    const after = await readRelease(orderId);
+    expect(after.refundSettledMinor).toBe(0);
+    expect(after.refundSettledMovements).toEqual([]);
+    expect(after.refundFailedIds).toEqual(["re_clamp"]);
   });
 
   it("releases a row that has only the old bare id, which the landing note claimed already worked", async () => {
@@ -439,7 +466,7 @@ describe("the failed-refund release, against a real server", () => {
     });
 
     const outcome = await release(orderId, "re_bare", 5000);
-    expect(outcome).toEqual({ ok: true, settledMinor: 0 });
+    expect(outcome).toEqual({ ok: true, settledMinor: 0, releasedMinor: 5_000 });
 
     const after = await readRelease(orderId);
     expect(after.refundSettledMinor).toBe(0);
@@ -461,7 +488,7 @@ describe("the failed-refund release, against a real server", () => {
     });
 
     const outcome = await release(orderId, "re_mv", 5000);
-    expect(outcome).toEqual({ ok: true, settledMinor: 0 });
+    expect(outcome).toEqual({ ok: true, settledMinor: 0, releasedMinor: 5_000 });
 
     const after = await readRelease(orderId);
     expect(after.refundSettledMovements).toEqual([]);
@@ -485,7 +512,7 @@ describe("the failed-refund release, against a real server", () => {
     });
 
     const outcome = await release(orderId, "re_unnamed", 4000);
-    expect(outcome).toEqual({ ok: true, settledMinor: 6000 });
+    expect(outcome).toEqual({ ok: true, settledMinor: 6000, releasedMinor: 4_000 });
 
     const after = await readRelease(orderId);
     expect(after.refundSettledMovements).toEqual([]);
@@ -507,7 +534,11 @@ describe("the failed-refund release, against a real server", () => {
       }),
     });
 
-    expect(await release(orderId, "re_twice", 5000)).toEqual({ ok: true, settledMinor: 25_000 });
+    expect(await release(orderId, "re_twice", 5000)).toEqual({
+      ok: true,
+      settledMinor: 25_000,
+      releasedMinor: 5_000,
+    });
     // The redelivery has nothing left to release and says so; the figure does not move again.
     expect(await release(orderId, "re_twice", 5000)).toEqual({
       ok: false,
@@ -519,3 +550,9 @@ describe("the failed-refund release, against a real server", () => {
     expect(after.refundFailedIds).toEqual(["re_twice"]);
   });
 });
+
+// A module, not a script. Without an `export` this file's top-level `const`s are globals, and
+// `scripts/typecheck-changed-specs.js` compiles the changed specs in one program - so two such
+// specs changing in the same pull redeclare each other's `url`, `crypto` and `prisma` and the
+// check reds on a tree that runs green. This line is what makes the file its own scope.
+export {};

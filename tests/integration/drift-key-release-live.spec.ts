@@ -73,7 +73,7 @@ it("releases a drift-attributed movement on the shape the clear writes", async (
     }),
   );
 
-  expect(result).toEqual({ ok: true, settledMinor: 0 });
+  expect(result).toEqual({ ok: true, settledMinor: 0, releasedMinor: 10_000 });
 
   const after = await prisma.orders.findUnique({ where: { id: row.id } });
   expect(after.refundSettledMinor).toBe(0);
@@ -98,8 +98,14 @@ it("releases a pre-deploy movement whose key sits on the settled ids", async () 
     }),
   );
 
-  expect(result).toEqual({ ok: true, settledMinor: 0 });
+  expect(result).toEqual({ ok: true, settledMinor: 0, releasedMinor: 10_000 });
   const after = await prisma.orders.findUnique({ where: { id: row.id } });
   expect(after.refundSettledIds).toEqual([]);
   expect(after.refundSettledMinor).toBe(0);
 });
+
+// A module, not a script. Without an `export` this file's top-level `const`s are globals, and
+// `scripts/typecheck-changed-specs.js` compiles the changed specs in one program - so two such
+// specs changing in the same pull redeclare each other's `url`, `crypto` and `prisma` and the
+// check reds on a tree that runs green. This line is what makes the file its own scope.
+export {};
