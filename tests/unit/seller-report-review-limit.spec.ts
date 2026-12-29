@@ -23,6 +23,7 @@ import express from "express";
 import { rateLimit } from "express-rate-limit";
 import {
   SELLER_ACCOUNT_READ_MAX,
+  SELLER_ACCOUNT_READ_STORE,
   SELLER_PUBLIC_READ_MAX,
   SELLER_REPORT_REVIEW_MAX,
   SELLER_WRITE_MAX,
@@ -171,6 +172,36 @@ it("counts the authorized reads per account and refuses past the read ceiling", 
       success: false,
       message: "Too many requests. Please wait a minute and try again.",
     });
+  } finally {
+    await app.close();
+  }
+});
+
+it("keys the authorized reads on the account, read out of the store, so one address does not merge two sellers", async () => {
+  // The read bucket had no case with two sellers on one address: the read case beside this one
+  // uses one seller at one address, so keying this bucket on the address alone left every case
+  // green. The key is read out of the store rather than inferred from a refusal count, because
+  // the store's map is keyed by exactly the string the limiter chose - an assertion on the
+  // refusals alone would also pass if the limiter keyed on something else that happened to
+  // separate these two sellers.
+  const app = await boot(sellerAccountReadOptions, 2);
+  try {
+    // One address, two sellers, one read each - so what the store holds next is only the key.
+    expect((await app.post("seller-a", "203.0.113.7")).status).toBe(200);
+    expect((await app.post("seller-b", "203.0.113.7")).status).toBe(200);
+
+    // What the limiter was keyed on: one bucket per seller, and nothing keyed on the address
+    // the two of them share. This is the assertion the address-keyed version cannot pass.
+    expect([...counts.keys()].sort()).toEqual([
+      `${SELLER_ACCOUNT_READ_STORE}:seller:seller-a`,
+      `${SELLER_ACCOUNT_READ_STORE}:seller:seller-b`,
+    ]);
+
+    // And the budget is the seller's, not the address's: the spent seller is refused while the
+    // other one on the same address is not.
+    expect((await app.post("seller-a", "203.0.113.7")).status).toBe(200);
+    expect((await app.post("seller-a", "203.0.113.7")).status).toBe(429);
+    expect((await app.post("seller-b", "203.0.113.7")).status).toBe(200);
   } finally {
     await app.close();
   }
