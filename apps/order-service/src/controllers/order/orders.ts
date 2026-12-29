@@ -6519,15 +6519,27 @@ export const resolveDeliveryDispute = async (
                   // The delivery column keeps the parcel's last real step; the ending is the
                   // log's own fact (wasCancelled). See order-cancel.ts for the same change.
 
-                  // Only an order that was paid owes anything, and the sibling
-                  // cancel path has carried this condition since #352
-                  // (cancelOrder, below). A cash on delivery order sits at Pending
-                  // until the buyer confirms receipt, and Pending means the cash
-                  // was never collected - so writing the refund fields here put
-                  // the whole total in the queue as money to hand back, with a
-                  // reason line asserting the cash was with the seller as though
-                  // that were established.
-                  ...(order.status === "Paid"
+                  // Only an order whose money was collected owes anything, and the sibling
+                  // cancel path has carried the paid test since #352 (cancelOrder, below).
+                  //
+                  // On this door "Paid" is not the whole of it, and the sentence that used to
+                  // stand here - a cash on delivery order sits at Pending, and Pending means the
+                  // cash was never collected - is true of the buyer's own cancel and false here.
+                  // This route is only reachable with an open delivery dispute, and `disputeDelivery`
+                  // (:7084, :7091) refuses unless the parcel is Delivered, the order is cash on
+                  // delivery, and the status is Pending. So a cash order at Pending with a dispute on
+                  // it is one the seller delivered and the buyer never confirmed: the cash was
+                  // collected, and a refund of it is owed. The old condition skipped exactly those
+                  // rows, and the buyer was told the cash refund had to be sent by hand while nothing
+                  // recorded it - ORD-1003, 3,200.00 EGP, measured at 0cf2f001: status Cancelled,
+                  // every refund column null, and a null status is on no queue
+                  // (`REFUND_QUEUE_LISTED_STATUSES` is manual, manual_pending, unverified).
+                  //
+                  // The delivery test stays explicit rather than inferred from the dispute stamp: the
+                  // stamp is what this route claims on, and a row whose delivery column says anything
+                  // else is not a row this pass can say was paid for.
+                  ...(order.status === "Paid" ||
+                  (isCashOnDeliveryOrder(order.paymentMethod) && order.deliveryStatus === "Delivered")
                     ? {
                         // A cash-on-delivery dispute has no card payment to
                         // reverse: the cash is with the seller, so the refund is a

@@ -269,16 +269,44 @@ describe("resolveDeliveryDispute", () => {
     });
   });
 
-  it("writes no refund on a cash order that was never paid", async () => {
-    // Pending for a cash on delivery order means the buyer has not confirmed
-    // receipt, so no cash was ever collected. Writing a refund here put the whole
-    // total in the queue as money to hand back, with a reason line asserting the
-    // cash was with the seller as though that were established.
-    await run("cancel-refund");
+  it("writes the hand-back obligation on a delivered cash order whose buyer never confirmed", async () => {
+    // ORD-1003, measured at 0cf2f001: a cash on delivery order the seller delivered, the buyer
+    // reported a problem with, and an admin resolved as cancel-refund. The buyer was told "the cash
+    // refund has to be sent by hand" and every refund column was written null - a null status is on
+    // no queue, so the obligation the sentence promised existed only in a notification nobody reads
+    // again.
+    //
+    // The sentence this case replaces read the Pending status as proof the cash was never collected.
+    // It is true of the buyer's own cancel and false here: `disputeDelivery` refuses unless the parcel
+    // is Delivered, the order is cash on delivery, and the status is Pending, so a disputed cash row
+    // at Pending is one that was delivered and never confirmed. The cash is with the seller and the
+    // refund is owed.
+    await run("cancel-refund", { ...disputed, total: 250 });
 
     const data = db.orders.updateMany.mock.calls[0][0].data;
     expect(data.status).toBe("Cancelled");
     expect(data.deliveryDisputedAt).toBe(null);
+    expect(data).toMatchObject({
+      refundStatus: "manual",
+      refundOwedMinor: 250_00,
+      refundOwedSource: "cap",
+      refundSettledBaseMinor: 0,
+    });
+    expect(String(data.refundNote)).toMatch(/cash is with the seller/i);
+    // The queue's own list, imported rather than retyped: the obligation is on a queue, which is the
+    // half the buyer's sentence never had.
+    expect(REFUND_QUEUE_LISTED_STATUSES).toContain(data.refundStatus);
+  });
+
+  it("writes no refund on a cash order whose delivery column does not say it arrived", async () => {
+    // The fail-closed half, kept: the route can only reach a row with a dispute stamp, and the stamp
+    // implies the parcel was delivered - but this pass does not infer the delivery from the stamp.
+    // A row whose delivery column says anything else is not a row it can say was paid for, so nothing
+    // is priced and nothing is queued.
+    await run("cancel-refund", { ...disputed, deliveryStatus: "Out for Delivery" });
+
+    const data = db.orders.updateMany.mock.calls[0][0].data;
+    expect(data.status).toBe("Cancelled");
     expect("refundStatus" in data).toBe(false);
     expect("refundOwedMinor" in data).toBe(false);
     expect("refundNote" in data).toBe(false);
