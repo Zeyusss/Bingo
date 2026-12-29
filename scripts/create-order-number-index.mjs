@@ -32,6 +32,7 @@
 // seeded when the row is absent.
 import { PrismaClient } from "@prisma/client";
 
+const COLLECTION = "orders";
 const INDEX_NAME = "orders_one_number_per_order";
 const COUNTER_COLLECTION = "order_number_counter";
 const COUNTER_ID = "order_number";
@@ -86,7 +87,7 @@ const counterRow = async () => {
 };
 
 const verify = async () => {
-  const indexes = await listIndexes("orders");
+  const indexes = await listIndexes(COLLECTION);
   const found = indexes.find(isOneNumberPerOrder);
   const counter = await counterRow();
   const problems = [];
@@ -113,14 +114,14 @@ const verify = async () => {
 };
 
 const create = async () => {
-  const before = await listIndexes("orders");
+  const before = await listIndexes(COLLECTION);
   const existing = before.find(isOneNumberPerOrder);
   if (existing) {
     console.log(`${String(existing.name)} is already present; nothing to create.`);
   } else {
     try {
       await prisma.$runCommandRaw({
-        createIndexes: "orders",
+        createIndexes: COLLECTION,
         indexes: [
           {
             key: { orderNumber: 1 },
@@ -138,7 +139,7 @@ const create = async () => {
         // search, and deleting a row to make the build pass removes an order.
         console.error("Refused: two or more orders already carry the same number.");
         const groups = await prisma.$runCommandRaw({
-          aggregate: "orders",
+          aggregate: COLLECTION,
           pipeline: [
             { $match: { orderNumber: { $gt: "" } } },
             { $group: { _id: "$orderNumber", n: { $sum: 1 }, ids: { $push: "$_id" } } },

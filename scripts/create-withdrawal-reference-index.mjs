@@ -117,7 +117,7 @@ const main = async () => {
 
   try {
     await prisma.$runCommandRaw({
-      createIndexes: "withdrawal_requests",
+      createIndexes: COLLECTION,
       indexes: [
         wanted,
 

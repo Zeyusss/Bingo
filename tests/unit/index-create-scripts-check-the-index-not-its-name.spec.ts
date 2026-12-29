@@ -182,18 +182,28 @@ describe("the three scripts that checked a name", () => {
     expect(decision.message).toContain('dropIndex("withdrawal_requests_one_reference_per_shop")');
   });
 
+  it.each([
+    "create-open-case-index.mjs",
+    "create-withdrawal-reference-index.mjs",
+    "create-order-number-index.mjs",
+  ])("%s sends the collection's identifier, not a second copy of its name", (name) => {
+    // This replaces a pin that held two literals equal to their constants, which is a test that
+    // exists to keep two values in sync with a value that could just be the same value. The create
+    // sends the identifier now, so the pin is the absence of the second copy: a literal put back
+    // beside the constant is the drift, and it reds here rather than in a refusal that names
+    // another collection.
+    const body = code(read(name));
+    expect(body).toMatch(/const COLLECTION = "([a-z_]+)";/);
+    expect(body).toMatch(/createIndexes: COLLECTION,/);
+    expect(body).not.toMatch(/createIndexes: "/);
+  });
+
   it.each(["create-open-case-index.mjs", "create-withdrawal-reference-index.mjs"])(
-    "%s refuses on the collection it builds on (source pin)",
+    "%s refuses on the collection it builds on",
     (name) => {
-      // One string, used twice: the collection the create sends and the collection the refusal
-      // names. Two literals would be an edit away from a message about another collection.
-      const body = code(read(name));
-      const built = body.match(/createIndexes: "([a-z_]+)"/);
-      const declared = body.match(/const COLLECTION = "([a-z_]+)";/);
-      expect(built).not.toBeNull();
-      expect(declared).not.toBeNull();
-      expect(declared![1]).toBe(built![1]);
-      expect(body).toMatch(/decideExistingIndex\(\w+, wanted, COLLECTION\)/);
+      // The other half of the old pin, and a different property: the refusal names the same
+      // constant the create sends, so the two cannot disagree even in prose.
+      expect(code(read(name))).toMatch(/decideExistingIndex\(\w+, wanted, COLLECTION\)/);
     },
   );
 

@@ -127,7 +127,7 @@ const main = async () => {
 
   try {
     await prisma.$runCommandRaw({
-      createIndexes: "order_cases",
+      createIndexes: COLLECTION,
       indexes: [
         wanted,
       ],
