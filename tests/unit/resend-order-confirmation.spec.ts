@@ -77,6 +77,10 @@ describe("resending an order's confirmation", () => {
     const { res } = await run();
 
     expect(res.status).toHaveBeenCalledWith(409);
+    // The 409 is this read's answer: one read, and the row it returned is what refuses. Without a
+    // positive count anywhere in the file, a case that answers 409 would stay green if the handler
+    // read through another method, so the refusal would be proven by nothing.
+    expect(db.orders.findUnique).toHaveBeenCalledTimes(1);
     expect(db.orders.updateMany).not.toHaveBeenCalled();
   });
 
