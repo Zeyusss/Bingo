@@ -1,5 +1,6 @@
 import React from "react";
 import { MetricCard } from "./ui/MetricCard";
+import { METRIC_IDS, METRIC_TITLES } from "./metricTitles";
 import { useSystemStats } from "../../../hooks/useDashboardData";
 import {
   Package,
@@ -109,13 +110,15 @@ export const MetricsOverview: React.FC<{ wallet: WalletReading }> = ({ wallet })
 
   const metrics = [
     {
-      title: "Total Products",
+      id: METRIC_IDS.products,
+      title: METRIC_TITLES.products,
       value: stats?.totalProducts || 0,
       description: "All products",
       icon: <Package className="h-5 w-5" />,
     },
     {
-      title: "Active Listings",
+      id: METRIC_IDS.listings,
+      title: METRIC_TITLES.listings,
       value: stats?.activeListings || 0,
       // The figure counts what the storefront shows - status Active, not deleted -
       // so the description says that rather than "in stock products", which is
@@ -128,7 +131,8 @@ export const MetricsOverview: React.FC<{ wallet: WalletReading }> = ({ wallet })
       // day and not the reader's. The card used to count the server's local day,
       // so for two hours every night it was counting yesterday (row 418). The
       // label names the clock, so a seller in another country is not misled.
-      title: "Orders placed today",
+      id: METRIC_IDS.ordersToday,
+      title: METRIC_TITLES.ordersToday,
       value: stats?.ordersToday || 0,
       description: "Placed today, Cairo midnight to midnight, and paid",
       icon: <ShoppingCart className="h-5 w-5" />,
@@ -153,7 +157,8 @@ export const MetricsOverview: React.FC<{ wallet: WalletReading }> = ({ wallet })
       // The label states its period: the card is all time and the chart beside it is a
       // window, so a bare "Total Revenue" over both invited a reader to compare a month of
       // bars with a lifetime figure and call the gap a defect in the bars.
-      title: "Your earnings",
+      id: METRIC_IDS.earnings,
+      title: METRIC_TITLES.earnings,
       value: figureOrMissing(stats?.earningsTotal),
       // The two supporting rows, named, so the gross figure stays visible without being
       // mistaken for the seller's money - and the deduction named with its amount, because a
@@ -222,7 +227,8 @@ export const MetricsOverview: React.FC<{ wallet: WalletReading }> = ({ wallet })
       // answered and one that came back without a figure each name no figure at all: "0.00 EGP"
       // over a failed request is a statement about the shop where the truth is a statement about
       // the request (row 1842), and a dash is what the currency module uses for that.
-      title: "Available to withdraw",
+      id: METRIC_IDS.wallet,
+      title: METRIC_TITLES.wallet,
       value: wallet.state === "read" ? formatEgp(wallet.availableMinor / 100) : MISSING_AMOUNT,
       description:
         wallet.state === "read"
@@ -243,13 +249,15 @@ export const MetricsOverview: React.FC<{ wallet: WalletReading }> = ({ wallet })
       // orders: `netRevenueOf(order) > 0` in dashboardData.ts drops a fully
       // refunded order that is still Paid, so the description claimed a count the
       // number is not (row 737).
-      title: "Conversion Rate",
+      id: METRIC_IDS.conversion,
+      title: METRIC_TITLES.conversion,
       value: `${stats?.conversionRate || 0}%`,
       description: "Orders worth money after refunds, per signed-in visitor",
       icon: <TrendingUp className="h-5 w-5" />,
     },
     {
-      title: "Shop Rating",
+      id: METRIC_IDS.rating,
+      title: METRIC_TITLES.rating,
       value: stats?.averageRating
         ? `${stats.averageRating.toFixed(1)}★`
         : "N/A",
@@ -284,9 +292,10 @@ export const MetricsOverview: React.FC<{ wallet: WalletReading }> = ({ wallet })
             icon={metric.icon}
             isLoading={isLoading}
             // The earnings card is the one a browser check and the money-figures case
-            // both point at; the title here is this file's own string, so the handle
-            // moves with it rather than drifting onto a neighbour.
-            testId={metric.title === "Your earnings" ? "earnings-card" : undefined}
+            // both point at. The handle comes from the entry's id, not from the words it
+            // prints: the title is copy, and a case that anchored on it red while the card
+            // was right and stayed green if the label moved onto a neighbour's entry.
+            testId={metric.id === METRIC_IDS.earnings ? "earnings-card" : undefined}
           />
         ))}
       </div>

@@ -24,6 +24,7 @@ jest.mock("@tanstack/react-query", () => ({
 
 import { formatEgp } from "@packages/utils/currency";
 import { MetricsOverview } from "../../apps/seller-ui/src/shared/components/dashboard/MetricsOverview";
+import { METRIC_TITLES } from "../../apps/seller-ui/src/shared/components/dashboard/metricTitles";
 import AbandonmentFunnel from "../../apps/admin-ui/src/app/dashboard/abandoned-carts/AbandonmentFunnel";
 import AbandonedCartsPage from "../../apps/admin-ui/src/app/dashboard/abandoned-carts/page";
 
@@ -56,8 +57,13 @@ it("prints no earnings figure when the read sent none, on an absent field or a p
   render(React.createElement(MetricsOverview, { wallet: { state: "reading" } as any }));
   // The card itself, not the page: MetricCard splits a value into figure and unit, so "0.00 EGP"
   // is never one node and a query for it would pass while the card printed a zero.
-  const absentCard = screen.getByText("Your earnings").closest('[data-testid="earnings-card"]')!;
-  expect(within(absentCard as HTMLElement).getByText(MISSING)).toBeTruthy();
+  const absentCard = screen.getByTestId("earnings-card");
+  // The card is found by its handle, not by the words on it: the label is copy, and a case that
+  // anchored on it red while the card was right. The one thing asserted about the label is that it
+  // is the title this card's own entry carries, imported from the component - a copy edit moves both
+  // sides and does not red, while a card wired to the wrong entry still does.
+  expect(within(absentCard).getByText(METRIC_TITLES.earnings)).toBeTruthy();
+  expect(within(absentCard).getByText(MISSING)).toBeTruthy();
   // The figure node of a zeroed card would be exactly "0.00"; the description's "270,000.00" is a
   // different node, which is why this asks for the figure rather than for a substring.
   expect(within(absentCard as HTMLElement).queryByText("0.00")).toBeNull();
@@ -68,17 +74,19 @@ it("prints no earnings figure when the read sent none, on an absent field or a p
   // would miss.
   statsHook.mockReturnValue({ data: undefined, isLoading: false, error: null });
   render(React.createElement(MetricsOverview, { wallet: { state: "reading" } as any }));
-  const pausedCard = screen.getByText("Your earnings").closest('[data-testid="earnings-card"]')!;
-  expect(within(pausedCard as HTMLElement).getByText(MISSING)).toBeTruthy();
-  expect(within(pausedCard as HTMLElement).queryByText("0.00")).toBeNull();
+  const pausedCard = screen.getByTestId("earnings-card");
+  expect(within(pausedCard).getByText(MISSING)).toBeTruthy();
+  expect(within(pausedCard).queryByText("0.00")).toBeNull();
   cleanup();
 
   // And a figure that did arrive is printed as it was sent.
   statsHook.mockReturnValue({ data: shopStats(), isLoading: false, error: null });
   render(React.createElement(MetricsOverview, { wallet: { state: "read", availableMinor: 1000 } as any }));
-  // The card splits a value into figure and unit to style them, so the figure is its own node.
-  expect(screen.getByText(formatEgp(243000).split(" ")[0])).toBeTruthy();
-  expect(screen.getAllByText("EGP").length).toBeGreaterThan(0);
+  // The card splits a value into figure and unit to style them, so the figure is its own node -
+  // and it is the figure this card prints, read inside the handle rather than anywhere on the page.
+  const sentCard = screen.getByTestId("earnings-card");
+  expect(within(sentCard).getByText(formatEgp(243000).split(" ")[0])).toBeTruthy();
+  expect(within(sentCard).getAllByText("EGP").length).toBeGreaterThan(0);
 });
 
 const funnelBody = (revenue: Record<string, unknown> | undefined) => ({
