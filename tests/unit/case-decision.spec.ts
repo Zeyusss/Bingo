@@ -811,6 +811,13 @@ describe("a provider that could not be read leaves the decision unpayable by han
       .map(([args]: any[]) => args?.data)
       .filter((data: any) => data?.kind === "refund_over_total");
     expect(overTotal.some((data: any) => String(data.note).includes("recovery took order"))).toBe(true);
+    // And it names the magnitude, not the column: the recovery's own record is what overshoots, so
+    // the note has to say by how much rather than print a column figure that now stops at the total.
+    const recoveryNote = String(
+      overTotal.find((data: any) => String(data.note).includes("recovery took order"))?.note ?? "",
+    );
+    expect(recoveryNote).toContain("called for");
+    expect(recoveryNote).toContain("went back past the order's value");
   });
 
   it("tells the buyer nothing was confirmed, not that the refund is on its way", async () => {
@@ -2971,6 +2978,20 @@ describe("a refunding decision refuses money that already moved outside the case
       // 600.00 already on the column, 800.00 order, 300.00 refund: the room is 200.00.
       data: { refundedMinor: { increment: 200_00 }, refundSettledMinor: 300_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) },
     });
+
+    // The event a person reads has to demonstrate the claim it makes. It printed the column, which
+    // on a capped write IS the order's total - "80000 minor units is recorded against an order worth
+    // 80000" - so the sentence said the order went past its total and the figure beside it said it
+    // did not. The figures that do are the commitment the decision called for and how much of it is
+    // past the order's value.
+    const overTotalNote = prisma.__tx.case_events.create.mock.calls
+      .map(([args]: any[]) => args?.data)
+      .find((data: any) => data?.kind === "refund_over_total");
+    expect(overTotalNote).toBeTruthy();
+    // The money that moved, not the excess: the amount is the refund this decision made.
+    expect(overTotalNote.amountMinor).toBe(300_00);
+    expect(String(overTotalNote.note)).toContain("called for 30000 minor units");
+    expect(String(overTotalNote.note)).toContain("10000 of it is money that went back past the order's value");
 
     // The excess is not lost: it is the overshoot the main path names for a person, carrying the
     // figure that moved rather than the figure the column could take.
@@ -5757,7 +5778,16 @@ describe("a decision that records a refund past the order's total", () => {
     prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: null });
     // The writer's own answer, and the only way this arm is reachable: an order worth 80.00 whose
     // recorded total stands at 125.00 once this decision's 80.00 is counted.
-    recordRefundedMinor.mockResolvedValueOnce({ ok: true, refundedTotal: 12_500, overTotal: true });
+    // The outcome carries the commitment the amount called for and how much of it is past the
+    // order's value, because the column's figure no longer demonstrates an overshoot on a capped
+    // write: 12500 against an 8000 order is 4500 past it.
+    recordRefundedMinor.mockResolvedValueOnce({
+      ok: true,
+      refundedTotal: 12_500,
+      overTotal: true,
+      committedRawMinor: 12_500,
+      pastTotalMinor: 4_500,
+    });
 
     const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
 

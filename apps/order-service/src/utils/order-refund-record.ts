@@ -1150,7 +1150,27 @@ export const committedRefundDelta = (input: {
  * adds to the fresh value instead of overwriting it.
  */
 export type RefundedMinorOutcome =
-  | { ok: true; refundedTotal: number; overTotal: boolean }
+  | {
+      ok: true;
+      refundedTotal: number;
+      overTotal: boolean;
+      /**
+       * The commitment this call's amount called for, before the column's own ceiling.
+       *
+       * Carried because the cap made the note that reports an overshoot name the wrong number: it
+       * printed `refundedTotal`, which on a capped write IS the order's total, so a decision that
+       * took the order past its total read "80000 minor units is recorded against an order worth
+       * 80000" - the claim survived and the figure that demonstrated it did not.
+       */
+      committedRawMinor: number;
+      /**
+       * How much of this refund went past the order's total: money that went back over the order's
+       * own value. Priced from the commitment the amount called for rather than from what the column
+       * could take, so the note says how much of the money is past the total rather than how much of
+       * it the column had room for.
+       */
+      pastTotalMinor: number;
+    }
   | {
       ok: false;
       /**
@@ -1303,7 +1323,13 @@ export const recordRefundedMinor = async (input: {
   // full" answers a question nobody asked, because the admin is not refunding
   // anything here.
   if (input.amountMinor === 0) {
-    return { ok: true, refundedTotal: alreadyRefunded, overTotal: false };
+    return {
+      ok: true,
+      refundedTotal: alreadyRefunded,
+      overTotal: false,
+      committedRawMinor: 0,
+      pastTotalMinor: 0,
+    };
   }
 
   if (!input.moneyMoved) {
@@ -1365,7 +1391,16 @@ export const recordRefundedMinor = async (input: {
   if (written?.count === 0) {
     return { ok: false, reason: "conflict", alreadyRefunded, remaining };
   }
-  return { ok: true, refundedTotal: alreadyRefunded + committedMinor, overTotal };
+  return {
+    ok: true,
+    refundedTotal: alreadyRefunded + committedMinor,
+    overTotal,
+    committedRawMinor: committedMinorRaw,
+    // The figure the caller's own note has to name. The column stops at the total now, so a note
+    // that prints the column reports a number that no longer demonstrates the overshoot it claims;
+    // this one is priced from what the commitment called for.
+    pastTotalMinor: Math.max(0, alreadyRefunded + committedMinorRaw - input.orderTotalMinor),
+  };
 };
 
 /**

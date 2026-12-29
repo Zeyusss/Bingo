@@ -396,6 +396,27 @@ const REFUND_STATUSES_THAT_SETTLED_MONEY = ["manual_settled", "refunded"] as con
  * `pending` is here because the provider has accepted the refund - the money is committed - and
  * the order is read as refunded from that moment for the cap and the ledger.
  */
+/**
+ * The sentence a `refund_over_total` case event carries, in one place.
+ *
+ * Two arms write this event - the decision's main path and its recovery - and they spelled the same
+ * sentence twice. The cap then made both of them wrong in the same way: each printed
+ * `recorded.refundedTotal`, which on a capped write IS the order's total, so the event said "80000
+ * minor units is recorded against an order worth 80000" while claiming the order went past it. The
+ * figures that do demonstrate it are the commitment the decision called for and how much of it is
+ * past the order's value, and both ride the outcome now. One builder, so the third arm that writes
+ * this event cannot reintroduce the sentence with the wrong figure in it.
+ */
+const refundOverTotalNote = (input: {
+  orderId: string;
+  /** What this arm did: "This decision", or the recovery's own words. */
+  subject: string;
+  committedRawMinor: number;
+  pastTotalMinor: number;
+  orderTotalMinor: number;
+}): string =>
+  `${input.subject} took order ${input.orderId} past its total: its refund called for ${input.committedRawMinor} minor units against an order worth ${input.orderTotalMinor}, so ${input.pastTotalMinor} of it is money that went back past the order's value. The money had already left, so it is recorded; a person should look.`;
+
 export const refundCommittedByStatus = (refundStatus?: string | null): boolean =>
   (REFUND_STATUSES_THAT_COMMITTED_MONEY as readonly string[]).includes(String(refundStatus ?? "").trim());
 
@@ -2983,7 +3004,13 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                   actorId: null,
                   kind: "refund_over_total",
                   amountMinor: check.amountMinor,
-                  note: `This decision took order ${existing.orderId} past its total: ${recorded.refundedTotal} minor units is recorded against an order worth ${orderTotalMinorOf(order.total)}. The money had already left, so it is recorded; a person should look.`,
+                  note: refundOverTotalNote({
+                    orderId: existing.orderId,
+                    subject: "This decision",
+                    committedRawMinor: recorded.committedRawMinor,
+                    pastTotalMinor: recorded.pastTotalMinor,
+                    orderTotalMinor: orderTotalMinorOf(order.total),
+                  }),
                 },
               });
             }
@@ -3530,7 +3557,13 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                     actorId: null,
                     kind: "refund_over_total",
                     amountMinor: check.amountMinor,
-                    note: `This decision's recovery took order ${existing.orderId} past its total: ${recorded.refundedTotal} minor units is recorded against an order worth ${orderTotalMinorOf(order.total)}. The money had already left, so it is recorded; a person should look.`,
+                    note: refundOverTotalNote({
+                      orderId: existing.orderId,
+                      subject: "This decision's recovery",
+                      committedRawMinor: recorded.committedRawMinor,
+                      pastTotalMinor: recorded.pastTotalMinor,
+                      orderTotalMinor: orderTotalMinorOf(order.total),
+                    }),
                   },
                 });
               }
