@@ -15,6 +15,7 @@ const mockRedis = {
   ltrim: jest.fn(),
   get: jest.fn(),
   sismember: jest.fn(),
+  lrange: jest.fn(),
 };
 
 jest.mock("@packages/libs/redis", () => ({
@@ -27,7 +28,7 @@ jest.mock("@packages/libs/prisma", () => ({
   default: { audit_logs: { create: jest.fn(), findMany: jest.fn() } },
 }));
 
-import { getLastRunOfSchedule, recordJobRun } from "../../packages/libs/job-runs";
+import { getLastRunOfSchedule, readJobHistory, recordJobRun } from "../../packages/libs/job-runs";
 
 const run = { status: "Success" as const, startedAt: "2026-12-28T22:00:00.000Z", durationMs: 12 };
 
@@ -39,6 +40,7 @@ beforeEach(() => {
   mockRedis.ltrim.mockResolvedValue("OK");
   mockRedis.get.mockResolvedValue(null);
   mockRedis.sismember.mockResolvedValue(0);
+  mockRedis.lrange.mockResolvedValue([]);
 });
 
 describe("a job's two names", () => {
@@ -80,5 +82,43 @@ describe("a job's two names", () => {
       state: "never_ran",
       jobId: "seller_ledger_repair",
     });
+  });
+});
+
+// The history read had the same shortfall the lookup above was fixed for: one key, built from
+// whatever the caller passed, so a caller holding the registry's spelling found the row and read a
+// key nothing writes. These are the two halves of the fix - both spellings read, and a failure that
+// is not an empty list.
+describe("a job's history, under either name", () => {
+  it("reads the canonical key and the spelling it was handed, newest first", async () => {
+    const older = { status: "Success" as const, startedAt: "2026-12-27T22:00:00.000Z", durationMs: 10 };
+    const newer = { status: "Failed" as const, startedAt: "2026-12-28T22:00:00.000Z", durationMs: 30 };
+    mockRedis.lrange.mockImplementation(async (key: string) =>
+      key === "cron:history:seller_ledger_repair" ? [JSON.stringify(older)] : [JSON.stringify(newer)],
+    );
+
+    const read = await readJobHistory("seller-ledger-repair");
+
+    expect(mockRedis.lrange).toHaveBeenCalledWith("cron:history:seller_ledger_repair", 0, expect.any(Number));
+    expect(mockRedis.lrange).toHaveBeenCalledWith("cron:history:seller-ledger-repair", 0, expect.any(Number));
+    expect(read.readFailed).toBe(false);
+    expect(read.runs.map((run) => run.startedAt)).toEqual([newer.startedAt, older.startedAt]);
+  });
+
+  it("returns one copy of a run that is under both keys", async () => {
+    const run = { status: "Success" as const, startedAt: "2026-12-28T22:00:00.000Z", durationMs: 12 };
+    mockRedis.lrange.mockResolvedValue([JSON.stringify(run)]);
+
+    const read = await readJobHistory("seller-ledger-repair");
+
+    expect(read.runs).toHaveLength(1);
+  });
+
+  it("reports a failed read instead of an empty history, because those are different facts", async () => {
+    mockRedis.lrange.mockRejectedValue(new Error("redis down"));
+
+    const read = await readJobHistory("seller_ledger_repair");
+
+    expect(read).toEqual({ runs: [], readFailed: true });
   });
 });

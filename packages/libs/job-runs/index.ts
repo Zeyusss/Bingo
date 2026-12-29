@@ -254,14 +254,46 @@ export const getLastJobRun = async (jobId: string): Promise<JobRun | null> => {
   }
 };
 
-export const getJobHistory = async (jobId: string): Promise<JobRun[]> => {
+/**
+ * A job's history, read the way its last run is read.
+ *
+ * `getLastRunOfSchedule` above reads both spellings of a job's name, because the same job is
+ * scheduled hyphenated and recorded underscored and a record written under either is the same run.
+ * This reader did not: it read one key, built from whatever the caller passed, so a caller holding
+ * the registry's spelling found the row and read a key nothing writes - an empty history under a row
+ * that displays a last run. Both keys are read now and the union is returned newest first, deduped on
+ * the run's own facts, because the two keys can hold the same run after a write that predates the
+ * canonicalising writer.
+ *
+ * A throw is reported rather than collapsed into an empty list: `[]` means the job never ran, and a
+ * Redis failure is not that. Callers that cannot tell the two apart say `0%` success over runs that
+ * exist, which is the reassuring answer this module was built to remove.
+ */
+export const readJobHistory = async (jobId: string): Promise<JobHistoryRead> => {
+  const canonical = canonicalJobId(jobId);
+  const keys = canonical === jobId ? [canonical] : [canonical, jobId];
   try {
-    const items = await redis.lrange(historyKey(jobId), 0, HISTORY_LENGTH - 1);
-    return items.map((item) => JSON.parse(item) as JobRun);
+    const lists = await Promise.all(keys.map((key) => redis.lrange(historyKey(key), 0, HISTORY_LENGTH - 1)));
+    const seen = new Set<string>();
+    const runs: JobRun[] = [];
+    for (const item of lists.flat()) {
+      const run = JSON.parse(item) as JobRun;
+      const identity = `${run.startedAt}|${run.durationMs}|${run.status}`;
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+      runs.push(run);
+    }
+    runs.sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime());
+    return { runs: runs.slice(0, HISTORY_LENGTH), readFailed: false };
   } catch {
-    return [];
+    return { runs: [], readFailed: true };
   }
 };
+
+/** The history read, with the failure the empty list used to hide. */
+export type JobHistoryRead = { runs: JobRun[]; readFailed: boolean };
+
+export const getJobHistory = async (jobId: string): Promise<JobRun[]> => (await readJobHistory(jobId)).runs;
 
 // A run in flight is activity, and the page has no other way to know: the run is
 // only recorded when it finishes, so a job measured from its last completed run

@@ -1,6 +1,6 @@
 import { Request, Response } from "express";
 import {
-  getJobHistory,
+  readJobHistory,
   getJobRecordFailures,
   getJobRegistry,
   getJobStartedAt,
@@ -472,10 +472,15 @@ export const getCronJobDetails = async (req: Request, res: Response) => {
       });
     }
 
-    // Real runs recorded by the job (most recent first, up to 20).
-    const history = await getJobHistory(jobId);
+    // Real runs recorded by the job (most recent first, up to 20). Read under the id the row itself
+    // carries, and under both spellings: the path can arrive under the registry's name while the runs
+    // were recorded under the canonical one, and reading the raw param found the row and then an
+    // empty key. A failed read is reported rather than shown as "never ran" - the two are different
+    // facts and only one of them is about the job.
+    const { runs: history, readFailed: historyReadError } = await readJobHistory(job.id);
     const executionHistory = history.map((run, i) => ({
-      id: `exec_${jobId}_${i}`,
+      // The row's id, not the path's: two links to one job should name its runs the same way.
+      id: `exec_${job.id}_${i}`,
       startTime: new Date(run.startedAt),
       endTime: new Date(new Date(run.startedAt).getTime() + run.durationMs),
       status: run.status,
@@ -490,14 +495,17 @@ export const getCronJobDetails = async (req: Request, res: Response) => {
       data: {
         job,
         executionHistory,
+        historyReadError,
         recentLogs: [],
         performance: {
+          // Null, not 0: a job with no runs in the window has no average duration and no success
+          // rate, and 0% reads as a job that fails everything rather than one with nothing to count.
           averageDuration: history.length
             ? Math.round(history.reduce((sum, run) => sum + run.durationMs, 0) / history.length)
-            : 0,
+            : null,
           successRate: history.length
             ? Math.round((succeeded / history.length) * 1000) / 10
-            : 0,
+            : null,
           totalExecutions: history.length,
           lastWeekExecutions: history.filter(
             (run) => new Date(run.startedAt).getTime() >= sevenDaysAgo,

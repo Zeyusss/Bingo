@@ -15,6 +15,7 @@ jest.mock("@packages/libs/job-runs", () => ({
   getRecordedJobIds: jest.fn(),
   getLastJobRun: jest.fn(),
   getJobHistory: jest.fn().mockResolvedValue([]),
+  readJobHistory: jest.fn().mockResolvedValue({ runs: [], readFailed: false }),
   getJobRecordFailures: jest.fn().mockResolvedValue([]),
   // The real one, not a stub: the row's status word now depends on it (row 1387),
   // and a stub here would let these cases pass while the page said nothing true
@@ -47,6 +48,7 @@ jest.mock("@packages/middleware/params", () => ({
 
 import {
   getJobHistory,
+  readJobHistory,
   getJobRecordFailures,
   getJobRegistry,
   getLastJobRun,
@@ -170,4 +172,49 @@ it("resolves a job by either spelling of its id", async () => {
   await getCronJobDetails({ params: { jobId: "order-mark-abandoned" } } as any, res);
   expect(res.status).toHaveBeenCalledWith(200);
   expect(res.json.mock.calls[0][0].data.job.id).toBe("order_mark_abandoned");
+});
+
+// The detail endpoint read the history under the raw path param while resolving the row under
+// either spelling: a deep link under the registry's name found the job and then an empty key, so a
+// last-run value sat above a history that was never read. These drive the controller.
+describe("the cron detail reads history under the row's own id", () => {
+  const detailsRequest = (spelling: string) =>
+    ({ params: { jobId: spelling }, user: { id: "admin-1" } } as any);
+
+  it("asks for the history under the id the row carries, not the path spelling", async () => {
+    (getJobRegistry as jest.Mock).mockResolvedValue([{ id: "order_mark_abandoned", name: "Order mark abandoned" }]);
+    (getRecordedJobIds as jest.Mock).mockResolvedValue([]);
+    (readJobHistory as jest.Mock).mockResolvedValue({ runs: [], readFailed: false });
+    const res = makeRes();
+
+    await getCronJobDetails(detailsRequest("order-mark-abandoned"), res);
+
+    expect(readJobHistory).toHaveBeenCalledWith("order_mark_abandoned");
+  });
+
+  it("says the history could not be read rather than reporting a job that never ran", async () => {
+    (getJobRegistry as jest.Mock).mockResolvedValue([{ id: "order_mark_abandoned", name: "Order mark abandoned" }]);
+    (getRecordedJobIds as jest.Mock).mockResolvedValue([]);
+    (readJobHistory as jest.Mock).mockResolvedValue({ runs: [], readFailed: true });
+    const res = makeRes();
+
+    await getCronJobDetails(detailsRequest("order-mark-abandoned"), res);
+
+    expect(res.json.mock.calls[0][0].data.historyReadError).toBe(true);
+    expect(res.json.mock.calls[0][0].data.executionHistory).toEqual([]);
+  });
+
+  it("leaves the figures null when there are no runs to average", async () => {
+    (getJobRegistry as jest.Mock).mockResolvedValue([{ id: "order_mark_abandoned", name: "Order mark abandoned" }]);
+    (getRecordedJobIds as jest.Mock).mockResolvedValue([]);
+    (readJobHistory as jest.Mock).mockResolvedValue({ runs: [], readFailed: false });
+    const res = makeRes();
+
+    await getCronJobDetails(detailsRequest("order_mark_abandoned"), res);
+
+    const performance = res.json.mock.calls[0][0].data.performance;
+    expect(performance.averageDuration).toBeNull();
+    expect(performance.successRate).toBeNull();
+    expect(performance.totalExecutions).toBe(0);
+  });
 });
