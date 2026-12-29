@@ -228,6 +228,18 @@ export const MONEY_REFUSALS = {
    */
   orderNamesNoShop:
     "We could not find the shop this order belongs to, so the delivery step was left as it was and nothing was changed. This is ours to repair, and the step can be undone once the order names its shop.",
+  /**
+   * The lost-chargeback close met another change to the same order at the same moment and wrote
+   * nothing. The arm it answers is a write conflict, refused before commit, so the claim holds; a
+   * transaction the client cannot say committed or not never reaches this sentence, because the
+   * route answers that one loud rather than borrowing words that would be false on it.
+   *
+   * The second half is the part a person needs: the other change may have recorded the loss
+   * already, and only the order says which, so the sentence sends them back to it rather than to
+   * the button. "Try again" would invite a second close on an order that no longer needs one.
+   */
+  chargebackCloseWriteConflict:
+    "Another change to this order was saved at the same moment as this close, so nothing was changed by this click and the loss is not recorded by it. Open the order again: if the loss is on it, the other change recorded it and there is nothing left to do; if it is not, close it again.",
 } as const;
 
 /**

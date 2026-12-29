@@ -54,6 +54,7 @@ const SITES: { site: string; sentence: string }[] = [
   { site: "withdrawals.ts - the cancel route arrived without a request to cancel", sentence: "We could not tell which request this was, so nothing was changed. Open the request from the list and try again." },
   { site: "orders.ts - the earning a delivery reversal removes changed under it", sentence: "Something else changed the seller's money for this delivery while the step was being undone, so the step was left as it was and nothing was changed. Open the order again and check the delivery step." },
   { site: "orders.ts - a delivery reversal on an order that names no shop", sentence: "We could not find the shop this order belongs to, so the delivery step was left as it was and nothing was changed. This is ours to repair, and the step can be undone once the order names its shop." },
+  { site: "reconciliation.ts - the lost-chargeback close met another change to the order at the same moment", sentence: "Another change to this order was saved at the same moment as this close, so nothing was changed by this click and the loss is not recorded by it. Open the order again: if the loss is on it, the other change recorded it and there is nothing left to do; if it is not, close it again." },
 ];
 
 /**
@@ -129,10 +130,10 @@ describe("the refusals a money screen sends", () => {
     // in the module, or one added there without a line here, reds. The table used to reference the
     // same constants, which compared the module to itself and stayed green through any rewording.
     expect(SITES.map((entry) => entry.sentence)).toEqual(MONEY_REFUSAL_SENTENCES);
-    // Twenty-six sentences for forty-four call sites: the shared ones are shared because the
-    // condition is the same, and a copy that drifted apart would be two answers to one question.
-    expect(MONEY_REFUSAL_SENTENCES).toHaveLength(28);
-    expect(new Set(MONEY_REFUSAL_SENTENCES).size).toBe(28);
+    // Twenty-nine sentences: the shared ones are shared because the condition is the same, and a
+    // copy that drifted apart would be two answers to one question.
+    expect(MONEY_REFUSAL_SENTENCES).toHaveLength(29);
+    expect(new Set(MONEY_REFUSAL_SENTENCES).size).toBe(29);
   });
 
   it("names none of our objects", () => {

@@ -4,6 +4,7 @@ import { formatEgp } from "@packages/utils/currency";
 import { refundStillOwedMinor } from "@packages/utils/order-status";
 import prisma from "@packages/libs/prisma";
 import { pathParam } from "@packages/middleware/params";
+import { isUncommittedAbort, isWriteConflict } from "@packages/utils/write-conflict";
 import {
   closeSupersededExpiryWorkItem,
   refundInFullSupersedes,
@@ -1567,6 +1568,19 @@ export const closeLostChargeback = async (
     // dispute record - stays loud through next(error).
     if (isChargebackCloseMovedOn(error)) {
       return sendApiError(res, 409, CHARGEBACK_CLOSE_MOVED_ON);
+    }
+    // A transaction the client cannot say committed or not keeps its 500: the conflict sentence
+    // below claims nothing was written, which would be false on that arm. Asked before the
+    // conflict arm rather than after it, because the same P2028 can also carry a conflict code, a
+    // transient label or conflict prose - the three spellings that would otherwise reach it.
+    if (isUncommittedAbort(error)) {
+      return next(error);
+    }
+    // A write conflict is the other refusal this route can answer: the transaction was refused
+    // before commit, so the sentence that says nothing was written is true here. It lives in the
+    // copy module with every other money-screen refusal, so it is one sentence with one owner.
+    if (isWriteConflict(error)) {
+      return sendApiError(res, 409, MONEY_REFUSALS.chargebackCloseWriteConflict);
     }
     return next(error);
   }
