@@ -710,6 +710,17 @@ jobs:
       - name: A spec's literal repo path names a file that exists
         run: node scripts/check-test-repo-paths.js
 
+      # jest.clearAllMocks empties the call log and leaves a mockResolvedValueOnce queue alone, so a
+      # value queued for one case answers a call in the next one - a green suite measuring the
+      # previous case's fixture. Row todo-01M9G4FNRHA61RC5Q82Q1XAFKB: a case that passed in its file
+      # and failed alone. This gates the sharp shape only, a queue inside a beforeEach, where a
+      # leftover lands on the next test every time and the fix is one line in the block the author is
+      # already editing. The broad population - 94 files that queue and offer no reset - is printed
+      # and never fails: it is the ordinary thing to write in this repo, and a gate on the ordinary
+      # thing becomes a register of exemptions. What the check cannot see is printed on every run.
+      - name: A spec that queues a one-shot answer inside a beforeEach empties it between tests
+        run: node scripts/check-once-queue-hygiene.js --strict
+
       # A money-screen refusal written by hand in a handler keeps every case green, because the
       # case that covers the module compares the module to itself. The module said so in its own
       # header; the surface outside it was measured at 102 sentences across apps/ and packages/,
