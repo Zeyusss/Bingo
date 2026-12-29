@@ -6926,7 +6926,10 @@ export const resolveDeliveryDispute = async (
           refusedAmountMinor = totalMinorForRecord;
           // The state the write's own re-read found, so the refusal below can name it.
           const saw: { status: string | null } = { status: null };
-          const write = (client?: Pick<typeof prisma, "orders">) => recordRefundOnOrder(
+          // The figure is the caller's, because the two arms write the column differently: the
+          // `manual` arm sets it here, and the `refunded` arm hands the raise its own statement so
+          // that the column, the marker and the movement are one write (below).
+          const write = (client?: Pick<typeof prisma, "orders">, figure: number | null = totalMinorForRecord) => recordRefundOnOrder(
             orderId,
             { refundedMinor: order.refundedMinor, refundSettledMinor: (order as any).refundSettledMinor },
             ({ refundedMinor, refundSettledMinor }) => ({
@@ -6949,7 +6952,9 @@ export const resolveDeliveryDispute = async (
               // refunded row's own status is not a listed one - other arms may still reach such a
               // row, and this write claims nothing about them. Refusing instead would fail a
               // delivery dispute the admin has already decided.
-              ...(refundedMinor > totalMinorForRecord ? {} : { refundedMinor: totalMinorForRecord }),
+              // The figure this arm writes, or none when the raise below writes it: a row a case
+              // decision has already committed past its total keeps that figure either way.
+              ...(figure === null || refundedMinor > totalMinorForRecord ? {} : { refundedMinor: figure }),
               refundNote:
                 refundOutcome === "manual"
                   ? refundMessage || "The payment provider did not send this refund."
@@ -7010,16 +7015,23 @@ export const resolveDeliveryDispute = async (
             // on a row already at or above its total - and 0 appends nothing, because a write that
             // moved no money has no movement to record.
             //
-            // The kind follows the outcome, which is the same split the fold makes: `refunded` is
-            // money that went back (`refund_settled`, with `full` saying whether this closed the
-            // order), and `manual` is money a person still owes (`refund_committed` in the `manual`
-            // window). One kind for both would tell the fold that a hand refund had already left.
+            // The movement, and only on the arm that has no raise: `refunded` is money that went
+            // back, and that money is appended by `raiseRefundedMinorToTotal` in the same
+            // transaction as the column and the marker. Appending it here as well would count the
+            // same money twice - the first version of this cut did exactly that, and the replay
+            // compared a log that named a settlement against a marker that named none, then found
+            // the same money again when the provider's own webhook raised the marker.
+            //
+            // `manual` is money a person still owes, so it is `refund_committed` in the `manual`
+            // window and the builder is the right place for it: this write is the whole statement
+            // there, and there is no marker to raise because nothing has moved.
             ({ refundedMinor }: { refundedMinor: number }) => {
+              if (refundOutcome === "refunded") return undefined;
               const movedMinor = Math.max(0, totalMinorForRecord - refundedMinor);
               if (movedMinor === 0) return undefined;
               return {
                 orderId,
-                kind: refundOutcome === "refunded" ? "refund_settled" : "refund_committed",
+                kind: "refund_committed",
                 actorType: "admin",
                 actorId: req.user?.id ?? null,
                 // The resolution, and the row's own position through `position: "rowVersion"`: a
@@ -7027,13 +7039,7 @@ export const resolveDeliveryDispute = async (
                 // from the resolution alone would make it read as a retry of the first.
                 discriminator: `dispute:${resolution}`,
                 position: "rowVersion",
-                data:
-                  refundOutcome === "refunded"
-                    ? {
-                        amountMinor: movedMinor,
-                        full: refundedMinor + movedMinor >= totalMinorForRecord,
-                      }
-                    : { amountMinor: movedMinor, window: "manual" },
+                data: { amountMinor: movedMinor, window: "manual" },
               };
             },
             saw,
@@ -7042,11 +7048,32 @@ export const resolveDeliveryDispute = async (
           // failure after provider settlement leaves the order pending for reconciliation.
           const recorded = refundOutcome === "refunded"
             ? await prisma.$transaction(async (tx) => {
-                const result = await write(tx);
-                if (result === "recorded") {
-                  const ledger = await syncSellerLedgerInTransaction(orderId, tx, { refundEventId: "delivery-dispute" });
-                  if (ledger.dropped) throw new Error(ledger.dropped);
+                // The status and the provider reading first, with no figure: the column and the log
+                // are one write, and it is the raise below. In this order because the raise re-reads
+                // the row inside the transaction, and its guard pins the status this statement
+                // leaves - a raise first would price its movement from a row still reading `manual`.
+                const result = await write(tx, null);
+                if (result !== "recorded") return result;
+                // The money this resolution moved, recorded the way every other settled refund is:
+                // the column raised by the room this write fills, the marker raised by what the
+                // money moved, and the `refund_settled` entry appended - all in one statement, so
+                // the log and the column cannot disagree about it. This is the cancel route's own
+                // rule (`cancelOrder`'s `committedEvent`) and the sweep's.
+                const raised = await raiseRefundedMinorToTotal({
+                  tx,
+                  orderId,
+                  totalMinor: totalMinorForRecord,
+                  paymentIntentId: order.paymentIntentId ?? null,
+                  guard: { refundStatus: refundOutcome },
+                });
+                if (!raised.ok) {
+                  // Four of the five misses are benign: the money is on the row and the log names
+                  // it, so something recorded it while this call was in flight. `conflict` is the
+                  // one a person has to price, and it takes the door's own row-moved arm.
+                  return raised.reason === "conflict" ? "moved" : "settled-elsewhere";
                 }
+                const ledger = await syncSellerLedgerInTransaction(orderId, tx, { refundEventId: "delivery-dispute" });
+                if (ledger.dropped) throw new Error(ledger.dropped);
                 return result;
               })
             : await write();

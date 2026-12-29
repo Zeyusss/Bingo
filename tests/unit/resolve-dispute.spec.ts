@@ -69,7 +69,7 @@ import {
 import { MANUAL_REFUND_PROMISE_BUYER, REFUND_WAITING_TIME } from "../../apps/order-service/src/utils/buyer-refund-copy";
 import { HAND_REFUND_OWED_SENTENCE } from "../../packages/utils/refund-copy";
 import { refundLine } from "../../apps/user-ui/src/shared/refund-status";
-import { UNVERIFIED_REFUND_NOTE } from "../../apps/order-service/src/utils/order-refund-record";
+import { UNVERIFIED_REFUND_NOTE, raiseRefundedMinorToTotal } from "../../apps/order-service/src/utils/order-refund-record";
 
 const db = prisma as any;
 
@@ -107,6 +107,16 @@ const refundRecordData = () => {
     REFUND_RECORD_KEYS.filter((key) => key in data).map((key) => [key, data[key]]),
   );
 };
+
+// The raise's write, which is where the figure and the marker land on the settled arm. The record
+// above is the door's own statement; since the settled arm hands the column to
+// `raiseRefundedMinorToTotal`, the two are separate statements in one transaction, so a case about
+// the figure has to read the statement that carries it.
+const raiseWriteData = () =>
+  db.orders.updateMany.mock.calls
+    .map((call: any[]) => call[0]?.data)
+    .filter((data: any) => data && "refundSettledMovements" in data)
+    .pop();
 
 const makeRes = () => {
   const res: any = {};
@@ -290,7 +300,12 @@ describe("resolveDeliveryDispute", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     const data = refundRecordData();
     expect(data).toBeDefined();
-    expect(data.refundedMinor).toBe(30_000);
+    // The figure is the raise's statement now, not the record's: the settled arm hands the column to
+    // `raiseRefundedMinorToTotal` so that the column, the marker and the log are one write. On a row
+    // holding 100.00 of 300.00 the raise adds the 200.00 this record used to assign.
+    expect(data).not.toHaveProperty("refundedMinor");
+    expect(data.refundStatus).toBe("refunded");
+    expect(raiseWriteData().refundedMinor).toEqual({ increment: 20_000 });
   });
 
   it("pays the seller when the admin rules the delivery stood", async () => {
@@ -665,11 +680,15 @@ describe("the movement a resolved dispute makes, in the order's log", () => {
     expect(movements()).toHaveLength(1);
     expect(movements()[0]).toMatchObject({
       kind: "refund_settled",
-      // The movement is the room this door filled, which on a row carrying nothing is the total.
-      data: { amountMinor: 25_000, full: true },
-      // The resolution and the row's position, so a second dispute resolved later is a second
-      // movement rather than a retry of this one.
-      idempotencyKey: expect.stringContaining("dispute:cancel-refund"),
+      // The movement is the money the raise counted, which on a row carrying nothing is the total.
+      // `full` is priced from the raise's post-write re-read, and this suite's `orders.findUnique`
+      // answers the fixture row however often it is asked, so the flag is asserted where the write is
+      // real (the webhook case) rather than against a mock that never changes.
+      data: { amountMinor: 25_000 },
+      // The raise's own identity, not the door's resolution: the event is the money, and the raise
+      // names it by the figures it moved because this charge names no refund ids. A second raise on
+      // this row returns above rather than writing, so the key cannot repeat.
+      idempotencyKey: expect.stringContaining("provider-refund:raise:25000:"),
     });
   });
 
@@ -695,10 +714,87 @@ describe("the movement a resolved dispute makes, in the order's log", () => {
     });
   });
 
-  it("appends nothing when the row already holds the whole total", async () => {
-    // The movement is priced from the re-read, not from the route's first read, so a row that
-    // already carries the money leaves nothing to move - and a movement of zero is not a fact
-    // the log can carry. The status still lands; the log simply has no money to record.
+  it("prices the movement from the raise's own re-read, not from the door's read", async () => {
+    // The claim this pins is the one the writer's comment makes and the three cases above cannot:
+    // those fixtures have the room equal to the total or equal to zero, where the first read and the
+    // re-read agree by construction. Here the provider's webhook counts 50.00 of settled money between
+    // the door's read and the raise's re-read, so the money this raise moves is 200.00 and not the
+    // 250.00 the door's own read would have priced. A movement computed from the route's read passes
+    // every other case in this file and fails this one.
+    const card = {
+      ...disputed,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+      total: 250,
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    };
+    mockProcessRefund.mockResolvedValue({ refunded: true, pending: false, message: "refunded" });
+    db.orders.findUnique
+      .mockResolvedValueOnce(card)
+      .mockResolvedValue({ ...card, refundSettledMinor: 5_000 });
+
+    const res = makeRes();
+    await resolveDeliveryDispute(
+      { params: { orderId: "o1" }, body: { resolution: "cancel-refund" }, user: { id: "admin-1" } } as any,
+      res,
+      jest.fn(),
+    );
+
+    expect(movements()).toHaveLength(1);
+    expect(movements()[0]).toMatchObject({
+      kind: "refund_settled",
+      data: { amountMinor: 20_000 },
+    });
+  });
+
+  it("holds the money once when the provider's webhook raises the marker the dispute already raised", async () => {
+    // The whole point of the marker fix. The dispute's own raise counts the money and appends it;
+    // the provider's `charge.refunded` then arrives and prices its own raise from the marker the
+    // dispute left. Before the settled arm went through the raise, that marker was zero - nothing
+    // had written it - so the webhook counted the same money a second time and the fold held it
+    // twice. Here the second call runs against the row as the dispute left it, and the log still
+    // holds one movement for it.
+    const card = {
+      ...disputed,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+      total: 250,
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    };
+    mockProcessRefund.mockResolvedValue({ refunded: true, pending: false, message: "refunded" });
+    const res = makeRes();
+    await resolveDeliveryDispute(
+      { params: { orderId: "o1" }, body: { resolution: "cancel-refund" }, user: { id: "admin-1" } } as any,
+      res,
+      jest.fn(),
+    );
+    expect(movements()).toHaveLength(1);
+
+    // The row as the dispute left it: the column at the total and the marker naming it.
+    db.orders.findUnique.mockResolvedValue({ ...card, refundedMinor: 25_000, refundSettledMinor: 25_000 });
+    const webhook = await raiseRefundedMinorToTotal({
+      tx: db as any,
+      orderId: "o1",
+      totalMinor: 25_000,
+      paymentIntentId: "pi_1",
+    });
+
+    expect(webhook.ok).toBe(true);
+    // One movement for this money, and the second raise wrote no column either: it had nothing to
+    // move and the row already said so.
+    expect(movements()).toHaveLength(1);
+    expect(db.orders.updateMany.mock.calls.filter((call: any[]) => "refundSettledMovements" in (call[0]?.data ?? {}))).toHaveLength(1);
+  });
+
+  it("counts the money once when the column already holds the whole total", async () => {
+    // The row carries the column and no marker, which is the shape a case decision's reservation
+    // leaves. The column has nothing to add, so the raise writes it by zero; the marker has
+    // everything to count, and the log gets the movement once. This case used to assert that nothing
+    // was appended, which was the defect the money lane found: a column at the total with a log that
+    // named no settlement, and then a second append when the provider's own webhook raised the marker
+    // from zero.
     const card = {
       ...disputed,
       paymentMethod: "Credit Card",
@@ -710,7 +806,14 @@ describe("the movement a resolved dispute makes, in the order's log", () => {
 
     await run("cancel-refund", card);
 
-    expect(movements()).toHaveLength(0);
+    expect(movements()).toHaveLength(1);
+    expect(movements()[0]).toMatchObject({
+      kind: "refund_settled",
+      // The amount is the fact; `full` reads the post-write re-read, which this suite's mock row does
+      // not simulate - the webhook case asserts it.
+      data: { amountMinor: 25_000 },
+    });
+    expect(raiseWriteData().refundedMinor).toEqual({ increment: 0 });
     expect(refundRecordData().refundStatus).toBe("refunded");
   });
 });
@@ -730,9 +833,11 @@ describe("a card order cancelled for the buyer", () => {
     });
     // The refusal stamp is written with the status and cleared here: the provider refunded, so
     // nothing was refused.
-    expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundProviderRefusedAt: null, refundRefusalKind: null,
+    expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundProviderRefusedAt: null, refundRefusalKind: null,
       // The provider's last reading, written with the status: this arm's send answered that it paid the refund out.
       refundProviderState: "succeeded", refundProviderReadAt: expect.any(Date) });
+    // The figure is the raise's statement, and on a row that carries none it sets the total.
+    expect(raiseWriteData().refundedMinor).toBe(250_00);
     expect(messageOf()).toContain("the payment was refunded");
     expect(res.json.mock.calls[0][0]).toMatchObject({ resolution: "cancel-refund", refundStatus: "refunded" });
   });
@@ -912,9 +1017,11 @@ describe("a card order cancelled for the buyer", () => {
 
     // The refusal stamp is written with the status and cleared here: the provider refunded, so
     // nothing was refused.
-    expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundProviderRefusedAt: null, refundRefusalKind: null,
+    expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundProviderRefusedAt: null, refundRefusalKind: null,
       // The provider's last reading, written with the status: this arm's send answered that it paid the refund out.
       refundProviderState: "succeeded", refundProviderReadAt: expect.any(Date) });
+    // The figure is the raise's statement, and on a row that carries none it sets the total.
+    expect(raiseWriteData().refundedMinor).toBe(250_00);
   });
 
   // The refused SEND: the provider was asked to send this refund and answered that it will not.
