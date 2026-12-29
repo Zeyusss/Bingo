@@ -8,6 +8,13 @@
 // when the provider already holds one, is money out of the door. Every case here
 // counts the POST /v1/refunds the stub received, and the one positive control
 // proves the count can move, so a zero is a measurement and not a blind spot.
+// The address id every fixture order carries. It has to be ObjectId-shaped: `address.id` is
+// `@db.ObjectId`, and `getOrderDetails` reads the address by this value whenever it is set, so the
+// bare string it used to be ("addr") made that read raise P2023 and the error middleware answer 400
+// "Invalid id." on a route that was working. No address row holds this id, so the read finds nothing
+// and the order renders without one - which is all a fixture order has.
+const FIXTURE_ADDRESS_ID = "000000000000000000000000";
+
 import { execFileSync, spawn } from "child_process";
 
 const BUNDLE = "node_modules/.cache/settle-pending-refund.cjs";
@@ -65,7 +72,7 @@ export const refundReconcileChecks = async ({ check, expect, prisma, stripeStub,
         paymentMethod: "Credit Card",
         paymentIntentId: intentId,
         sessionId: `sess-${run}-reconcile-${tag}`,
-        shippingAddressId: "addr",
+        shippingAddressId: FIXTURE_ADDRESS_ID,
         shippingAddressSnapshot: { name: "E2E", street: "1 Nile St", city: "Cairo", country: "Egypt", zip: "11311" },
         items: { create: [{ productId: product.id, quantity: 1, price: product.regular_price, selectedOptions: {} }] },
       },
