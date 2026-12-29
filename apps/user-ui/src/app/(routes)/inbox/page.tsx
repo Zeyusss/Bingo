@@ -18,6 +18,7 @@ import { withoutUnread } from "@packages/utils/chat-badge";
 import { formatTime, formatWeekday, formatDayShort } from "@packages/utils/date";
 
 import { isImageMessage, messageBody, messageText, UNSHOWABLE } from "@packages/utils/message-content";
+import { deleteRefusalSentence } from "@packages/utils/chat-delete-refusal";
 import {
   incomingMessageKeys,
   seenMessageKeys,
@@ -305,8 +306,11 @@ const Page = () => {
         (old: any = []) => old.filter((msg: any) => msg.id !== messageId),
       );
       queryClient.invalidateQueries({ queryKey: ["conversations"] });
-    } catch {
-      setDeleteError("Could not delete the message. Try again.");
+    } catch (error) {
+      // The server's own refusal when it sent one: a 429 carries "Too many messages withdrawn.
+      // Please wait a minute and try again." with retryAfter, and this page used to print advice to
+      // retry immediately while the toast above carried the wait.
+      setDeleteError(deleteRefusalSentence(error));
     }
   };
 
