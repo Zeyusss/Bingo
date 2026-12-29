@@ -2903,10 +2903,14 @@ describe("a refunding decision refuses money that already moved outside the case
     });
   });
 
-  it("records a refund that lands past the total, because the money already left", async () => {
+  it("records a refund that lands past the total, and stops the column at the total", async () => {
     // A race can let a decision past the pre-provider check. Refusing to record it
-    // would leave real money off the books and payable again, so it is recorded and
-    // the total says what happened; the warning names it for a person.
+    // would leave real money off the books and payable again, so it is recorded - but
+    // the column stops at the total: `refundedMinor` means money returned against this
+    // order's value, and money past the total is not that. The excess is real and is
+    // named where a person reads it, the warning and the `refund_over_total` case event
+    // asserted below. A column above the total is also the one state the raise cannot
+    // reconcile, because its append is bounded by the total and the column is not.
     // the pre-provider read still showed room; the clear that landed during the
     // refund is what takes the order past its total
     prisma.orders.findUnique.mockResolvedValue({ ...order, total: 800, refundStatus: "paid", refundedMinor: 200_00 });
@@ -2929,8 +2933,17 @@ describe("a refunding decision refuses money that already moved outside the case
         // fixture's row carries none, so the pin is the unset pair.
         AND: [{ OR: [{ refundSettledMinor: null }, { refundSettledMinor: { isSet: false } }] }],
       },
-      data: { refundedMinor: { increment: 300_00 }, refundSettledMinor: 300_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date)      },
+      // 600.00 already on the column, 800.00 order, 300.00 refund: the room is 200.00.
+      data: { refundedMinor: { increment: 200_00 }, refundSettledMinor: 300_00, refundSettledAt: expect.any(Date), updatedAt: expect.any(Date) },
     });
+
+    // The excess is not lost: it is the overshoot the main path names for a person, carrying the
+    // figure that moved rather than the figure the column could take.
+    const overTotal = prisma.__tx.case_events.create.mock.calls
+      .map(([args]: any[]) => args?.data)
+      .find((data: any) => data?.kind === "refund_over_total");
+    expect(overTotal).toBeTruthy();
+    expect(overTotal.amountMinor).toBe(300_00);
   });
 
   it("lets a reopened case refund what is left of a partly refunded order", async () => {

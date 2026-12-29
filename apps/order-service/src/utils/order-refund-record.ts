@@ -1269,7 +1269,7 @@ export const recordRefundedMinor = async (input: {
   // in its completeness list instead of being silently judged a raiser. What proves the figure
   // non-negative is the `min` inside reservationDelta and the case that walks it, not this
   // expression.
-  const { committedMinor } = input.moneyMoved
+  const { committedMinor: committedMinorRaw } = input.moneyMoved
     ? committedRefundDelta({
         movedMinor: input.amountMinor,
         owedMinor: fresh?.refundOwedMinor ?? null,
@@ -1286,7 +1286,17 @@ export const recordRefundedMinor = async (input: {
           settledBaseMinor: fresh?.refundSettledBaseMinor ?? null,
         }),
       };
-  const overTotal = alreadyRefunded + committedMinor > input.orderTotalMinor;
+  // Whether this refund took the order past its total. Computed from the figure the commitment
+  // calls for, before the column's own ceiling below, because the excess is a fact about the money
+  // and not about the column.
+  const overTotal = alreadyRefunded + committedMinorRaw > input.orderTotalMinor;
+  // The column never passes the order's total, so the figure written is the commitment capped at the
+  // room left. Money beyond the total is real and is recorded where it belongs - `overTotal` here,
+  // and the caller's own warning and `refund_over_total` case event - but `refundedMinor` means money
+  // returned against this order's value, and money past the total is not that. A column above the
+  // total is also the one state the raise cannot reconcile: its append is bounded by the total and
+  // the column is not, so the log and the column could never meet again.
+  const committedMinor = Math.min(committedMinorRaw, remaining);
 
   // A clear that adds nothing is only unmarking the order: an increment of zero is
   // a no-op, so there is no amount to cap. Refusing it with "already refunded in
