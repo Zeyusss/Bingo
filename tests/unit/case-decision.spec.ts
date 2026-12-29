@@ -778,6 +778,41 @@ describe("a provider that could not be read leaves the decision unpayable by han
     expect(prisma.__tx.ledger_entries.create).toHaveBeenCalled();
   });
 
+  it("says so when the recovery itself takes the order past its total", async () => {
+    // The recovery exists for when something has already gone wrong, and it was the one arm that did
+    // not check what the main path checks: `recorded.overTotal` at :2971 warns and writes a case
+    // event, and the recovery read `recorded.ok` alone. So an overshoot on the path that exists for
+    // bad days was silent.
+    //
+    // The fixture is the race, not a forced row: the pre-check reads an empty column, and by the
+    // time the recovery reads it another writer has taken it to the total - so the recovery's own
+    // record is what overshoots.
+    const actualProvider = jest.requireActual("../../apps/order-service/src/utils/payment-provider");
+    resolveProvider.mockImplementation(actualProvider.resolveProvider);
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      status: "Paid",
+      paymentMethod: stripeWebhookOrderPaymentMethod(),
+      paymentIntentId: "pi_case_over",
+      refundedMinor: 0,
+      refundOwedMinor: null,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 8000 });
+    mockStripeRefundList.mockResolvedValueOnce({ data: [] });
+    mockStripeRefundCreate.mockResolvedValueOnce({ id: "re_over", status: "pending" });
+    prisma.__tx.order_cases.updateMany.mockResolvedValueOnce({ count: 0 });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, reason: "decided_elsewhere" });
+    // The main path's event is written inside the transaction that then rolled back; the recovery's
+    // is the one this case is about, and its note is what tells them apart.
+    const overTotal = prisma.__tx.case_events.create.mock.calls
+      .map(([args]: any[]) => args?.data)
+      .filter((data: any) => data?.kind === "refund_over_total");
+    expect(overTotal.some((data: any) => String(data.note).includes("recovery took order"))).toBe(true);
+  });
+
   it("tells the buyer nothing was confirmed, not that the refund is on its way", async () => {
     // The half the row, the route and the panel did not cover. On this arm the buyer was told the
     // refund "is being refunded" and would show in their bank in 5 to 10 business days, while

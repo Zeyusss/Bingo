@@ -3513,6 +3513,27 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
             // conflicts there and rolls back before reaching this append, and the writer refuses a
             // second event under the same key on its own.
             if (recorded.ok) {
+              if (recorded.overTotal) {
+                // The main path above logs this and writes a case event; the recovery did not, on
+                // the one path that exists for when something has already gone wrong. Not a
+                // refusal: refusing would leave money that moved unrecorded, which the writer's own
+                // contract calls the worse outcome, so the overshoot is recorded and a person is
+                // told about it.
+                logger.warning(
+                  `Order ${existing.orderId} is recorded past its total after case ${input.caseId}'s recovery recorded ${check.amountMinor}: refundedMinor is now ${recorded.refundedTotal}. Money moved, so it is recorded; a person should look.`,
+                );
+                await tx.case_events.create({
+                  data: {
+                    caseId: input.caseId,
+                    at: now,
+                    actorType: "system",
+                    actorId: null,
+                    kind: "refund_over_total",
+                    amountMinor: check.amountMinor,
+                    note: `This decision's recovery took order ${existing.orderId} past its total: ${recorded.refundedTotal} minor units is recorded against an order worth ${orderTotalMinorOf(order.total)}. The money had already left, so it is recorded; a person should look.`,
+                  },
+                });
+              }
               if (refundStatus === "refunded") {
                 const settledOnRecovery = await recordOrderEventIn(
                   tx,
