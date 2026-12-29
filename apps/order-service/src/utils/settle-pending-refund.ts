@@ -12,6 +12,8 @@ import { recordOrderEventIn, recordOrderEventOnly } from './order-events';
 import { buyerRefundCopy, refundMethodFor, type BuyerRefundState, type SettleState } from './buyer-refund-copy';
 import { notifyAdminRefundNeedsManual as notifyAdminRefundNeedsManualNotification } from './refund-notifications';
 import type { AmountRefusal, RefundIssuedAnswer, RefundManualReason, RefundProviderState } from './processRefund';
+// The one list of answers that mean the provider was asked and gave no usable state.
+import { answerHasNoState } from '@packages/utils/refund-manual-reason';
 import { refundPromiseKey } from '@packages/utils/refund-promise-key';
 import { refusalStampOf, refundRefusalKindOf } from '@packages/utils/refund-refusal';
 import { readOrderLog } from "./order-log-rows";
@@ -689,14 +691,13 @@ export const providerStateOnHandOver = (
   // The provider answered that it holds no refund for this order: nothing is live, and the money is
   // a person's to send. This is the arm that separates a hand-over from a wait.
   if (answer === 'not-issued') return 'none';
-  // Asked and not answered, either for now or for good. `unknown` is the honest reading and the one
-  // that keeps a person from settling money the provider may already have sent.
-  if (answer === 'provider-unreadable' || answer === 'provider-unreadable-permanent') return 'unknown';
-  // A partial refund of a payment that covers several orders, or refunds that cannot be attributed
-  // to this one: the provider holds a refund, but nothing says how much of it is this order's, so
-  // what is still outstanding here is not a number this row can read. `unknown` is the safe arm for
-  // the same reason the sweep will not retry these: a retry could pay the buyer twice.
-  if (answer === 'partial' || answer === 'unattributable') return 'unknown';
+  // Asked and not answered, either for now or for good; or answered with a refund whose share
+  // nothing can attribute to this order. `unknown` is the honest reading and the one that keeps a
+  // person from settling money the provider may already have sent, and it is the same answer the
+  // doors write for the same four facts - `answerHasNoState` is the one list they all read
+  // (`NO_STATE_ANSWER_REASONS`, packages/utils/refund-manual-reason.ts), so a fifth fact is one
+  // edit rather than four.
+  if (answerHasNoState(answer)) return 'unknown';
   return null;
 };
 

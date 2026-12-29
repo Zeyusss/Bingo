@@ -921,6 +921,12 @@ describe("cancelOrder", () => {
     // prevent - and every gate would stay green, because the queue's sentence would still name a
     // refusal. The value is what tells a reader which one.
     expect(armData.refundRefusalKind).toBe("refused_check");
+    // And the reading, which this arm wrote nowhere before: the provider WAS asked - `refunds.list`
+    // answered - so null said nobody asked, the opposite of what this arm knows. `unknown` with a
+    // time is what the sweep writes for the same answer and what the record path writes for the
+    // returned spelling of this reason.
+    expect(armData.refundProviderState).toBe("unknown");
+    expect(armData.refundProviderReadAt).toBeInstanceOf(Date);
     expect(armData.refundNote).toMatch(/refused the refund-state request permanently/i);
 
     const { REFUND_QUEUE_LISTED_STATUSES } = require("../../apps/order-service/src/utils/refund-queue-statuses");
@@ -975,6 +981,10 @@ describe("cancelOrder", () => {
     expect(manual).toHaveLength(1);
     expect(manual[0].refundProviderRefusedAt).toBeNull();
     expect(manual[0].refundRefusalKind).toBe("refused_check");
+    // The same pair the thrown arm writes, for the same reason: the reason is permanent but the
+    // provider still gave no state, so the reading is `unknown` and it is dated.
+    expect(manual[0].refundProviderState).toBe("unknown");
+    expect(manual[0].refundProviderReadAt).toBeInstanceOf(Date);
   });
 
   it("marks the row unverified, with its event, when the send's answer is lost and the probe cannot read the provider", async () => {
@@ -1024,6 +1034,97 @@ describe("cancelOrder", () => {
     expect(
       tx.orders.updateMany.mock.calls.filter((call: any) => call[0]?.data?.refundStatus === "manual"),
     ).toHaveLength(0);
+  });
+
+  it("writes the provider's reading as unknown, with its time, when the send's pre-flight could not read it", async () => {
+    // The returned arm, not the thrown one. `processRefund` catches its own pre-flight
+    // `refunds.list` failure and returns `manual` with `manualReason: "provider-unreadable"`, so the
+    // catch in this door never runs, its own check never runs, and the row is written below with
+    // `refundStatus: "manual"`. Before this, both provider columns were null on that row - the shape
+    // of a cancellation nobody asked the provider about - while the sweep recorded the same answer
+    // as `unknown`. Measured on ORD-1047: manual, null, null, null.
+    processRefund.mockResolvedValue({
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "provider-unreadable",
+      message: "The payment provider could not be read, so no refund was sent; a person has to check the provider and settle it.",
+    });
+    const order = {
+      ...baseOrder,
+      status: "Paid",
+      paymentMethod: "Credit Card",
+      refundedMinor: 0,
+      refundSettledMinor: 0,
+    };
+
+    const { res } = await run(order);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const manual = tx.orders.updateMany.mock.calls
+      .map((call: any) => call[0]?.data)
+      .filter((data: any) => data?.refundStatus === "manual");
+    expect(manual).toHaveLength(1);
+    // Asked and could not tell, which is a fact about the money; null is nobody asked.
+    expect(manual[0].refundProviderState).toBe("unknown");
+    // Written with the reading, because the write dates every non-null one. This is the reason the
+    // fix is one expression rather than a second field.
+    expect(manual[0].refundProviderReadAt).toBeInstanceOf(Date);
+    // Nothing was refused: a transient read failure is not a refusal, and a kind here would make
+    // `providerRefusedRefund` tell the buyer the provider refused a refund nobody refused.
+    expect(manual[0].refundRefusalKind).toBeNull();
+  });
+
+  it("writes the provider's reading as unknown when a live refund's share could not be attributed", async () => {
+    // `provider-partial`: a refund is live at the provider and nothing says how much of it is this
+    // order's, so the row has no number to read. The provider was asked, so the reading is `unknown`
+    // and dated - null would say nobody asked. Same list, same answer as the two unreadable reasons.
+    processRefund.mockResolvedValue({
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "provider-partial",
+      message: "A refund at the provider could not be attributed to this order, so a person has to settle it.",
+    });
+    const order = { ...baseOrder, status: "Paid", paymentMethod: "Credit Card", refundedMinor: 0, refundSettledMinor: 0 };
+
+    const { res } = await run(order);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const manual = tx.orders.updateMany.mock.calls
+      .map((call: any) => call[0]?.data)
+      .filter((data: any) => data?.refundStatus === "manual");
+    expect(manual).toHaveLength(1);
+    expect(manual[0].refundProviderState).toBe("unknown");
+    expect(manual[0].refundProviderReadAt).toBeInstanceOf(Date);
+    // Nothing was refused, so no kind: this is a reading, not a refusal.
+    expect(manual[0].refundRefusalKind).toBeNull();
+  });
+
+  it("writes the provider's reading as unknown when its answer could not be attributed to any order", async () => {
+    // `provider-unattributable`: refunds exist at the provider and none can be tied to this order.
+    // The provider was asked and gave nothing this row can use, so the reading is `unknown` - the
+    // fourth of the four reasons in the one list, and the one a hand-written pair of conditions kept
+    // missing.
+    processRefund.mockResolvedValue({
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "provider-unattributable",
+      message: "The provider's refunds could not be attributed to any order, so a person has to settle it.",
+    });
+    const order = { ...baseOrder, status: "Paid", paymentMethod: "Credit Card", refundedMinor: 0, refundSettledMinor: 0 };
+
+    const { res } = await run(order);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const manual = tx.orders.updateMany.mock.calls
+      .map((call: any) => call[0]?.data)
+      .filter((data: any) => data?.refundStatus === "manual");
+    expect(manual).toHaveLength(1);
+    expect(manual[0].refundProviderState).toBe("unknown");
+    expect(manual[0].refundProviderReadAt).toBeInstanceOf(Date);
+    expect(manual[0].refundRefusalKind).toBeNull();
   });
 
   it("aborts the whole undo when the stock cannot be taken back, and says the order stays cancelled", async () => {
