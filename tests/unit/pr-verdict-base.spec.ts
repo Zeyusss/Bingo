@@ -255,3 +255,106 @@ describe("what counts as a mention of a signature", () => {
     expect(said).toContain("Reviewed-by: second reviewer");
   });
 });
+
+// The base was the one token on a verdict line held to no standard at all: a head or a tree shorter
+// than forty characters was refused as itself, and a base was allowed to stay a prefix on the
+// argument that the gate resolves it and replays the diff rather than comparing the string. That
+// argument does not hold in this tree - the only thing a base is used for is building a diff, and a
+// base the gate cannot resolve answers "one of the two diffs could not be read", which is the same
+// answer as a diff that differs, after which the line is counted on its head and passes. On #2938 a
+// 39-character base typed from memory passed this gate and was caught only by comparing the body
+// against the reviewer's comment byte for byte.
+describe("the base token on a verdict line", () => {
+  const head = "a".repeat(40);
+  const base = "b".repeat(40);
+
+  const runBody = (line: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "verdict-base-token-"));
+    try {
+      fs.writeFileSync(path.join(dir, "body.txt"), `${line}\n`);
+      fs.writeFileSync(path.join(dir, "commits.txt"), `${head}\n`);
+      return spawnSync(
+        process.execPath,
+        [
+          path.join(ROOT, "scripts/pr-verdict-gate.mjs"),
+          "--body-file",
+          path.join(dir, "body.txt"),
+          "--head",
+          head,
+          "--base",
+          base,
+          "--commits-file",
+          path.join(dir, "commits.txt"),
+        ],
+        { encoding: "utf8" },
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it("refuses a base that is not forty characters, as itself", () => {
+    const short = "b".repeat(39);
+    const run = runBody(`Reviewed-by: CI lane, head ${head}, base ${short}`);
+    const said = `${run.stdout}${run.stderr}`;
+    expect(run.status).toBe(1);
+    expect(said).toContain("not forty characters");
+    // Named with the field and the length, so the reader is told the token is short rather than
+    // told it names nothing.
+    expect(said).toContain(`base ${short} (39 characters)`);
+  });
+
+  it("refuses a head that is not forty characters, so the two are one rule", () => {
+    const short = "a".repeat(39);
+    const run = runBody(`Reviewed-by: CI lane, head ${short}, base ${base}`);
+    const said = `${run.stdout}${run.stderr}`;
+    expect(run.status).toBe(1);
+    expect(said).toContain(`head ${short} (39 characters)`);
+  });
+
+  it("refuses a range whose base half is short, because it is the same value", () => {
+    // The three spellings arrive at one place: a `base:` field, a `merge-base:` field and the left
+    // half of a `range:`. This is the third of them, so a fix that guarded only the field would pass
+    // the first two cases and leave this one live.
+    const short = "b".repeat(39);
+    // The line carries a head as well, because a line naming only a range is refused earlier by the
+    // rule that says a range is context and not the thing that was read - so a range-only probe would
+    // pass this case without ever reaching the shape rule.
+    const run = runBody(`Reviewed-by: CI lane, head ${head}, range ${short}..${head}`);
+    const said = `${run.stdout}${run.stderr}`;
+    expect(run.status).toBe(1);
+    expect(said).toContain(`base ${short} (39 characters)`);
+  });
+
+  it("does not refuse a forty-character base for its shape", () => {
+    // The control for the shape rule. Without it, a rule that refused every base would pass the
+    // three cases above. This line stops further down for a different reason - see the next case -
+    // so the assertion is the one this case is about.
+    const run = runBody(`Reviewed-by: CI lane, head ${head}, base ${base}`);
+    const said = `${run.stdout}${run.stderr}`;
+    expect(said).not.toContain("not forty characters");
+  });
+
+  it("stops, rather than refusing, when a forty-character base names no commit", () => {
+    // A shape that is right and a token that resolves to nothing are different answers, and the gate
+    // already has the word for the second: exit 2, "cannot compare", which sends a reader to the line
+    // rather than to the cut. A base the clone cannot resolve is not a diff that differs - the
+    // content may be exactly what was reviewed - so this must not be exit 1.
+    const run = runBody(`Reviewed-by: CI lane, head ${head}, base ${base}`);
+    const said = `${run.stdout}${run.stderr}`;
+    expect(run.status).toBe(2);
+    expect(said).toContain("STOPPED");
+    expect(said).toContain("a verdict line names a base this checkout does not have");
+    expect(said).toContain(`base ${base}`);
+  });
+
+  it("does not stop when the base is a commit this clone has", () => {
+    // The control for the resolution rule. Without it, a rule that stopped on every base would pass
+    // the case above and block every correct line.
+    const real = spawnSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8" }).stdout.trim();
+    expect(real).toMatch(/^[0-9a-f]{40}$/);
+    const run = runBody(`Reviewed-by: CI lane, head ${head}, base ${real}`);
+    const said = `${run.stdout}${run.stderr}`;
+    expect(said).not.toContain("STOPPED");
+  });
+});

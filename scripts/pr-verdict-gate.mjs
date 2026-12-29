@@ -650,18 +650,50 @@ if (rangeOnly.length > 0) {
   );
 }
 
-// The shape rule, named: a head or a tree shorter than forty characters is refused as itself, before
-// any comparison, so a reader is told the line is short rather than told it names nothing.
-const shortShas = [...verdicts, ...refusals].flatMap((review) =>
-  (review.fields ?? [])
+// The shape rule, named: a head, a tree or a base shorter than forty characters is refused as itself,
+// before any comparison, so a reader is told the token is short rather than told it names nothing.
+//
+// The base is read through `signedRangeOf`, which is the one place a line's base is extracted - a
+// `base:` field, a `merge-base:` field and the left half of a `range:` all arrive here as one value,
+// so one rule covers the three spellings rather than three call sites covering one each.
+const shortShas = [...verdicts, ...refusals].flatMap((review) => {
+  const fields = (review.fields ?? [])
     .filter((field) => (field.field === "head" || field.field === "tree") && !isFullSha(field.sha))
-    .map((field) => ({ ...field, reviewer: review.reviewer })),
-);
+    .map((field) => ({ ...field, reviewer: review.reviewer }));
+  const range = signedRangeOf(review);
+  if (range && !isFullSha(range.base)) fields.push({ field: "base", sha: range.base, reviewer: review.reviewer });
+  return fields;
+});
 if (shortShas.length > 0) {
   fail(
-    "a verdict line names a head or a tree that is not forty characters",
+    "a verdict line names a sha that is not forty characters",
     shortShas.map((field) => `Line: ${field.reviewer}: ${field.field} ${field.sha} (${field.sha.length} characters)`).join("\n") +
-      "\nA head or a tree is forty hexadecimal characters, lowercase, as git prints them. A shorter string is a prefix, and a prefix names more than one commit: a nine-character head passed this gate until 2026-12-26, because the match ran `head.startsWith(sha)`. A base may stay a prefix, because the gate resolves it and replays the diff rather than comparing the string."
+      "\nA head, a tree and a base are forty hexadecimal characters, lowercase, as git prints them. A shorter string is a prefix, and a prefix names more than one commit: a nine-character head passed this gate until 2026-12-26, because the match ran `head.startsWith(sha)`. The base was left out of this rule on the argument that the gate resolves it and replays the diff rather than comparing the string. That argument was wrong twice over: a base the gate cannot resolve answers `one of the two diffs could not be read`, which is the same answer as a diff that differs, and the line is then counted on its head and passes; and the field that names nothing is dropped in silence by the stale loop, whose question is whether it names something."
+  );
+}
+
+// A forty-character base this checkout cannot resolve is a line the gate cannot check, not a line
+// that is wrong. The distinction is the one `stop` exists for: the base is what the diff a reviewer
+// read was taken against, and the gate resolves it to replay that diff, so a token that names no
+// commit here is unverifiable rather than different. The workflow fetches the recorded base by sha
+// and checks out at full depth, so an ancestor of it is present; a base outside that set is a line
+// whose evidence this run does not have, and the fix is to fetch it or to re-sign against one it can
+// see - not to red the cut as though its content had moved.
+const unresolvedBases = [...verdicts, ...refusals].flatMap((review) => {
+  const range = signedRangeOf(review);
+  if (!range || !isFullSha(range.base)) return [];
+  try {
+    execFileSync("git", ["cat-file", "-e", `${range.base}^{commit}`], { stdio: ["ignore", "pipe", "ignore"] });
+    return [];
+  } catch {
+    return [{ reviewer: review.reviewer, sha: range.base }];
+  }
+});
+if (unresolvedBases.length > 0) {
+  stop(
+    "a verdict line names a base this checkout does not have",
+    unresolvedBases.map((entry) => `Line: ${entry.reviewer}: base ${entry.sha}`).join("\n") +
+      "\nThe base names no commit in this clone, so the diff it describes cannot be replayed and this gate cannot check the line. Fetch the commit, or re-sign against a base the pull request can see. This is not a finding about the cut: the content may be exactly what was reviewed."
   );
 }
 
