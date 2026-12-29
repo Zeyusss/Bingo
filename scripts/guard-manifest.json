@@ -1,6 +1,13 @@
 {
   "$comment": "The register of scripts in scripts/: every one is either wired into a ci.yml step or declared with the reason it is not. scripts/check-guard-manifest.js enforces it and fails closed - a script with no entry is a finding, not a pass. Every guard also states what it covers and what it does not, because a gate's presence is not coverage: the unit suite is the clearest case, since ts-jest runs with diagnostics off and isolatedModules on and only the spec type-check step compiles tests/unit, so a green unit suite is not by itself evidence that the code under it compiles. tests/unit/guard-manifest.spec.ts proves the checker catches each way an entry can be wrong.",
   "scripts": {
+    "report-refunded-minor-drift.ts": {
+      "kind": "manual",
+      "covers": "The orders whose `refundedMinor` column carries a figure their own log does not support: it pages the orders with a non-null column, folds each order's own log, and splits the disagreement by provenance - `events` (the log spoke, so a repair would be a cache refresh) from `column` (the log is silent, and the column may be the only record of money that moved). Both figures and the signed delta are printed per row. Read-only by construction, and a spec asserts that with a db double whose every write throws.",
+      "doesNotCover": "The write. It reports the writable set and repairs nothing, which is the decision this cut records rather than implements: the repair becomes its own row when the report's distribution is in front of it. It also does not cover the settled marker (`refundSettledMinor`), which is a different column and its own row, nor rows with no `order_events` at all - there is no account to fold there, so they are outside the population rather than clean.",
+      "why": "It is a measurement, not a gate: it exits 0 whatever it finds, because a run that reported drift must not read as a failure of the tree. It cannot be wired into CI as a guard for the same reason - a finding here is a decision for a person, and a red build would turn it into a blocker on unrelated cuts.",
+      "documented": "docs/WORKFLOW.md"
+    },
     "create-admin.mjs": {
       "kind": "tool",
       "why": "Creates the first admin on a database that has none, by writing a users row through Prisma and reading it back the way loginAdmin does. It needs a live database and a password a person typed, so it cannot be a ci.yml step: a build has no admin to create and no secret to create it with. DEPLOY.md step 2f runs it by hand on a fresh deploy, and it is the only creation path there is - the admin-service can only change the role of a user that already exists, and promoting a seller needs a seller.",
