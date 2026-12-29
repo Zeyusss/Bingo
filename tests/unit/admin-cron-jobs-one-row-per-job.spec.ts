@@ -59,6 +59,9 @@ import {
   getCronJobDetails,
 } from "../../apps/admin-service/src/controllers/cron-jobs";
 
+const detailsRequest = (spelling: string) =>
+  ({ params: { jobId: spelling }, user: { id: "admin-1" } } as any);
+
 const makeRes = () => {
   const res: any = {};
   res.status = jest.fn().mockReturnValue(res);
@@ -177,10 +180,24 @@ it("resolves a job by either spelling of its id", async () => {
 // The detail endpoint read the history under the raw path param while resolving the row under
 // either spelling: a deep link under the registry's name found the job and then an empty key, so a
 // last-run value sat above a history that was never read. These drive the controller.
-describe("the cron detail reads history under the row's own id", () => {
-  const detailsRequest = (spelling: string) =>
-    ({ params: { jobId: spelling }, user: { id: "admin-1" } } as any);
+describe("the cron detail's unknown id", () => {
+  it("answers 404 with the handler's own sentence, and reads no history", async () => {
+    // The row's matrix names six states and this is the one nothing drove. The message is asserted
+    // with the status because 404 alone passes if the handler starts answering 404 for the wrong
+    // reason - an unreadable registry, say - which would be a case that cannot fail.
+    (getJobRegistry as jest.Mock).mockResolvedValue([{ id: "order_mark_abandoned", name: "Order mark abandoned" }]);
+    (getRecordedJobIds as jest.Mock).mockResolvedValue([]);
+    const res = makeRes();
 
+    await getCronJobDetails(detailsRequest("no-such-job"), res);
+
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(res.json.mock.calls[0][0]).toMatchObject({ success: false, message: "Cron job not found" });
+    expect(readJobHistory).not.toHaveBeenCalled();
+  });
+});
+
+describe("the cron detail reads history under the row's own id", () => {
   it("asks for the history under the id the row carries, not the path spelling", async () => {
     (getJobRegistry as jest.Mock).mockResolvedValue([{ id: "order_mark_abandoned", name: "Order mark abandoned" }]);
     (getRecordedJobIds as jest.Mock).mockResolvedValue([]);
