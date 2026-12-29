@@ -8,7 +8,7 @@
 // source: the action's label, the order reference being a way to reach the order,
 // the default reason not filling a column, the payment method in words, and an
 // empty queue not drawn as a table with a pager.
-import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, fireEvent, waitFor, within } from "@testing-library/react";
 import { hrefIsServed } from "@packages/utils/spec-tree";
 import { join } from "path";
 
@@ -427,10 +427,116 @@ describe("a lost-claim order", () => {
       expect(screen.getByText(/2 orders on this page were skipped/)).toBeTruthy(),
     );
     expect(screen.getByText(/stay out of the list until that is repaired/)).toBeTruthy();
-    // The ids, because the count alone is a number with nothing behind it.
-    expect(screen.getByText(/ord_01HZX9AAAAAAA1, ord_01HZX9AAAAAAA2/)).toBeTruthy();
+    // The ids, because the count alone is a number with nothing behind it - and one element each, so
+    // each is one token that copies whole rather than a paragraph `break-all` split mid-id.
+    // The region is the sentence; the ids are the list under it, outside the announcement, so a
+    // screen reader hears the count rather than the count and every handle.
+    const notice = screen.getByRole("status");
+    expect(notice.textContent).toMatch(/2 orders on this page were skipped/);
+    expect(notice.textContent).toMatch(/Nothing has been decided or cleared/);
+    // And the box is drawn here, so the empty-className case above is not asserting a page that
+    // never renders one.
+    expect((notice.parentElement as HTMLElement).className).toContain("bg-amber-50");
+    expect(within(notice).queryAllByRole("listitem")).toHaveLength(0);
+    expect(screen.getAllByRole("listitem").map((item: HTMLElement) => item.textContent)).toEqual([
+      "ord_01HZX9AAAAAAA1",
+      "ord_01HZX9AAAAAAA2",
+    ]);
+    expect(document.body.textContent).not.toMatch(/ord_01HZX9AAAAAAA1, ord_01HZX9AAAAAAA2/);
+    // Each id one token: `break-words`, not `break-all`, so a 172.8px id is not split in a 244px
+    // paragraph at 390.
+    expect(
+      screen.getAllByRole("listitem").every((item: HTMLElement) => item.className.includes("break-words")),
+    ).toBe(true);
     // And the queue is not reported as empty: a row rendered.
     expect(screen.queryByText(/Nothing is waiting for a decision/)).toBeNull();
+  });
+
+  it("has the live region in the tree while the read is still out, empty", async () => {
+    // The region must exist before the sentence does. It used to sit behind `!loading && !error`,
+    // so the container, the region and the text all mounted in one commit when the read landed -
+    // which is the pattern the region exists to avoid. Nothing else in this file renders the page
+    // in its loading state, so a gate could move back over the region with the suite green.
+    http.get.mockReturnValue(new Promise(() => {}));
+
+    render(<ReconciliationQueuePage />);
+
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("");
+    expect((region.parentElement as HTMLElement).className).toBe("");
+  });
+
+  it("does not paint the amber box on a page change out of a skipped page", async () => {
+    // `skipped` is written when a read resolves, so it still holds the old count while the next
+    // page's read is out. Styling the box on that alone paints an amber stripe with no text for the
+    // length of the read - a state this cut would have introduced, since before it the whole box
+    // sat behind the loading gate.
+    http.get.mockResolvedValueOnce({
+      data: {
+        success: true,
+        orders: [row()],
+        total: 40,
+        totalPages: 2,
+        skipped: 2,
+        skippedOrderIds: ["ord_01HZX9AAAAAAA1", "ord_01HZX9AAAAAAA2"],
+      },
+    });
+    http.get.mockReturnValue(new Promise(() => {}));
+
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toMatch(/2 orders on this page were skipped/),
+    );
+    const box = () => screen.getByRole("status").parentElement as HTMLElement;
+    expect(box().className).toContain("bg-amber-50");
+
+    fireEvent.click(screen.getByRole("button", { name: /Next/ }));
+
+    await waitFor(() => expect(box().className).toBe(""));
+    expect(screen.getByRole("status").textContent).toBe("");
+    expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+  });
+
+  it("does not promise a list it has no ids for", async () => {
+    // `skipped` and `skippedOrderIds` are separate response fields and the page guards the second
+    // with Array.isArray, so a count with no ids array is a reachable state: the sentence must not
+    // send a listener to a list that is not there.
+    http.get.mockResolvedValue({
+      data: { success: true, orders: [row()], total: 3, totalPages: 1, skipped: 3 },
+    });
+
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() =>
+      expect(screen.getByRole("status").textContent).toMatch(/3 orders on this page were skipped/),
+    );
+    expect(screen.getByRole("status").textContent).not.toMatch(/The order ids are listed below/);
+    expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+  });
+
+  it("says nothing at all when nothing on the page was skipped", async () => {
+    // The banner renders on `skipped > 0`, and that condition is the whole guard: drop it and the
+    // notice announces "0 orders on this page were skipped" on every healthy page. Every other case
+    // in this file seeds a skip, so nothing else here reds for that - this one exists to hold it.
+    http.get.mockResolvedValue({
+      data: { success: true, orders: [], total: 0, totalPages: 0, skipped: 0, skippedOrderIds: [] },
+    });
+
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() => expect(screen.getByText("Nothing is waiting for a decision.")).toBeTruthy());
+    // The region is in the tree from the first paint and empty when nothing is skipped: nothing is
+    // announced on a healthy page, and this is the case that catches the guard being deleted - with
+    // `skipped > 0` gone the region reads "0 orders on this page were skipped".
+    expect(screen.getByRole("status").textContent).toBe("");
+    // The box itself draws nothing: the whole class string, the margins included, is conditional on
+    // a skip. This is the rendered className rather than a regex over source, so a class that moves
+    // in the JSX or a style that becomes unconditional reds it. Pixels are still the frame's job.
+    expect((screen.getByRole("status").parentElement as HTMLElement).className).toBe("");
+    expect(screen.queryByText(/were skipped/)).toBeNull();
+    expect(screen.queryByText(/was skipped/)).toBeNull();
+    expect(screen.queryAllByRole("listitem")).toHaveLength(0);
   });
 
   // A page whose every row was skipped answers orders: [] with the count at the limit. Read as
@@ -443,18 +549,59 @@ describe("a lost-claim order", () => {
         total: 20,
         totalPages: 1,
         skipped: 20,
-        skippedOrderIds: ["ord_01HZX9BBBBBB01"],
+        skippedOrderIds: Array.from({ length: 20 }, (_, i) => `ord_01HZX9BBBBBB${String(i + 1).padStart(2, "0")}`),
       },
     });
 
     render(<ReconciliationQueuePage />);
 
     await waitFor(() =>
-      expect(screen.getByText("Nothing on this page could be shown.")).toBeTruthy(),
+      expect(screen.getByText(/20 orders on this page were skipped/)).toBeTruthy(),
     );
-    expect(screen.getByText(/20 orders on this page are stamped and waiting/)).toBeTruthy();
-    expect(screen.getByText(/Nothing has been decided or cleared/)).toBeTruthy();
+    // One notice, not two. The card below the banner says the same thing in different words, and
+    // before the ceiling changed it was the only notice - so the duplicate is new, and this is the
+    // case that keeps it from coming back.
+    expect(screen.queryByText("Nothing on this page could be shown.")).toBeNull();
+    expect(screen.queryByText(/are stamped and waiting/)).toBeNull();
     expect(screen.queryByText("Nothing is waiting for a decision.")).toBeNull();
+
+    // The count reaches the page size here, and the banner used to need a renderable row to print -
+    // so twenty skipped, the one count PAGE_SIZE allows, arrived under this sentence with the ids in
+    // a second paragraph and no announcement. It renders at its own limit now, once.
+    const notice = screen.getByRole("status");
+    expect(notice.textContent).toMatch(/20 orders on this page were skipped/);
+    expect(notice.textContent).toMatch(/Nothing has been decided or cleared/);
+    // Twenty handles, one element each: the count the page size allows is asserted here rather than
+    // left to the frame, so the list cannot be capped or joined without a case going red.
+    // The exact set, not a count: a count of twenty passes when one id is duplicated and one is
+    // dropped, and the ids are the handle someone repairs the rows from.
+    const ids = screen.getAllByRole("listitem").map((item: HTMLElement) => item.textContent);
+    expect(ids).toEqual(Array.from({ length: 20 }, (_, i) => `ord_01HZX9BBBBBB${String(i + 1).padStart(2, "0")}`));
+    expect(screen.getByRole("list", { name: "Skipped order ids" })).toBeTruthy();
+    // The announcement names what it is not reading, so a listener is not sent looking for rows.
+    expect(notice.textContent).toMatch(/The order ids are listed below/);
+  });
+
+  it("keeps the singular sentence grammatical: one row stays stamped and stays out", async () => {
+    // The rendered sentence read "It stays stamped and stay out of the list" - the plural verb left
+    // behind by the shared tail. It is the sentence an operator reads at the one count they see most.
+    http.get.mockResolvedValue({
+      data: {
+        success: true,
+        orders: [row()],
+        total: 2,
+        totalPages: 1,
+        skipped: 1,
+        skippedOrderIds: ["ord_01HZX9CCCCCC01"],
+      },
+    });
+
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() => expect(screen.getByText(/1 order on this page was skipped/)).toBeTruthy());
+    const notice = screen.getByRole("status");
+    expect(notice.textContent).toMatch(/It stays stamped and stays out of the list/);
+    expect(notice.textContent).not.toMatch(/It stays stamped and stay out of the list/);
   });
 
   it("says the state and the reason in one paragraph, and the button names it instead of repeating it", async () => {

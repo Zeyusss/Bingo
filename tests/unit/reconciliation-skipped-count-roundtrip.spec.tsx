@@ -111,7 +111,7 @@ it("prints the route's skipped count and the ids on the page it belongs to", asy
   await waitFor(() =>
     expect(screen.getByText(/1 order on this page was skipped/)).toBeTruthy(),
   );
-  expect(screen.getByText(/stay out of the list until that is repaired/)).toBeTruthy();
+  expect(screen.getByText(/stays out of the list until that is repaired/)).toBeTruthy();
   expect(screen.getByText(/order-1/)).toBeTruthy();
   // The workable row is still on the page: the count explains a gap, it does not replace the list.
   expect(screen.queryByText(/Nothing is waiting for a decision/)).toBeNull();
@@ -128,11 +128,14 @@ it("says nothing on the page could be shown when every row was skipped, not that
 
   render(<ReconciliationQueuePage />);
 
+  // The banner above carries this page now: it renders on every skipped count, so the card that
+  // used to say this one screen lower is suppressed and the page says it once.
   await waitFor(() =>
-    expect(screen.getByText("Nothing on this page could be shown.")).toBeTruthy(),
+    expect(screen.getByText(/20 orders on this page were skipped/)).toBeTruthy(),
   );
-  expect(screen.getByText(/20 orders on this page are stamped and waiting/)).toBeTruthy();
-  expect(screen.getByText(/Nothing has been decided or cleared/)).toBeTruthy();
+  expect(screen.getByRole("status")).toBeTruthy();
+  expect(screen.queryByText("Nothing on this page could be shown.")).toBeNull();
+  expect(screen.queryByText(/are stamped and waiting/)).toBeNull();
   expect(screen.queryByText("Nothing is waiting for a decision.")).toBeNull();
 });
 
@@ -151,7 +154,7 @@ it("keeps the total and a working pager on a page whose every row was skipped", 
   render(<ReconciliationQueuePage />);
 
   await waitFor(() =>
-    expect(screen.getByText("Nothing on this page could be shown.")).toBeTruthy(),
+    expect(screen.getByText(/20 orders on this page were skipped/)).toBeTruthy(),
   );
   // How much is behind the page, and which page this is.
   expect(screen.getByText(/40 orders waiting/)).toBeTruthy();

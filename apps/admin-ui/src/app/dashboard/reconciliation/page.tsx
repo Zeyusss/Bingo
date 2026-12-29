@@ -706,43 +706,67 @@ const ReconciliationQueuePage = () => {
       {/* A page the route could not fully render says so, with the orders it could not show.
           The count alone would be a number with nothing behind it: the ids are what someone
           repairs the rows from, and they are only in the log otherwise. */}
-      {!loading && !error && skipped > 0 && rows.length > 0 && (
-        <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          <p>
-            {skipped === 1
-              ? "1 order on this page was skipped: the queue could not read enough of the row to show it."
-              : `${skipped} orders on this page were skipped: the queue could not read enough of each row to show them.`}{" "}
-            {skipped === 1 ? "It stays" : "They stay"} stamped and stay out of the list until that is
-            repaired.
-          </p>
-          {skippedIds.length > 0 && (
-            <p className="mt-1 break-all font-mono text-xs">{skippedIds.join(", ")}</p>
-          )}
-        </div>
-      )}
+      {/* The notice. The container and the region are rendered unconditionally - not behind the
+          read's `loading` gate - because a region that mounts together with the text it announces
+          is the case screen readers are least reliable about: the page reads before paint, and a
+          region that arrives with its sentence has nothing to announce into. Only the text is
+          gated. The role sits on the sentence rather than on the container, so the announcement is
+          the sentence and not the sentence plus twenty handles, which is the pattern
+          CaseRefundPanel.tsx already uses in seven places. */}
+      <div
+        className={
+          // The box is styled only when it has something to say: `skipped` is written when a read
+          // resolves, so gating the class on it alone painted an amber stripe with no text for the
+          // length of a page change out of a skipped page. The region is in the tree early; the box
+          // is not styled early.
+          skipped > 0 && !loading && !error
+            ? "mt-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"
+            : ""
+        }
+      >
+        <p role="status">
+          {!loading && !error && skipped > 0
+            ? `${
+                skipped === 1
+                  ? "1 order on this page was skipped: the queue could not read enough of the row to show it. It stays stamped and stays out of the list until that is repaired."
+                  : `${skipped} orders on this page were skipped: the queue could not read enough of each row to show them. They stay stamped and stay out of the list until that is repaired.`
+              } Nothing has been decided or cleared.${skippedIds.length > 0 ? " The order ids are listed below." : ""}`
+            : null}
+        </p>
+        {!loading && !error && skipped > 0 && skippedIds.length > 0 && (
+          // One id per line, not one wrapped paragraph, and outside the live region so the
+          // announcement is the sentence. The list carries its own accessible name, so it can be
+          // reached by name instead of by arrowing the page; the sentence says the ids are below,
+          // so the announcement does not send a listener looking for rows it did not read.
+          // `break-all` split an id wherever the line ran out - at 390 a 24-character id is 172.8px
+          // in a 244px paragraph, so every id after the first split across two lines and could not
+          // be copied as the handle someone repairs the row from. `break-words` leaves each id one
+          // token; the count stays in the sentence above, which is where the reviewer asked for it
+          // rather than behind a summary that would hide the handles.
+          <ul aria-label="Skipped order ids" className="mt-1 font-mono text-xs">
+            {skippedIds.map((id) => (
+              <li key={id} className="break-words">
+                {id}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
 
       {/* An empty queue is a sentence, not a seven-column table with a pager for
           its single empty page. A page where every row was skipped is not an empty queue: the
           orders are there and stamped, so it says that instead. */}
       {!loading && !error && rows.length === 0 ? (
         <>
-        <div className="mt-6 rounded-xl border border-gray-200 bg-white px-6 py-12 text-center text-sm text-gray-600">
-          {skipped > 0 ? (
-            <>
-              <p className="font-medium text-gray-800">Nothing on this page could be shown.</p>
-              <p className="mt-2">
-                {skipped === 1
-                  ? "1 order on this page is stamped and waiting, but the queue could not read enough of the row to show it. Nothing has been decided or cleared."
-                  : `${skipped} orders on this page are stamped and waiting, but the queue could not read enough of each row to show them. Nothing has been decided or cleared.`}
-              </p>
-              {skippedIds.length > 0 && (
-                <p className="mt-2 break-all font-mono text-xs">{skippedIds.join(", ")}</p>
-              )}
-            </>
-          ) : (
-            "Nothing is waiting for a decision."
-          )}
-        </div>
+        {/* One notice, not two. The banner above renders on every skipped page now, so this card
+            repeated it one screen lower - the frame measured 720px of notice before the footer at
+            twenty skipped, and only the first of the two is a live region. The card is for a page
+            with nothing skipped; a skipped page is announced once. */}
+        {skipped === 0 && (
+          <div className="mt-6 rounded-xl border border-gray-200 bg-white px-6 py-12 text-center text-sm text-gray-600">
+            Nothing is waiting for a decision.
+          </div>
+        )}
         {/* The rows behind this page are still stamped and still reachable: a page that is
             entirely skipped is a short page, not the end of the queue. */}
         {skipped > 0 && queueFooter}
