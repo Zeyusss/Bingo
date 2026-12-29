@@ -255,6 +255,40 @@ export const getLastJobRun = async (jobId: string): Promise<JobRun | null> => {
 };
 
 /**
+ * Every key a job's history can be under, from whichever spelling the caller holds.
+ *
+ * The canonicaliser runs one way: it turns the schedule's `seller-ledger-repair` into the record's
+ * `seller_ledger_repair`, and nothing turns it back - the hyphen it removed is gone. So a caller
+ * holding the recorded id cannot reconstruct the schedule's spelling, and reading only the id it was
+ * given plus the canonical form leaves every run written under the schedule's name invisible. That is
+ * the same defect as the last-run lookup's, one layer out: a history whose completeness depends on
+ * which key the caller happens to hold (row 2106).
+ *
+ * The registry is the only place that knows both spellings at once, so it is read here rather than
+ * pushed onto the caller. A call site that passed both names would fix today's caller and reopen the
+ * class for the next one; resolving it inside the read fixes it for every caller, including the ones
+ * that do not know a second spelling exists.
+ */
+const historyKeysOf = async (jobId: string): Promise<string[]> => {
+  const canonical = canonicalJobId(jobId);
+  const keys = new Set<string>([canonical, jobId]);
+  const fields = (await redis.hgetall(REGISTRY_KEY)) ?? {};
+  for (const raw of Object.values(fields)) {
+    let specs: JobSpec[];
+    try {
+      specs = JSON.parse(raw as string) as JobSpec[];
+    } catch {
+      continue;
+    }
+    for (const spec of Array.isArray(specs) ? specs : []) {
+      if (!spec?.name) continue;
+      if (canonicalJobId(spec.name) === canonical) keys.add(spec.name);
+    }
+  }
+  return [...keys];
+};
+
+/**
  * A job's history, read the way its last run is read.
  *
  * `getLastRunOfSchedule` above reads both spellings of a job's name, because the same job is
@@ -265,14 +299,18 @@ export const getLastJobRun = async (jobId: string): Promise<JobRun | null> => {
  * the run's own facts, because the two keys can hold the same run after a write that predates the
  * canonicalising writer.
  *
+ * The key set is resolved from the job itself - the id given, its canonical form, and any spelling
+ * the registry publishes for the same job - rather than from what the caller happened to hold. A
+ * caller holding the recorded id cannot name the schedule's spelling, so a read that took only its
+ * argument plus the canonical form was complete only for the callers that held the right one.
+ *
  * A throw is reported rather than collapsed into an empty list: `[]` means the job never ran, and a
  * Redis failure is not that. Callers that cannot tell the two apart say `0%` success over runs that
  * exist, which is the reassuring answer this module was built to remove.
  */
 export const readJobHistory = async (jobId: string): Promise<JobHistoryRead> => {
-  const canonical = canonicalJobId(jobId);
-  const keys = canonical === jobId ? [canonical] : [canonical, jobId];
   try {
+    const keys = await historyKeysOf(jobId);
     const lists = await Promise.all(keys.map((key) => redis.lrange(historyKey(key), 0, HISTORY_LENGTH - 1)));
     const seen = new Set<string>();
     const runs: JobRun[] = [];

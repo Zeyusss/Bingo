@@ -16,6 +16,9 @@ const mockRedis = {
   get: jest.fn(),
   sismember: jest.fn(),
   lrange: jest.fn(),
+  // The history read asks the registry for the spellings a job is published under, because a caller
+  // holding the recorded id cannot name the schedule's spelling itself (row 2106).
+  hgetall: jest.fn(),
 };
 
 jest.mock("@packages/libs/redis", () => ({
@@ -41,6 +44,7 @@ beforeEach(() => {
   mockRedis.get.mockResolvedValue(null);
   mockRedis.sismember.mockResolvedValue(0);
   mockRedis.lrange.mockResolvedValue([]);
+  mockRedis.hgetall.mockResolvedValue({});
 });
 
 describe("a job's two names", () => {
@@ -120,5 +124,72 @@ describe("a job's history, under either name", () => {
     const read = await readJobHistory("seller_ledger_repair");
 
     expect(read).toEqual({ runs: [], readFailed: true });
+  });
+});
+
+// Row 2106: the history union was only as wide as the spelling the caller held.
+//
+// `readJobHistory` read the id it was given and that id's canonical form. For a job that is still
+// registered, the controller passes the row's recorded id, so the schedule's hyphenated spelling was
+// never read - and the canonicaliser only runs one way, so the caller could not have supplied it.
+// A run recorded under the schedule's name was invisible, which is the same defect the last-run
+// lookup had, one layer out.
+//
+// The fix resolves the key set from the job rather than from the caller: the id given, its canonical
+// form, and every spelling the registry publishes for the same job. These drive the read with a
+// registry and a history key in the spelling the caller does not hold.
+describe("a job's history under every spelling it has", () => {
+  const registry = (names: string[]) => ({
+    "order-service": JSON.stringify(names.map((name) => ({ name, expression: "*/5 * * * *" }))),
+  });
+
+  it("finds a run recorded under the schedule's spelling when the caller holds the recorded id", async () => {
+    mockRedis.hgetall.mockResolvedValue(registry(["seller-ledger-repair"]));
+    mockRedis.lrange.mockImplementation(async (key: string) =>
+      key === "cron:history:seller-ledger-repair" ? [JSON.stringify(run)] : [],
+    );
+
+    const read = await readJobHistory("seller_ledger_repair");
+    expect(read.readFailed).toBe(false);
+    expect(read.runs).toEqual([run]);
+  });
+
+  it("still finds a run recorded under the recorded id when the caller holds the schedule's name", async () => {
+    mockRedis.hgetall.mockResolvedValue(registry(["seller-ledger-repair"]));
+    mockRedis.lrange.mockImplementation(async (key: string) =>
+      key === "cron:history:seller_ledger_repair" ? [JSON.stringify(run)] : [],
+    );
+
+    const read = await readJobHistory("seller-ledger-repair");
+    expect(read.runs).toEqual([run]);
+  });
+
+  it("returns one run when the same run is held under all three keys", async () => {
+    mockRedis.hgetall.mockResolvedValue(registry(["seller-ledger-repair"]));
+    mockRedis.lrange.mockResolvedValue([JSON.stringify(run)]);
+
+    const read = await readJobHistory("seller_ledger_repair");
+    expect(read.runs).toEqual([run]);
+  });
+
+  it("reports a failed read when the registry cannot be read, rather than half a history", async () => {
+    mockRedis.hgetall.mockRejectedValue(new Error("Connection is closed."));
+    mockRedis.lrange.mockResolvedValue([JSON.stringify(run)]);
+
+    const read = await readJobHistory("seller_ledger_repair");
+    // Half a history presented as a history is worse than a refusal: the caller would show one run
+    // and call the job quiet. The module's rule, applied to the key set as well as to the lists.
+    expect(read).toEqual({ runs: [], readFailed: true });
+  });
+
+  it("asks the registry only for the job it was given", async () => {
+    mockRedis.hgetall.mockResolvedValue(registry(["seller-ledger-repair", "case-sweep"]));
+    mockRedis.lrange.mockResolvedValue([]);
+
+    await readJobHistory("seller_ledger_repair");
+    const keys = mockRedis.lrange.mock.calls.map((call) => call[0]);
+    expect(keys).toContain("cron:history:seller-ledger-repair");
+    expect(keys).toContain("cron:history:seller_ledger_repair");
+    expect(keys).not.toContain("cron:history:case-sweep");
   });
 });
