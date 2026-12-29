@@ -21,6 +21,7 @@
 // carries, so the release reports nothing to release and the reservation stays. That is
 // the case that reds if this ever moves to a post-write read.
 import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+import { expectColumnWriteRidesAnAppend } from "../helpers/column-write-rides-an-append";
 import { guardSharedDouble } from "../helpers/shared-double-guard";
 
 jest.mock("@packages/libs/prisma", () => ({
@@ -330,8 +331,13 @@ const closeOnce = async (
 
 describe("the lost chargeback close, on a hand refund still held as a reservation", () => {
   it("ends the reservation and leaves only money that moved recorded as refunded", async () => {
-    const { row, body, status } = await closeOnce(reservationOrder());
+    const { row, body, status, tx } = await closeOnce(reservationOrder());
     expect(status).toBe(200);
+    // The reservation comes off in the same transaction as the event that records the money it took
+    // off: the column write carries `refundedMinor` 0, the release moved 8000 off it, and the
+    // `refund_released` append on the same handle carries that 8000. The figure is the claim - an
+    // append that merely happened on the transaction is not this write's event.
+    expectColumnWriteRidesAnAppend(tx, { figureMinor: 8000 });
     expect(row.refundStatus).toBeNull();
     expect(row.refundOwedMinor).toBeNull();
     expect(row.refundSettledBaseMinor).toBeNull();

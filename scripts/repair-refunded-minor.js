@@ -40,6 +40,14 @@
 // a shop's reported revenue is a different approval on the same field with the same readers, and
 // two directions in one script is how a person runs the second half without reading it.
 //
+// The one writer of `refundedMinor` that leaves the order's log untouched, and on purpose. Every
+// other writer moves the column as part of the fact it appends - the append is the account and the
+// column is what has to match it. This pass is the other way round: it writes the column to the
+// fold the log already holds, so there is nothing a new entry could say that the existing entries do
+// not already say, and an entry appended to describe a repair would make the log chase the column it
+// is supposed to be the account for. `refunded-minor-write.ts` names this script for the same
+// reason, and its census line and this paragraph are meant to be read together.
+//
 // Known limits, stated rather than grown here: the read is wider than the population by design
 // (the committed/marker comparison is between two columns, which a Prisma filter cannot make),
 // and it is bounded because the population is refunded rows; there is no batching and no cursor.

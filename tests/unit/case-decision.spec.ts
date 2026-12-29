@@ -12,6 +12,7 @@ import { stripeWebhookOrderPaymentMethod } from "../helpers/stripe-order-payment
 import { walletBalanceOf } from "../../packages/utils/seller-ledger";
 
 import { asTransactionHandle } from "../helpers/interactive-transaction-fixture";
+import { expectColumnWriteRidesAnAppend } from "../helpers/column-write-rides-an-append";
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 
@@ -1125,6 +1126,9 @@ describe("cash writes no ledger row until an admin settles it", () => {
     prisma.__tx.orders.findUnique.mockResolvedValue({ refundedMinor: 80_00, shopId: "shop-1" });
     const result = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
     expect(result).toEqual({ ok: true });
+    // The settle's column write and the event that records the money ride one transaction: the
+    // write names 80.00 and the `refund_settled` append on the same handle carries that 80.00.
+    expectColumnWriteRidesAnAppend(prisma.__tx, { figureMinor: 80_00 });
     // Settling does not ADD to refundedMinor - the decision already held it - and since the
     // settle stopped counting the reservation on top of what the provider had already settled,
     // it names the figure explicitly. On this row nothing settled before the decision, so the
@@ -1518,6 +1522,10 @@ describe("a cash refund holds its amount from the decision", () => {
     }));
 
     const settled = await settleManualRefund({ caseId: "case-1", adminId: "admin-1", reference: "vodafone-1" });
+    // The cash arm's release and the event that records the money ride one transaction: the
+    // release moves 4000 off the column and the `refund_released` append on the same handle carries
+    // that 4000. The settle's own 6000 is a second append and does not stand in for this one.
+    expectColumnWriteRidesAnAppend(prisma.__tx, { figureMinor: 4_000 });
 
     expect(settled).toEqual({ ok: true });
     const clear = prisma.__tx.orders.updateMany.mock.calls.filter(

@@ -1,3 +1,4 @@
+import { expectColumnWriteRidesAnAppend } from "../helpers/column-write-rides-an-append";
 // Rows 206/215: the one action that clears a reconciliation stamp.
 //
 // A paid order whose units were already given back is stamped by the webhook
@@ -514,6 +515,10 @@ describe("clearing a reconciliation stamp", () => {
     expect(recorded).toHaveLength(1);
     expect(recorded[0].data).toMatchObject({ amountMinor: 10000 });
     // The log's sum is the column's figure: the 20000 it already carried plus this write's 10000.
+    // The clear's column write and the event that records the money ride one transaction: the
+    // row's figure goes to 30000, the movement this clear made is 10000, and the `refund_settled`
+    // append on the same handle carries that 10000 - the increment, which is this case's claim.
+    expectColumnWriteRidesAnAppend(db, { figureMinor: 10_000 });
     const written = db.orders.updateMany.mock.calls[0][0].data.refundedMinor;
     expect(written).toBe(30000);
     expect(recorded[0].data.amountMinor + 20000).toBe(written);

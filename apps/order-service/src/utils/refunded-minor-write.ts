@@ -35,7 +35,10 @@ import { sameNumberAsRead } from "./order-refund-record";
 //     with it and the claim its `where` carries is the read it made moments earlier in the same
 //     script, which this writer cannot reproduce from inside a caller's transaction. It is named
 //     here because a census of the column found it and this list did not: a list that reads as
-//     complete and is not is worse than no list.
+//     complete and is not is worse than no list. It is also the only writer of this column that
+//     leaves the order's log untouched, and the reason is in its own header: it writes the column to
+//     the fold the log already holds, so a new entry would have nothing to say that the existing
+//     entries do not.
 //   - Cannot route yet, because the claim it writes under was read BEFORE the transaction opened:
 //     `settlePendingRefund`'s two writes in `settle-pending-refund.ts` - the hand-off's
 //     `refundedMinor: committedFigureMinor` and the cash arm's `refundedMinor: manualFigureMinor` -
