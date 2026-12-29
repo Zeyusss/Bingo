@@ -317,11 +317,48 @@ const assertNever = (value: never): never => {
 const UNATTRIBUTED_REFUND_SENTENCE =
   "A refund was recorded on this order without an amount, so how much came back is not shown here.";
 
+/**
+ * A figure the page can stand behind, or the app's own words for one it cannot.
+ *
+ * "Can I print this figure" is a presentation question and this block is where the figure is
+ * printed, so the rule lives here rather than in `currency`, which keeps the conversion.
+ *
+ * Three facts, three answers:
+ *   absent      the row carries nothing - the dash, the app's word for "there is nothing here". A
+ *               figure that was never set is not a figure that could not be read, and the sentence
+ *               would tell a buyer we failed to read a total the row does not carry.
+ *   unreadable  the figure exists and its cents are not real: `Number.isSafeInteger(Math.round(
+ *               amount * 100))` is false once a double can no longer hold the piastre, so a total one
+ *               piastre off would print as its neighbour. 1e308 is the filed case - the formatter
+ *               would print all 309 digits of it.
+ *   exact       everything else, including a legitimate seven-figure total. The guard is on the
+ *               figure being formattable, not on the total being large.
+ *
+ * The dash is written here rather than imported because the order-page specs mock this module's
+ * dependency with a partial factory, which exposes exactly what it lists; a name imported from
+ * `currency` is undefined under those mocks. `buyer-money-block.spec.ts` pins the character against
+ * `MISSING_AMOUNT`, so the two cannot drift.
+ */
+const MISSING_FIGURE = "\u2014";
+
+// No "just now": the test that reaches this is a pure test of the stored value, so there is no
+// transient case behind it, and waiting would never produce the figure.
+const UNREADABLE_FIGURE = "We could not read this figure.";
+
+const figure = (value: number | string | null | undefined): string => {
+  if (value === null || value === undefined || value === "") return MISSING_FIGURE;
+  const amount = Number(value);
+  if (!Number.isFinite(amount) || !Number.isSafeInteger(Math.round(amount * 100))) {
+    return UNREADABLE_FIGURE;
+  }
+  return formatEgp(value);
+};
+
 export const buyerMoneyBlockOf = (row: BuyerMoneyRow, view: RefundView): BuyerMoneyBlock => {
   const cost: BuyerMoneyLine = {
     kind: "cost",
     label: orderTotalLabel(row, row.paid),
-    value: formatEgp(row.total),
+    value: figure(row.total),
     method: paymentMethodWordOf(row.paymentMethod),
   };
 
@@ -356,7 +393,7 @@ export const buyerMoneyBlockOf = (row: BuyerMoneyRow, view: RefundView): BuyerMo
   /** Line 2: only the money that actually moved, and only when a figure says any did. */
   const returnedLines = (minor: number | null): BuyerMoneyLine[] =>
     !settlementIsTheOrdersNotTheBuyers && minor !== null && minor > 0
-      ? [{ kind: "returned", label: BUYER_MONEY_LABEL.returned, value: formatEgp(minor / 100) }]
+      ? [{ kind: "returned", label: BUYER_MONEY_LABEL.returned, value: figure(minor / 100) }]
       : [];
 
   /**
@@ -386,7 +423,7 @@ export const buyerMoneyBlockOf = (row: BuyerMoneyRow, view: RefundView): BuyerMo
     }
     const outstanding = committedMinor - (settledMinor ?? 0);
     return outstanding > 0
-      ? [{ kind: "owed", label: BUYER_MONEY_LABEL.owed, value: formatEgp(outstanding / 100) }]
+      ? [{ kind: "owed", label: BUYER_MONEY_LABEL.owed, value: figure(outstanding / 100) }]
       : [];
   };
 
@@ -416,7 +453,7 @@ export const buyerMoneyBlockOf = (row: BuyerMoneyRow, view: RefundView): BuyerMo
         {
           kind: "remaining",
           label: BUYER_MONEY_LABEL.remainingWithShop,
-          value: formatEgp((totalMinor - settled) / 100),
+          value: figure((totalMinor - settled) / 100),
         },
       ];
     }
@@ -427,7 +464,7 @@ export const buyerMoneyBlockOf = (row: BuyerMoneyRow, view: RefundView): BuyerMo
       {
         kind: "remaining",
         label: owedWord,
-        value: formatEgp((committedMinor - settled) / 100),
+        value: figure((committedMinor - settled) / 100),
       },
     ];
   };

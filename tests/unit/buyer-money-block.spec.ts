@@ -14,6 +14,7 @@ import {
   BUYER_MONEY_LABEL,
   buyerMoneyBlockOf,
   refundStatusInForce,
+  type BuyerMoneyLine,
   type BuyerMoneyRow,
 } from "@packages/utils/buyer-money-block";
 import {
@@ -23,6 +24,7 @@ import {
   UNVERIFIED_DISPUTE_STAMP,
 } from "@packages/utils/refund-copy";
 import { REFUND_UNVERIFIED_SENTENCE } from "@packages/utils/refund-copy";
+import { MISSING_AMOUNT } from "@packages/utils/currency";
 import type { RefundView } from "@packages/utils/refund-status";
 
 /** A paid card order worth 500.00 EGP, before any one refund fact is added to it. */
@@ -38,6 +40,19 @@ const row = (over: Partial<BuyerMoneyRow> = {}): BuyerMoneyRow => ({
 });
 
 const SILENT: RefundView = { kind: "silent" };
+
+/**
+ * The cost line, narrowed by its kind rather than cast.
+ *
+ * `BuyerMoneyLine` is a union and one arm has no `value`, so reading `.value` off `lines[0]` does not
+ * compile - and a cast would make the compiler agree while telling the reader nothing. The kind is
+ * the discriminant the union already has, so the case narrows with it.
+ */
+const costLineOf = (block: { lines: BuyerMoneyLine[] }) => {
+  const line = block.lines.find((entry) => entry.kind === "cost");
+  if (line?.kind !== "cost") throw new Error("the block has no cost line");
+  return line;
+};
 
 it("names the method on a settled, refunded order that has nothing else to say", () => {
   // C5. This is the row the block was built for: the whole payment came back, so the refund
@@ -145,6 +160,62 @@ it("never puts a sentence where a figure belongs", () => {
     expect(line.value).not.toContain("We have not been able");
   }
   expect(block.sentence).toBe("We have not been able to confirm this refund yet.");
+});
+
+it("writes the dash the currency module defines, so the two cannot drift", () => {
+  // The block owns the dash rather than importing it, because the order-page specs mock the currency
+  // module with a partial factory and an imported name is undefined under those mocks. This is the
+  // case that keeps the copy honest.
+  const block = buyerMoneyBlockOf(row({ total: null }), { kind: "silent" });
+  expect(costLineOf(block).value).toBe(MISSING_AMOUNT);
+});
+
+it("shows the dash for a total that is absent, and the words only for one that cannot be priced", () => {
+  // Three facts, three answers, and the branch that changed is the one the case above does not reach:
+  // a total that was never set is missing, not unreadable. `currency.ts` says why the dash exists -
+  // "A price that is missing or unreadable shows a dash" - and a sentence here would tell a buyer we
+  // failed to read a figure the row simply does not carry.
+  // `null` and `undefined` are what the row's own type allows (`total?: number | null`); `""` is not
+  // reachable through it, and pinning a state the type forbids would be a case for a lie. The block
+  // still answers the dash for it, because a row written outside the service can carry it.
+  for (const absent of [null, undefined] as const) {
+    const block = buyerMoneyBlockOf(row({ total: absent }), { kind: "silent" });
+    expect(block.lines[0]).toEqual({
+      kind: "cost",
+      label: "Total Paid:",
+      value: "\u2014",
+      method: "Credit Card",
+    });
+  }
+
+  const unreadable = buyerMoneyBlockOf(row({ total: 1e308 }), { kind: "silent" });
+  expect(costLineOf(unreadable).value).toBe("We could not read this figure.");
+
+  const large = buyerMoneyBlockOf(row({ total: 1_000_000 }), { kind: "silent" });
+  expect(costLineOf(large).value).toBe("1,000,000.00 EGP");
+});
+
+it("says the total could not be read rather than printing 309 digits", () => {
+  // The figure a buyer was shown: an order whose total is 1e308 is a readable double that cannot be
+  // priced, and the formatter printed every digit of it. The guard is on the figure being formattable,
+  // not on the total being large, so the second half of this case is a legitimate large total that
+  // must still print.
+  const unpriced = buyerMoneyBlockOf(row({ total: 1e308 }), { kind: "silent" });
+  expect(unpriced.lines[0]).toEqual({
+    kind: "cost",
+    label: "Total Paid:",
+    value: "We could not read this figure.",
+    method: "Credit Card",
+  });
+  expect(JSON.stringify(unpriced.lines)).not.toContain("0000000000000");
+
+  const large = buyerMoneyBlockOf(row({ total: 1_000_000 }), { kind: "silent" });
+  expect(large.lines[0]).toEqual({
+    kind: "cost",
+    label: "Total Paid:",
+    value: "1,000,000.00 EGP",
+    method: "Credit Card",
+  });
 });
 
 it("says amount not priced rather than printing a zero for an unpriced commitment", () => {
