@@ -136,6 +136,16 @@ describe("resending an order's confirmation", () => {
   it("answers 404 for an order that is not there, or not an id", async () => {
     db.orders.findUnique.mockResolvedValue(null);
     expect((await run()).res.status).toHaveBeenCalledWith(404);
-    expect((await run("not-an-id")).res.status).toHaveBeenCalledWith(404);
+
+    // The malformed id is the half that has to be pinned harder. The same 404 and the same sentence
+    // are what a missing order answers, so a status-only assertion passes with the guard moved below
+    // the read - the handler would query the store for an id that cannot exist and answer 404 for a
+    // different reason. The read count is the assertion that tells the two apart, and the count the
+    // first run made is cleared so this is about the malformed run alone.
+    db.orders.findUnique.mockClear();
+    const { res } = await run("not-an-id");
+    expect(res.status).toHaveBeenCalledWith(404);
+    expect(String(res.json.mock.calls[0][0].message)).toBe("Order not found.");
+    expect(db.orders.findUnique).not.toHaveBeenCalled();
   });
 });
