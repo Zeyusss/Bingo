@@ -11,7 +11,24 @@
 // The source is `.github/workflows/ci.yml`, job `main`. A step is selected when any line of its
 // `run:` invokes `node` on a path under `scripts/`, whatever comes before it - an inline
 // environment assignment, a heap flag, both. 37 of the job's 47 steps are selected at the head this
-// was cut against, and the other ten are not scripts at all (they start jest, nx or tsc directly).
+// was cut against. The other ten are printed by name at the end of every run, with the reason each
+// one is outside the population. This paragraph does not enumerate them, and an earlier version did:
+// it named four and said "the rest", and the three it left out - the Prisma-client probe, `npx nx
+// affected -t build` and `npx nx affected -t test` - are in the output a reader compares it against.
+// The list is the enumeration. A sentence beside it that re-lists it is a second place for the count
+// to go wrong, and it went wrong on the first review.
+//
+// `--only` narrows what runs and is accounted for on its own line, so the reader's arithmetic
+// (selected + filtered + unselected = the job's steps) closes under a filter too. The first version of
+// this list did not print it, and a reviewer's finding was exact: under `--only` the header said
+// "1 selected" beside "10 of the main job's 47 steps were NOT selected", which adds to a job of 11.
+//
+// That list is not decoration. A step this tool selects and cannot run prints a SKIP with its
+// reason; a step it never selects used to print nothing at all, so a row of 33 PASS read as "the
+// job's gates passed" while the unit suite - the step that judges the whole spec tree - was not in the row
+// and was not named anywhere. On 2026-12-29 that gap was found by reading the workflow against this
+// tool's output rather than by a red, and a silent omission is the one failure this tool exists to
+// prevent.
 //
 // Selected is not the same as runnable, and the difference is printed rather than dropped:
 //
@@ -120,16 +137,55 @@ const isPlainCommand = (line) => {
 };
 
 const lines = (run) => run.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
-const steps = main.steps
-  .map((step, index) => ({
-    index,
-    name: String(step.name ?? "").trim(),
-    run: String(step.run ?? "").trim(),
-    condition: typeof step.if === "string" ? step.if.trim() : "",
-  }))
-  .filter((step) => lines(step.run).some(invokesScript));
+const allSteps = main.steps.map((step, index) => ({
+  index,
+  name: String(step.name ?? "").trim(),
+  run: String(step.run ?? "").trim(),
+  uses: String(step.uses ?? "").trim(),
+  condition: typeof step.if === "string" ? step.if.trim() : "",
+}));
+const runsScript = (step) => lines(step.run).some(invokesScript);
+const steps = allSteps.filter(runsScript);
+const unselected = allSteps.filter((step) => !runsScript(step));
+
+// A step outside the population is named the way a reader would look for it: its name, or the
+// command it runs when the workflow left it unnamed. `actions/checkout@v4` has no name and no run
+// block, and printing "step 1" for it would be the same silent drop in a different costume.
+const labelOf = (step) => step.name || lines(step.run)[0] || step.uses || `step ${step.index + 1}`;
+
+const whyNotSelected = (step) => {
+  if (step.uses) return "a marketplace action, so this box runs nothing for it";
+  const block = lines(step.run);
+  if (block.length === 0) return "it has no run block";
+  if (block.length === 1) return "one command, but not `node` on a script under `scripts/`";
+  return `${block.length} lines of shell, and none of them runs \`node\` on a script (it starts \`${block[0]}\`)`;
+};
+
+const printFiltered = () => {
+  if (filtered === 0) return;
+  console.log(
+    `run-main-gates: ${filtered} of the ${steps.length} steps this tool selects were not run: ` +
+      `\`--only "${only}"\` filtered them out.`,
+  );
+};
+
+const printUnselected = () => {
+  if (unselected.length === 0) return;
+  console.log(
+    `\nrun-main-gates: ${unselected.length} of the main job's ${allSteps.length} steps were NOT selected, ` +
+      "so nothing here judged them:",
+  );
+  for (const step of unselected) {
+    console.log(`  not selected  step ${step.index + 1}  ${labelOf(step)} - ${whyNotSelected(step)}`);
+  }
+};
 
 const selected = only ? steps.filter((step) => step.name.toLowerCase().includes(only.toLowerCase())) : steps;
+// `--only` shrinks the population this tool runs. It must not shrink the accounting: a reader who adds
+// the summary's "N selected" to the unselected list's "K of the job's T steps" gets a job of N + K, and
+// under a filter that is a job of 11 out of 47. The filtered steps are named by their count here so the
+// arithmetic closes, and the case beside this file asserts the sum rather than trusting the sentence.
+const filtered = steps.length - selected.length;
 if (selected.length === 0) {
   console.error(
     `run-main-gates: selected no step${only ? ` for --only "${only}"` : ""} out of ${steps.length} in the main job. ` +
@@ -140,6 +196,8 @@ if (selected.length === 0) {
 if (argv.includes("--list")) {
   for (const step of selected) console.log(`${step.name}\n    ${step.run}`);
   console.log(`\n${selected.length} step(s) selected from the main job`);
+  printFiltered();
+  printUnselected();
   process.exit(0);
 }
 
@@ -227,4 +285,6 @@ console.log(
     (skipped ? `, ${skipped} not run and named above` : "") +
     ".",
 );
+printFiltered();
+printUnselected();
 process.exit(failed === 0 ? 0 : 1);
