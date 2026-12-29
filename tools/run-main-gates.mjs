@@ -157,7 +157,17 @@ const artifactOf = (run) => {
 const reasonOf = (step) => {
   if (step.condition && step.condition !== "always()") return `CI runs it only when ${step.condition}`;
   const block = lines(step.run);
-  if (!block.every((line) => isPlainCommand(line))) return "its run block does more than one node scripts command";
+  if (!block.every((line) => isPlainCommand(line))) {
+    // The reason names what failed rather than a cause it has not measured. The sentence used to say
+    // "more than one node scripts command" for both shapes, and the step it fired on is a six-line
+    // shell script whose commands are `npx` - neither "node scripts" nor "more than one command" in
+    // the sense the sentence implied.
+    if (block.length > 1) return `its run block is ${block.length} lines of shell, not one command`;
+    const separator = block[0].match(SEPARATORS);
+    return separator
+      ? `its run block is one line carrying shell syntax (\`${separator[0]}\`), so it is more than one command`
+      : "its run block is not one node scripts command";
+  }
   if (/scripts\/typecheck-/.test(step.run)) return "a type gate: run the type-check commands in docs/gates-before-a-cut.md";
   const artifact = artifactOf(step.run);
   if (artifact && !existsSync(join(root, artifact)) && !existsSync(artifact)) {
