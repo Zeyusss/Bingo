@@ -30,7 +30,7 @@ jest.mock("@packages/libs/redis", () => ({
 }));
 jest.mock("@packages/libs/prisma", () => {
   const client: any = {
-    orders: { findMany: jest.fn(), findFirst: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
+    orders: { findMany: jest.fn(), findFirst: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
     order_events: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     order_cases: { findMany: jest.fn() },
@@ -116,6 +116,12 @@ const orderWrites = () =>
 beforeEach(() => {
   jest.clearAllMocks();
   db.orders.updateMany.mockResolvedValue({ count: 1 });
+  // The arm asks which orders name the refund before it lowers anything (row
+  // todo-01MA25Y7EWQEKJPA4XJ512K0MA), and asks whether one of them already carries the tombstone
+  // when none does. The cases that are not about the population say "none" to both, which is the
+  // single-order shape they were written for.
+  db.orders.findMany.mockResolvedValue([]);
+  db.orders.count.mockResolvedValue(0);
   cache.get.mockResolvedValue(null);
   cache.set.mockResolvedValue("OK");
 });
@@ -157,6 +163,8 @@ describe("a refund the provider reports as failed after it was counted as settle
     });
     const said = (logger as any).warning.mock.calls.map((c: any[]) => String(c[0])).join(" ");
     expect(said).toContain("re_1");
+    // The delta and the result, both: the entry this order counted came off, and the figure it
+    // records now follows from it.
     expect(said).toContain("no longer counts 10000 minor units as settled");
     // The event is acknowledged as processed, so a redelivery is a no-op at the claim.
     expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_refund.failed", "processed", "EX", 86400);
@@ -197,6 +205,115 @@ describe("a refund the provider reports as failed after it was counted as settle
     expect(res.status).toHaveBeenCalledWith(200);
     expect(db.orders.findUnique).not.toHaveBeenCalled();
     expect(orderWrites()).toHaveLength(0);
+  });
+});
+
+describe("a refund whose money sits on more than one order", () => {
+  it("lowers every order whose entries name it, each by its own entry's amount", async () => {
+    // One provider refund, two orders. The metadata names only o1 - processRefund stamps one id -
+    // and the refund's own amount (16,000) is the sum of what the two orders counted, so an arm
+    // that lowered by the payload's figure would take 16,000 off each of them.
+    db.orders.findMany.mockResolvedValue([{ id: "o1" }, { id: "o2" }]);
+    // The caller reads a sibling's own entries before it lowers it: an order that names the refund
+    // and records no entry for it cannot have its share priced, so it is paged rather than lowered.
+    db.orders.findFirst.mockResolvedValue({
+      refundSettledMovements: [
+        { refundId: "re_1", amountMinor: 6_000, landedMinor: 6_000, paymentIntentId: null },
+      ],
+    });
+    db.orders.findUnique.mockImplementation(async ({ where }: any) =>
+      where.id === "o1"
+        ? {
+            refundSettledMinor: 30_000,
+            refundSettledIds: ["re_1"],
+            refundSettledMovements: [
+              { refundId: "re_1", amountMinor: 10_000, landedMinor: 10_000, paymentIntentId: null },
+            ],
+            refundFailedIds: [],
+          }
+        : {
+            refundSettledMinor: 25_000,
+            refundSettledIds: ["re_1"],
+            refundSettledMovements: [
+              { refundId: "re_1", amountMinor: 6_000, landedMinor: 6_000, paymentIntentId: null },
+            ],
+            refundFailedIds: [],
+          },
+    );
+
+    const res = await deliver("refund.failed", refund({ amount: 16_000 }));
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    // The query that is the population: the id on the order's own list, narrowed by the payment
+    // when the payload names one.
+    // The id alone, with no payment filter: `orders.paymentIntentId` is nullable, and the order this
+    // row exists to find is the one whose own column is blank while its entries name the refund. A
+    // narrowing here would drop exactly the silent sibling, so the query is pinned without one.
+    expect(db.orders.findMany).toHaveBeenCalledWith({
+      where: { refundSettledIds: { has: "re_1" } },
+      select: { id: true },
+      orderBy: { id: "asc" },
+    });
+    const writes = orderWrites();
+    expect(writes).toHaveLength(2);
+    const byOrder = Object.fromEntries(writes.map((write: any) => [write.where.id, write]));
+    // o2 is the order the metadata never names, and it is the one this row is about: before the
+    // fix it kept counting 6,000 as settled for ever.
+    expect(byOrder.o1.data.refundSettledMinor).toBe(20_000);
+    expect(byOrder.o2.data.refundSettledMinor).toBe(19_000);
+    // Each carries the tombstone in the same write as the figure, so a redelivery finds the id and
+    // does nothing on both.
+    expect(byOrder.o1.data.refundFailedIds).toEqual({ push: "re_1" });
+    expect(byOrder.o2.data.refundFailedIds).toEqual({ push: "re_1" });
+    // The figure the release RETURNS, per order, in the log line: it comes from a different
+    // expression than the writes above, so pinning only the writes would leave a wrong
+    // `releasedMinor` green on exactly the path this row is about.
+    const said = (logger as any).warning.mock.calls.map((c: any[]) => String(c[0])).join(" ");
+    expect(said).toContain("order o1 no longer counts 10000 minor units as settled");
+    expect(said).toContain("order o2 no longer counts 6000 minor units as settled");
+  });
+
+  it("refuses a sibling whose row names the refund but records no entry for it, rather than lowering it by the whole refund", async () => {
+    // The legacy shape: the id is on the order's list, the movements column has no entry, and the
+    // row is not the one the failure names. The only figure left to release is the refund's own,
+    // which on a refund that spans orders is nobody's share - so it is refused and paged, not
+    // written. Before the population widened this shape was harmless: the only order it could reach
+    // was the one the event named.
+    db.orders.findMany.mockResolvedValue([{ id: "o1" }, { id: "o2" }]);
+    db.orders.findFirst.mockResolvedValue({ refundSettledMovements: [] });
+    db.orders.findUnique.mockImplementation(async ({ where }: any) =>
+      where.id === "o1"
+        ? {
+            refundSettledMinor: 30_000,
+            refundSettledIds: ["re_1"],
+            refundSettledMovements: [
+              { refundId: "re_1", amountMinor: 10_000, landedMinor: 10_000, paymentIntentId: null },
+            ],
+            refundFailedIds: [],
+          }
+        : { refundSettledMinor: 25_000, refundSettledIds: ["re_1"], refundFailedIds: [] },
+    );
+
+    await deliver("refund.failed", refund({ amount: 16_000 }));
+
+    const writes = orderWrites();
+    expect(writes).toHaveLength(1);
+    expect(writes[0].where.id).toBe("o1");
+    expect(writes[0].data.refundSettledMinor).toBe(20_000);
+    const said = (logger as any).warning.mock.calls.map((c: any[]) => String(c[0])).join(" ");
+    expect(said).toContain("order o2 names it without recording what it counted for it");
+  });
+
+  it("pages with the payment, the refund and the amount when no order's entries name it", async () => {
+    db.orders.findMany.mockResolvedValue([]);
+    db.orders.count.mockResolvedValue(0);
+
+    await deliver("refund.failed", refund({ metadata: {}, payment_intent: "pi_9" }));
+
+    const said = (logger as any).warning.mock.calls.map((c: any[]) => String(c[0])).join(" ");
+    expect(said).toContain("re_1");
+    expect(said).toContain("pi_9");
+    expect(said).toContain("10000");
   });
 });
 
