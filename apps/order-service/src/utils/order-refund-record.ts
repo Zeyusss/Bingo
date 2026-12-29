@@ -735,7 +735,7 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
   paymentIntentId?: string | null;
   now?: Date;
 }): Promise<
-  | { ok: true; settledMinor: number }
+  | { ok: true; settledMinor: number; releasedMinor: number }
   | { ok: false; reason: "nothing_to_release" }
   | {
       ok: false;
@@ -958,7 +958,15 @@ export const lowerSettledMarkerForFailedRefund = async (input: {
       refundId: input.refundId,
     },
   });
-  return { ok: true, settledMinor: lowered };
+  // Both figures, because a caller that says what happened has to say what changed to get there:
+  // a line that prints only the new marker cannot show an over- or under-release.
+  //
+  // `releasedMinor` is what the row actually lost, `marker - lowered`, and NOT the amount this call
+  // asked to take off. The two differ exactly where the clamp bites - a marker smaller than the
+  // entry, which is the disagreement a case decision recording a figure the provider never sent
+  // leaves behind - and there the asking figure would make the caller's line report an over-release
+  // the row did not have, hiding the one shape that field exists to expose.
+  return { ok: true, settledMinor: lowered, releasedMinor: Math.max(0, marker - lowered) };
 };
 
 /**

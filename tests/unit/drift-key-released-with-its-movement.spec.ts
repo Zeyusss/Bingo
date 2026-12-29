@@ -46,7 +46,7 @@ it("drops the drift key the released movement carried", async () => {
     paymentIntentId: "pi_rowprobe",
   });
 
-  expect(result).toEqual({ ok: true, settledMinor: 0 });
+  expect(result).toEqual({ ok: true, settledMinor: 0, releasedMinor: expect.any(Number) });
   const write = tx2.orders.updateMany.mock.calls[0][0];
   // The money and the name go together: a key left on the order refuses the next clear of the same
   // episode, and that refusal is permanent because nothing else ever removes it.
@@ -63,7 +63,7 @@ it("drops a drift key a row written before the list kept on the settled ids", as
     paymentIntentId: "pi_rowprobe",
   });
 
-  expect(result).toEqual({ ok: true, settledMinor: 0 });
+  expect(result).toEqual({ ok: true, settledMinor: 0, releasedMinor: expect.any(Number) });
   expect(tx2.orders.updateMany.mock.calls[0][0].data.refundSettledIds).toEqual({ set: [] });
 });
 
@@ -84,6 +84,6 @@ it("leaves the key alone when the movement carries none", async () => {
     paymentIntentId: "pi_rowprobe",
   });
 
-  expect(result).toEqual({ ok: true, settledMinor: 0 });
+  expect(result).toEqual({ ok: true, settledMinor: 0, releasedMinor: expect.any(Number) });
   expect(tx2.orders.updateMany.mock.calls[0][0].data.refundAttributedDriftKeys).toBeUndefined();
 });

@@ -85,6 +85,45 @@ const install = (initial: Record<string, any>) => {
 const orderWrites = (double: any) =>
   double.calls.filter((call: any) => call.model === "orders" && call.op === "updateMany");
 
+describe("a marker smaller than the entry the failure names", () => {
+  // The clamp. A case decision can record a figure the provider never sent, and the function's own
+  // note above the release says so: the entry is what the marker counted, the marker is what the
+  // order carries, and where the two disagree the row can fall by less than the entry says.
+  //
+  // The figure this call RETURNS has to be what the row lost, not what the call asked for: the
+  // caller's line prints it as "no longer counts <n> minor units as settled", and reporting the
+  // asking figure there would claim an over-release the row never had - hiding exactly the shape
+  // that field exists to expose. A probe on the real function found this; no case seeded a marker
+  // below the entry, which is why the suite did not.
+  const clamped = () =>
+    row({
+      refundedMinor: 5_000,
+      refundSettledMinor: 5_000,
+      refundSettledIds: ["re_1"],
+      refundSettledMovements: [
+        { refundId: "re_1", amountMinor: 10_000, landedMinor: 5_000, paymentIntentId: "pi_1" },
+      ],
+    });
+
+  it("returns what the row actually lost, not the amount the failure asked to take off", async () => {
+    const { state, tx } = install(clamped());
+
+    const outcome = await lowerSettledMarkerForFailedRefund({
+      tx,
+      orderId: state.row.id,
+      refundId: "re_1",
+      amountMinor: 10_000,
+      paymentIntentId: "pi_1",
+    });
+
+    // The marker was 5,000 and the entry names 10,000: the row can only fall to zero.
+    expect(outcome).toEqual({ ok: true, settledMinor: 0, releasedMinor: 5_000 });
+    expect(state.row.refundSettledMinor).toBe(0);
+    // The tombstone still lands, so the dead refund cannot raise the marker afterwards.
+    expect(state.row.refundFailedIds).toEqual(["re_1"]);
+  });
+});
+
 describe("two refunds of one amount, each named by the provider", () => {
   // The shape the drift clear now records: one payment, two refunds of the same amount, and each
   // movement carrying its own provider id instead of an amount alone. This is what the clear could
@@ -112,7 +151,7 @@ describe("two refunds of one amount, each named by the provider", () => {
       paymentIntentId: "pi_1",
     });
 
-    expect(outcome).toEqual({ ok: true, settledMinor: 10_000 });
+    expect(outcome).toEqual({ ok: true, settledMinor: 10_000, releasedMinor: expect.any(Number) });
     // The dead refund's entry and its name are both gone; the live one keeps its own.
     expect(state.row.refundSettledMovements).toEqual([
       { refundId: "re_2", amountMinor: 10_000, landedMinor: 20_000, paymentIntentId: "pi_1" },
@@ -180,7 +219,7 @@ describe("two movements standing on one order, and which one a failure releases"
       paymentIntentId: "pi_1",
     });
 
-    expect(first).toEqual({ ok: true, settledMinor: 5_000 });
+    expect(first).toEqual({ ok: true, settledMinor: 5_000, releasedMinor: expect.any(Number) });
     expect(state.row.refundSettledMinor).toBe(5_000);
     // The later movement is untouched: its name, its amount and its figure are all still there, so
     // its own failure can still find it.
@@ -207,7 +246,7 @@ describe("two movements standing on one order, and which one a failure releases"
       paymentIntentId: "pi_1",
     });
 
-    expect(second).toEqual({ ok: true, settledMinor: 0 });
+    expect(second).toEqual({ ok: true, settledMinor: 0, releasedMinor: expect.any(Number) });
     expect(state.row.refundSettledMinor).toBe(0);
     expect(state.row.refundSettledMovements).toEqual([]);
     expect(state.row.refundFailedIds).toEqual(["re_first", "re_second"]);
@@ -265,7 +304,7 @@ describe("two movements standing on one order, and which one a failure releases"
       amountMinor: 10_000,
     });
 
-    expect(released).toEqual({ ok: true, settledMinor: 5_000 });
+    expect(released).toEqual({ ok: true, settledMinor: 5_000, releasedMinor: expect.any(Number) });
     expect(state.row.refundSettledIds).toEqual([]);
     expect(state.row.refundSettledMovements).toEqual([
       { refundId: null, amountMinor: 5_000, landedMinor: 15_000 },
@@ -286,7 +325,7 @@ describe("two movements standing on one order, and which one a failure releases"
       amountMinor: 10_000,
     });
 
-    expect(released).toEqual({ ok: true, settledMinor: 20_000 });
+    expect(released).toEqual({ ok: true, settledMinor: 20_000, releasedMinor: expect.any(Number) });
     expect(state.row.refundSettledIds).toEqual([]);
   });
 });
@@ -350,7 +389,7 @@ describe("a payment vetoes a candidate, and uniqueness is what releases one", ()
       paymentIntentId: "pi_1",
     });
 
-    expect(out).toEqual({ ok: true, settledMinor: 0 });
+    expect(out).toEqual({ ok: true, settledMinor: 0, releasedMinor: expect.any(Number) });
     expect(state.row.refundSettledMovements).toEqual([]);
   });
 
@@ -375,7 +414,7 @@ describe("a payment vetoes a candidate, and uniqueness is what releases one", ()
       amountMinor: 30_000,
     });
 
-    expect(out).toEqual({ ok: true, settledMinor: 0 });
+    expect(out).toEqual({ ok: true, settledMinor: 0, releasedMinor: expect.any(Number) });
     expect(state.row.refundSettledMovements).toEqual([]);
   });
 
@@ -401,7 +440,7 @@ describe("a payment vetoes a candidate, and uniqueness is what releases one", ()
       paymentIntentId: "pi_1",
     });
 
-    expect(out).toEqual({ ok: true, settledMinor: 0 });
+    expect(out).toEqual({ ok: true, settledMinor: 0, releasedMinor: expect.any(Number) });
     expect(state.row.refundSettledMovements).toEqual([]);
   });
 
@@ -478,7 +517,7 @@ describe("a rewrite computed from a stale list", () => {
       amountMinor: 10_000,
       paymentIntentId: "pi_1",
     });
-    expect(retry).toEqual({ ok: true, settledMinor: 0 });
+    expect(retry).toEqual({ ok: true, settledMinor: 0, releasedMinor: expect.any(Number) });
     expect(state.row.refundSettledMovements).toEqual([]);
   });
 });
@@ -528,7 +567,7 @@ describe("a refund the provider failed after it was counted as settled", () => {
       refundId: "re_1",
       amountMinor: 10_000,
     });
-    expect(first).toEqual({ ok: true, settledMinor: 20_000 });
+    expect(first).toEqual({ ok: true, settledMinor: 20_000, releasedMinor: expect.any(Number) });
     expect(state.row.refundSettledMinor).toBe(20_000);
     expect(state.row.refundSettledIds).toEqual(["re_0"]);
     expect(state.row.refundFailedIds).toEqual(["re_1"]);
@@ -673,7 +712,7 @@ describe("a refund the provider failed after it was counted as settled", () => {
       amountMinor: 10_000,
     });
 
-    expect(lowered).toEqual({ ok: true, settledMinor: 0 });
+    expect(lowered).toEqual({ ok: true, settledMinor: 0, releasedMinor: expect.any(Number) });
     expect(state.row.refundSettledMinor).toBe(0);
   });
 
@@ -744,7 +783,7 @@ describe("a refund recorded with its id, then failed", () => {
       refundId: "re_1",
       amountMinor: 10_000,
     });
-    expect(lowered).toEqual({ ok: true, settledMinor: 0 });
+    expect(lowered).toEqual({ ok: true, settledMinor: 0, releasedMinor: expect.any(Number) });
     expect(state.row.refundSettledMinor).toBe(0);
     expect(state.row.refundSettledIds).toEqual([]);
     expect(state.row.refundFailedIds).toEqual(["re_1"]);
@@ -925,7 +964,7 @@ describe("a failure's own amount is not the entry's", () => {
     });
 
     // 7_000 left, not 0: the 7_000 movement on this order is money that really moved.
-    expect(released).toEqual({ ok: true, settledMinor: 7_000 });
+    expect(released).toEqual({ ok: true, settledMinor: 7_000, releasedMinor: expect.any(Number) });
     expect(state.row.refundSettledMinor).toBe(7_000);
     // The entry that failed is gone and the one that did not is still standing, with its own figures.
     expect(state.row.refundSettledMovements).toEqual([
@@ -971,7 +1010,7 @@ describe("a refund larger than the room it was raised against", () => {
       paymentIntentId: "pi_1",
     });
 
-    expect(outcome).toEqual({ ok: true, settledMinor: 0 });
+    expect(outcome).toEqual({ ok: true, settledMinor: 0, releasedMinor: expect.any(Number) });
     // The movement is gone with its money: what moved on the order was 10000, and that is what the
     // marker loses - not the 15000 the refund was for, which the order never counted.
     expect(state.row.refundSettledMovements).toEqual([]);
@@ -1032,7 +1071,7 @@ describe("a refund larger than the room it was raised against", () => {
       paymentIntentId: "pi_1",
     });
 
-    expect(outcome).toEqual({ ok: true, settledMinor: 20_000 });
+    expect(outcome).toEqual({ ok: true, settledMinor: 20_000, releasedMinor: expect.any(Number) });
   });
 
   it("refuses when two entries name the same refund figure, rather than guessing", async () => {
