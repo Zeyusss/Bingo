@@ -1,0 +1,717 @@
+{
+  "measured_tree": "dfb5486e7a19a59576d271a6ebb21acb42fa3c21",
+  "pass": "citations",
+  "window": 2,
+  "sites": 641,
+  "clean": 517,
+  "findings": [
+    {
+      "file": "apps/admin-ui/src/shared/author-state.ts",
+      "line": 12,
+      "why": "\"packages/libs/user-view.ts:218\" points at \"\", which carries none of `isBlocked`"
+    },
+    {
+      "file": "apps/admin-ui/src/utils/refund-queue.ts",
+      "line": 439,
+      "why": "\"orders.ts:7408\" points at \".filter((order) => order.items.length > 0)\", which carries none of `manual_pending`"
+    },
+    {
+      "file": "apps/order-service/src/controllers/order/cases.ts",
+      "line": 1423,
+      "why": "\"TopBar.tsx:46\" points at \"</Link>\", which carries none of `lg`"
+    },
+    {
+      "file": "apps/order-service/src/controllers/order/cases.ts",
+      "line": 1424,
+      "why": "\"Header.tsx:73\" points at \"aria-label=\\\"Open menu\\\"\", which carries none of `SidebarMobile`"
+    },
+    {
+      "file": "apps/order-service/src/controllers/order/orders.ts",
+      "line": 8143,
+      "why": "\"cases.ts:2712\" points at \"handPayoutOverdueAt: null,\", which carries none of `clearUnattributedRefund`"
+    },
+    {
+      "file": "apps/order-service/src/controllers/order/orders.ts",
+      "line": 8146,
+      "why": "\"seller-ledger-write.ts:1164\" points at \"log: { error: (message: string) => void },\", which carries none of `fundsFrozenAt`"
+    },
+    {
+      "file": "apps/order-service/src/controllers/order/orders.ts",
+      "line": 8198,
+      "why": "\"case-decision.ts:2792\" points at \"let leftManualPendingRefund = false;\", which carries none of `manual_pending`"
+    },
+    {
+      "file": "apps/order-service/src/controllers/order/orders.ts",
+      "line": 11124,
+      "why": "\"order-refund-record.ts:497\" points at \"// The record, except for the figure where the row already carries one.\", which carries none of `recordRefundObligation`"
+    },
+    {
+      "file": "apps/order-service/src/controllers/order/orders.ts",
+      "line": 11370,
+      "why": "\"order-state.ts:493\" points at \"/** The projection of `orders.deliveryStatus`, or null when no event says. */\", which carries none of `applyOrderEvent`"
+    },
+    {
+      "file": "apps/order-service/src/utils/case-decision.ts",
+      "line": 977,
+      "why": "\"orders.ts:5898\" points at \"// One step at a time. Any forward jump used to be allowed, so a seller could\", which carries none of `chargebackLossAbsentWhere`"
+    },
+    {
+      "file": "apps/order-service/src/utils/case-decision.ts",
+      "line": 2155,
+      "why": "\"settle-pending-refund.ts:975\" points at \"const totalMinor = orderTotalMinor(order.total);\", which carries none of `manual`"
+    },
+    {
+      "file": "apps/order-service/src/utils/case-release.ts",
+      "line": 70,
+      "why": "\"orders.ts:2489\" points at \"// ever credits back, which is the loss this event exists to undo. Written\", which carries none of `notIn`"
+    },
+    {
+      "file": "apps/order-service/src/utils/case-release.ts",
+      "line": 610,
+      "why": "\"packages/utils/seller-ledger.ts:45\" points at \"export const SELLER_ENTRY = {\", which carries none of `cod_settlement`"
+    },
+    {
+      "file": "apps/order-service/src/utils/dispute-stamp-sweep.ts",
+      "line": 113,
+      "why": "\"seller-ledger-write.ts:662\" points at \"// order. One key per order could not tell a second chargeback from a redelivery: the\", which carries none of `won`"
+    },
+    {
+      "file": "apps/order-service/src/utils/order-claim-filters.ts",
+      "line": 75,
+      "why": "\"orders.ts:5561\" points at \"? await prisma.products.findMany({\", which carries none of `deliveryStatus`"
+    },
+    {
+      "file": "apps/order-service/src/utils/processRefund.ts",
+      "line": 228,
+      "why": "\"orders.ts:1306\" points at \"return res.status(200).json({ received: true });\", which carries none of `amountMinor`"
+    },
+    {
+      "file": "apps/order-service/src/utils/provider-refund-owned-elsewhere.ts",
+      "line": 130,
+      "why": "\"case-decision.ts:2568\" points at \"// released, so the same decision can be made again.\", which carries none of `statusAsRead`"
+    },
+    {
+      "file": "apps/order-service/src/utils/provider-refund-owned-elsewhere.ts",
+      "line": 236,
+      "why": "\"orders.ts:9440\" points at \"// this append at all: it meets the ledger's own idempotency key\", which carries none of `refundRecordRefusalsOf`"
+    },
+    {
+      "file": "apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page.tsx",
+      "line": 274,
+      "why": "\"packages/utils/seller-ledger.ts:119\" points at \"* The direction, or a refusal.\", which carries none of `ledgerDirectionOf`"
+    },
+    {
+      "file": "apps/seller-ui/src/shared/utils/order-payment-summary.ts",
+      "line": 401,
+      "why": "\"order-refund-record.ts:145\" points at \"export const UNVERIFIED_REFUND_NOTE =\", which carries none of `refundStatus`"
+    },
+    {
+      "file": "apps/seller-ui/src/shared/utils/order-payment-summary.ts",
+      "line": 440,
+      "why": "\"case-decision.ts:705\" points at \"// the order, and it must not add the amount a second time or the order would be\", which carries none of `pending`"
+    },
+    {
+      "file": "apps/seller-ui/src/shared/utils/order-payment-summary.ts",
+      "line": 440,
+      "why": "\"case-release.ts:68\" points at \"* case-decision.ts. The same four statuses are spelled inline at case-decision.ts:640 and\", which carries none of `pending`"
+    },
+    {
+      "file": "apps/seller-ui/src/shared/utils/order-payment-summary.ts",
+      "line": 518,
+      "why": "\"apps/admin-ui/src/utils/refund-queue.ts:201\" points at \"* and a panel saying the system checks for a provider refund would promise a guard that does not\", which carries none of `refundOutstanding`"
+    },
+    {
+      "file": "apps/seller-ui/src/shared/utils/order-payment-summary.ts",
+      "line": 525,
+      "why": "\"case-release.ts:68\" points at \"* case-decision.ts. The same four statuses are spelled inline at case-decision.ts:640 and\", which carries none of `unverified`"
+    },
+    {
+      "file": "packages/utils/cancel-refusal.ts",
+      "line": 156,
+      "why": "\"orders.ts:7840\" points at \"total: totalById.get(String(order.id)) ?? null,\", which carries none of `refundStateRefusesCancel`"
+    },
+    {
+      "file": "packages/utils/order-status.ts",
+      "line": 767,
+      "why": "\"cases.ts:3050\" points at \"// The cap and the marker it is measured from land together, or a later settlement is\", which carries none of `refundOwedMinor`"
+    },
+    {
+      "file": "packages/utils/order-status.ts",
+      "line": 769,
+      "why": "\"cases.ts:3541\" points at \"try {\", which carries none of `clearRefundOwed`"
+    },
+    {
+      "file": "packages/utils/refund-refusal.ts",
+      "line": 18,
+      "why": "\"orders.ts:10317\" points at \"? \\\"The provider has this refund and has not paid it out yet\\\"\", which carries none of `refundStatus`"
+    },
+    {
+      "file": "packages/utils/refund-refusal.ts",
+      "line": 19,
+      "why": "\"case-decision.ts:2674\" points at \"refundProviderRefusedAt: null,\", which carries none of `manual`"
+    },
+    {
+      "file": "scripts/check-case-coverage.js",
+      "line": 4,
+      "why": "\"order-refund-record.ts:225\" points at \"// The MARKER's increment, not the column's. `refundSettledMinor` is the projection of the\", which carries none of `sameNumberAsRead`, `refundableFrom`"
+    },
+    {
+      "file": "scripts/check-case-coverage.js",
+      "line": 4,
+      "why": "\"settle-pending-refund.ts:41\" points at \"* Inside an AND, because `unset` answers an OR of its own and a second top-level OR key is replaced\", which carries none of `sameNumberAsRead`, `refundableFrom`"
+    },
+    {
+      "file": "tests/e2e/flows.mjs",
+      "line": 2227,
+      "why": "\"orders.ts:5833\" points at \"const headStatus = headState?.status ?? existingOrder.status;\", which carries none of `reverted`"
+    },
+    {
+      "file": "tests/e2e/flows.mjs",
+      "line": 2229,
+      "why": "\"orders.ts:5846\" points at \"headStatus === \\\"Cancelled\\\" ||\", which carries none of `blocked`"
+    },
+    {
+      "file": "tests/integration/cash-remittance-repair.spec.ts",
+      "line": 352,
+      "why": "\"seller-ledger-repair.job.ts:161\" points at \"\", which carries none of `sellerLedgerCashEarningWhere`"
+    },
+    {
+      "file": "tests/integration/settle-refund-duplicate-key-live.spec.ts",
+      "line": 4,
+      "why": "\"seller-ledger-write.ts:119\" points at \"/** The currency the schema defaults a ledger row to; a raw insert has to say it itself. */\", which carries none of `writePlanned`"
+    },
+    {
+      "file": "tests/integration/settle-retry-marker-stale-load-live.spec.ts",
+      "line": 4,
+      "why": "\"settle-pending-refund.ts:1236\" points at \"const marked = await db.orders.updateMany({\", which carries none of `owedMinor`"
+    },
+    {
+      "file": "tests/unit/abandoned-cart-email-image.spec.ts",
+      "line": 4,
+      "why": "\"order-lifecycle.job.ts:806\" points at \"// max-gap: 30m\", which carries none of `image`"
+    },
+    {
+      "file": "tests/unit/admin-refund-queue-capless-provider-claim.spec.tsx",
+      "line": 6,
+      "why": "\"orders.ts:6583\" points at \"},\", which carries none of `settleThroughCase`"
+    },
+    {
+      "file": "tests/unit/admin-refund-queue.spec.ts",
+      "line": 837,
+      "why": "\"orders.ts:7408\" points at \".filter((order) => order.items.length > 0)\", which carries none of `refundStatus`"
+    },
+    {
+      "file": "tests/unit/admin-refund-queue.spec.ts",
+      "line": 1626,
+      "why": "\"cases.ts:2712\" points at \"handPayoutOverdueAt: null,\", which carries none of `not`, `isSet`"
+    },
+    {
+      "file": "tests/unit/cancel-order.spec.ts",
+      "line": 875,
+      "why": "\"orders.ts:10142\" points at \"// per coupon, and it needs both to do that.\", which carries none of `pending`"
+    },
+    {
+      "file": "tests/unit/cancel-order.spec.ts",
+      "line": 884,
+      "why": "\"orders.ts:10126\" points at \"// through - the buyer refunded and the goods on their way.\", which carries none of `manual`"
+    },
+    {
+      "file": "tests/unit/case-decision.spec.ts",
+      "line": 466,
+      "why": "\"settle-pending-refund.ts:975\" points at \"const totalMinor = orderTotalMinor(order.total);\", which carries none of `manual`, `refundedMinor`"
+    },
+    {
+      "file": "tests/unit/case-hand-refund-settled-offset.spec.ts",
+      "line": 595,
+      "why": "\"order-state.ts:681\" points at \"* When the order was marked as carrying a refund the platform could not attribute, as the mark\", which carries none of `full`"
+    },
+    {
+      "file": "tests/unit/case-release-once.spec.ts",
+      "line": 579,
+      "why": "\"packages/utils/seller-ledger.ts:45\" points at \"export const SELLER_ENTRY = {\", which carries none of `cod_settlement`"
+    },
+    {
+      "file": "tests/unit/case-reopen-refund-capacity.spec.ts",
+      "line": 713,
+      "why": "\"orders.ts:4672\" points at \"historyIds.length ? readOrderLog(prisma, historyIds) : [],\", which carries none of `orderStateForScreen`"
+    },
+    {
+      "file": "tests/unit/case-reopen-release.spec.ts",
+      "line": 325,
+      "why": "\"cases.ts:1941\" points at \"// What decides it is money that moved, and the field that records that is\", which carries none of `transientLabel`"
+    },
+    {
+      "file": "tests/unit/chargeback-per-dispute.spec.ts",
+      "line": 285,
+      "why": "\"seller-ledger-write.ts:547\" points at \"// the credit a won dispute writes is sized from the debit written under that\", which carries none of `recordedRowsOf`"
+    },
+    {
+      "file": "tests/unit/coupon-redemption-counter-after-crash.spec.ts",
+      "line": 13,
+      "why": "\"coupon-usage-reconcile.ts:249\" points at \"logger.error(\", which carries none of `data`"
+    },
+    {
+      "file": "tests/unit/money-screen-buyer-order-money-block.spec.tsx",
+      "line": 213,
+      "why": "\"orders.ts:6476\" points at \"actorId: req.user?.id ?? null,\", which carries none of `manual`"
+    },
+    {
+      "file": "tests/unit/product-line-totals.spec.ts",
+      "line": 21,
+      "why": "\"apps/order-service/src/controllers/order/analytics.ts:126\" points at \"paidCount: s.paidCount,\", which carries none of `revenueEarned`"
+    },
+    {
+      "file": "tests/unit/provider-refund-yields-to-a-case-owned-row.spec.ts",
+      "line": 180,
+      "why": "\"orders.ts:9440\" points at \"// this append at all: it meets the ledger's own idempotency key\", which carries none of `refundRecordRefusalsOf`"
+    },
+    {
+      "file": "tests/unit/provider-refused-cash-caveat.spec.tsx",
+      "line": 6,
+      "why": "\"orders.ts:5368\" points at \"// as a refused SEND - which is how a refused check reached this page with the send's line,\", which carries none of `refundFailed`"
+    },
+    {
+      "file": "tests/unit/reconciliation-audit-atomicity.spec.ts",
+      "line": 5,
+      "why": "\"audit-log.ts:75\" points at \"* trail is failing is the moment another service may be failing too, and a\", which carries none of `writeAuditLog`"
+    },
+    {
+      "file": "tests/unit/refund-copy-cash-state.spec.ts",
+      "line": 13,
+      "why": "\"orders.ts:3129\" points at \"// last words on each failed attempt, and prefixes what survives when it hands over.\", which carries none of `pending`"
+    },
+    {
+      "file": "tests/unit/refund-in-flight.spec.ts",
+      "line": 81,
+      "why": "\"refund-copy.ts:313\" points at \"* reaches a person.\", which carries none of `isHandPayoutStatus`"
+    },
+    {
+      "file": "tests/unit/refund-refused-by-provider-says-so.spec.ts",
+      "line": 2,
+      "why": "\"orders.ts:6404\" points at \"// their own case. \\\"delivered\\\" pays the seller; \\\"cancel-refund\\\" cancels the\", which carries none of `refundProviderRefusedAt`"
+    },
+    {
+      "file": "tests/unit/refused-check-is-not-a-refused-send.spec.ts",
+      "line": 37,
+      "why": "\"orders.ts:5597\" points at \"// null for an order with no rows in the log yet, which is a different\", which carries none of `manual_refused`, `providerRefusedRefund`"
+    },
+    {
+      "file": "tests/unit/seller-card-owed-derivation.spec.ts",
+      "line": 135,
+      "why": "\"case-release.ts:68\" points at \"* case-decision.ts. The same four statuses are spelled inline at case-decision.ts:640 and\", which carries none of `reservationHoldingStatusClause`, `pending`"
+    },
+    {
+      "file": "tests/unit/seller-order-payment-refund-line.spec.tsx",
+      "line": 247,
+      "why": "\"case-release.ts:68\" points at \"* case-decision.ts. The same four statuses are spelled inline at case-decision.ts:640 and\", which carries none of `pending`"
+    },
+    {
+      "file": "tests/unit/seller-order-payment-summary-part-refund-owed.spec.ts",
+      "line": 8,
+      "why": "\"order-refund-record.ts:145\" points at \"export const UNVERIFIED_REFUND_NOTE =\", which carries none of `refundStatus`"
+    }
+  ],
+  "refusals": [
+    {
+      "file": "apps/admin-ui/src/app/order/[id]/CaseRefundPanel.tsx",
+      "line": 1129,
+      "kind": "ambiguous-no-token",
+      "why": "\"shared.ts:462\" names 4 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "apps/admin-ui/src/app/shared/components/modals/ViewProductModal.tsx",
+      "line": 11,
+      "kind": "ambiguous-no-token",
+      "why": "\"products.ts:411\" names 2 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "apps/api-gateway/src/utils/edge-refusal-copy.ts",
+      "line": 10,
+      "kind": "ambiguous-no-token",
+      "why": "\"main.ts:196\" names 11 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "apps/order-service/src/controllers/order/cases.ts",
+      "line": 611,
+      "kind": "ambiguous-no-token",
+      "why": "\"order-number.ts:35\" names 2 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "apps/order-service/src/controllers/order/cases.ts",
+      "line": 1412,
+      "kind": "missing",
+      "why": "\"case/page.tsx:347\" names a file that is not in the tree"
+    },
+    {
+      "file": "apps/order-service/src/controllers/order/cases.ts",
+      "line": 3181,
+      "kind": "ambiguous-no-token",
+      "why": "\"shared.ts:454\" names 4 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "apps/order-service/src/controllers/order/orders.ts",
+      "line": 2767,
+      "kind": "missing",
+      "why": "\"controllers/order/wallet.ts:296\" names a file that is not in the tree"
+    },
+    {
+      "file": "apps/order-service/src/controllers/order/orders.ts",
+      "line": 10504,
+      "kind": "missing",
+      "why": "\"/page.tsx:204\" names a file that is not in the tree"
+    },
+    {
+      "file": "apps/order-service/src/routes/order.routes.ts",
+      "line": 1050,
+      "kind": "missing",
+      "why": "\"middleware/rateLimiter.ts:33\" names a file that is not in the tree"
+    },
+    {
+      "file": "apps/order-service/src/utils/case-open-refusals.ts",
+      "line": 9,
+      "kind": "ambiguous-no-token",
+      "why": "\"page.tsx:992\" names 90 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "apps/order-service/src/utils/case-order-filters.ts",
+      "line": 122,
+      "kind": "ambiguous-no-token",
+      "why": "\"shared.ts:444\" names 4 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "apps/order-service/src/utils/chargeback-reinstated-notice.ts",
+      "line": 14,
+      "kind": "missing",
+      "why": "\"controllers/order/wallet.ts:296\" names a file that is not in the tree"
+    },
+    {
+      "file": "apps/order-service/src/utils/coupon-claim.ts",
+      "line": 33,
+      "kind": "ambiguous-no-token",
+      "why": "\"shared.ts:765\" names 4 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "apps/order-service/src/utils/coupon-claim.ts",
+      "line": 949,
+      "kind": "ambiguous-no-token",
+      "why": "\"shared.ts:473\" names 4 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "apps/order-service/src/utils/coupon-claim.ts",
+      "line": 989,
+      "kind": "out-of-range",
+      "why": "\"wallet-lock.ts:83\" is past the end of apps/order-service/src/utils/wallet-lock.ts, which has 82 lines"
+    },
+    {
+      "file": "apps/order-service/src/utils/order-refund-record.ts",
+      "line": 41,
+      "kind": "ambiguous-no-token",
+      "why": "\"order-events-replay.ts:258\" names 2 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "apps/order-service/src/utils/processRefund.ts",
+      "line": 229,
+      "kind": "ambiguous-no-token",
+      "why": "\"shared.ts:424\" names 4 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "apps/order-service/src/utils/seller-ledger-write.ts",
+      "line": 1157,
+      "kind": "missing",
+      "why": "\"utils/case-decision.ts:662\" names a file that is not in the tree"
+    },
+    {
+      "file": "apps/order-service/src/utils/settle-pending-refund.ts",
+      "line": 1734,
+      "kind": "ambiguous-no-token",
+      "why": "\"shared.ts:469\" names 4 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "apps/seller-service/src/middleware/publicReadLimiter.ts",
+      "line": 15,
+      "kind": "missing",
+      "why": "\"/page.tsx:17\" names a file that is not in the tree"
+    },
+    {
+      "file": "apps/seller-service/src/middleware/publicReadLimiter.ts",
+      "line": 33,
+      "kind": "missing",
+      "why": "\"controllers/seller/shop.ts:257\" names a file that is not in the tree"
+    },
+    {
+      "file": "apps/seller-service/src/middleware/publicReadLimiter.ts",
+      "line": 124,
+      "kind": "missing",
+      "why": "\"controllers/seller/shop.ts:259\" names a file that is not in the tree"
+    },
+    {
+      "file": "apps/seller-ui/src/shared/utils/orders-empty-arm.ts",
+      "line": 15,
+      "kind": "missing",
+      "why": "\"order-service/src/controllers/order/orders.ts:4229\" names a file that is not in the tree"
+    },
+    {
+      "file": "apps/user-ui/src/app/(routes)/order/[orderId]/page.tsx",
+      "line": 817,
+      "kind": "ambiguous-no-token",
+      "why": "\"order-headline.ts:120\" names 2 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "apps/user-ui/src/app/(routes)/payment-success/page.tsx",
+      "line": 216,
+      "kind": "missing",
+      "why": "\"/profile/page.tsx:160\" names a file that is not in the tree"
+    },
+    {
+      "file": "packages/libs/prisma/is-deleted-writer-guard.ts",
+      "line": 27,
+      "kind": "ambiguous-no-token",
+      "why": "\"products.ts:115\" names 2 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "packages/utils/money-refusal-copy.ts",
+      "line": 69,
+      "kind": "missing",
+      "why": "\"checkout/page.tsx:96\" names a file that is not in the tree"
+    },
+    {
+      "file": "packages/utils/order-state.ts",
+      "line": 1950,
+      "kind": "ambiguous-no-token",
+      "why": "\"refund-status.ts:253\" names 2 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "packages/utils/order-status.ts",
+      "line": 923,
+      "kind": "ambiguous-no-token",
+      "why": "\"shared.ts:444\" names 4 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "packages/utils/refund-copy.ts",
+      "line": 958,
+      "kind": "ambiguous-no-token",
+      "why": "\"page.tsx:828\" names 90 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "scripts/check-refund-status-one-writer.js",
+      "line": 233,
+      "kind": "ambiguous-no-token",
+      "why": "\"shared.ts:510\" names 4 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "scripts/check-refunded-minor-writes.js",
+      "line": 37,
+      "kind": "missing",
+      "why": "\"utils/order-expiry-decision.ts:947\" names a file that is not in the tree"
+    },
+    {
+      "file": "scripts/check-refunded-minor-writes.js",
+      "line": 38,
+      "kind": "missing",
+      "why": "\"controllers/order/reconciliation.ts:336\" names a file that is not in the tree"
+    },
+    {
+      "file": "scripts/typecheck-changed-tests.js",
+      "line": 60,
+      "kind": "out-of-range",
+      "why": "\"raw-command.ts:175\" is past the end of tests/helpers/raw-command.ts, which has 174 lines"
+    },
+    {
+      "file": "tests/ui/ui.mjs",
+      "line": 249,
+      "kind": "missing",
+      "why": "\"offers/page.tsx:168\" names a file that is not in the tree"
+    },
+    {
+      "file": "tests/unit/admin-reconciliation-queue-render.spec.tsx",
+      "line": 698,
+      "kind": "ambiguous-no-token",
+      "why": "\"page.tsx:216\" names 90 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "tests/unit/admin-reconciliation-queue-render.spec.tsx",
+      "line": 723,
+      "kind": "ambiguous-no-token",
+      "why": "\"page.tsx:227\" names 90 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "tests/unit/admin-refund-figure-agreement.spec.tsx",
+      "line": 6,
+      "kind": "ambiguous-no-token",
+      "why": "\"page.tsx:307\" names 90 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "tests/unit/cancel-order.spec.ts",
+      "line": 1477,
+      "kind": "missing",
+      "why": "\"/page.tsx:204\" names a file that is not in the tree"
+    },
+    {
+      "file": "tests/unit/case-order-id-guard-400.spec.ts",
+      "line": 5,
+      "kind": "missing",
+      "why": "\"utils/order-case-rows.ts:48\" names a file that is not in the tree"
+    },
+    {
+      "file": "tests/unit/case-refusal-names-a-live-destination.spec.ts",
+      "line": 7,
+      "kind": "ambiguous-no-token",
+      "why": "\"page.tsx:992\" names 90 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "tests/unit/case-refusal-names-a-live-destination.spec.ts",
+      "line": 18,
+      "kind": "ambiguous-no-token",
+      "why": "\"page.tsx:1214\" names 90 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "tests/unit/case-seller-read.spec.ts",
+      "line": 206,
+      "kind": "missing",
+      "why": "\"/page.tsx:87\" names a file that is not in the tree"
+    },
+    {
+      "file": "tests/unit/create-order-limiter.spec.ts",
+      "line": 2,
+      "kind": "ambiguous-no-token",
+      "why": "\"main.ts:43\" names 11 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "tests/unit/entrypoint-wiring.spec.ts",
+      "line": 10,
+      "kind": "ambiguous-no-token",
+      "why": "\"main.ts:138\" names 11 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "tests/unit/hand-settle-double-pay.spec.ts",
+      "line": 884,
+      "kind": "ambiguous-no-token",
+      "why": "\"shared.ts:444\" names 4 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "tests/unit/order-detail-refund-failed-after-settle.spec.ts",
+      "line": 15,
+      "kind": "ambiguous-no-token",
+      "why": "\"page.tsx:413\" names 90 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "tests/unit/order-page-cancelled-state.spec.tsx",
+      "line": 659,
+      "kind": "ambiguous-no-token",
+      "why": "\"page.tsx:684\" names 90 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "tests/unit/order-page-card-case-refund-line.spec.tsx",
+      "line": 477,
+      "kind": "ambiguous-no-token",
+      "why": "\"page.tsx:346\" names 90 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "tests/unit/order-page-cash-refund-line.spec.tsx",
+      "line": 467,
+      "kind": "ambiguous-no-token",
+      "why": "\"refund-status.ts:636\" names 2 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "tests/unit/order-page-cash-refund-line.spec.tsx",
+      "line": 502,
+      "kind": "ambiguous-no-token",
+      "why": "\"refund-status.ts:636\" names 2 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "tests/unit/provider-refused-cash-caveat.spec.tsx",
+      "line": 7,
+      "kind": "ambiguous-no-token",
+      "why": "\"page.tsx:393\" names 90 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "tests/unit/rate-limit-429.spec.ts",
+      "line": 4,
+      "kind": "missing",
+      "why": "\"utils/axiosInstance.ts:276\" names a file that is not in the tree"
+    },
+    {
+      "file": "tests/unit/rate-limit-429.spec.ts",
+      "line": 4,
+      "kind": "missing",
+      "why": "\"utils/requestManager.ts:326\" names a file that is not in the tree"
+    },
+    {
+      "file": "tests/unit/retry-attempt-total.spec.ts",
+      "line": 31,
+      "kind": "ambiguous-no-token",
+      "why": "\"requestManager.ts:225\" names 3 files in the tree and the sentence names no identifier that tells them apart"
+    },
+    {
+      "file": "tests/unit/seller-orders-search-empty-arm.spec.tsx",
+      "line": 12,
+      "kind": "missing",
+      "why": "\"order-service/src/controllers/order/orders.ts:4229\" names a file that is not in the tree"
+    },
+    {
+      "file": "tests/unit/seller-payments-cod-copy.spec.tsx",
+      "line": 101,
+      "kind": "missing",
+      "why": "\"controllers/order/reconciliation.ts:160\" names a file that is not in the tree"
+    },
+    {
+      "file": "tests/unit/seller-public-read-limiter.spec.ts",
+      "line": 427,
+      "kind": "missing",
+      "why": "\"controllers/seller/shop.ts:257\" names a file that is not in the tree"
+    },
+    {
+      "file": "tests/unit/seller-reads-keep-the-servers-answer.spec.ts",
+      "line": 5,
+      "kind": "missing",
+      "why": "\"withdrawals/page.tsx:784\" names a file that is not in the tree"
+    },
+    {
+      "file": "tests/unit/seller-verified-banner-review-date.spec.tsx",
+      "line": 8,
+      "kind": "missing",
+      "why": "\"admin/verifications.ts:283\" names a file that is not in the tree"
+    },
+    {
+      "file": "tests/unit/seller-verified-banner-review-date.spec.tsx",
+      "line": 140,
+      "kind": "missing",
+      "why": "\"dashboard/page.tsx:305\" names a file that is not in the tree"
+    },
+    {
+      "file": "tests/unit/seller-withdrawal-requests-rail-once.spec.ts",
+      "line": 12,
+      "kind": "missing",
+      "why": "\"withdrawals/page.tsx:2149\" names a file that is not in the tree"
+    },
+    {
+      "file": "tests/unit/seller-withdrawals-payout-field-width.spec.ts",
+      "line": 97,
+      "kind": "missing",
+      "why": "\"shared/widgets/Header.tsx:9\" names a file that is not in the tree"
+    }
+  ],
+  "kinds": {
+    "ambiguous-resolvable": 0,
+    "ambiguous-no-token": 33,
+    "missing": 28,
+    "out-of-range": 2
+  },
+  "fix_list": 124,
+  "check": "Run `node scripts/check-claim-scans.js --pass citations` and the four counts above must be the ones it prints. `measured_tree` is the tree the run was taken on. The scan skips every directory named `fixtures`, so its own test files are out of the measurement by construction and the site count is 641 on every tree - which is what makes a tree-scoped baseline stable across a re-parent. This file contributes no sites either (the pass reads comment lines and \"reason\" strings, and this file has neither), so the counts are identical on the commit that carries it: the sha here is the tree before this field was written, and any other edit that moves a count shows up as a re-run that disagrees.",
+  "trees": {
+    "03ad1066 (tree 1948a4fb), base with no cut applied": {
+      "sites": 641,
+      "clean": 514,
+      "findings": 64,
+      "refusals": 63
+    },
+    "this cut's own tree": {
+      "sites": 641,
+      "clean": 517,
+      "findings": 61,
+      "refusals": 63
+    }
+  },
+  "note": "The first run of the citation pass over this cut's own tree, shipped as the measurement rather than as a gate: this is the list the next cut clears before `ci.yml` gets the step. Four kinds, four different fixes - `findings` are citations that resolve and are in range but do not carry the identifier their sentence names on the cited line or the two after it; `ambiguous-resolvable` is a basename several files share where more than one carries the named identifier, which is this pass's problem; `ambiguous-no-token` is a shared basename with nothing named to tell the candidates apart, which is the comment's problem and is fixed by naming the path; `missing` is a citation to a file that is not in the tree, and the fix cut decides per site whether the sentence names where the code lives now or goes; `out-of-range` is a line past the end of a file that exists."
+}
