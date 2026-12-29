@@ -688,6 +688,14 @@ jobs:
       - name: Class assertions do not pass on a class they do not name
         run: node scripts/check-class-contains.js --fail-on-hazard
 
+      # A spec that reads a file as text imports nothing, so no changed-file selection reaches it:
+      # #2770 and #2810 both went red on main that way, and both times every selection involved was
+      # right for its own files. `tests/spec-text-reads.json` is the map of which spec reads which
+      # file, kept honest in both directions by tests/unit/spec-text-reads.spec.ts; this step fails
+      # when the map and the tree disagree. The reader is scripts/spec-text-reads.js.
+      - name: Specs that read a file as text are in the map
+        run: node scripts/spec-text-reads.js --check
+
       # The ladder in packages/utils/layers.ts orders every surface that stacks, and it is worth
       # nothing if the next overlay is written with `z-50` in its class string: the surface then
       # stacks by a number somebody typed, and two surfaces that must be ordered against each other

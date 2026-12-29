@@ -1,0 +1,325 @@
+{
+  ".github/workflows/ci.yml": [
+    "tests/unit/spec-text-reads.spec.ts",
+    "tests/unit/typecheck-changed-apps.spec.ts",
+    "tests/unit/unit-failure-annotations.spec.ts"
+  ],
+  ".github/workflows/e2e.yml": [
+    "tests/unit/e2e-backfill-twice-step.spec.ts",
+    "tests/unit/e2e-service-logs-step.spec.ts"
+  ],
+  ".github/workflows/pr-verdict.yml": [
+    "tests/unit/pr-verdict-base.spec.ts"
+  ],
+  ".github/workflows/ui-e2e.yml": [
+    "tests/unit/click-flow-context-locale.spec.ts"
+  ],
+  "DEPLOY.md": [
+    "tests/unit/guard-manifest.spec.ts",
+    "tests/unit/order-event-seq-unique-index.spec.ts"
+  ],
+  "apps/admin-service/src/routes/admin.routes.ts": [
+    "tests/unit/admin-write-limiter.spec.ts"
+  ],
+  "apps/admin-ui/src/app/dashboard/cron-jobs/page.tsx": [
+    "tests/unit/cron-registry.spec.ts"
+  ],
+  "apps/admin-ui/src/app/dashboard/reconciliation/page.tsx": [
+    "tests/unit/reconciliation-disputed-refund-state.spec.tsx"
+  ],
+  "apps/admin-ui/src/app/dashboard/refunds/page.tsx": [
+    "tests/unit/admin-refund-queue.spec.ts"
+  ],
+  "apps/admin-ui/src/app/dashboard/users/page.tsx": [
+    "tests/unit/admin-user-seller-row.spec.tsx"
+  ],
+  "apps/admin-ui/src/app/dashboard/withdrawals/page.tsx": [
+    "tests/unit/settlement-choices-per-destination.spec.ts"
+  ],
+  "apps/admin-ui/src/app/order/[id]/CaseRefundPanel.tsx": [
+    "tests/unit/admin-case-refusal-copy.spec.ts",
+    "tests/unit/admin-step-up-covers-gated-routes.spec.ts",
+    "tests/unit/case-refund-panel-refresh-after-settle.spec.tsx"
+  ],
+  "apps/admin-ui/src/utils/axiosInstance.tsx": [
+    "tests/unit/authorize-roles-status.spec.ts"
+  ],
+  "apps/admin-ui/src/utils/requestManager.ts": [
+    "tests/unit/admin-read-no-repeats-3878.spec.tsx"
+  ],
+  "apps/api-gateway/src/main.ts": [
+    "tests/unit/gateway-cors-exposed-headers.spec.ts",
+    "tests/unit/gateway-mount-error-handler.spec.ts",
+    "tests/unit/gateway-proxy-errors.spec.ts",
+    "tests/unit/origin-backstop.spec.ts",
+    "tests/unit/route-guards.spec.ts"
+  ],
+  "apps/auth-service/src/controllers/auth/seller.ts": [
+    "tests/unit/is-deleted-writer-guard.spec.ts"
+  ],
+  "apps/auth-service/src/main.ts": [
+    "tests/unit/email-normalised-index-boot-check.spec.ts"
+  ],
+  "apps/auth-service/src/middleware/loginRateLimiter.ts": [
+    "tests/unit/logout-replay.spec.ts"
+  ],
+  "apps/auth-service/src/routes/auth.routes.ts": [
+    "tests/unit/logout-replay.spec.ts"
+  ],
+  "apps/auth-service/src/utils/auth.helper.ts": [
+    "tests/unit/marketplace-zone-one-literal.spec.ts"
+  ],
+  "apps/blog-service/src/controllers/blog.ts": [
+    "tests/unit/blog-byline-view.spec.ts"
+  ],
+  "apps/blog-service/src/middleware/rateLimiter.ts": [
+    "tests/unit/blog-rate-limit-buckets.spec.ts"
+  ],
+  "apps/order-service/src/controllers/order/analytics.ts": [
+    "tests/unit/product-line-totals.spec.ts"
+  ],
+  "apps/order-service/src/controllers/order/orders.ts": [
+    "tests/helpers/stripe-order-payment-method.ts",
+    "tests/unit/provider-refused-refund-reader.spec.ts",
+    "tests/unit/refund-copy-cash-state.spec.ts",
+    "tests/unit/refund-provider-state-write-site.spec.ts"
+  ],
+  "apps/order-service/src/controllers/order/reconciliation-work-items.ts": [
+    "tests/unit/complete-orders-projection.spec.ts"
+  ],
+  "apps/order-service/src/controllers/order/withdrawals.ts": [
+    "tests/unit/withdrawal-notify.spec.ts"
+  ],
+  "apps/order-service/src/jobs/case-photo-sweep.job.ts": [
+    "tests/unit/case-photo-sweep.spec.ts"
+  ],
+  "apps/order-service/src/jobs/case-photo-sweep.schedule.ts": [
+    "tests/unit/scheduled-job-timezone.spec.ts"
+  ],
+  "apps/order-service/src/jobs/order-lifecycle.job.ts": [
+    "tests/unit/chargeback-writes-sweep-job.spec.ts",
+    "tests/unit/receipt-sweep-wiring.spec.ts",
+    "tests/unit/recovery-sweep-wiring.spec.ts",
+    "tests/unit/refund-sweep-guards.spec.ts"
+  ],
+  "apps/order-service/src/jobs/order-notifications.job.ts": [
+    "tests/unit/e2e-wait-until.spec.js"
+  ],
+  "apps/order-service/src/main.ts": [
+    "tests/unit/cleanup-abandoned-callers.spec.ts",
+    "tests/unit/create-order-limiter.spec.ts"
+  ],
+  "apps/order-service/src/middleware/rateLimiter.ts": [
+    "tests/unit/admin-refund-queue.spec.ts"
+  ],
+  "apps/order-service/src/routes/order.routes.ts": [
+    "tests/unit/admin-refund-queue.spec.ts",
+    "tests/unit/help-request-answer.spec.ts",
+    "tests/unit/payout-destinations-routes.spec.ts",
+    "tests/unit/reconciliation-work-items.spec.ts",
+    "tests/unit/refund-queue-limiter.spec.ts"
+  ],
+  "apps/order-service/src/utils/case-decision.ts": [
+    "tests/unit/case-decision.spec.ts"
+  ],
+  "apps/order-service/src/utils/case-photo-sweep-run.ts": [
+    "tests/unit/case-photo-sweep.spec.ts"
+  ],
+  "apps/order-service/src/utils/case-refund-reinstated.ts": [
+    "tests/unit/case-refund-status-movers-write-the-order.spec.ts"
+  ],
+  "apps/order-service/src/utils/chargeback-writes-sweep.ts": [
+    "tests/unit/case-photo-sweep.spec.ts"
+  ],
+  "apps/order-service/src/utils/order-events.ts": [
+    "tests/unit/order-event-key-position.spec.ts"
+  ],
+  "apps/order-service/src/utils/order-expiry-decision.ts": [
+    "tests/unit/complete-orders-projection.spec.ts"
+  ],
+  "apps/order-service/src/utils/order-number-index.ts": [
+    "tests/unit/order-number-script-constants.spec.ts"
+  ],
+  "apps/order-service/src/utils/order-refund-record.ts": [
+    "tests/unit/case-hand-refund-price.spec.ts"
+  ],
+  "apps/order-service/src/utils/product-line-totals.ts": [
+    "tests/unit/product-line-totals.spec.ts"
+  ],
+  "apps/order-service/src/utils/seller-ledger-write.ts": [
+    "tests/unit/seller-ledger-arm-precondition.spec.ts"
+  ],
+  "apps/product-service/src/jobs/cart-abandonment.job.ts": [
+    "tests/unit/scheduled-job-timezone.spec.ts"
+  ],
+  "apps/seller-service/src/main.ts": [
+    "tests/unit/seller-public-read-limiter.spec.ts"
+  ],
+  "apps/seller-service/src/routes/seller.routes.ts": [
+    "tests/unit/seller-public-read-limiter.spec.ts",
+    "tests/unit/seller-public-reads.spec.ts",
+    "tests/unit/seller-write-limiter.spec.ts"
+  ],
+  "apps/seller-service/src/utils/dashboardData.ts": [
+    "tests/unit/seller-dashboard-prices-the-fold-only-mark.spec.ts"
+  ],
+  "apps/seller-ui/src/app/(routes)/dashboard/all-products/page.tsx": [
+    "tests/unit/seller-quiet-request.spec.ts",
+    "tests/unit/seller-status-filter.spec.ts"
+  ],
+  "apps/seller-ui/src/app/(routes)/dashboard/discount-codes/page.tsx": [
+    "tests/unit/discount-code-active-count.spec.ts"
+  ],
+  "apps/seller-ui/src/app/(routes)/dashboard/inbox/page.tsx": [
+    "tests/unit/help-request-answer-ui.spec.tsx"
+  ],
+  "apps/seller-ui/src/app/(routes)/dashboard/orders/page.tsx": [
+    "tests/unit/seller-orders-row-affordances.spec.tsx"
+  ],
+  "apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page.tsx": [
+    "tests/unit/withdrawal-ceiling.spec.ts",
+    "tests/unit/withdrawals-available-clause.spec.tsx"
+  ],
+  "apps/seller-ui/src/utils/requestManager.ts": [
+    "tests/unit/seller-reads-keep-the-servers-answer.spec.ts",
+    "tests/unit/seller-retry-policy.spec.ts"
+  ],
+  "apps/user-ui/src/app/(routes)/cart/CartClient.tsx": [
+    "tests/unit/cart-one-price.spec.ts"
+  ],
+  "apps/user-ui/src/app/(routes)/checkout/CheckoutClient.tsx": [
+    "tests/unit/cash-flag-reaches-the-route.spec.tsx"
+  ],
+  "apps/user-ui/src/app/(routes)/inbox/page.tsx": [
+    "tests/unit/help-request-answer-ui.spec.tsx"
+  ],
+  "apps/user-ui/src/app/(routes)/order/[orderId]/case/page.tsx": [
+    "tests/unit/no-refund-sentence-voice.spec.ts"
+  ],
+  "apps/user-ui/src/app/(routes)/order/[orderId]/page.tsx": [
+    "tests/unit/buyer-cancel-gate.spec.tsx"
+  ],
+  "apps/user-ui/src/app/(routes)/profile/page.tsx": [
+    "tests/unit/checkout-unconfirmed-copy.spec.ts",
+    "tests/unit/payment-success-copy-render.spec.tsx"
+  ],
+  "apps/user-ui/src/app/(routes)/shop/[id]/page.tsx": [
+    "tests/unit/seller-public-read-limiter.spec.ts"
+  ],
+  "apps/user-ui/src/shared/components/checkout/checkoutForm.tsx": [
+    "tests/unit/checkout-card-success-truth.spec.tsx"
+  ],
+  "apps/user-ui/src/shared/components/filters/ShopFilterSidebar.tsx": [
+    "tests/unit/shops-filter-category-list.spec.tsx"
+  ],
+  "apps/user-ui/src/shared/widgets/SidebarMobile.tsx": [
+    "tests/unit/mobile-drawer-opens.spec.tsx"
+  ],
+  "apps/user-ui/src/utils/axiosInstance.ts": [
+    "tests/unit/seller-public-read-limiter.spec.ts"
+  ],
+  "docs/WORKFLOW.md": [
+    "tests/unit/workflow-doc-triggers.spec.ts"
+  ],
+  "packages/mail/templates/abandoned-cart.ejs": [
+    "tests/unit/recovery-email-buyable-lines.spec.ts"
+  ],
+  "packages/mail/templates/order-being-confirmed.ejs": [
+    "tests/unit/tell-buyer-payment-being-confirmed.spec.ts"
+  ],
+  "packages/middleware/health.ts": [
+    "tests/unit/health.spec.ts"
+  ],
+  "packages/utils/buyer-money-block.ts": [
+    "tests/unit/buyer-money-block.spec.ts"
+  ],
+  "packages/utils/case-closed-sentence.ts": [
+    "tests/unit/no-refund-sentence-voice.spec.ts"
+  ],
+  "packages/utils/date.ts": [
+    "tests/unit/marketplace-zone-one-literal.spec.ts"
+  ],
+  "packages/utils/order-state.ts": [
+    "tests/unit/order-state-fold-reduce.spec.ts"
+  ],
+  "packages/utils/refund-copy.ts": [
+    "tests/unit/refund-status.spec.ts"
+  ],
+  "packages/utils/refund-status.ts": [
+    "tests/unit/refund-view-kind-table.spec.ts"
+  ],
+  "prisma/schema.prisma": [
+    "tests/helpers/prisma-double.ts",
+    "tests/unit/case-sweep-index-shape.spec.ts",
+    "tests/unit/message-unique-read-shape.spec.ts",
+    "tests/unit/objectid-id-column-acceptance.spec.ts",
+    "tests/unit/open-case-duplicate-close.spec.ts",
+    "tests/unit/optional-column-filters.spec.ts",
+    "tests/unit/order-event-seq-unique-index.spec.ts",
+    "tests/unit/orders-buyer-relation-optional.spec.ts",
+    "tests/unit/prisma-double-schema-fields.spec.ts",
+    "tests/unit/seller-public-reads.spec.ts",
+    "tests/unit/shop-review-author-privacy.spec.ts"
+  ],
+  "scripts/backfill-legacy-defaults.mjs": [
+    "tests/unit/backfill-legacy-defaults.spec.ts",
+    "tests/unit/refund-obligation-reopen.spec.ts"
+  ],
+  "scripts/backfill-product-counters.mjs": [
+    "tests/unit/backfill-product-counters.spec.ts"
+  ],
+  "scripts/check-csrf-callers.js": [
+    "tests/unit/csrf-callers.spec.ts"
+  ],
+  "scripts/check-objectid-columns.mjs": [
+    "tests/unit/objectid-id-column-acceptance.spec.ts"
+  ],
+  "scripts/check-open-cases-per-order.mjs": [
+    "tests/unit/deploy-precheck-exit-codes.spec.ts"
+  ],
+  "scripts/check-route-guards.js": [
+    "tests/unit/route-guards.spec.ts"
+  ],
+  "scripts/check-shared-payout-references.mjs": [
+    "tests/unit/deploy-precheck-exit-codes.spec.ts"
+  ],
+  "scripts/create-withdrawal-reference-index.mjs": [
+    "tests/unit/withdrawal-reference-index.spec.ts"
+  ],
+  "scripts/guard-manifest.json": [
+    "tests/unit/guard-manifest.spec.ts",
+    "tests/unit/spec-text-reads.spec.ts"
+  ],
+  "scripts/jest-node-floor.js": [
+    "tests/unit/node-version-guard.spec.ts"
+  ],
+  "scripts/jest-syntactic-transform.js": [
+    "tests/unit/node-version-guard.spec.ts"
+  ],
+  "scripts/pr-verdict-gate.mjs": [
+    "tests/unit/pr-verdict-base.spec.ts"
+  ],
+  "scripts/typecheck-changed-apps.js": [
+    "tests/unit/typecheck-changed-apps.spec.ts"
+  ],
+  "scripts/typecheck-changed-specs.js": [
+    "tests/unit/typecheck-narrowed-resolution.spec.ts"
+  ],
+  "scripts/unread-input-fields.allow.json": [
+    "tests/unit/unread-input-fields.spec.ts"
+  ],
+  "tests/spec-text-reads.json": [
+    "tests/unit/spec-text-reads.spec.ts"
+  ],
+  "tests/typecheck/spec-errors.baseline.json": [
+    "tests/unit/typecheck-changed-specs.spec.ts"
+  ],
+  "tests/ui/click-flows.mjs": [
+    "tests/unit/click-flow-context-locale.spec.ts",
+    "tests/unit/click-flow-failure-block-names-what-it-saw.spec.ts",
+    "tests/unit/click-flow-log-socket-waits-after-signin.spec.ts"
+  ],
+  "tests/unit/checkout-personalization-http.spec.ts": [
+    "tests/unit/rate-limiter-module-double.spec.ts"
+  ]
+}

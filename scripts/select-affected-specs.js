@@ -197,6 +197,25 @@ const selectAffectedSpecs = ({ root = ROOT, changed, maxHops = Infinity }) => {
   // in it. Read from the same text the closure reads below rather than in a second pass: the tree
   // is 1441 spec files and 13.7 MB, and re-reading it costs 42ms on every push of every lane.
   const scriptPaths = changed.filter((file) => file.startsWith("scripts/"));
+  // The map of files specs read as text (`tests/spec-text-reads.json`, kept honest by
+  // tests/unit/spec-text-reads.spec.ts). The literal-includes edge below only ever reached
+  // `scripts/`, and only when the spec spelled the path the way the diff did - so a spec that reads
+  // the order-lifecycle job's source (#2810) or a workflow was invisible to a change in it, and a
+  // path built at runtime matched nothing at all. The map names the readers for every changed file,
+  // whatever directory it lives in.
+  let readAsText = {};
+  try {
+    readAsText = JSON.parse(fs.readFileSync(path.join(root, "tests/spec-text-reads.json"), "utf8"));
+  } catch {
+    readAsText = {};
+  }
+  const mappedHits = new Map();
+  for (const file of changed) {
+    for (const spec of readAsText[file] ?? []) {
+      if (!mappedHits.has(spec)) mappedHits.set(spec, []);
+      mappedHits.get(spec).push(file);
+    }
+  }
   const textHits = new Map();
   for (const file of specFiles) {
     const text = fs.readFileSync(path.join(root, file), "utf8");
@@ -224,7 +243,8 @@ const selectAffectedSpecs = ({ root = ROOT, changed, maxHops = Infinity }) => {
       if (closure.has(target)) hops = Math.min(hops, closure.get(target) + 1);
     }
     if (hops > 0 && hops !== Infinity) reasons.push(`closure(${hops})`);
-    for (const named of textHits.get(file) ?? []) reasons.push(`text(${named})`);
+    const textNamed = new Set([...(mappedHits.get(file) ?? []), ...(textHits.get(file) ?? [])]);
+    for (const named of textNamed) reasons.push(`text(${named})`);
     const area = FILENAME_AREA.exec(path.posix.basename(file));
     if (area) reasons.push(`filename(${area[0].toLowerCase()})`);
     if (reasons.length > 0) specs.push({ file, reasons, hops: hops === Infinity ? null : hops });

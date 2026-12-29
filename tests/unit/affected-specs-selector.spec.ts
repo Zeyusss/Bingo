@@ -223,3 +223,29 @@ describe("the edges the import graph cannot carry", () => {
     expect(importing?.reasons).toEqual(["closure(1)"]);
   });
 });
+
+// The text edge for files that are not scripts. #2810 renamed a counter in
+// `apps/order-service/src/jobs/order-lifecycle.job.ts` and `tests/unit/refund-sweep-guards.spec.ts`
+// pins the old literal as source text; the selector's text edge only looked at `scripts/`, so the
+// spec was invisible to the change and `main` went red at the first head where a run completed. The
+// edge reads the map of files specs read as text now, for every changed file whatever directory it
+// lives in, and this is the case for the landing it missed.
+describe("the text edge reaches a file that is not a script", () => {
+  it("selects the sweep guards when the job file they read as text changes", () => {
+    const selection = selectAffectedSpecs({
+      changed: ["apps/order-service/src/jobs/order-lifecycle.job.ts"],
+    });
+    const guards = selection.specs.find((spec) => spec.file === "tests/unit/refund-sweep-guards.spec.ts");
+    expect(guards).toBeTruthy();
+    expect(guards!.reasons).toContain("text(apps/order-service/src/jobs/order-lifecycle.job.ts)");
+  });
+
+  it("still selects the ObjectId acceptance spec when the script it reads changes", () => {
+    const selection = selectAffectedSpecs({ changed: ["scripts/check-objectid-columns.mjs"] });
+    const acceptance = selection.specs.find(
+      (spec) => spec.file === "tests/unit/objectid-id-column-acceptance.spec.ts",
+    );
+    expect(acceptance).toBeTruthy();
+    expect(acceptance!.reasons).toContain("text(scripts/check-objectid-columns.mjs)");
+  });
+});
