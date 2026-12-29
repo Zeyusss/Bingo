@@ -43,7 +43,7 @@ Read the output by its labels:
 A scan that selected nothing exits 2, because a scan that matched nothing has judged nothing. The
 first version of this tool printed `PASS` for a lint that never ran: it kept the `node scripts/`
 fragment of the `Lint` step, which is the summary alone, and a report file already on disk was judged
-as a lint. A reviewer fabricated the report to see what it would say, and it said `PASS`. Every
+as a lint. The reviewer tried the same shape with an empty report and it answered `FAIL`, so the mechanism reproduces only with a report shaped like a full run - which is the point: the tool could not tell a report it had just produced from one that was already on disk. Every
 label above exists because of a green that judged nothing.
 
 ## What is not in it
