@@ -32,6 +32,10 @@ concurrency:
 permissions:
   actions: read
   contents: read
+  # The pull request's body, which is what the body check below reads. It exists for that one step:
+  # `/pulls/<n>` answers 404 without it, so the step fails rather than passing - the right failure,
+  # but a confusing one, and tightening this scope takes the step with it.
+  pull-requests: read
 
 jobs:
   # Its own job, and the first one, so a commit that is not the user's is refused as a check
@@ -130,6 +134,26 @@ jobs:
             exit 2
           fi
           node scripts/check-attribution-names.js --range "$range"
+
+      # The body is the one part of a pull request no gate read: a stale head, a patch-id from a
+      # different base or a tree that never existed passed every check above, because they are claims
+      # in prose rather than in the diff. This checker has existed since 25 Dec and run when someone
+      # remembered; its manifest entry said `manual`, which is the state this step ends.
+      #
+      # Guarded to a pull request: a push has no body to read, and the script answers a missing
+      # `--pull` with exit 2, which would then be a red on every push to master. Exit 2 is a failure
+      # here and not a skip - no token, no pull, an API that would not answer and a head the clone
+      # does not hold all arrive that way, and a check that could not run is never a pass.
+      #
+      # `--repo` is the repository this run is in rather than the script's default, so a fork or a
+      # renamed repository checks its own body.
+      - name: Every sha in the pull request body means something
+        if: github.event_name == 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPOSITORY: ${{ github.repository }}
+        run: node scripts/check-body-shas.mjs --pull "$PR_NUMBER" --repo "$REPOSITORY"
 
       # A red identity check has to say which commit and which field. The gate prints exactly
       # that - the commit, what is wrong with it, and the command that sets both fields - and
