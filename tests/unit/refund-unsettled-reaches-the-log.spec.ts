@@ -64,7 +64,7 @@ it("records the movement it took back off the marker, in the transaction that to
     amountMinor: 10000,
   });
 
-  expect(result).toEqual({ ok: true, settledMinor: 0 });
+  expect(result).toEqual({ ok: true, settledMinor: 0, releasedMinor: expect.any(Number) });
   expect(recorded).toHaveLength(1);
   // The same handle the columns were written through, not the root client: an event that commits
   // outside the write it describes is the state the heal exists to repair.
