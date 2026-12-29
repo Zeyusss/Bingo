@@ -773,7 +773,16 @@ describe("a refund recorded with its id, then failed", () => {
       moneyMoved: true,
       refundId: "re_1",
     });
-    expect(recorded).toEqual({ ok: true, refundedTotal: 10_000, overTotal: false });
+    expect(recorded).toEqual({
+      ok: true,
+      refundedTotal: 10_000,
+      overTotal: false,
+      // The fact this case guards is that a refund which later fails leaves the row where it
+      // started, and the lowering below is the assertion. These two are the object compared whole:
+      // 100.00 recorded on a 300.00 order, none of it past the total.
+      committedRawMinor: 10_000,
+      pastTotalMinor: 0,
+    });
     expect(state.row.refundSettledMinor).toBe(10_000);
     expect(state.row.refundSettledIds).toEqual(["re_1"]);
 

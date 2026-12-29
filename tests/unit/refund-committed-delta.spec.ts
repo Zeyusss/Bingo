@@ -99,7 +99,17 @@ describe("what a refund that really moved adds to the committed figure", () => {
     // The reproduction's frame 1: 300.00 committed, 200.00 settled, not 500.00 committed.
     expect(state.row.refundedMinor).toBe(30_000);
     expect(state.row.refundSettledMinor).toBe(20_000);
-    expect(outcome).toEqual({ ok: true, refundedTotal: 30_000, overTotal: false });
+    expect(outcome).toEqual({
+      ok: true,
+      refundedTotal: 30_000,
+      overTotal: false,
+      // The fact this case guards is unchanged and is now visible in the outcome rather than only in
+      // the row: a movement that settles a commitment the row already carries commits NOTHING new,
+      // so the commitment figure is 0 while the marker still rises by the 200.00 that moved. The two
+      // fields are added because the object is compared whole; the zero is the assertion.
+      committedRawMinor: 0,
+      pastTotalMinor: 0,
+    });
     // On a row whose status is still a reservation the marker prices the revenue, so the
     // 200.00 that moved is subtracted once and the 100.00 still to be paid by hand is not.
     expect(netRevenueOf(state.row)).toBe(800);

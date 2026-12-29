@@ -106,7 +106,13 @@ describe("a refund counted by the provider's own identity", () => {
       paymentIntentId: PAYMENT,
     });
 
-    expect(outcome).toEqual({ ok: true, refundedTotal: TOTAL_MINOR, overTotal: false });
+    expect(outcome).toEqual({
+      ok: true,
+      refundedTotal: TOTAL_MINOR,
+      overTotal: false,
+      committedRawMinor: TOTAL_MINOR,
+      pastTotalMinor: 0,
+    });
     expect(state.row.refundSettledMinor).toBe(TOTAL_MINOR);
     // The name the failure arm matches on first. Before this cut the list was empty on every row a
     // decision wrote, because no caller handed the writer an id.
@@ -198,6 +204,13 @@ describe("a refund counted by the provider's own identity", () => {
       refundId: REFUND,
     });
 
-    expect(state.row.refundedMinor).toBe(TOTAL_MINOR * 2);
+    // The double count is unchanged - the movement still cannot be proven to be this refund's, so
+    // the money is counted again - but the column can no longer show it: `refundedMinor` stops at
+    // the order's total, so a second count of the whole order leaves the column where it was. The
+    // marker is where the second count lands, and it is the figure every hand payout is priced
+    // against, so that is what this case reads now. Reading the column here would pass for the
+    // wrong reason from the moment the cap landed.
+    expect(state.row.refundSettledMinor).toBe(TOTAL_MINOR * 2);
+    expect(state.row.refundedMinor).toBe(TOTAL_MINOR);
   });
 });

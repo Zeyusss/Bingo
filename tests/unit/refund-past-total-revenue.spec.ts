@@ -74,6 +74,21 @@ describe("an order refunded past its total", () => {
     expect(money.sellerEarning).toBe(0);
   });
 
+  it("prices from the column when the fold sits below it, which is the shape the marker paragraph names", () => {
+    // 500.00 on the column and 200.00 in the log: a partial refund settled and appended its event,
+    // and a status-only writer - the refund job, the webhook's promotion, a hand refund - then moved
+    // the status and the committed figure without appending one. That is the shape
+    // `netRevenueOf`'s own paragraph says the marker-first read must not price as partly kept, and it
+    // is why the fold is read as a floor rather than in place of the column: taking 200.00 here would
+    // report 600.00 kept on an order the row says had 500.00 given back.
+    const columnAhead = { ...order, refundedMinor: 50_000 };
+    expect(netRevenueOf(columnAhead, 20_000)).toBe(300);
+    // And with no fold in hand it is the same answer, which is the fallback rather than a coincidence.
+    expect(netRevenueOf(columnAhead)).toBe(300);
+    // The capped shape still goes the other way, because there the fold is the larger figure.
+    expect(netRevenueOf(order, 90_000)).toBe(-100);
+  });
+
   it("does not take the column's figure for the fold's settled sum", () => {
     // A snapshot whose refund figure came from the column carries the COMMITMENT under the settled
     // name. Reading it as settled would price the capped column and call it the log's answer.

@@ -319,6 +319,15 @@ export const fetchRefundedLineDeductions = async (
     // the refund unattributed, which is the fallback's business.
     if (recorded.some((decision) => decision.allocations.length === 0)) continue;
     const recordedMinor = recorded.reduce((sum, decision) => sum + decision.amountMinor, 0);
+    // An order whose refund went PAST its total lands here and is skipped, and that is deliberate
+    // rather than a mismatch to repair. `netRevenueOf` prices `orders.refundedMinor`, which the
+    // writers cap at the order's total, while the decisions recorded the money that actually moved -
+    // so the two disagree by exactly the excess, and the excess belongs to no line: there is no line
+    // on this order worth money the order never charged. Attributing it anyway would spread money
+    // past a line's own paid share across the lines, which is a worse figure than a refund this
+    // screen does not attribute. A person reading product-line totals sees this order's refund in the
+    // order's own figures and not in any line's, which is what the excess is: real money with no line
+    // behind it. If attribution is ever wanted here it needs a line to carry the excess first.
     if (recordedMinor !== moneyBackMinor) continue;
 
     const perProduct = new Map<string, number>();

@@ -114,7 +114,16 @@ describe("the settled marker on an order's refund", () => {
       moneyMoved: true,
     });
 
-    expect(outcome).toEqual({ ok: true, refundedTotal: 15_000, overTotal: false });
+    expect(outcome).toEqual({
+      ok: true,
+      refundedTotal: 15_000,
+      overTotal: false,
+      // The fact this case guards is the marker beside the figure, and it is asserted on the row
+      // below. The two fields are here because the object is compared whole: 150.00 committed on a
+      // 500.00 order, none of it past the total.
+      committedRawMinor: 15_000,
+      pastTotalMinor: 0,
+    });
     expect(state.row.refundedMinor).toBe(15_000);
     expect(state.row.refundSettledMinor).toBe(15_000);
     // One write, both fields: a marker written apart from the amount is how the two drift.

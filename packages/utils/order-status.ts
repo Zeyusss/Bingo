@@ -316,10 +316,12 @@ export const netRevenueOf = (order: {
    * "the row holds nothing". This is a different kind of input: a fold the caller either has or does
    * not, and null says which.
    *
-   * It is read on the `refunded` arm only, and only in place of the column: the column is capped at
-   * the order's total, so on an order refunded past its value it stops short of the money that went
-   * back, and revenue priced from it keeps money the shop returned. The fold's figure is the sum of
-   * `refund_settled` amounts, which is exactly what left.
+   * It is read on the `refunded` arm only, and as a floor beside the column rather than in place of
+   * it: the column is capped at the order's total, so on an order refunded past its value it stops
+   * short of the money that went back, and revenue priced from it keeps money the shop returned. The
+   * fold's figure is the sum of `refund_settled` amounts, which is what left. The column still wins
+   * where it is larger, because a status-only writer can move the status and the committed figure
+   * without appending a `refund_settled`, and that row must not price as partly kept.
    */
 settledFromFoldMinor: number | null = null): number => {
   const total = Number(order.total ?? 0);
@@ -340,12 +342,20 @@ settledFromFoldMinor: number | null = null): number => {
   // It is also what every row written before the column was read by, so those rows keep
   // the answer they always had: nothing on them says which of their refunds were partials.
   if (order.refundStatus === "refunded") {
-    // The fold first, when the caller has one: the column is capped at the order's total, so a
-    // refund that settled past it leaves the column short of the money that went back and the
-    // order reading as revenue it did not keep. The column is the fallback, not the other way
-    // round: a row with no snapshot is priced exactly as it was before.
-    const figure = settledFromFoldMinor ?? recorded;
-    return figure === null ? 0 : total - figure / 100;
+    // The larger of the two, never the fold in place of the column.
+    //
+    // Each of them can be short, in the direction the other covers. The column is capped at the
+    // order's total, so a refund that settled past it leaves the column below the money that went
+    // back. The fold is silent on a row whose settled refund was recorded by a writer that moved the
+    // status and the committed figure without appending `refund_settled` - the shape the paragraph
+    // above names, and the reason the marker was never the first figure read here. Taking the larger
+    // means neither shape is priced as revenue the shop kept: the fold raises the figure where the
+    // cap held the column down, and the column holds it up where the log never named the money.
+    //
+    // Reading the fold alone was the version of this that regressed the paragraph's shape, and a
+    // case pins it: a refunded row whose fold sits below its column still prices from the column.
+    const figure = Math.max(recorded ?? 0, settledFromFoldMinor ?? 0);
+    return recorded === null && settledFromFoldMinor === null ? 0 : total - figure / 100;
   }
 
   // What actually left, when the row carries it. This is the field that says money moved

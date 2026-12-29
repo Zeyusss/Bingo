@@ -132,11 +132,13 @@ describe("the note's two readings, driven", () => {
     expect(candidates[0]).toEqual({ amountMinor: 2000, landedMinor: 2000, paymentIntentId: PAYMENT });
   });
 
-  it("adds the full amount past the order total, because nothing caps the money-moved arm", async () => {
-    // The ceiling the note states. Driven through the real writer with a transaction double, so it
-    // is the increment the code would write rather than an arithmetic anyone did on paper: an order
-    // of 5,000 already carrying 4,000 takes a second 2,000 report to 6,000, and the write is not
-    // clamped to the total.
+  it("adds only what the total has room for, and reports the rest as past the order", async () => {
+    // This case used to pin the opposite contract, and its own name said so: "adds the full amount
+    // past the order total, because nothing caps the money-moved arm". The cap removes that arm's
+    // freedom - `refundedMinor` means money returned against this order's value, and a figure past
+    // the total is not that - so the case is re-asserted rather than deleted: an order of 5,000
+    // already carrying 4,000 takes a second 2,000 report as 1,000 on the column, and the other
+    // 1,000 is still reported as money that went past the total.
     let written: any = null;
     const tx = {
       orders: {
@@ -171,7 +173,19 @@ describe("the note's two readings, driven", () => {
       paymentIntentId: PAYMENT,
     });
 
-    expect(outcome).toMatchObject({ ok: true, refundedTotal: 6000, overTotal: true });
-    expect(written.data.refundedMinor).toEqual({ increment: 2000 });
+    // The fact this case guards, restated: the money-moved arm may no longer write the column past
+    // the order's total, and the overshoot survives as a report rather than as a figure on the
+    // column. `overTotal` is the flag the caller turns into a warning and a case event, and
+    // `pastTotalMinor` is the magnitude those name - 2,000 called for, 1,000 of it past the total.
+    // Rewriting this case to match the new numbers without saying which fact it holds would have
+    // left it passing over a column that no longer means what it did.
+    expect(outcome).toMatchObject({
+      ok: true,
+      refundedTotal: 5000,
+      overTotal: true,
+      committedRawMinor: 2000,
+      pastTotalMinor: 1000,
+    });
+    expect(written.data.refundedMinor).toEqual({ increment: 1000 });
   });
 });
