@@ -541,7 +541,9 @@ describe("a card order cancelled for the buyer", () => {
     });
     // The refusal stamp is written with the status and cleared here: the provider refunded, so
     // nothing was refused.
-    expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundProviderRefusedAt: null, refundRefusalKind: null });
+    expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundProviderRefusedAt: null, refundRefusalKind: null,
+      // The provider's last reading, written with the status: this arm's send answered that it paid the refund out.
+      refundProviderState: "succeeded", refundProviderReadAt: expect.any(Date) });
     expect(messageOf()).toContain("the payment was refunded");
     expect(res.json.mock.calls[0][0]).toMatchObject({ resolution: "cancel-refund", refundStatus: "refunded" });
   });
@@ -657,7 +659,9 @@ describe("a card order cancelled for the buyer", () => {
 
     // The refusal stamp is written with the status and cleared here: the provider refunded, so
     // nothing was refused.
-    expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundProviderRefusedAt: null, refundRefusalKind: null });
+    expect(refundRecordData()).toEqual({ refundStatus: "refunded", refundedMinor: 250_00, refundNote: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundProviderRefusedAt: null, refundRefusalKind: null,
+      // The provider's last reading, written with the status: this arm's send answered that it paid the refund out.
+      refundProviderState: "succeeded", refundProviderReadAt: expect.any(Date) });
   });
 
   // The refused SEND: the provider was asked to send this refund and answered that it will not.
@@ -685,6 +689,10 @@ describe("a card order cancelled for the buyer", () => {
       // The kind this route can name: the refusal arrived as a throw from the send, so the row says
       // which refusal it carries instead of leaving a reader to infer it from the stamp.
       refundRefusalKind: "refused_send",
+      // The provider's last reading, written with the status even on this arm: it holds a reason
+      // rather than a state, so the reading is null - and null is a reading too, it says nobody asked.
+      refundProviderState: null,
+      refundProviderReadAt: null,
     });
     // And the row it leaves is one the queue can list, which is a property of the status this writer
     // wrote rather than of the filter: `manual` is a listed status and the stamp beside it is the fact
@@ -745,6 +753,10 @@ describe("a card order cancelled for the buyer", () => {
       // operator's caveat are both silent on a row where a person has to read the provider before
       // paying. The sweep and the cancel door write the same value for the same answer.
       refundRefusalKind: "refused_check",
+      // The provider's last reading, written with the status even on this arm: it holds a reason
+      // rather than a state, so the reading is null - and null is a reading too, it says nobody asked.
+      refundProviderState: null,
+      refundProviderReadAt: null,
     });
   });
 
@@ -790,6 +802,10 @@ describe("a card order cancelled for the buyer", () => {
       // No refusal of either kind: this order has no provider that could have answered one, so the
       // kind stays null rather than being inferred from the stamp's absence.
       refundRefusalKind: null,
+      // The provider's last reading, written with the status even on this arm: it holds a reason
+      // rather than a state, so the reading is null - and null is a reading too, it says nobody asked.
+      refundProviderState: null,
+      refundProviderReadAt: null,
     });
     expect(messageOf()).not.toContain("was refunded");
   });

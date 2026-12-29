@@ -988,6 +988,34 @@ model orders {
   // names the stamp names this column in the same statement, which is RS5 in
   // `scripts/check-refund-status-one-writer.js`.
   refundRefusalKind       RefundRefusalKind?
+  // The last thing the payment provider said about this order's refund, and when it said it.
+  //
+  // A READING, NOT A STATE, and that is why it has more than one writer and no one-writer rule of
+  // its own - the same reason `refundSettledBaseMinor` is restated with every cap. Every writer
+  // sets it from an answer the code already holds, and the next reading replaces it: the sweep's
+  // day-long hand-over writes it from the `paidOut` its provider read returned
+  // (settle-pending-refund.ts:834-:844, the hand-over write at :1007-:1069), where before this column the
+  // only place that answer reached the row was `refundNote`, a sentence the next failed attempt
+  // overwrites. A sentence another writer rewrites cannot carry a fact.
+  //
+  // The four values are the reader's own vocabulary - `succeeded`, `inflight`, `none`, `unknown`
+  // (`RefundProviderState`, processRefund.ts:739) - and not a boolean, because `inflight` (the
+  // provider took the refund and has not paid it out) and `unknown` (a provider nobody could read)
+  // are different instructions to a buyer and to an operator, and a boolean would have to be split
+  // again by the next reader.
+  //
+  // What it is for: a `manual` row is one fact over several situations, and the two sentences a
+  // buyer reads for one can be chosen from this column where they could not be chosen from the
+  // note. `inflight` and `unknown` mean the provider may still send it; `none` means nothing is
+  // live and a person owes it.
+  //
+  // Nullable, and null is a reading too: it says nobody asked. A row written before this column
+  // existed reads as null and keeps exactly the sentence it read before - no backfill, because a
+  // backfill would have to invent readings nobody took, which is the rule `refundSettledMinor`
+  // states. `refundProviderReadAt` is written with it and never without it: a reading with no age
+  // is a claim nobody can date, and this row family is about values whose age nobody can see.
+  refundProviderState     String?
+  refundProviderReadAt    DateTime?
   // What a person still has to send for this order, in minor units, recorded
   // when the refund is committed to a hand. refundedMinor cannot answer this:
   // every path that commits a refund writes the whole order total there as a

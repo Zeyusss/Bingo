@@ -289,6 +289,12 @@ it.each([0, -5])("does not mint a cap on day-old hand-off with total %i and an e
     // And the kind, which this arm carries rather than decides: the hand-off refused nothing, so a
     // row that arrived with no refusal leaves with none. A row that arrived carrying one keeps it.
     refundRefusalKind: null,
+    // The provider's last reading, recorded with the status it explains. This pass asked and was
+    // answered "not issued", so nothing is live at the provider and the row reads as money a person
+    // owes rather than money somebody is still waiting for. The date is this pass's clock: a reading
+    // with no age is a claim nobody can date.
+    refundProviderState: "none",
+    refundProviderReadAt: new Date("2026-12-18T09:00:00Z"),
     refundOwedMinor: null,
     refundSettledBaseMinor: null,
     refundNote: expect.stringContaining("priced from the payment record"),

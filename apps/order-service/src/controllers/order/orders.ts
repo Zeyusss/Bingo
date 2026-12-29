@@ -6709,6 +6709,12 @@ export const resolveDeliveryDispute = async (
     // pay the buyer out of pocket on top of it.
     let refundAccepted = false;
     let refundUnknown = false;
+    // The provider's last reading about this order's refund, carried to the write below. It is a
+    // reading and not a decision: the send's own answer says `succeeded` or `inflight`, and the arm
+    // that lost the answer probes for the rest. Left null on the arms that hold a `manualReason`
+    // rather than a state - a reason says why a person is needed, not what the provider holds - and
+    // null reads as "nobody asked", which is the sentence this row read before the column existed.
+    let refundProviderStateWritten: "succeeded" | "inflight" | "none" | "unknown" | null = null;
     // Whether the order says what the refund did. False leaves the record silent,
     // and everything told to the buyer and the seller has to read from that.
     let refundRecorded = true;
@@ -6728,6 +6734,11 @@ export const resolveDeliveryDispute = async (
         refundAccepted = Boolean(result?.pending);
         refundMessage = result?.message;
         refundManualReason = result?.manualReason ?? null;
+        // The send's own answer, in the vocabulary the column takes: the provider paid it out, or it
+        // took the refund and has not paid it out yet. Anything else on this arm is a `manualReason`,
+        // which is a different fact and leaves the reading null.
+        if (result?.refunded) refundProviderStateWritten = "succeeded";
+        else if (result?.pending) refundProviderStateWritten = "inflight";
         // A refused CHECK, not a refused send: `provider-unreadable-permanent` is written by the
         // pre-flight `refunds.list` read answering permanently - a refused key, an invalid request.
         // Nothing was sent on this arm. It stays as a writer because the fact is real (the provider
@@ -6763,6 +6774,10 @@ export const resolveDeliveryDispute = async (
           try {
             paidOut = await refundStateAtProvider(refundOrder);
           } catch { /* unknown: stays pending */ }
+          // The probe is this door's own reading, and it is the one the column exists for: a call that
+          // may have reached the provider with no answer back. `unknown` on a throw is the honest
+          // value, not a gap - nobody could read it.
+          refundProviderStateWritten = paidOut;
           refundOutcome = paidOut === "succeeded" ? "refunded" : "pending";
           // "inflight" is a refund the provider took and has not paid out yet, so
           // both sides are told it is settling rather than that it failed: the
@@ -6811,6 +6826,13 @@ export const resolveDeliveryDispute = async (
             { refundedMinor: order.refundedMinor, refundSettledMinor: (order as any).refundSettledMinor },
             ({ refundedMinor, refundSettledMinor }) => ({
               refundStatus: refundOutcome,
+              // The provider's last reading, written with the status it explains. A `manual` row
+              // from this door and one from the sweep now answer the same question the same way:
+              // whether the provider may still send the money. Null is a reading too - it says
+              // nobody asked - so both keys are always here, and the arm that holds a reason rather
+              // than a reading writes nulls.
+              refundProviderState: refundProviderStateWritten,
+              refundProviderReadAt: refundProviderStateWritten !== null ? new Date() : null,
               // The figure, and the same omission the cancel route makes (`cancelOrder`'s record
               // builder, in this file): a row a case decision has already committed past its total
               // holds the money the provider actually paid, and restating the figure from the total
@@ -10141,6 +10163,11 @@ export const cancelOrder = async (
     // this claim match nothing instead of queueing a refund.
     const lossRecorded = chargebackLossRecorded(order);
     let refundResult;
+    // The provider's last reading about this order's refund, carried from the arm that took it to the
+    // record write below. The arm that lost the send's answer probes for it (`refundStateAtProvider`);
+    // a send that answered says `succeeded` or `inflight` by itself. Left null on the arms that hold a
+    // `manualReason` rather than a state, and null reads as "nobody asked".
+    let refundProviderStateRead: "succeeded" | "inflight" | "none" | "unknown" | null = null;
     // Whether the provider answered that it will not send this refund. Two writers feed it, and
     // they are different facts: the send's refusal arrives as a throw carrying `providerRefusal`
     // (read in the catch below), while `manualReason: "provider-unreadable-permanent"` on a
@@ -10256,6 +10283,9 @@ export const cancelOrder = async (
             total: order.total,
           });
         } catch { /* unknown: not paid out as far as anyone can say */ }
+        // This door's own reading, kept for the write: `refundResult` below carries a reason or a
+        // sentence, and neither of those is what the provider said about the money.
+        refundProviderStateRead = paidOut;
         if (paidOut === "succeeded") {
           refundResult = { refunded: true, pending: false, message: "Refund confirmed at the provider after a lost response." };
         } else {
@@ -11004,12 +11034,24 @@ export const cancelOrder = async (
         : refundStatus === "manual" && manualReason === "provider-unreadable-permanent"
           ? "refused_check"
           : null;
+      // The provider's last reading, in the vocabulary the column takes, and the age of it. The
+      // probe above is the only arm that read the provider itself; a send that answered answers by
+      // its own result. Nothing is written when neither happened - a reason says why a person is
+      // needed, not what the provider holds.
+      const providerReading =
+        refundProviderStateRead ??
+        (refundResult?.refunded ? "succeeded" : refundResult?.pending ? "inflight" : null);
       if (!refundStatus) return { refundStatus, refundProviderRefusedAt: refusedAt, refundRefusalKind: refusalKind };
       if (!totalReadsAsMoney) {
         return {
           refundStatus,
           refundProviderRefusedAt: refusedAt,
           refundRefusalKind: refusalKind,
+          // The provider's last reading, written with the status even on the arm whose total prices
+          // no refund: the figure is what this arm cannot write, not the reading. Null is a reading
+          // too - it says nobody asked - so both keys are always here.
+          refundProviderState: providerReading,
+          refundProviderReadAt: providerReading !== null ? new Date() : null,
           refundOwedMinor: null,
           refundSettledBaseMinor: null,
           refundNote: isCashOnDelivery
@@ -11023,6 +11065,8 @@ export const cancelOrder = async (
         refundStatus,
         refundProviderRefusedAt: refusedAt,
         refundRefusalKind: refusalKind,
+        refundProviderState: providerReading,
+        refundProviderReadAt: providerReading !== null ? new Date() : null,
         // Not the settled arm. That arm's figure is raised by `raiseRefundedMinorToTotal` after
         // this write, and an absolute figure here is the write that lowers a row a case decision
         // has already refunded past its total: a case records what the provider actually paid, so

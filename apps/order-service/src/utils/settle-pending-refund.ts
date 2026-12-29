@@ -668,6 +668,39 @@ export type SettleRefundDeps = {
 };
 
 /**
+ * What the provider last said about this order's refund, from the two reads this pass made.
+ *
+ * `answer` is the pre-flight "is a refund already live" read and `paidOut` is the state read below
+ * it, and between them they answer the one question a `manual` row could not: whether the provider
+ * may still send this money. The mapping is here, as a function, because it is the whole content of
+ * the `refundProviderState` column and a wrong arm of it is a buyer told the opposite of what is
+ * happening to their money.
+ *
+ * `null` means no provider was asked and none could be: cash, or a payment with no provider on it.
+ * It is not `unknown`, which is a provider that was asked and did not answer - the two read the same
+ * only to a writer that never tried.
+ */
+export const providerStateOnHandOver = (
+  answer: RefundIssuedAnswer,
+  paidOut: RefundProviderState,
+): RefundProviderState | null => {
+  // The pre-flight read found a live refund, so the state read below it is the answer.
+  if (answer === 'issued') return paidOut;
+  // The provider answered that it holds no refund for this order: nothing is live, and the money is
+  // a person's to send. This is the arm that separates a hand-over from a wait.
+  if (answer === 'not-issued') return 'none';
+  // Asked and not answered, either for now or for good. `unknown` is the honest reading and the one
+  // that keeps a person from settling money the provider may already have sent.
+  if (answer === 'provider-unreadable' || answer === 'provider-unreadable-permanent') return 'unknown';
+  // A partial refund of a payment that covers several orders, or refunds that cannot be attributed
+  // to this one: the provider holds a refund, but nothing says how much of it is this order's, so
+  // what is still outstanding here is not a number this row can read. `unknown` is the safe arm for
+  // the same reason the sweep will not retry these: a retry could pay the buyer twice.
+  if (answer === 'partial' || answer === 'unattributable') return 'unknown';
+  return null;
+};
+
+/**
  * Settles one cancelled order whose refund is still "pending".
  *
  * A refund that fails at the cancel time used to be confirmed once and then
@@ -964,6 +997,9 @@ export const settlePendingRefund = async (
     const committedBeforeMinor = Math.max(0, Math.round(Number(order.refundedMinor ?? 0)));
     const committedMovementMinor =
       committedFigureMinor === null ? 0 : Math.max(0, committedFigureMinor - committedBeforeMinor);
+    // The provider's last words, read above, in the form the column takes. A row handed over without
+    // a reading writes neither column, which is what a row written before the columns existed reads as.
+    const providerState = providerStateOnHandOver(answer, paidOut);
     // The write and the log entry that says what the write says, in one commit. The claim is
     // written as a literal at the call: the refund-status census reads the data object it is
     // handed, and a claim built in a const and passed by name is a write that census cannot see.
@@ -993,6 +1029,12 @@ export const settlePendingRefund = async (
           // this arm never read: a refused CHECK writes the kind and no stamp by design, so the gate
           // dropped exactly the rows whose kind was the only record of the refusal.
           refundRefusalKind: (order as any).refundRefusalKind ?? null,
+          // The provider's last words, typed, and the age of them - the one fact this arm used to
+          // leave behind in `refundNote`, which the next failed attempt overwrites. Both keys are
+          // written on every hand-over: null is a reading too, and it says nobody asked, which is
+          // what a row written before the columns existed says.
+          refundProviderState: providerState,
+          refundProviderReadAt: providerState !== null ? new Date(now) : null,
           // Only when the total prices a refund, which is not the same question as whether it is a
           // finite number: a stored negative is finite, so this arm wrote it into refundedMinor as a
           // negative reservation - money that went back, recorded as minus 250.00 - and a stored zero
