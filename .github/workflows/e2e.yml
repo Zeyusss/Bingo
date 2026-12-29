@@ -188,12 +188,117 @@ jobs:
       IMAGEKIT_SECRET_KEY: dummy
       IMAGEKIT_URL_ENDPOINT: https://ik.imagekit.io/dummy
       FRONTEND_URL: http://localhost:3000
+      # The three images the suite starts, by the digest of the TAG - the manifest-list digest, which
+      # is what `docker pull mongo:7` records in `RepoDigests` and therefore what the load step can
+      # compare. It is NOT the per-platform digest: all three are multi-arch, so `mongo:7`'s
+      # amd64/linux entry is a different sha and a check against it would fail on every cold run.
+      # A tag can move; a digest cannot, so the cache key below is the same three bytes every run that
+      # starts the same images, and a moved tag fails the check in the load step rather than quietly
+      # filling the cache with a different image.
+      MONGO_IMAGE: "mongo:7"
+      MONGO_DIGEST: "sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208"
+      REDIS_IMAGE: "redis:7"
+      REDIS_DIGEST: "sha256:19f8c410eb398a34e767a57c9fd37cb9fb6e8c7b34439db8e8b856d861c10669"
+      MAILPIT_IMAGE: "axllent/mailpit"
+      MAILPIT_DIGEST: "sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
           cache: "npm"
+
+      # The three images are pulled from Docker Hub anonymously, and an anonymous pull that meets a
+      # rolling 429 blocks the whole job - every landing depends on this job's evidence, so the outage
+      # arrives as a blocked queue rather than a bad build. A cache hit never reaches the Hub at all,
+      # which is the property that matters here: it does not matter which of Docker's two throttles is
+      # firing. A login step is not the answer and is not in this file: there is no Docker Hub secret
+      # in the repository, so it would be a new credential, and the 429 that has been observed is Hub
+      # abuse throttling, which authenticated users meet as well.
+      #
+      # One tarball per image rather than one for all three, so a partially filled directory is
+      # visibly partial and a run can load only what is missing.
+      - name: Restore the three images the suite starts
+        id: image-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/docker-images
+          key: docker-images-${{ runner.os }}-${{ env.MONGO_DIGEST }}-${{ env.REDIS_DIGEST }}-${{ env.MAILPIT_DIGEST }}
+
+      - name: Load the images, or pull and save them
+        # A cold run still has to work: a miss pulls, checks the digest and fills the cache, so the
+        # first run after an image change is not a red build. A hit loads and pulls nothing, and the
+        # assertion at the end is what says so - a run that reads "cache hit" in the log and then
+        # pulls anyway is the failure this step exists to make impossible to miss. That assertion can
+        # fire: an exact key hit whose directory is incomplete gives `pulled > 0` in this same shell.
+        env:
+          CACHE_HIT: ${{ steps.image-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          dir="${{ runner.temp }}/docker-images"
+          mkdir -p "$dir"
+          pulled=0
+          incomplete=0
+          load_or_pull() {
+            name="$1"; image="$2"; digest="$3"; tar="$dir/$name.tar"
+            if [ -f "$tar" ]; then
+              docker load -i "$tar" >/dev/null
+              echo "loaded $image from the cache"
+              return 0
+            fi
+            pulled=$((pulled + 1))
+            docker pull "$image"
+            # The tag is pinned to the digest of that tag, which is what `docker pull` records in
+            # RepoDigests; a tag that has moved is a different image than the one the cache key names,
+            # so it is refused rather than cached under a key it does not describe.
+            actual=$(docker image inspect --format '{{index .RepoDigests 0}}' "$image")
+            case "$actual" in
+              *"$digest") ;;
+              *) echo "::error title=The image moved::$image is now $actual, not $digest. Bump the digest in this file and the cache key with it." >&2; exit 1 ;;
+            esac
+            # A save that fails costs the next run one pull; it must not cost this run its evidence.
+            # The images are already in the store and the suite can start them either way.
+            if docker save "$image" -o "$tar"; then
+              echo "pulled and saved $image"
+            else
+              echo "::warning title=The image cache was not filled::$image is loaded and the suite can start it, but saving it for the next run failed, so the next run pulls it again."
+              rm -f "$tar"
+              incomplete=1
+            fi
+          }
+          load_or_pull mongo "$MONGO_IMAGE" "$MONGO_DIGEST"
+          load_or_pull redis "$REDIS_IMAGE" "$REDIS_DIGEST"
+          load_or_pull mailpit "$MAILPIT_IMAGE" "$MAILPIT_DIGEST"
+          # One removal, after all three, and never inside the save loop: the directory is created
+          # once before the loop, so removing it in a failed save's arm would make the next image's
+          # `docker save` fail with "no such file or directory" - two more warnings that name the
+          # wrong image and point away from the failure that actually happened.
+          #
+          # It is removed at all because actions/cache's post step saves whatever is at the path when
+          # the job ends: a directory holding two of three would be cached under the exact key, and
+          # then every run after it is a hit with a tarball missing, which fails the zero-pull
+          # assertion for good - a hit never re-saves and a failed job never saves, so the partial
+          # entry is never repaired and eviction is on last access, which every run resets. No path
+          # at all makes the post step skip the save, the key miss, and the cold path refill, which is
+          # the one pull the warning promises.
+          if [ "$incomplete" = "1" ]; then
+            rm -rf "$dir"
+          fi
+          # The evidence, not the log line: all three are in the local image store before anything
+          # runs them, and a run the cache called a hit pulled nothing. A warm run that only printed
+          # "cache hit" would prove nothing about the outage this exists to survive.
+          have=$(docker images --format '{{.Repository}}:{{.Tag}}')
+          for image in "$MONGO_IMAGE" "$REDIS_IMAGE" "$MAILPIT_IMAGE"; do
+            case "$have" in
+              *"$image"*) ;;
+              *) echo "::error title=The image is not loaded::$image is not in the local image store after the restore step." >&2; exit 1 ;;
+            esac
+          done
+          if [ "${CACHE_HIT:-}" = "true" ] && [ "$pulled" -ne 0 ]; then
+            echo "::error title=The cache missed what it said it hit::the cache reported a hit and $pulled image(s) were pulled anyway, so the Hub was reached on a run that should not have reached it - the cached tarball is missing or truncated." >&2
+            exit 1
+          fi
+          echo "images ready: $pulled pulled this run, cache hit: ${CACHE_HIT:-false}"
 
       - name: Start MongoDB (replica set), Redis and mail catcher
         run: |
