@@ -1,0 +1,171 @@
+{
+  "comment": "The spec files that build the raw-command double, one entry per file with the members it uses. Regenerate with `node scripts/check-raw-command-double-population.js --write`; a file leaving or joining this population is a finding until someone accepts it here.",
+  "helper": "tests/helpers/raw-command.ts",
+  "members": [
+    "rawCommandDouble",
+    "versionlessRawCommandDouble"
+  ],
+  "files": {
+    "tests/unit/admin-cancel-order.spec.ts": [
+      "versionlessRawCommandDouble"
+    ],
+    "tests/unit/cancel-after-a-failed-refund.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/cancel-claim-case-hold.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/cancel-claim-shared-arms.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/cancel-give-back-follows-the-delete.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/cancel-refund-note-provider-state.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/cancel-refused-by-log-ended.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/cancel-refused-by-refund-on-record.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/cancel-undo-releases-only-the-removed-redemption.spec.ts": [
+      "versionlessRawCommandDouble"
+    ],
+    "tests/unit/case-decide-reopen-race.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/case-decision-lines.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/case-decision.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/case-hand-refund-settled-offset.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/case-reopen-padded-status.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/case-reopen-release.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/case-settle-padded-status.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/case-settle-refunded-without-amount.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/case-settle-refuses-unattributed.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/cash-cancellation-refund-owed.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/chargeback-close-abandoned-refund.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/chargeback-close-reservation-release.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/chargeback-dispute-row-in-the-close-commit.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/chargeback-lost-event.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/chargeback-writes-sweep-job.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/chargeback-writes-sweep.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/close-uncollected-cod.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/complete-stamped-order.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/confirm-cod-order.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/coupon-redemption-dedupe.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/coupon-refund-notice.spec.ts": [
+      "versionlessRawCommandDouble"
+    ],
+    "tests/unit/coupon-retired-code-claim.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/coupon-undo-per-user.spec.ts": [
+      "versionlessRawCommandDouble"
+    ],
+    "tests/unit/coupon-undo-restores-every-released-row.spec.ts": [
+      "versionlessRawCommandDouble"
+    ],
+    "tests/unit/guarded-write-counts.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/lost-chargeback-miss-rolls-back.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/order-cancel.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/order-events-missing-model.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/order-events-seq-heal.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/order-heal-folds-the-log.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/order-refund-record.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/order-state-projection.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/order-version-write.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/payment-drift-holds-case.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/raw-command-double.spec.ts": [
+      "rawCommandDouble",
+      "versionlessRawCommandDouble"
+    ],
+    "tests/unit/reconciliation-audit-atomicity.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/reconciliation-refund-record.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/refund-obligation-reopen.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/refund-obligation-two-cases.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/refunded-minor-clamp.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/reopen-refusal-settled-figure.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/resolve-dispute.spec.ts": [
+      "rawCommandDouble",
+      "versionlessRawCommandDouble"
+    ],
+    "tests/unit/settle-clears-unrecorded-payout-mark.spec.ts": [
+      "rawCommandDouble"
+    ],
+    "tests/unit/stripe-refund-event.spec.ts": [
+      "rawCommandDouble"
+    ]
+  }
+}
