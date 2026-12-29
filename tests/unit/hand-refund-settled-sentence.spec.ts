@@ -103,14 +103,30 @@ it("keeps the order service's hand-payout messages rail-free as well", () => {
 });
 
 it("says a cash refund has to be sent, not that it has been settled", () => {
-  // The dispute resolving is what makes a cash refund owed, not what pays it: at that moment the
-  // cash is with the seller and nobody has sent it back. The arm said "is settled by hand", which
-  // tells the buyer money has already moved, and the owed arm two arms below was rewritten to stop
-  // saying exactly that.
+  // The dispute resolving is what makes a refund owed, not what pays it. The arm said "is settled by
+  // hand", which tells the buyer money has already moved, and the owed arm two arms below was
+  // rewritten to stop saying exactly that.
   expect(disputeRefundClause.cash("buyer")).toContain("has to be sent by hand");
   expect(disputeRefundClause.cash("buyer")).not.toContain("is settled by hand");
-  // One sentence for both voices: there is no half of this clause that depends on who is reading.
-  expect(disputeRefundClause.cash("buyer")).toBe(disputeRefundClause.cash("seller"));
+});
+
+it("does not tell the buyer the cash changed hands, and names whose mark the claim rests on", () => {
+  // The three facts behind this clause are the cash-on-delivery method, the shop's own mark that the
+  // parcel was delivered, and the buyer's report of a problem. Nothing records a collection, so "the
+  // cash refund" asserted that the buyer paid - a claim the record cannot support either way.
+  const buyer = disputeRefundClause.cash("buyer");
+  expect(buyer).not.toMatch(/cash refund/i);
+  expect(buyer).toContain("the shop marked the parcel delivered");
+  expect(buyer).toContain("not recorded as collected");
+
+  // The voices now differ, and only where they must: the seller made the mark, so the seller's copy
+  // attributes it to them rather than telling them what their own shop did.
+  const seller = disputeRefundClause.cash("seller");
+  expect(seller).toContain("you marked the parcel delivered");
+  expect(seller).not.toContain("the shop marked the parcel delivered");
+  // Everything else is one sentence for both readers, which is the rule this clause was written to.
+  expect(buyer.replace("the shop", "")).toContain("marked the parcel delivered");
+  expect(seller).toContain("the refund has to be sent by hand");
 });
 
 it("keeps the dispute notice's hand clause rail-free in both voices", () => {

@@ -6626,7 +6626,14 @@ export const resolveDeliveryDispute = async (
                         refundNote: !Number.isFinite(orderTotalMinor(order.total))
                           ? "The order's total could not be read, so the amount to hand back has to be priced by a person."
                           : isCashOnDeliveryOrder(order.paymentMethod)
-                            ? "Cash on delivery: the cash is with the seller, so the refund has to be sent by hand."
+                            ? // The only facts behind this note are the method, the shop's own mark that
+                              // the parcel was delivered, and the buyer's report of a problem. Cash on
+                              // delivery has no provider and nothing on the row records a collection, so
+                              // "the cash is with the seller" was a claim about money that nothing here
+                              // establishes - and it is the note a person reads while deciding whether to
+                              // send the refund. Attribution instead: the shop made the mark, and the
+                              // person checks with the shop before paying out.
+                              "Cash on delivery: the shop marked the parcel delivered and the buyer reported a problem. The record does not say the cash was collected, so check with the shop before sending this refund by hand."
                             : "The refund was sent to the payment provider and has not settled yet.",
                         // What still has to be sent. refundedMinor is written as
                         // the whole order total by every path that commits a
