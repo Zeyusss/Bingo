@@ -67,8 +67,27 @@ const REASON =
   "A second writer of the committed figure would let two paths price the same money, which is how the column and the ledger drift apart.";
 
 function entryFor(finding: Finding, extra: Record<string, unknown> = {}) {
-  return { file: finding.file, fn: finding.fn, stmt: finding.stmt, reason: REASON, ...extra };
+  // A correction by default, because it is the state a site with nothing to append should reach for
+  // and the cheapest one to write down: a reason and nothing else. The fixtures' functions append
+  // nothing, so this is also the state they are.
+  return {
+    file: finding.file,
+    fn: finding.fn,
+    stmt: finding.stmt,
+    reason: REASON,
+    correction: CORRECTION,
+    ...extra,
+  };
 }
+
+const CORRECTION =
+  "A fixture write, not a movement: it stands in for a statement that puts a figure back rather than moving money, so there is nothing for the log to hear.";
+
+const entryForFile = (file: string, fn: string) => {
+  const entry = ALLOW.find((candidate: any) => candidate.file === file && candidate.fn === fn);
+  if (!entry) throw new Error(`no entry for ${file} in ${fn}`);
+  return entry;
+};
 
 describe("the refunded-minor census", () => {
   it("reads the column, the writer and the model it is named for, so a rename cannot leave it scanning nothing", () => {
@@ -164,6 +183,72 @@ describe("the refunded-minor census", () => {
     for (const claim of result.claims) {
       expect(claim.mode.stated).toEqual(["expectMinor"]);
     }
+  });
+
+  // RM3. Every allow-listed write says what it does with the movement, and the three states are the
+  // whole rule: it appends, it is a primitive whose callers do, or it is a correction that must not.
+  // The cases below are about the rule refusing, because a rule that only ever passes is the shape
+  // this file has been bitten by before.
+  it("reports an entry that says nothing about the movement", () => {
+    const caught = run("caught-orders-write");
+    const finding = caught.findings[0];
+    const { correction, ...undeclared } = entryFor(finding);
+    const result = run("caught-orders-write", { allow: [undeclared] });
+    expect(result.unstatedAppends).toHaveLength(1);
+    expect(result.unstatedAppends[0]).toContain("declares none of appends, callers or correction");
+    expect(report(result, { strict: false })).toBe(1);
+  });
+
+  it("reports an entry that says it appends when the function appends nothing", () => {
+    const entry = entryForFile("scripts/repair-refunded-minor.js", "main");
+    const result = scan({
+      rootDir: REPO_ROOT,
+      realTree: false,
+      allow: [{ ...entry, correction: undefined, appends: true }],
+    });
+    expect(result.unstatedAppends).toHaveLength(1);
+    expect(result.unstatedAppends[0]).toContain("no append of a movement kind");
+  });
+
+  it("reports a correction whose function appends, because a correction moves no money", () => {
+    const entry = entryForFile("apps/order-service/src/controllers/order/orders.ts", "createOrder");
+    const result = scan({
+      rootDir: REPO_ROOT,
+      realTree: false,
+      allow: [{ ...entry, appends: undefined, correction: CORRECTION }],
+    });
+    expect(result.unstatedAppends).toHaveLength(1);
+    expect(result.unstatedAppends[0]).toContain("declares a correction and appends");
+  });
+
+  it("reports an appendsAt site that appends nothing, because the claim is where the movement is logged", () => {
+    const entry = entryForFile("apps/order-service/src/utils/order-refund-record.ts", "recordRefundedMinor");
+    const result = scan({
+      rootDir: REPO_ROOT,
+      realTree: false,
+      allow: [
+        {
+          ...entry,
+          appendsAt: ["apps/order-service/src/utils/order-refund-record.ts:withRefundedMinor"],
+        },
+      ],
+    });
+    expect(result.unstatedAppends).toHaveLength(1);
+    expect(result.unstatedAppends[0]).toContain("no append of a refund kind");
+  });
+
+  it("holds every entry in the real tree to a declaration, and keeps the repair script a correction", () => {
+    const result = scan({ rootDir: REPO_ROOT, realTree: true });
+    expect(result.unstatedAppends).toEqual([]);
+    // The one site that must not append is declared as the one site that must not append: an entry
+    // for it that said `appends` would be the finding, and this is the case that pins the state
+    // rather than the count.
+    expect(entryForFile("scripts/repair-refunded-minor.js", "main").correction).toBeTruthy();
+    const states = ALLOW.map((entry: any) =>
+      entry.appends !== undefined ? "appends" : entry.callers !== undefined ? "callers" : entry.correction !== undefined ? "correction" : "none",
+    );
+    expect(states.filter((state: string) => state === "none")).toEqual([]);
+    expect(states.filter((state: string) => state === "correction")).toHaveLength(1);
   });
 
   it("runs the way the command line does: it says which tree it scanned, and --strict passes on this one", () => {
