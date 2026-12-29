@@ -89,7 +89,7 @@ describe("the seller's money screen names the rail, not the plumbing", () => {
 
     // The accessible name is read off the control, which is what a screen reader announces.
     // Before the move it was the whole label: the field's text, every warning under it, and
-    // the "Add another destination" button.
+    // the add-destination button.
     // Wait for the destinations to arrive, so the control is the loaded one.
     await waitFor(() => expect(screen.getByRole("option", { name: /5678/ })).toBeTruthy());
     // An exact string, not a pattern: a pattern would still match a name that had the button
@@ -98,7 +98,7 @@ describe("the seller's money screen names the rail, not the plumbing", () => {
     expect(select).toBeTruthy();
 
     // The button is still on the page and still its own control.
-    expect(screen.getByRole("button", { name: /add another destination/i })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /^add /i })).toBeTruthy();
   });
 
   it("names the rail in the requests table, with the masked account beside it", async () => {

@@ -1770,9 +1770,27 @@ const WithdrawalsPage = () => {
         {/* One column until lg. At sm the card is about 440 wide, so two columns left the picker
             half of it and a destination read "Vodafone Cash - 56" with the last two digits gone -
             the picker is the field that has to fit a name and a mask. The account name sits under
-            it until there is room for both, and from lg the pair is side by side as before, which
-            keeps the 1280 layout identical. */}
-        <div data-testid="payout-destination-grid" className="mt-5 grid gap-4 lg:grid-cols-2">
+            it until there is room for both, and from lg the pair is side by side as before.
+
+            From xl the two tracks are sized rather than halved. The pair's track is `auto`, so it
+            is the width of the pair's own content and cannot be a number that was right once: the
+            two equal tracks it replaces gave the pair 443px at 1280 for a 441px pair - two pixels
+            of slack - so any longer label or destination name wrapped the archive control onto a
+            line of its own. The amount's track is minmax(240px, 1fr), and 240 is the amount
+            field's floor on the field's own contents rather than on this row's arithmetic:
+            "1,000,000.00" is twelve characters at 14px, about 96, plus the input's 24 of padding
+            and "EGP" with its 24, about 54 - roughly 174 - and 240 keeps the caret and a
+            half-typed entry visible at the end of a seven-figure number.
+
+            The failure mode is bounded and it is a shape this page already has: an auto track's
+            minimum is its widest single control, not the sum of them, so when the card cannot give
+            the pair its full width the pair's flex row wraps inside its own column - the stacking
+            the 1024 layout shows, one level in. The amount never goes below 240, and nothing
+            overflows the card. */}
+        <div
+          data-testid="payout-destination-grid"
+          className="mt-5 grid gap-4 lg:grid-cols-2 xl:grid-cols-[minmax(240px,1fr)_auto]"
+        >
           {/* One cell for the picker and every line about it: a state span that is a grid item
               takes a cell of its own and pushes the links and the amount one place along. */}
           <div className="block lg:col-span-2">
@@ -2018,7 +2036,21 @@ const WithdrawalsPage = () => {
                   onClick={() => setAddingDestination(true)}
                   className="mt-2 block w-fit text-left text-sm font-medium text-gray-900 underline"
                 >
-                  {savedDestinations.length === 0 ? "Add a payout destination" : "Add another destination"}
+                  {/* One label in every state, because the label was counting the seller's
+                      destinations off a read that may not have answered. While that read was in
+                      flight the list was empty for a reason that is not "you have none", so a
+                      seller with three destinations read the wording written for a seller with
+                      none - directly beside a picker that said "Checking your payout
+                      destinations…" and an amount field that was disabled for the same
+                      unarrived fact. The count is not this control's to make.
+                      It drops the count rather than gaining a waiting arm: a third wording for
+                      one action is one sentence too many, and hiding the button until the read
+                      lands would take the card's only working control away for the length of a
+                      slow or retrying read - a seller who cannot add a rail because a different
+                      read is slow has the worse problem. "Add a payout destination" is true of
+                      an account with none and of an account with three; which of those it is,
+                      the picker beside it already lists. */}
+                  Add a payout destination
                 </button>
               ) : null}
             {/* Archiving lives beside the picker, because that is where the seller sees the row

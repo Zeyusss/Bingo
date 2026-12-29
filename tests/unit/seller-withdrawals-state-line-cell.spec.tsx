@@ -29,7 +29,7 @@ jest.mock("react-hot-toast", () => ({
   toast: { success: jest.fn(), error: jest.fn() },
 }));
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import WithdrawalsPage from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
@@ -139,7 +139,12 @@ it("keeps the two destination links in one cell, under the picker and beside the
   ]);
   renderPage();
 
-  const add = await screen.findByRole("button", { name: /Add another destination/ });
+  // Wait for the read to land before reading the cell. The add button's label is the same
+  // whether the destinations have arrived or not - that is what makes it honest - so it no
+  // longer tells this case that the list came back; the picker's rows do, and the archive
+  // control this case compares against only exists once a destination is selected.
+  await waitFor(() => expect(screen.getByRole("option", { name: /4321/ })).toBeTruthy());
+  const add = screen.getByRole("button", { name: /^Add / });
   const grid = gridOf(add)!;
 
   // Both links, one parent, and that parent is a grid cell rather than a wrapper around the grid.
@@ -164,7 +169,9 @@ it("gives the two links the whole row at lg, where the right cell is narrower th
   serve([destination()]);
   renderPage();
 
-  const add = await screen.findByRole("button", { name: /Add another destination/ });
+  // Same wait, for the same reason: the label no longer distinguishes a loaded page.
+  await waitFor(() => expect(screen.getByRole("option", { name: /4321/ })).toBeTruthy());
+  const add = screen.getByRole("button", { name: /^Add / });
   const container = add.parentElement!;
   expect(String(container.className).split(/\s+/)).toContain("lg:col-span-2");
   expect(String(container.className).split(/\s+/)).toContain("xl:col-span-1");
