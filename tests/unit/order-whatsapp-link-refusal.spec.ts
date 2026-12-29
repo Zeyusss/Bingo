@@ -40,6 +40,7 @@ jest.mock("../../apps/order-service/src/controllers/order/payment", () => ({
   sendSessionGone: jest.fn(),
 }));
 
+import prisma from "@packages/libs/prisma";
 import { getOrderWhatsAppLink } from "../../apps/order-service/src/controllers/order/checkout";
 import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 
@@ -87,5 +88,26 @@ describe("who the order's WhatsApp link is refused to, and why", () => {
 
     expect(res.status).not.toHaveBeenCalledWith(403);
     expect(next).not.toHaveBeenCalled();
+  });
+});
+
+describe("a malformed order id", () => {
+  it("is refused with the guard's own 404 before anything is read", async () => {
+    // The read is a shared mock in this file, so its count from the cases above is cleared first:
+    // otherwise this asserts the whole file rather than this call.
+    (prisma as any).orders.findUnique.mockClear();
+    const { res, next } = await ask({ params: { orderId: "nope" } });
+
+    // A not-found, not a 500: the id names no order, which is the same answer as an order that is
+    // not there. The message is the guard's own words, because the handler answers 404 for a
+    // missing order too and a status-only assertion would pass with the guard moved below the read.
+    expect(next).toHaveBeenCalledTimes(1);
+    const error: any = next.mock.calls[0][0];
+    expect(error.statusCode).toBe(404);
+    expect(error.message).toMatch(/Invalid order ID format/);
+    // Without the guard, this read is asked about an id that cannot exist and the store throws -
+    // the 500 this refuses.
+    expect((prisma as any).orders.findUnique).not.toHaveBeenCalled();
+    expect(res.json).not.toHaveBeenCalled();
   });
 });

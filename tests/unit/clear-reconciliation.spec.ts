@@ -691,3 +691,30 @@ describe("the ids the provider's answer named", () => {
   });
 
 });
+
+describe("a malformed order id", () => {
+  it("is refused with the guard's own 404 before the order is read", async () => {
+    const res = makeRes();
+    const next = jest.fn();
+    await clearReconciliation(
+      {
+        params: { orderId: "nope" },
+        body: { reason: "Seller restocked the two missing units" },
+        user: { id: "admin-1", role: "admin" },
+        requestId: "req-1",
+      } as any,
+      res,
+      next,
+    );
+
+    expect(next).toHaveBeenCalledTimes(1);
+    const error: any = next.mock.calls[0][0];
+    expect(error.statusCode).toBe(404);
+    expect(error.message).toMatch(/Invalid order ID format/);
+    // The guard is above the read: a guard moved below it would still refuse and would still have
+    // asked the store about an id that cannot exist.
+    expect(db.orders.findUnique).not.toHaveBeenCalled();
+    expect(completeOrders).not.toHaveBeenCalled();
+    expect(res.status).not.toHaveBeenCalled();
+  });
+});

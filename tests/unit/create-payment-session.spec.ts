@@ -2240,3 +2240,19 @@ describe("createPaymentSession", () => {
     expect(JSON.parse(mockedRedis.setex.mock.calls[0][2]).totalAmount).toBe(40.14);
   });
 });
+
+describe("a malformed delivery address id", () => {
+  it("is refused with a 400 before the address is read", async () => {
+    const { res, next } = await call(undefined, { selectedAddressId: "not-an-address" });
+
+    // A 400, not the 404 the order-id guards answer: this is the buyer's own checkout form and the
+    // sentence is the one the form shows. Without the guard, findFirst would be asked for an id that
+    // cannot exist and the store would throw - a 500 where this 400 belongs.
+    expect(next).toHaveBeenCalledTimes(1);
+    const error: any = next.mock.calls[0][0];
+    expect(error.statusCode).toBe(400);
+    expect(error.message).toMatch(/Please add an address first/);
+    expect(db.address.findFirst).not.toHaveBeenCalled();
+    expect(res.json).not.toHaveBeenCalled();
+  });
+});
