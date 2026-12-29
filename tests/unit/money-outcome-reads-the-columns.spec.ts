@@ -8,7 +8,7 @@
 //
 // Three boundaries, each a case below: the columns only speak where the fold is silent; the
 // unattributed mark silences them; and a row the fold already answered is never re-read.
-import { columnsSpeakForMoney, moneyOutcomeOf, paidForSeller } from "../../packages/utils/money-outcome";
+import { columnsArePriceable, columnsSpeakForMoney, moneyOutcomeOf, paidForSeller } from "../../packages/utils/money-outcome";
 import { readHeadlineForOrder } from "../../packages/utils/order-headline-for-order";
 
 // The measured fixture, at the figures the verifier used.
@@ -161,6 +161,27 @@ describe("one decision about which source speaks, and two questions asked of it"
     for (const moneyState of ["paid", "partly_refunded", "refund_pending", "refunded"] as const) {
       expect(columnsSpeakForMoney({ ...paid, moneyState })).toBe(false);
     }
+  });
+
+  it("asks the mark's question alone on the reader whose fold is silent by construction", () => {
+    // `paidForSeller` returns for every state except `unpaid`, so the state clause of the whole
+    // predicate can never fire on that path - it was a clause nobody could reach and no case could
+    // assert. The narrow predicate is the only term that decides the seller's badge, so both of its
+    // branches are reachable from that reader and both are asserted here.
+    expect(columnsArePriceable({ refundUnattributedAt: null })).toBe(true);
+    expect(columnsArePriceable({ refundUnattributedAt: "2026-12-25T00:00:00Z" })).toBe(false);
+
+    expect(paidForSeller(paid)).toBe(true);
+    expect(paidForSeller({ ...paid, refundUnattributedAt: "2026-12-25T00:00:00Z" })).toBe(false);
+  });
+
+  it("keeps the state clause live in the reader that can reach it", () => {
+    // The whole predicate still has both clauses doing work in `moneyOutcomeOf`, where the fold may
+    // name any state. That is why the clause stays rather than being deleted from it.
+    expect(columnsSpeakForMoney({ moneyState: "paid", refundUnattributedAt: null })).toBe(false);
+    expect(columnsSpeakForMoney({ moneyState: "refunded", refundUnattributedAt: null })).toBe(false);
+    expect(columnsSpeakForMoney({ moneyState: "unpaid", refundUnattributedAt: null })).toBe(true);
+    expect(columnsSpeakForMoney({ moneyState: "unpaid", refundUnattributedAt: "2026-12-25T00:00:00Z" })).toBe(false);
   });
 
   it("speaks for neither reader when the columns record nothing", () => {

@@ -139,6 +139,20 @@ export const moneyOutcomeOf = (input: {
 };
 
 /**
+ * Whether a row's column figures may be priced at all: the mark clause alone.
+ *
+ * `refundUnattributedAt` means nobody knows whether this money moved, so a reader that prices the
+ * column is wrong by definition. This is that clause on its own, and it exists because one of the
+ * two readers asks only this question. `paidForSeller` has already returned for every state except
+ * `unpaid`, so by the time it needs the columns the fold's silence is guaranteed and the state
+ * clause of `columnsSpeakForMoney` can never fire on that path - a clause nobody can reach, and
+ * therefore one no case could assert. Splitting it out is what makes the reader's question the
+ * predicate's whole input, rather than a question it shares with a term that is always true there.
+ */
+export const columnsArePriceable = (row: { refundUnattributedAt?: Date | string | null }): boolean =>
+  !row.refundUnattributedAt;
+
+/**
  * Whether the money that should have come in did, for a reader that shows a seller "paid".
  *
  * The fold answers what this order's writers did, and it is right about that: a refund that moved
@@ -174,7 +188,7 @@ export const columnsSpeakForMoney = (row: {
   // keep their own arms. What they must not do is decide separately WHEN the columns may speak:
   // that decision is the one this row was about, and it now exists here.
   if (String(row.moneyState ?? "") !== "unpaid") return false;
-  return !row.refundUnattributedAt;
+  return columnsArePriceable({ refundUnattributedAt: row.refundUnattributedAt });
 };
 
 export const paidForSeller = (row: {
@@ -186,6 +200,9 @@ export const paidForSeller = (row: {
   const state = String(row.moneyState ?? "");
   if (state === "paid") return true;
   if (state !== "unpaid") return false;
-  if (!columnsSpeakForMoney({ moneyState: row.moneyState, refundUnattributedAt: row.refundUnattributedAt })) return false;
+  // Every row that reaches this line has a silent fold, so the state clause of the whole predicate
+  // cannot fire here and this reader asks the mark's question alone - through the same predicate the
+  // whole one uses, rather than by repeating the field test a third time.
+  if (!columnsArePriceable({ refundUnattributedAt: row.refundUnattributedAt })) return false;
   return Math.round(Number(row.refundedMinor ?? 0)) > 0 || Math.round(Number(row.refundSettledMinor ?? 0)) > 0;
 };
