@@ -608,7 +608,7 @@
     },
     "lib/body-shas.js": {
       "kind": "library",
-      "why": "The token scan, the verdict lines, every file-list range and the comparison behind scripts/check-body-shas.mjs, here rather than inside the CLI so a case can drive them without a token, a network or a clone. Imported by the script and by tests/unit/body-shas-check.spec.ts, whose eight cases show the checker can fail: a stale sha in the provenance line reds, a stale head in the file-list range reds, a stale provenance line appended below the signed heading reds, a correct header followed by a stale one reds, and a clean body passes. The last two exist because the first version passed both."
+      "why": "The token scan, the verdict lines, every file-list range and the comparison behind scripts/check-body-shas.mjs, here rather than inside the CLI so a case can drive them without a token, a network or a clone. Imported by the script and by tests/unit/body-shas-check.spec.ts, whose cases show the checker can fail: a stale sha in the provenance line reds, a stale head in the file-list range reds, a stale provenance line appended below the signed heading reds, a correct header followed by a stale one reds, and a clean body passes. The last two exist because the first version passed both."
     },
     "lib/body-file-list.js": {
       "kind": "library",

@@ -12,13 +12,12 @@
 // the tail - where an appended edit lands. And it read only the first file-list line, so a stale
 // header below a correct one was invisible. Those two shapes are the last two cases here.
 //
-// The second version cut a verdict's exemption at the first blank line, and on 27 Dec that refused
-// the shape both lanes write: a signature, then the paragraphs recording what was measured and what
-// could not be seen. So a verdict's block now runs to the next heading or the next verdict, and the
-// three fields on the verdict line itself stopped being excused with it - each has to be a whole
-// sha, and the head has to resolve as a commit where the caller can check. The cases below hold
-// both halves: the paragraphs pass, a stray sha between sections still reds, and a signature whose
-// own head is a prefix or does not resolve is refused rather than skipped.
+// The third version narrows `Superseded:` to its own line. It had the block rule too, and a block is
+// the right shape for a signature and the wrong one for a note: the note's whole use is to name a value
+// that is stale by definition, so a note with a block is a place to park a stale sha with prose around
+// it. The case below holds both arms - the same paragraph reds under the note and passes under a
+// signature - and counts the problems so that excusing the note's own line and excusing the paragraph
+// are both pinned rather than one standing in for the other.
 const { checkBodyShas, shaTokens, fileListRanges, quotedFences } = require("../../scripts/lib/body-shas.js");
 
 const HEAD = "1125a21475928d977ea11d6f0bf95ff686f1db98";
@@ -122,6 +121,51 @@ describe("the body's shas", () => {
       known,
     );
     expect(ok).toBe(true);
+  });
+
+  // The narrowing, both arms in one case: the same paragraph reds under a `Superseded:` line and
+  // passes under a `Reviewed-by:` one, which is the whole difference the rule is. The count is the
+  // other half - the note's own patch-id has to stay excused while the paragraph's copy of it does
+  // not, and a case that only asserted "some STALE_SHA" would pass with either exemption deleted.
+  it("excuses a Superseded line and nothing under it, where the same paragraph passes under a signature", () => {
+    const paragraph =
+      `**This head supersedes \`8b28dfa20fe812bab56ebaf8ba4909b4f4c9f81e\`.** The rebase left the three files byte-identical, and the earlier line at that head is superseded by this one.`;
+
+    const underNote = checkBodyShas(
+      body({ money: `Superseded: patch-id 8b28dfa20fe812bab56ebaf8ba4909b4f4c9f81e\n\n${paragraph}` }),
+      known,
+    );
+    expect(underNote.ok).toBe(false);
+    const stale = underNote.problems.filter((p: any) => p.kind === "STALE_SHA");
+    expect(stale.length).toBe(1);
+    expect(stale[0].message).toContain("This head supersedes");
+
+    const underSignature = checkBodyShas(
+      body({
+        money: `Reviewed-by: money and security reviewer 2, head ${HEAD}, tree ${TREE}, patch-id ${PATCH}\n\n${paragraph}`,
+      }),
+      known,
+    );
+    expect(underSignature.ok).toBe(true);
+  });
+
+  // The third statement of the early branch, and the one no case held. A note that lands inside a
+  // signature's block has to END that block, or the signature's excuse runs past the note and
+  // covers the paragraph under it - which is the thing the comment beside the line says cannot
+  // happen. Dropping `inVerdict = false` leaves every other case green and turns this body into
+  // `ok: true` with no problems at all.
+  it("ends a signature's block at a Superseded note, so the paragraph under the note is not excused", () => {
+    const signature = `Reviewed-by: money and security reviewer 2, head ${HEAD}, tree ${TREE}, patch-id ${PATCH}`;
+    const note = "Superseded: patch-id 8b28dfa20fe812bab56ebaf8ba4909b4f4c9f81e";
+    const paragraph =
+      "**The earlier line named `8b28dfa20fe812bab56ebaf8ba4909b4f4c9f81e`.** It is superseded by the note above.";
+
+    const { ok, problems } = checkBodyShas([signature, "", note, "", paragraph].join("\n"), known);
+
+    expect(ok).toBe(false);
+    const stale = problems.filter((p: any) => p.kind === "STALE_SHA");
+    expect(stale.length).toBe(1);
+    expect(stale[0].line).toBe(5);
   });
 
   it("does not read a comment id as a sha", () => {

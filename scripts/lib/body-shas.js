@@ -13,7 +13,8 @@
 //     reviewer's verdict block (`Reviewed-by:` / `Refused-by:` and everything under it, up to the
 //     next heading, the next verdict or the `comment <id>` line that closes it), which names the head
 //     it signed - not always the head being merged - or on a `Superseded:` line, which names the thing
-//     a refusal was about and is not this head by definition;
+//     a refusal was about and is not this head by definition, and excuses that one line and nothing
+//     under it: a note is not evidence about this head, so it carries no block with it;
 //   - a verdict's own `head`, `tree` and `patch-id` are still checked, because they are the three
 //     values a reader compares a signature against and excusing them would trade one hole for a
 //     bigger one: each must be a whole 40-character sha, and the head must resolve as a commit in
@@ -50,11 +51,21 @@
 // rather than the length alone: without it every `comment 8074928676` would read as a stale sha.
 
 const SHA_TOKEN = /\b[0-9a-f]{7,40}\b/g;
+// A reviewer's verdict opens a block: the signature and the paragraphs under it are one piece of
+// evidence, and the shas in that evidence are not claims about the head being merged.
+const VERDICT_LINE = /^(Reviewed-by|Refused-by):/i;
 // `Superseded:` is the line that answers a refusal about a head or a diff this pull no longer
 // carries, so it necessarily names a sha that is not the head being merged - that is the whole point
-// of it. Without this, the one body shape the verdict gate now asks for is the one shape this check
-// refuses, and the two gates contradict each other.
-const VERDICT_LINE = /^(Reviewed-by|Refused-by|Superseded):/i;
+// of it. Without this, the one body shape the verdict gate asks for is the one shape this check
+// refuses, and the two gates contradict each other. It excuses its own line and nothing else: a note
+// whose whole use is to name a value that is stale by definition is not evidence about this head, so
+// it gets no block. It still ends one, so a Superseded line under a signature cannot keep that
+// signature's excuse running past it.
+const SUPERSEDED_LINE = /^Superseded:/i;
+// Every line that is a verdict of some kind: the two that open a block, and the note that names what
+// a refusal was about. What a verdict's own `head`, `tree` and `patch-id` are checked for does not
+// depend on which kind it is, so reading those fields uses this rather than the block rule.
+const ANY_VERDICT_LINE = /^(Reviewed-by|Refused-by|Superseded):/i;
 
 /** A sha in a body: hex, at least 7 characters, and at least one letter. A comment id is digits only. */
 const looksLikeSha = (token) => /[a-f]/.test(token);
@@ -74,6 +85,10 @@ const VERDICT_CLOSE = /^comment\s+\d+\s*$/;
  * every line under it, up to the next heading, the next verdict, or the `comment <id>` line that
  * closes it.
  *
+ * A `Superseded:` line is excused on its own and ends any block it lands in. It names a value that is
+ * stale by definition, so the line is the whole exemption; giving it a block made it the one place a
+ * stale sha could be parked with prose around it, which is the shape this file exists to refuse.
+ *
  * The block does not end at a blank line. It did until 27 Dec, and that refused the shape both
  * lanes write: a signature, then the paragraphs recording what was measured and what could not be
  * seen. The reasons are the part worth keeping, so they are excused with the line that introduced
@@ -86,6 +101,11 @@ const verdictLines = (body) => {
   const out = new Set();
   let inVerdict = false;
   lines.forEach((line, index) => {
+    if (SUPERSEDED_LINE.test(line)) {
+      out.add(index);
+      inVerdict = false;
+      return;
+    }
     if (VERDICT_LINE.test(line)) {
       out.add(index);
       inVerdict = true;
@@ -113,7 +133,7 @@ const verdictFields = (body) => {
   const lines = String(body ?? "").split("\n");
   const out = [];
   lines.forEach((line, index) => {
-    if (!VERDICT_LINE.test(line)) return;
+    if (!ANY_VERDICT_LINE.test(line)) return;
     const fields = { line: index + 1, text: line };
     VERDICT_FIELD.lastIndex = 0;
     let match;
