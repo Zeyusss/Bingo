@@ -96,6 +96,65 @@ function ciSteps(text) {
   return steps.map((step) => ({ name: step.name, body: step.body.join("\n") }));
 }
 
+// Whether a step's body RUNS a script, rather than merely naming it.
+//
+// The register's claim is "CI runs this script", and for two days the instrument behind that claim
+// was `body.includes("scripts/<name>")`: a step whose run block was `echo "run scripts/x.js"`, or
+// one that named the script in a comment, satisfied it while nothing executed anything. Measured on
+// this tree before the fix: replacing the self-check's own `run:` line with that echo left the audit
+// at 0 findings, so the checker could not tell a wired guard from a sentence about one.
+//
+// The rule here reads command positions, not text. A body is split into lines; a line whose first
+// non-space character is `#` is a comment and is skipped; each line loses its `run:` key, and what
+// is left is split at `&&`, `||`, `;` and `|` into segments. A segment runs the script when the
+// script's path appears in it as a whole token AND the segment's first token is a runner (`node`,
+// `npx`, `ts-node`, `npm`, `yarn`, `pnpm`, `bash`, `sh`) or is the path itself. A quoted mention
+// inside an `echo` argument is therefore not a command, and a comment is not a command.
+//
+// What this still cannot see, written down rather than left to be discovered: a script run through
+// a package.json alias (`npm run guard:manifest`) names no path here; a wrapper script that calls
+// it is one level away; a path composed from a variable, a glob or a `${{ }}` expression is not a
+// token; `find -exec`/`xargs` forms put the path after a token that is not a runner; a runner named
+// by absolute path (`/usr/local/bin/node`) is not one of the tokens in `runners`; and a prefix
+// command (`env`, `sudo`, `time`) puts a wrapper where the runner would be.
+//
+// The last two are the boundary stated rather than hidden: a step that reaches the script through an
+// absolute-path runner or a prefix command is reported as not running it, so the step reds and the
+// fix is to write the command plainly. That is a loud wrong answer rather than a silent pass, and
+// the six forms above are listed here so a reader of the guard learns the boundary from the guard
+// rather than from a red build.
+function runsScript(body, script) {
+  const needle = `scripts/${script}`;
+  const runners = /^(node|npx|ts-node|npm|yarn|pnpm|bash|sh)$/;
+  const unquote = (token) => token.replace(/^["']|["']$/g, "");
+  // The same guard can be written two ways: `scripts/x.js` and `./scripts/x.js`. A step that runs the
+  // second is running the first, so the leading `./` comes off before anything is compared. Without
+  // this a wired step reds on the spelling of its path, which is the over-strict failure mode this
+  // function refuses everywhere else.
+  const normalise = (token) => unquote(token).replace(/^\.\//, "");
+  for (const raw of String(body).split("\n")) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const line = trimmed.replace(/^(-\s*)?run:\s*/, "");
+    if (line === "|" || line === ">" || line === "") continue;
+    for (const segment of line.split(/&&|\|\||;|\|/)) {
+      let tokens = segment.trim().split(/\s+/).filter(Boolean);
+      if (tokens.length === 0) continue;
+      // A leading `VAR=value` is an environment assignment, not the command: the deploy-env step
+      // runs `COOKIE_SAME_SITE=lax REFRESH_TOKEN_SECRET=ci-placeholder node scripts/...`, and a rule
+      // that took the first token as the command would red a guard that genuinely runs. Over-strict
+      // is the failure mode this register exists to avoid, so the assignments are skipped rather
+      // than the step refused.
+      while (tokens.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens = tokens.slice(1);
+      if (tokens.length === 0) continue;
+      const command = normalise(tokens[0]);
+      if (!runners.test(command) && command !== needle) continue;
+      if (tokens.some((token) => normalise(token) === needle)) return true;
+    }
+  }
+  return false;
+}
+
 // The same steps, grouped by the job that owns them. `ciSteps` answers "does this workflow have a
 // step with this name", which is the right question for a step a workflow runs and the wrong one for
 // a manifest entry that also names a job: the entry's claim is containment, and a flat list cannot
@@ -259,7 +318,7 @@ function audit({ rootDir = ROOT, manifest, ciText } = {}) {
         const workflowSteps = ciSteps(text);
         const step = entry.step ? workflowSteps.find((candidate) => candidate.name === entry.step) : null;
         if (entry.step && !step) add("UNWIRED_SMOKE", script, `no ${name} step is named "${entry.step}"`);
-        else if (step && !step.body.includes(`scripts/${script}`)) {
+        else if (step && !runsScript(step.body, script)) {
           add("UNWIRED_SMOKE", script, `the ${name} step "${entry.step}" does not run scripts/${script}`);
         }
       }
@@ -300,7 +359,7 @@ function audit({ rootDir = ROOT, manifest, ciText } = {}) {
                 : `the job "${entry.job}" names no ci.yml step "${entry.step}"`
               : `no ci.yml step is named "${entry.step}"`,
           );
-        } else if (!step.body.includes(`scripts/${script}`)) {
+        } else if (!runsScript(step.body, script)) {
           add("UNWIRED_GUARD", script, `the step "${entry.step}" does not run scripts/${script}`);
         }
       }
@@ -329,7 +388,7 @@ function audit({ rootDir = ROOT, manifest, ciText } = {}) {
       }
       for (const name of workflowNames.filter((candidate) => candidate !== "ci.yml")) {
         const text = workflowText(name);
-        if (text && text.includes(`scripts/${script}`)) {
+        if (text && runsScript(text, script)) {
           add("MANUAL_BUT_RUN", script, `declared manual, but .github/workflows/${name} runs it: declare it smoke`);
         }
       }
@@ -411,7 +470,7 @@ function audit({ rootDir = ROOT, manifest, ciText } = {}) {
   // register has stopped being read and everything above becomes decoration.
   const self = entries[SELF];
   if (!self || self.kind !== "guard" || !self.step) add("SELF_UNWIRED", SELF, "the manifest checker must be a wired guard itself");
-  else if (!steps.some((step) => step.name === self.step && step.body.includes(`scripts/${SELF}`))) {
+  else if (!steps.some((step) => step.name === self.step && runsScript(step.body, SELF))) {
     add("SELF_UNWIRED", SELF, `no ci.yml step named "${self.step}" runs it`);
   }
 
@@ -471,4 +530,4 @@ function report(result, { json = false } = {}) {
 
 if (require.main === module) process.exit(report(audit(), { json: process.argv.includes("--json") }));
 
-module.exports = { audit, report, ciSteps, ciStepsByJob, ciJobs, ciScriptRuns, scriptFiles, e2ePinnedUsages };
+module.exports = { audit, report, ciSteps, ciStepsByJob, ciJobs, ciScriptRuns, scriptFiles, e2ePinnedUsages, runsScript };

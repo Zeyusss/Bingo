@@ -170,6 +170,68 @@ describe("the script register", () => {
     expect(result.findings[0].detail).toContain("does not run scripts/check-route-guards.js");
   });
 
+  it("fails when the step only echoes the script's name", () => {
+    // The hole the register carried for two days. The wiring test was a substring of the step's
+    // body, so a step that PRINTED the script's path satisfied it while nothing ran. Measured on the
+    // real tree before this fix: replacing the self-check's own `run:` line with this echo left the
+    // audit at 0 findings, which is the shape this lane refuses everywhere else - a check that is
+    // wired in name and not in fact - except here the instrument could not tell the difference.
+    const manifest = { ...base(), "check-route-guards.js": { kind: "guard", step: "Every route carries its guard", covers: COVERS, doesNotCover: NOT_COVERED } };
+    const steps = baseSteps + step("Every route carries its guard", 'echo "run scripts/check-route-guards.js"');
+    const result = tree({ scripts: ["count-guard-check.js", SELF, "check-route-guards.js"], manifest, steps });
+    expect(codes(result)).toEqual(["UNWIRED_GUARD"]);
+    expect(result.findings[0].detail).toContain("does not run scripts/check-route-guards.js");
+  });
+
+  it("fails when the step names the script only in a comment", () => {
+    // The same hole through the other door: a `#` comment inside the step body is part of the body
+    // text and was part of the substring, so a step that ran nothing could carry the name.
+    const manifest = { ...base(), "check-route-guards.js": { kind: "guard", step: "Every route carries its guard", covers: COVERS, doesNotCover: NOT_COVERED } };
+    const steps = baseSteps + step("Every route carries its guard", "echo hi  # scripts/check-route-guards.js");
+    const result = tree({ scripts: ["count-guard-check.js", SELF, "check-route-guards.js"], manifest, steps });
+    expect(codes(result)).toEqual(["UNWIRED_GUARD"]);
+  });
+
+  it("accepts a command that carries an environment assignment before it", () => {
+    // The deploy-env step runs `COOKIE_SAME_SITE=lax REFRESH_TOKEN_SECRET=ci-placeholder node
+    // scripts/check-deploy-env.js`, and a rule that took the first token as the command red a guard
+    // that genuinely runs. Over-strict is the failure mode this register exists to avoid: a guard
+    // that reds on a wired step teaches people to skip the check, which is worse than no check.
+    const manifest = { ...base(), "check-route-guards.js": { kind: "guard", step: "Every route carries its guard", covers: COVERS, doesNotCover: NOT_COVERED } };
+    const steps = baseSteps + step("Every route carries its guard", "COOKIE_SAME_SITE=lax node scripts/check-route-guards.js");
+    const result = tree({ scripts: ["count-guard-check.js", SELF, "check-route-guards.js"], manifest, steps });
+    expect(codes(result)).toEqual([]);
+  });
+
+  it("accepts a step that runs the script with a leading ./ on the path", () => {
+    // `./scripts/x.js` and `scripts/x.js` are the same guard. The check reads the command, so the
+    // spelling of the path must not decide whether the step counts as wired.
+    const manifest = { ...base(), "check-route-guards.js": { kind: "guard", step: "Every route carries its guard", covers: COVERS, doesNotCover: NOT_COVERED } };
+    const steps = baseSteps + step("Every route carries its guard", "node ./scripts/check-route-guards.js");
+    const result = tree({ scripts: ["count-guard-check.js", SELF, "check-route-guards.js"], manifest, steps });
+    expect(codes(result)).toEqual([]);
+  });
+
+  it("reds a step that reaches the script through a runner named by absolute path", () => {
+    // Disclosed rather than silently passed: `/usr/local/bin/node` is not one of the runner tokens,
+    // so the step is reported as not running the guard. The fix is to write `node scripts/x.js`.
+    const manifest = { ...base(), "check-route-guards.js": { kind: "guard", step: "Every route carries its guard", covers: COVERS, doesNotCover: NOT_COVERED } };
+    const steps = baseSteps + step("Every route carries its guard", "/usr/local/bin/node scripts/check-route-guards.js");
+    const result = tree({ scripts: ["count-guard-check.js", SELF, "check-route-guards.js"], manifest, steps });
+    expect(codes(result)).toEqual(["UNWIRED_GUARD"]);
+  });
+
+  it("reds a step that reaches the script behind a prefix command", () => {
+    // `env`, `sudo` and `time` put a wrapper where the runner would be. Also disclosed rather than
+    // guessed at, for the same reason as the absolute-path runner above.
+    const manifest = { ...base(), "check-route-guards.js": { kind: "guard", step: "Every route carries its guard", covers: COVERS, doesNotCover: NOT_COVERED } };
+    for (const prefix of ["env", "sudo", "time"]) {
+      const steps = baseSteps + step("Every route carries its guard", `${prefix} node scripts/check-route-guards.js`);
+      const result = tree({ scripts: ["count-guard-check.js", SELF, "check-route-guards.js"], manifest, steps });
+      expect([prefix, codes(result)]).toEqual([prefix, ["UNWIRED_GUARD"]]);
+    }
+  });
+
   it("fails when an inline gate names a job that is not in ci.yml", () => {
     const manifest = { ...base(), "typecheck.js": { kind: "guard", job: "typecheck", step: "Type-check the services", covers: COVERS, doesNotCover: NOT_COVERED } };
     const result = tree({ scripts: ["count-guard-check.js", SELF, "typecheck.js"], manifest, steps: baseSteps });
