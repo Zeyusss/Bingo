@@ -28,9 +28,14 @@ interface CronJob {
   registered: boolean;
   // Overdue is the word for a job that has run and has stopped: its last
   // recorded run is older than its own interval plus slack (row 1387). Pending is
-  // the word for one that has never run, and the two used to share it.
-  status: 'Success' | 'Failed' | 'Pending' | 'Running' | 'Overdue';
-  lastStatus: 'Success' | 'Failed' | 'Pending' | 'Running';
+  // the word for one that has never run, and the two used to share it. Unreadable
+  // is not a health word: it says the last run could not be read, which is a fact
+  // about the read rather than about the job, and it exists so an outage never
+  // renders as Pending with "Never" beside it (row 2104).
+  status: 'Success' | 'Failed' | 'Pending' | 'Running' | 'Overdue' | 'Unreadable';
+  lastStatus: 'Success' | 'Failed' | 'Pending' | 'Running' | 'Unreadable';
+  // Why the last run could not be read, when it could not be.
+  readError?: string;
   lastRun: string | null;
   lastDuration: number | null;
   overdue: boolean;
@@ -100,6 +105,10 @@ interface CronJobStats {
   running: number;
   pending: number;
   overdue: number;
+  // Rows whose last run could not be read. Counted apart from Pending because a
+  // card that added them together would put the outage back into the reassuring
+  // number it was taken out of (row 2104).
+  unreadable?: number;
   categories: Record<string, number>;
 }
 
@@ -114,6 +123,10 @@ export default function CronJobsPage() {
   const [showJobDetails, setShowJobDetails] = useState(false);
   const [categories, setCategories] = useState<string[]>([]);
   const [recordFailures, setRecordFailures] = useState<JobRecordFailures | null>(null);
+  // Why the list itself may be incomplete: the registry or the recorded-run index
+  // could not be read. Null means both were read, which is the only state in which
+  // an empty table means an empty fleet (row 2104).
+  const [readError, setReadError] = useState<string | null>(null);
   const [recordHealth, setRecordHealth] = useState<ServiceRecordHealth[]>([]);
   // Which failure rows have their dropped-field list opened. A title attribute is
   // hover-only: no tap, no keyboard, nothing for a screen reader.
@@ -190,6 +203,7 @@ export default function CronJobsPage() {
         });
         setStats(statsData.data);
         setRecordFailures(jobsData.data.recordFailures ?? null);
+        setReadError(jobsData.data.readError ?? null);
       } else {
         toast.error('Failed to fetch cron jobs data');
       }
@@ -329,7 +343,12 @@ export default function CronJobsPage() {
       Failed: { color: 'bg-red-100 text-red-800', icon: AlertCircle },
       Running: { color: 'bg-blue-100 text-blue-800', icon: Activity },
       Pending: { color: 'bg-slate-100 text-slate-700', icon: Clock },
-      Overdue: { color: 'bg-amber-200 text-amber-900', icon: AlertTriangle }
+      Overdue: { color: 'bg-amber-200 text-amber-900', icon: AlertTriangle },
+      // Violet, outside the health palette on purpose: green, red and amber say
+      // what the job did, slate says it has not run, and none of those is true of a
+      // read that failed. The eye is the word "cannot see" rather than a warning
+      // about the job.
+      Unreadable: { color: 'bg-violet-100 text-violet-800', icon: Eye }
     };
     
     const config = statusConfig[status as keyof typeof statusConfig];
@@ -590,6 +609,32 @@ export default function CronJobsPage() {
 
        
         <div className="bg-white rounded-lg shadow">
+          {/* A partial read: one list was readable and the rows below are real, but
+              the fleet they describe is not the whole fleet. Said here rather than
+              left to the empty state, which never fires while rows exist (row 2104). */}
+          {readError && cronJobs.length > 0 ? (
+            <div className="px-6 py-3 bg-violet-50 text-sm text-violet-900" data-testid="cron-jobs-partial-read">
+              <span className="font-medium">Some jobs could not be listed.</span>{' '}
+              {readError}. The rows below are the ones that could be read, not the whole fleet.
+            </div>
+          ) : null}
+          {/* A read that failed and returned nothing is said here, outside the table, and the table
+              is not drawn at all. Inside it this was a `colSpan={7}` cell, and a spanning cell is as
+              wide as the table: `text-center` then starts the sentence at (tableWidth - textWidth)/2,
+              a positive offset inside a region a phone cannot show at once - which is how the old
+              copy reached a reader as "No cron jobs fo". Out here it wraps at the card width and
+              nothing has to be short. */}
+          {readError && cronJobs.length === 0 && !loading ? (
+            <div className="px-6 py-8 text-sm text-violet-900" data-testid="cron-jobs-empty">
+              {/* The colon is load-bearing: the reasons are sentences of their own, and without it
+                  the headline runs into them as one line - "could not be read the job registry could
+                  not be read (Command timed out)" - which reads as a stutter rather than a cause
+                  (row 2104). */}
+              <div className="font-medium">The cron job list could not be read:</div>
+              <div className="mt-1">{readError}</div>
+              <div className="mt-1 text-gray-600">This is a failed read, not an empty list.</div>
+            </div>
+          ) : (
           <div className="overflow-x-auto">
             <table className="w-full divide-y divide-gray-200">
               <thead className="bg-gray-50">
@@ -627,8 +672,10 @@ export default function CronJobsPage() {
                     </td>
                   </tr>
                 ) : cronJobs.length === 0 ? (
+                  // The read succeeded and the fleet is empty. The failed read never reaches this
+                  // cell: it is said above the table, where it can wrap (row 2104).
                   <tr>
-                    <td colSpan={7} className="px-6 py-12 text-center text-gray-500">
+                    <td colSpan={7} className="px-6 py-12 text-center text-gray-500" data-testid="cron-jobs-empty">
                       No cron jobs found
                     </td>
                   </tr>
@@ -662,7 +709,17 @@ export default function CronJobsPage() {
                           ) : null}
                         </td>
                         <td className="px-3 py-4 text-xs text-gray-900">
-                          <div className="break-words">{formatDate(job.lastRun)}</div>
+                          {/* Never is true of one state and one only: no key and no
+                              record of a run. On an unreadable row it is a claim the
+                              page cannot make, so the cell says Unknown and names
+                              the read that failed (row 2104). */}
+                          {job.status === 'Unreadable' ? (
+                            <div className="break-words text-violet-800" title={job.readError ?? undefined}>
+                              Unknown
+                            </div>
+                          ) : (
+                            <div className="break-words">{formatDate(job.lastRun)}</div>
+                          )}
                           {/* Not beside Running: when the in-flight mark is what
                               set the status, the row says since when it has been
                               going and the two words must not disagree about the
@@ -709,6 +766,7 @@ export default function CronJobsPage() {
               </tbody>
             </table>
           </div>
+          )}
 
           
           {/* Only show pagination if there are more items than itemsPerPage */}

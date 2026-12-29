@@ -38,6 +38,12 @@ jest.mock("@packages/libs/redis", () => {
       return 1;
     }),
     smembers: jest.fn(async (k: string) => [...(store.get(k) ?? new Set<string>())]),
+    // `getLastRunOfSchedule` asks whether an id ever recorded a run before it answers
+    // `never_ran`; without this the throw is caught and the row reads Unreadable, which is
+    // the right answer to a broken read and the wrong one to an unmodelled double.
+    sismember: jest.fn(async (k: string, member: string) =>
+      (store.get(k) ?? new Set<string>()).has(member) ? 1 : 0,
+    ),
     del: jest.fn(async (k: string) => (store.delete(k) ? 1 : 0)),
   };
   return { __esModule: true, default: api, __store: store };

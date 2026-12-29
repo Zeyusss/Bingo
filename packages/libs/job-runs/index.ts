@@ -591,8 +591,22 @@ export const publishJobRegistry = async (
   }
 };
 
-/** Every registered job, across every service that has booted and published. */
-export const getJobRegistry = async (): Promise<RegisteredJobEntry[]> => {
+/**
+ * Every registered job, with the fact of a failed read kept beside it.
+ *
+ * The list is still `[]` on a throw, because a caller has to render something; what changes is
+ * that the caller can tell an empty registry from a registry it could not read. `getJobRegistry`
+ * below is this read with the failure dropped, which is right for a caller that treats an
+ * unreadable registry as no registry - and wrong for the admin page, where it renders as
+ * "No cron jobs found" over a fleet that is running (row 2104).
+ */
+export type JobRegistryRead = {
+  entries: RegisteredJobEntry[];
+  readFailed: boolean;
+  error: string | null;
+};
+
+export const readJobRegistry = async (): Promise<JobRegistryRead> => {
   try {
     const fields = (await redis.hgetall(REGISTRY_KEY)) ?? {};
     const out: RegisteredJobEntry[] = [];
@@ -613,17 +627,67 @@ export const getJobRegistry = async (): Promise<RegisteredJobEntry[]> => {
         });
       }
     }
-    return out;
-  } catch {
-    return [];
+    return { entries: out, readFailed: false, error: null };
+  } catch (error) {
+    return {
+      entries: [],
+      readFailed: true,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+};
+
+/** Every registered job, across every service that has booted and published. */
+export const getJobRegistry = async (): Promise<RegisteredJobEntry[]> =>
+  (await readJobRegistry()).entries;
+
+/** Ids that have recorded at least one run, registered or not. The read, with its failure kept. */
+export type RecordedJobIdsRead = {
+  ids: string[];
+  readFailed: boolean;
+  error: string | null;
+};
+
+export const readRecordedJobIds = async (): Promise<RecordedJobIdsRead> => {
+  try {
+    return { ids: await redis.smembers(RECORDED_KEY), readFailed: false, error: null };
+  } catch (error) {
+    return {
+      ids: [],
+      readFailed: true,
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
 };
 
 /** Ids that have recorded at least one run, registered or not. */
-export const getRecordedJobIds = async (): Promise<string[]> => {
-  try {
-    return await redis.smembers(RECORDED_KEY);
-  } catch {
-    return [];
-  }
+export const getRecordedJobIds = async (): Promise<string[]> =>
+  (await readRecordedJobIds()).ids;
+
+/**
+ * The two lists the cron page's rows are built from, read together, with the failure kept.
+ *
+ * Both reads are attempted even when one throws: a registry outage with a readable run index
+ * still names every job that has ever run, and that is worth more than an empty page. What the
+ * caller gets back says which read failed, so the page can answer "the list could not be read"
+ * instead of "no cron jobs found" - the strongest false all-clear in the tree, on the page that
+ * exists to show those jobs.
+ */
+export type CronJobSources = {
+  registry: RegisteredJobEntry[];
+  recorded: string[];
+  readError: string | null;
+};
+
+export const readCronJobSources = async (): Promise<CronJobSources> => {
+  const [registry, recorded] = await Promise.all([readJobRegistry(), readRecordedJobIds()]);
+  const failures = [
+    registry.readFailed ? `the job registry could not be read (${registry.error ?? "unknown error"})` : null,
+    recorded.readFailed ? `the recorded-run index could not be read (${recorded.error ?? "unknown error"})` : null,
+  ].filter(Boolean);
+  return {
+    registry: registry.entries,
+    recorded: recorded.ids,
+    readError: failures.length ? failures.join("; ") : null,
+  };
 };

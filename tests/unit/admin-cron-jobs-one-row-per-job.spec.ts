@@ -13,6 +13,20 @@ jest.mock("@packages/libs/job-runs", () => ({
   __esModule: true,
   getJobRegistry: jest.fn(),
   getRecordedJobIds: jest.fn(),
+  // The controller reads the two lists through `readCronJobSources`, which keeps a failed
+  // read as a fact instead of collapsing it into `[]` (row 2104). These cases drive the
+  // real controller, so the mock has to answer it in terms of the same mocks they set up.
+  readCronJobSources: jest.fn(async () => {
+    const mod: any = jest.requireMock("@packages/libs/job-runs");
+    return { registry: await mod.getJobRegistry(), recorded: await mod.getRecordedJobIds(), readError: null };
+  }),
+  // The tagged lookup the controller now asks for. Built from the same `getLastJobRun`
+  // mock, so a case that stubs a null still reads as a job that never ran.
+  getLastRunOfSchedule: jest.fn(async (id: string) => {
+    const mod: any = jest.requireMock("@packages/libs/job-runs");
+    const run = await mod.getLastJobRun(id);
+    return run ? { state: "ran", jobId: id, run } : { state: "never_ran", jobId: id };
+  }),
   getLastJobRun: jest.fn(),
   getJobHistory: jest.fn().mockResolvedValue([]),
   readJobHistory: jest.fn().mockResolvedValue({ runs: [], readFailed: false }),

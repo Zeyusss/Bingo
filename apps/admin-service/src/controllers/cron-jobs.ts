@@ -2,10 +2,9 @@ import { Request, Response } from "express";
 import {
   readJobHistory,
   getJobRecordFailures,
-  getJobRegistry,
   getJobStartedAt,
-  getLastJobRun,
-  getRecordedJobIds,
+  getLastRunOfSchedule,
+  readCronJobSources,
   jobRunOverdue,
   canonicalJobId,
 } from "@packages/libs/job-runs";
@@ -190,8 +189,16 @@ type CronJobRow = {
   // never recorded one, otherwise what that run did. Overdue replaces the run's
   // own word here and `lastStatus` keeps it, so a job that failed and then
   // stopped is still counted as failed.
-  status: "Success" | "Failed" | "Pending" | "Running" | "Overdue";
-  lastStatus: "Success" | "Failed" | "Pending" | "Running";
+  //
+  // Unreadable is not a health word at all: it says the last run could not be
+  // read, which is a fact about this service rather than about the job. It is its
+  // own word so that a Redis outage never renders as Pending, which reads as
+  // "has not run yet" (row 2104).
+  status: "Success" | "Failed" | "Pending" | "Running" | "Overdue" | "Unreadable";
+  lastStatus: "Success" | "Failed" | "Pending" | "Running" | "Unreadable";
+  // Why the last run could not be read, when it could not be. Present only on an
+  // Unreadable row, so the page can say what failed instead of guessing.
+  readError?: string;
   lastRun: Date | null;
   lastDuration: number | null;
   // How far past its own allowed gap the last run is, and what that gap is, so
@@ -219,16 +226,25 @@ type CronJobRow = {
 const getJobStatus = async (
   jobId: string,
 ): Promise<{
-  status: "Success" | "Failed" | "Pending" | "Running";
+  status: "Success" | "Failed" | "Pending" | "Running" | "Unreadable";
   lastRun: Date | null;
   lastDuration: number | null;
   errorMessage?: string;
   lastDetails?: Record<string, unknown>;
+  readError?: string;
 }> => {
-  const last = await getLastJobRun(jobId);
-  if (!last) {
+  // The tagged lookup rather than `getLastJobRun`, which answers `null` for an
+  // absent key and a thrown read alike. That collapse is what put "Never" on a
+  // dead Redis: null became Pending, and Pending with no last run is the page's
+  // word for a job that has never run (row 2104).
+  const lookup = await getLastRunOfSchedule(jobId);
+  if (lookup.state === "unreadable") {
+    return { status: "Unreadable", lastRun: null, lastDuration: null, readError: lookup.error };
+  }
+  if (lookup.state !== "ran") {
     return { status: "Pending", lastRun: null, lastDuration: null };
   }
+  const last = lookup.run;
   return {
     status: last.status,
     lastRun: new Date(last.startedAt),
@@ -246,12 +262,12 @@ const getJobStatus = async (
 // is deliberate - a job whose service stopped registering it must stay visible,
 // marked as not currently registered, or a deleted job and a broken job look the
 // same: absent.
-const buildCronJobs = async (): Promise<CronJobRow[]> => {
-  const [registry, recorded] = await Promise.all([
-    getJobRegistry(),
-    getRecordedJobIds(),
-  ]);
-  const registered = new Map(registry.map((entry) => [entry.id, entry]));
+const buildCronJobs = async (): Promise<{ jobs: CronJobRow[]; readError: string | null }> => {
+  // Both reads in one call, with the failure kept. `[]` from either one used to
+  // reach the page as an empty fleet, so a full outage rendered "No cron jobs
+  // found" (row 2104). The rows are still built from whatever was readable.
+  const sources = await readCronJobSources();
+  const registered = new Map(sources.registry.map((entry) => [entry.id, entry]));
 
   // Grouped, not unioned: the union listed every job twice, once under each
   // spelling - one row with a name and no schedule, one with a schedule and no
@@ -259,7 +275,7 @@ const buildCronJobs = async (): Promise<CronJobRow[]> => {
   // (row 499). A job that genuinely stopped registering still appears, because
   // its recorded id is still in the group.
   const groups = new Map<string, { ids: string[]; registryId?: string }>();
-  for (const id of [...registered.keys(), ...recorded]) {
+  for (const id of [...registered.keys(), ...sources.recorded]) {
     const key = canonicalJobId(id);
     const group = groups.get(key) ?? { ids: [] };
     if (!group.ids.includes(id)) {
@@ -271,10 +287,13 @@ const buildCronJobs = async (): Promise<CronJobRow[]> => {
     groups.set(key, group);
   }
 
-  return Promise.all(
+  const jobs = await Promise.all(
     [...groups.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
-      .map(async ([key, group]) => {
+      // Typed at the callback because the row's `status` is built from a three-way ternary over
+      // the last run, the overdue check and the read: without the annotation the literal widens to
+      // `string` and the row stops being a CronJobRow.
+      .map(async ([key, group]): Promise<CronJobRow> => {
         // The row keeps the id its runs are recorded under, so the history and
         // failure lookups behind this page still find them; the registry
         // supplies the schedule, the service and the fact that it is running.
@@ -338,6 +357,7 @@ const buildCronJobs = async (): Promise<CronJobRow[]> => {
         };
       }),
   );
+  return { jobs, readError: sources.readError };
 };
 
 // The most recent run across every spelling of one job, so a job that recorded
@@ -347,6 +367,14 @@ const latestStatus = async (
 ): Promise<Awaited<ReturnType<typeof getJobStatus>>> => {
   const statuses = await Promise.all(ids.map((id) => getJobStatus(id)));
   return statuses.reduce((latest, current) => {
+    // An unreadable spelling outranks a silent one when nothing has a run to
+    // compare: one of this job's names could not be read, and that is the fact
+    // the row has to carry. A run in either spelling still wins over both, which
+    // is why this sits below the lastRun comparisons rather than above them.
+    if (!latest.lastRun && !current.lastRun) {
+      if (latest.status === "Unreadable") return latest;
+      return current.status === "Unreadable" ? current : latest;
+    }
     if (!latest.lastRun) {
       return current.lastRun ? current : latest;
     }
@@ -370,7 +398,9 @@ export const getAllCronJobs = async (req: Request, res: Response) => {
       sortOrder = "asc",
     } = req.query;
 
-    let filteredJobs = await buildCronJobs();
+    const built = await buildCronJobs();
+    const readError = built.readError;
+    let filteredJobs = built.jobs;
 
     // Apply search filter
     if (search) {
@@ -404,6 +434,13 @@ export const getAllCronJobs = async (req: Request, res: Response) => {
       let bValue: any = b[sortBy as keyof typeof b];
 
       if (sortBy === "lastRun") {
+        // A row whose last run could not be read has no position on a timeline of
+        // last runs. Left at the 0 that a null used to become, it sorts as the
+        // oldest job on the fleet - which reads as neglect, the one thing it is
+        // not. It sorts last in both directions instead.
+        const aUnreadable = a.status === "Unreadable";
+        const bUnreadable = b.status === "Unreadable";
+        if (aUnreadable !== bUnreadable) return aUnreadable ? 1 : -1;
         aValue = aValue ? new Date(aValue).getTime() : 0;
         bValue = bValue ? new Date(bValue).getTime() : 0;
       } else if (typeof aValue === "string") {
@@ -436,6 +473,10 @@ export const getAllCronJobs = async (req: Request, res: Response) => {
       running: filteredJobs.filter((job) => job.status === "Running").length,
       pending: filteredJobs.filter((job) => job.status === "Pending").length,
       overdue: filteredJobs.filter((job) => job.status === "Overdue").length,
+      // Counted apart from Pending on purpose: an unreadable row is not a job that
+      // has not run, and a card that added it to Pending would put the outage back
+      // into the reassuring number it was removed from.
+      unreadable: filteredJobs.filter((job) => job.status === "Unreadable").length,
     };
 
     return res.status(200).json({
@@ -456,6 +497,10 @@ export const getAllCronJobs = async (req: Request, res: Response) => {
         // fell back to Mongo, reported beside the stats rather than inferred
         // from a "Never" (row 402).
         recordFailures: await getJobRecordFailures(),
+        // Why the rows above may be incomplete. Null means both lists were read;
+        // a string means at least one was not, and the page says so instead of
+        // rendering the rows it did get as the whole fleet (row 2104).
+        readError,
       },
     });
   } catch (error: any) {
@@ -472,7 +517,7 @@ export const getCronJobDetails = async (req: Request, res: Response) => {
   try {
     const jobId = pathParam(req, "jobId");
 
-    const jobs = await buildCronJobs();
+    const { jobs } = await buildCronJobs();
     const job =
       jobs.find((entry) => entry.id === jobId) ??
       // A row links by the id its runs are recorded under, but a bookmarked link
@@ -538,7 +583,7 @@ export const getCronJobDetails = async (req: Request, res: Response) => {
 // Get cron job categories for filtering
 export const getCronJobCategories = async (req: Request, res: Response) => {
   try {
-    const categories = [...new Set((await buildCronJobs()).map((job) => job.category))].sort();
+    const categories = [...new Set((await buildCronJobs()).jobs.map((job) => job.category))].sort();
 
     return res.status(200).json({
       success: true,
@@ -556,7 +601,7 @@ export const getCronJobCategories = async (req: Request, res: Response) => {
 // Get cron jobs statistics
 export const getCronJobsStats = async (req: Request, res: Response) => {
   try {
-    const jobs = await buildCronJobs();
+    const { jobs } = await buildCronJobs();
 
     const categories: Record<string, number> = {};
     for (const job of jobs) {
@@ -571,6 +616,7 @@ export const getCronJobsStats = async (req: Request, res: Response) => {
       failed: jobs.filter((job) => job.status === "Failed").length,
       running: jobs.filter((job) => job.status === "Running").length,
       pending: jobs.filter((job) => job.status === "Pending").length,
+      unreadable: jobs.filter((job) => job.status === "Unreadable").length,
       overdue: jobs.filter((job) => job.status === "Overdue").length,
       categories,
     };
