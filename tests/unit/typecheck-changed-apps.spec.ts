@@ -164,10 +164,59 @@ describe("what the step writes, and what the job reads back", () => {
     expect(answer.line).toMatch(/empty selector is a broken invocation/);
   });
 
-  it("reds the reader when the scope step wrote nothing at all", () => {
-    const answer = readEvidence("/nonexistent/apps-scope.json");
+  // A missing file has four causes and the reader used to name one of them whatever had happened.
+  // The case that matters is the skipped step: at dc2df94f the changed-specs check failed, nothing
+  // after it ran by default, and the line said the scope step "wrote nothing" - a claim about a run
+  // that never started. The workflow's own account of the step is what tells them apart.
+  it("names the earlier failure, and not a step that wrote nothing, when the scope step never ran", () => {
+    const answer = readEvidence("/nonexistent/apps-scope.json", {
+      stepOutcome: "skipped",
+      env: { CHANGED_SPECS_OUTCOME: "failure", CHANGED_TESTS_OUTCOME: "skipped", SCRIPTS_TYPECHECK_OUTCOME: "skipped" },
+    });
     expect(answer.ok).toBe(false);
-    expect(answer.line).toMatch(/wrote nothing/);
+    expect(answer.line).toContain("never ran");
+    expect(answer.line).toContain("the changed-specs check failed earlier in this job");
+    // The sentence this cut removes: it asserts what the step did, and the step did not run.
+    expect(answer.line).not.toMatch(/wrote nothing/);
+  });
+
+  it("still says an earlier step failed when it cannot name which one", () => {
+    const answer = readEvidence("/nonexistent/apps-scope.json", { stepOutcome: "skipped", env: {} });
+    expect(answer.line).toContain("an earlier step in this job failed");
+    expect(answer.line).not.toMatch(/wrote nothing/);
+  });
+
+  it("says the step ran and failed when it did", () => {
+    const answer = readEvidence("/nonexistent/apps-scope.json", { stepOutcome: "failure", env: {} });
+    expect(answer.line).toContain("ran and failed before it wrote anything");
+  });
+
+  it("keeps the old sentence for the one case where it is true: the step ran and wrote nothing", () => {
+    const answer = readEvidence("/nonexistent/apps-scope.json", { stepOutcome: "success", env: {} });
+    expect(answer.line).toContain("reported success and wrote nothing");
+  });
+
+  it("makes no claim about the step when it is run by hand, without the workflow's account", () => {
+    const answer = readEvidence("/nonexistent/apps-scope.json", { env: {} });
+    expect(answer.ok).toBe(false);
+    expect(answer.line).toContain("nothing here says what was measured");
+    expect(answer.line).not.toMatch(/wrote nothing|never ran|failed/);
+  });
+
+  // The other half of the fix: the script can only say which cause it was if the workflow tells it.
+  // A step that stops passing these outcomes goes back to guessing, silently, so the wiring is
+  // pinned where it lives.
+  it("is told the outcome of the scope step and of the steps before it", () => {
+    const workflow = fs.readFileSync(path.resolve(__dirname, "../../.github/workflows/ci.yml"), "utf8");
+    expect(workflow).toContain("APPS_SCOPE_OUTCOME: ${{ steps.apps-scope.outcome }}");
+    expect(workflow).toContain("CHANGED_SPECS_OUTCOME: ${{ steps.changed-specs.outcome }}");
+    expect(workflow).toContain("CHANGED_TESTS_OUTCOME: ${{ steps.changed-tests.outcome }}");
+    expect(workflow).toContain("SCRIPTS_TYPECHECK_OUTCOME: ${{ steps.scripts-typecheck.outcome }}");
+    // And the three ids exist, or the outcomes above resolve to nothing and the line loses its
+    // ability to name a failure.
+    expect(workflow).toContain("id: changed-specs");
+    expect(workflow).toContain("id: changed-tests");
+    expect(workflow).toContain("id: scripts-typecheck");
   });
 
   // The other call site, driven end to end: the branch a docs-only or spec-only diff takes. A

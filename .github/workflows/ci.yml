@@ -188,6 +188,7 @@ jobs:
       # not record; exit 2 means the check could not run, which fails the step too -
       # a green step has to mean the compiler ran and the comparison happened.
       - name: The specs a PR changes type-check
+        id: changed-specs
         run: node --max-old-space-size=6144 scripts/typecheck-changed-specs.js --base "$(git merge-base origin/master HEAD)" --evidence-out "$RUNNER_TEMP/specs-compiled.json"
 
       # The files under tests/ that a PR changes and no project owns - the helpers - compiled scoped
@@ -226,6 +227,7 @@ jobs:
       # the baseline does not record, at the count it records for that file, code and message, which
       # is the one code that says the change added something. Every non-zero code fails the step.
       - name: The changed files under tests/ type-check, scoped to themselves
+        id: changed-tests
         run: node --max-old-space-size=6144 scripts/typecheck-changed-tests.js --base "$(git merge-base origin/master HEAD)"
 
       # The TypeScript under scripts/, which nothing else in this workflow compiles. The spec
@@ -239,6 +241,7 @@ jobs:
       # from scripts/ at all - a config that stopped matching is a broken instrument, not a clean tree
       # - and 2 when the compiler could not run.
       - name: The TypeScript under scripts/ type-checks, and the run names the files it read
+        id: scripts-typecheck
         run: node scripts/typecheck-scripts.js
 
       # The apps and packages a pull request changes, each from its own project. The
@@ -298,6 +301,18 @@ jobs:
       # rather than a shell block so it can be run, and its cases red it on `selector-empty`.
       - name: The apps type-check says what it measured
         if: always()
+        # A missing evidence file has four causes and only one of them is "the step ran and wrote
+        # nothing". The workflow is the only thing that knows which: `outcome` is `skipped` when an
+        # earlier step failed and this one never started, `failure` when it ran and died, `success`
+        # when it ran and wrote nothing. It used to be told the third whatever had happened, so a
+        # skipped step read as a failed one and sent a reviewer after the wrong hypothesis. The
+        # three outcomes below are the steps in front of it, so the line can name the one that
+        # actually failed instead of leaving the reader to scroll up the job log.
+        env:
+          APPS_SCOPE_OUTCOME: ${{ steps.apps-scope.outcome }}
+          CHANGED_SPECS_OUTCOME: ${{ steps.changed-specs.outcome }}
+          CHANGED_TESTS_OUTCOME: ${{ steps.changed-tests.outcome }}
+          SCRIPTS_TYPECHECK_OUTCOME: ${{ steps.scripts-typecheck.outcome }}
         run: node scripts/typecheck-apps-evidence.js "$RUNNER_TEMP/apps-scope.json"
 
       # Every backend service is type-checked here from its own tsconfig.app.json.
