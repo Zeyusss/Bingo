@@ -141,6 +141,14 @@ const PULL_FLAG = /--pull\s+(\d+)/;
  * what stops it from being an exemption for fences.
  */
 const quotedFences = (body, pull) => {
+  // A checker that does not know which pull it is checking cannot call any fence "about another
+  // pull". Without a pull, `String(named) !== String(pull)` is true for every fence that names one -
+  // including a fence naming the very pull being checked - so the whole exemption fired and the
+  // checker went green over a body it had not read. No pull means no fence is quoted evidence: the
+  // shas inside are this body's claim and get checked. The shipped CLI cannot reach this (a missing
+  // `--pull` is exit 2), but the workflow wiring this checker is being built for is the first caller
+  // that is not the CLI, and a caller that forgets the pull must not get a silent green.
+  if (pull === undefined || pull === null || String(pull).trim() === "") return new Set();
   const lines = String(body ?? "").split("\n");
   const out = new Set();
   let start = -1;
@@ -258,6 +266,21 @@ const verdictFieldProblems = (body, resolves) => {
 const checkBodyShas = (body, known, options = {}) => {
   const problems = [];
   const allowed = [known.head, known.base, known.tree, known.patchId].filter(Boolean);
+
+  // Loud, and named: the shas inside a fence are checked either way now, and a reader who sees one
+  // red needs to know the check was never told which pull it was checking rather than that the body
+  // quoted a stale run.
+  const pullMissing = options.pull === undefined || options.pull === null || String(options.pull).trim() === "";
+  if (pullMissing) {
+    const fence = String(body ?? "").split("\n").findIndex((line) => PULL_FLAG.test(line));
+    if (fence !== -1) {
+      problems.push({
+        kind: "PULL_REQUIRED",
+        line: fence + 1,
+        message: `line ${fence + 1} quotes a run against a pull, and this check was given no pull to compare it with - with no pull no fence is quoted evidence, so the shas inside are read as this body's claim`,
+      });
+    }
+  }
 
   for (const token of shaTokens(body, options.pull)) {
     if (token.verdict) continue;

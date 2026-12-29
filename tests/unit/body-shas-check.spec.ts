@@ -19,7 +19,7 @@
 // sha, and the head has to resolve as a commit where the caller can check. The cases below hold
 // both halves: the paragraphs pass, a stray sha between sections still reds, and a signature whose
 // own head is a prefix or does not resolve is refused rather than skipped.
-const { checkBodyShas, shaTokens, fileListRanges } = require("../../scripts/lib/body-shas.js");
+const { checkBodyShas, shaTokens, fileListRanges, quotedFences } = require("../../scripts/lib/body-shas.js");
 
 const HEAD = "1125a21475928d977ea11d6f0bf95ff686f1db98";
 const BASE = "ab0b2a49cabc2fa46c86d70f150623da52c3a82e";
@@ -212,6 +212,25 @@ describe("the body's shas", () => {
   it("does not excuse the same shas in a fence with no command line, because then they are this body's claim", () => {
     const { ok } = checkBodyShas(QUOTED("The run printed:"), known, { pull: "2841" });
     expect(ok).toBe(false);
+  });
+
+  it("treats every fence as this body's claim when it was given no pull, and says why", () => {
+    // The row this case exists for: a caller that is not the CLI forgets the pull, and before this
+    // every fence naming a pull was exempt - so the checker answered ok over a body it had not read.
+    // Both halves are asserted: the fence is no longer evidence, and the failure names the missing
+    // pull rather than reporting a stale sha with no explanation.
+    const { ok, problems } = checkBodyShas(QUOTED("$ node scripts/check-body-shas.mjs --pull 2835"), known, {});
+    expect(ok).toBe(false);
+    expect(problems.map((problem: any) => problem.kind)).toContain("PULL_REQUIRED");
+    expect(problems.map((problem: any) => problem.kind)).toContain("STALE_SHA");
+  });
+
+  it("quotes no fence at all when the pull is missing, and quotes the same fence once it is given", () => {
+    const withPull = "$ node scripts/check-body-shas.mjs --pull 2835";
+    expect(quotedFences(QUOTED(withPull), undefined).size).toBe(0);
+    expect(quotedFences(QUOTED(withPull), "").size).toBe(0);
+    // The control: the same fence is quoted evidence once the checker knows which pull it is on.
+    expect(quotedFences(QUOTED(withPull), "2841").size).toBeGreaterThan(0);
   });
 
   it("does not excuse a fence whose command names this pull, because a body quoting itself is claiming", () => {
