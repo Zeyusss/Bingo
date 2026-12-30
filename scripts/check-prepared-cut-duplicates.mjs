@@ -98,7 +98,10 @@ export const findPresentHunks = ({ head = "HEAD", base, master, cwd = process.cw
     // consecutively there too. A set match reported a step whose three lines happen to exist in
     // three different places in the same file - a real false positive, on this cut's own ci.yml -
     // and a check that flags boilerplate gets turned off.
-    const masterLines = atMaster.split("\n").map((line) => line.trim());
+    // Blanks dropped on both sides, so a block's own blank line does not split it into single-line
+    // runs: a landed block that carries one between its lines is present at master, and splitting it
+    // there made it invisible (row 4264).
+    const masterLines = atMaster.split("\n").map((line) => line.trim()).filter((line) => line !== "");
     // The base's copy, because the check exists for a block that landed BETWEEN the base and the
     // master: a run that already sat in the base is not news - the census cut hit three of its own
     // closers (`);`, `broke = true;`, `continue;`, `}`), lines that are at master and at the base
@@ -106,7 +109,7 @@ export const findPresentHunks = ({ head = "HEAD", base, master, cwd = process.cw
     // something the base already had, which is a different complaint and not this one.
     let baseLines = null;
     try {
-      baseLines = git(["show", `${base}:${file}`], cwd).split("\n").map((line) => line.trim());
+      baseLines = git(["show", `${base}:${file}`], cwd).split("\n").map((line) => line.trim()).filter((line) => line !== "");
     } catch {
       baseLines = null; // The file is new in this cut, so every one of its lines is new too.
     }
@@ -116,7 +119,10 @@ export const findPresentHunks = ({ head = "HEAD", base, master, cwd = process.cw
       // consecutive added lines that both already sit at master is the smallest block worth reading.
       let run = [];
       for (const line of hunk) {
-        if (line !== "" && masterLines.includes(line)) {
+        // A blank inside the block neither joins nor closes the run: it is a separator in the text,
+        // not a line of the block, and treating it as a break hid every block that has one.
+        if (line === "") continue;
+        if (masterLines.includes(line)) {
           run.push(line);
           continue;
         }
