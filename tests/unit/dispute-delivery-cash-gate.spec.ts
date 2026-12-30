@@ -83,7 +83,7 @@ beforeEach(() => {
   jest.clearAllMocks();
 });
 
-describe("the delivery-problem gate accepts any paid order that has been delivered and is still pending", () => {
+describe("the delivery-problem gate accepts a delivered order that is pending or paid, whatever it was paid with", () => {
   it("accepts a row stored as COD", async () => {
     // The row this cut exists for: the page offers the control, the column says COD.
     const { res, next } = await report(delivered({ paymentMethod: "COD" }));
@@ -129,6 +129,59 @@ describe("the gate still refuses what it is for", () => {
 
     expect(next).toHaveBeenCalledTimes(1);
     expect(String(next.mock.calls[0][0]?.message)).toMatch(/has not been delivered/i);
+  });
+
+  it("accepts a card order the provider has already settled", async () => {
+    // A card order completes into `Paid` (`shared.ts:1020`), never into `Pending`: the case that
+    // accepted a card order while the fixture said `Pending` was accepting a status a card order
+    // never has. This is the row a card buyer actually has.
+    const { res, next } = await report(delivered({ paymentMethod: "Credit Card", status: "Paid" }));
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(storedOrder().deliveryDisputedAt).toBeInstanceOf(Date);
+    expect(storedOrder().deliveryDisputeNote).toBe("the box was empty");
+  });
+
+  it("accepts a cash order whose collection was already recorded", async () => {
+    // The other arm of the same gate: a cash order the receipt sweep has already marked paid is
+    // still a delivered order the buyer can report, and the resolution sends it to a person.
+    const { res, next } = await report(delivered({ paymentMethod: "Cash on Delivery", status: "Paid" }));
+
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(storedOrder().deliveryDisputedAt).toBeInstanceOf(Date);
+  });
+
+  it("refuses a delivered order that has been cancelled, whatever it was paid with", async () => {
+    // The status the gate still refuses, and the sentence is asserted rather than only the refusal:
+    // the route has four refusals and three of them are other facts.
+    const { res, next } = await report(delivered({ paymentMethod: "Credit Card", status: "Cancelled" }));
+
+    expect(res.status).not.toHaveBeenCalled();
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(String(next.mock.calls[0][0]?.message)).toBe("This order cannot be reported as a delivery problem.");
+    expect(storedOrder().deliveryDisputedAt).toBeUndefined();
+  });
+
+  it("tells the seller the order is on hold, and promises no auto-confirm on a card order", async () => {
+    // The hold sentence is the one the seller reads, and on a card order there is no auto-confirm to
+    // promise: a branch in copy goes back to one sentence in a later refactor unless a case holds it.
+    const { next } = await report(delivered({ paymentMethod: "Credit Card", status: "Paid" }));
+
+    expect(next).not.toHaveBeenCalled();
+    const bodies = (double.rows.notifications ?? []).map((row: any) => String(row.message));
+    expect(bodies.length).toBeGreaterThan(0);
+    expect(bodies.every((body: string) => !/auto-confirm/i.test(body))).toBe(true);
+    expect(bodies.some((body: string) => /on hold while the dispute is open/.test(body))).toBe(true);
+  });
+
+  it("keeps the cash sentence, which promises the auto-confirm the cash path has", async () => {
+    const { next } = await report(delivered({ paymentMethod: "Cash on Delivery" }));
+
+    expect(next).not.toHaveBeenCalled();
+    const bodies = (double.rows.notifications ?? []).map((row: any) => String(row.message));
+    expect(bodies.some((body: string) => /will not be auto-confirmed while the dispute is open/.test(body))).toBe(true);
   });
 
   it("refuses a second report on the same order", async () => {

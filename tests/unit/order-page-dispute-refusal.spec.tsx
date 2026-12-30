@@ -151,6 +151,96 @@ it("keeps the ask when only the stamp is refused, and says nothing about the ref
   await waitFor(() => expect(screen.getByText(/You reported a problem with this delivery/)).toBeTruthy());
 });
 
+const CARD_SENTENCE = "If our team decides in your favour, the order is cancelled and your payment goes back to your card.";
+const CASH_SENTENCE = "The order will not be marked as received automatically until our team resolves it.";
+
+it("posts the stamp for a card order, draws the banner and says what a decision does", async () => {
+  // The case the page could not reach: a card order completes into `Paid`, and the page's own copy of
+  // the route's condition asked for `Pending`, so it refused the stamp before the request left the
+  // browser. Every case in this spec used a cash order at `Pending`, so neither the copy nor its
+  // removal was visible here - the ask landed, the seller was told, and the dispute the resolution
+  // needs was never opened.
+  //
+  // The sentence follows the resolution rather than a status word: a card order has no automatic
+  // receipt to hold back, so it must not print the cash promise, and the page must say what the
+  // decision does instead.
+  const cardOrder = { ...deliveredCodOrder(), status: "Paid", paymentMethod: "card" };
+  queueOrderReads({ data: { order: cardOrder } });
+  postMock.mockImplementation((url: string) =>
+    String(url).includes("/help-request")
+      ? Promise.resolve({ data: { helpRequest: { id: "h1", createdAt: new Date().toISOString() } } })
+      : Promise.resolve({ data: { success: true } })
+  );
+
+  render(<OrderPage />);
+  await openThePanel();
+
+  await waitFor(() =>
+    expect(postMock.mock.calls.some(([url]) => String(url).includes("/dispute-delivery/"))).toBe(true)
+  );
+  await waitFor(() =>
+    expect(toast.success).toHaveBeenCalledWith(`Your problem is recorded. ${CARD_SENTENCE}`)
+  );
+  // The banner: the buyer's only statement that anyone is deciding, and it was absent on every card
+  // order because its gate carried `isPendingCod`.
+  await waitFor(() =>
+    expect(screen.getByText(`You reported a problem with this delivery. ${CARD_SENTENCE}`)).toBeTruthy()
+  );
+  expect(screen.queryByText(new RegExp(CASH_SENTENCE))).toBeNull();
+  expect(orderReadCount()).toBe(1);
+});
+
+it("keeps the cash sentence and the cash banner", async () => {
+  // The direction the other half must not lose: a cash order really is protected from an automatic
+  // receipt, and the sentence that says so is the one the seller's language already carries.
+  queueOrderReads({ data: { order: deliveredCodOrder() } });
+  postMock.mockImplementation((url: string) =>
+    String(url).includes("/help-request")
+      ? Promise.resolve({ data: { helpRequest: { id: "h1", createdAt: new Date().toISOString() } } })
+      : Promise.resolve({ data: { success: true } })
+  );
+
+  render(<OrderPage />);
+  await openThePanel();
+
+  await waitFor(() =>
+    expect(toast.success).toHaveBeenCalledWith(
+      "Your problem is recorded, and the order will not be marked as received automatically."
+    )
+  );
+  await waitFor(() =>
+    expect(screen.getByText(`You reported a problem with this delivery. ${CASH_SENTENCE}`)).toBeTruthy()
+  );
+  expect(screen.queryByText(new RegExp(CARD_SENTENCE))).toBeNull();
+});
+
+it("draws no banner once a decision has cleared the stamp", async () => {
+  // The absence case, because a sentence-only assertion lets the gate drift back to a status word and
+  // stay green. The stamp is the server's fact - `resolveDeliveryDispute` writes it null on both arms
+  // - and the page sets it optimistically after a report, so this one reads the order back from the
+  // server before it asserts the banner is gone rather than trusting its own copy.
+  const openDispute = { ...deliveredCodOrder(), status: "Paid", paymentMethod: "card", deliveryDisputedAt: new Date().toISOString() };
+  const decided = { ...deliveredCodOrder(), status: "Cancelled", paymentMethod: "card", deliveryDisputedAt: null };
+  queueOrderReads({ data: { order: openDispute } }, { data: { order: decided } });
+  postMock.mockImplementation((url: string) => {
+    if (String(url).includes("/help-request")) {
+      return Promise.reject({ response: { status: 409, data: { message: "This order already has a case open." } } });
+    }
+    return Promise.resolve({ data: { success: true } });
+  });
+
+  render(<OrderPage />);
+  // While the dispute is open the banner is drawn, whatever the status column says.
+  await waitFor(() =>
+    expect(screen.getByText(`You reported a problem with this delivery. ${CARD_SENTENCE}`)).toBeTruthy()
+  );
+
+  await openThePanel();
+  await waitFor(() => expect(orderReadCount()).toBe(2));
+  await waitFor(() => expect(screen.queryByText(/You reported a problem with this delivery/)).toBeNull());
+  expect(screen.queryByText(new RegExp(CARD_SENTENCE))).toBeNull();
+});
+
 it("does not refetch when both writes land, and shows the notice from the answer", async () => {
   queueOrderReads({ data: { order: deliveredCodOrder() } });
   postMock.mockImplementation((url: string) =>

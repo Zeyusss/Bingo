@@ -33,8 +33,9 @@ import {
   orderCashRefundLineFor,
   refundLineFor,
 } from "@packages/utils/refund-copy";
-import { isCashOnDelivery } from "@packages/utils/payment-method";
+import { CHANNELS, channelOf, isCashOnDelivery } from "@packages/utils/payment-method";
 import { isCancellableDeliveryStatus } from "@packages/utils/delivery-status";
+import { canReportDeliveryProblem } from "@packages/utils/delivery-dispute";
 import { cancelledInLogRefusesCancel } from "@packages/utils/cancel-refusal";
 import { CASE_NOTE_MIN_CHARS, CASE_NOTE_TOO_SHORT } from "@packages/utils/case-note";
 import { ORDER_HEADLINE_UNAVAILABLE, type OrderHeadlineView } from "@packages/utils/order-headline";
@@ -232,6 +233,20 @@ const page = () => {
   })();
 
   const cashOrder = order ? isCashOnDelivery(order.paymentMethod) : false;
+  const orderChannel = order ? channelOf(order) : null;
+  // What a reported delivery problem promises, per method. The resolution (`resolveDeliveryDispute`)
+  // has two arms and the sentences follow them rather than a status word: cash keeps the sentence it
+  // has always printed, because the automatic receipt it holds back is real and the receipt sweep is
+  // cash only; a card order has no automatic receipt to stop, so its sentence says what the decision
+  // does instead - an adverse one cancels the order and sends the money back to the card. Neither
+  // promises a timeline or an outcome. A row whose method names no channel takes the manual refund
+  // arm, and its sentence names no card, because no card was ever charged.
+  const disputePromise =
+    orderChannel === CHANNELS.COD
+      ? "The order will not be marked as received automatically until our team resolves it."
+      : orderChannel === null
+        ? "If our team decides in your favour, the order is cancelled and the refund is recorded for our team to send."
+        : "If our team decides in your favour, the order is cancelled and your payment goes back to your card.";
   // What a cash-on-delivery buyer still has to hand over, for the arm of the block that has no
   // folded state to speak for the money. Both arms take the sentence from the same selector and
   // both read a null deliveryStatus as `unknown`: the column means "no event says where the
@@ -525,11 +540,15 @@ const page = () => {
         caseUnlockedAt: ask?.caseUnlockedAt ?? null,
       } });
       setHelpForm(null);
-      // The stamp's route accepts any pending order that has been delivered, whatever the
-      // buyer paid with, so the method is not part of this condition: a card order's help
-      // request writes the same stamp a cash order's does. The ask is on record either way,
-      // and a stamp that fails leaves the screen reading the server's answer below.
-      const stampApplies = order?.status === "Pending";
+      // The stamp's route accepts a delivered order whose status is pending or paid, whatever the
+      // buyer paid with - a cash order completes into `Pending` and a card order into `Paid` - so a
+      // card order's help request writes the same stamp a cash order's does. The predicate is the
+      // route's own, imported rather than copied (`orders.ts:7282`, the gate that answers "This
+      // order cannot be reported as a delivery problem." on the next line): a copy here refused
+      // every card order before the request left the browser, and the route that would have taken it
+      // never heard of it. The ask is on record either way, and a stamp that fails leaves the screen
+      // reading the server's answer below.
+      const stampApplies = canReportDeliveryProblem(order?.status);
       let stamped = false;
       try {
         if (!stampApplies) throw new Error("no stamp on this order");
@@ -547,12 +566,15 @@ const page = () => {
         if (stampApplies) setReloadKey((key) => key + 1);
       }
       // Saved, not sent: whether the seller was told is the server's best-effort
-      // write and its own retry, and this page cannot see the outcome. The
-      // auto-receive sentence is printed only when the stamp that causes it
-      // actually landed.
+      // write and its own retry, and this page cannot see the outcome. The sentence
+      // about what the report holds back is printed only when the stamp that causes
+      // it actually landed, and it is the method's sentence - the cash one names an
+      // automatic receipt a card order never had.
       toast.success(
         stamped
-          ? "Your problem is recorded, and the order will not be marked as received automatically."
+          ? orderChannel === CHANNELS.COD
+            ? "Your problem is recorded, and the order will not be marked as received automatically."
+            : `Your problem is recorded. ${disputePromise}`
           : "Your problem is recorded."
       );
     } catch (error: any) {
@@ -1313,10 +1335,14 @@ const page = () => {
           )}
         </div>
       )}
-      {order?.deliveryDisputedAt && isPendingCod && (
+      {/* The stamp is the whole gate, and it is the server's fact: `resolveDeliveryDispute` writes
+          `deliveryDisputedAt: null` on both arms, so a banner drawn on the stamp alone cannot outlive
+          the decision. It used to be gated on `isPendingCod` as well, which drew nothing at all on a
+          card order - the buyer reported a problem and the page said nothing about it. No status word
+          belongs in this gate: that is the term that drifted away from the server the first time. */}
+      {order?.deliveryDisputedAt && (
         <div className="mb-4 text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-4 py-2">
-          You reported a problem with this delivery. The order will not be
-          marked as received automatically until our team resolves it.
+          You reported a problem with this delivery. {disputePromise}
         </div>
       )}
       {order && (

@@ -128,6 +128,7 @@ import {
   handPayoutReference,
 } from "@packages/utils/hand-payout-reference";
 import { CHANNELS, channelOf, isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
+import { DELIVERY_DISPUTE_OPEN_STATUSES, canReportDeliveryProblem } from "@packages/utils/delivery-dispute";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import {
   caseHoldsTheMoney,
@@ -6600,9 +6601,12 @@ export const resolveDeliveryDispute = async (
                   // stand here - a cash on delivery order sits at Pending, and Pending means the
                   // cash was never collected - is true of the buyer's own cancel and false here.
                   // This route is only reachable with an open delivery dispute, and `disputeDelivery`
-                  // (:7084, :7091) refuses unless the parcel is Delivered, the order is cash on
-                  // delivery, and the status is Pending. So a cash order at Pending with a dispute on
-                  // it is one the seller delivered and the buyer never confirmed: a refund is owed.
+                  // refuses unless the parcel is Delivered and the order's status is one the dispute
+                  // can be opened in - Pending or Paid, whichever the buyer paid with; the method is
+                  // not part of that door. So an order at Pending with a dispute on it is one the
+                  // seller delivered and the buyer never confirmed, and a card order at Paid with a
+                  // dispute on it is the same fact after the provider took the money: a refund is owed
+                  // on both.
                   // Whether the courier's cash reached the platform is the row's own `cashRemittedAt`,
                   // not something this comment can assume either way. The old condition skipped exactly
                   // those rows, and the buyer was told the cash refund had to be sent by hand while
@@ -7264,22 +7268,33 @@ export const disputeDelivery = async (
     if (disputeDelivery !== "Delivered") {
       return next(new ValidationError("This order has not been delivered yet."));
     }
-    // The gate is the order's state, and the payment method is irrelevant to it. It used to
-    // refuse anything that was not cash (row 2561, which fixed the spelling of "cash" and left
-    // the method itself in the condition), and that closed the buyer's one route to stopping the
-    // auto-confirm on a card order for a reason the buyer cannot act on. Whether a card or cash
-    // buyer can report a delivery problem does not depend on how they paid: what differs is who
-    // sends the money back, and that is the resolution's question, not this one
-    // (`resolveDeliveryDispute`, where the provider arm and the manual arm are one `if` apart).
-    if (order.status !== "Pending") {
+    // The gate is the order's state, and neither the payment method nor one status word is enough
+    // to say it. A delivered order is reportable while its money is still unsettled - `Pending`,
+    // which is what a cash order completes into, or `Paid`, which is what a card order completes
+    // into (`shared.ts:1020`: the same call writing two different facts). The method does not
+    // decide it (row 2561 fixed the spelling of "cash" and left the method in the condition, which
+    // kept every card order out); what the method decides is who sends the money back, and that is
+    // the resolution's question (`resolveDeliveryDispute`, where the provider arm and the manual
+    // arm are one `if` apart). Every other status is a row whose money has moved or whose order has
+    // ended, and reporting one of those would put a second refund path on it. The predicate is the
+    // shared one, because the page asks it before it posts: a copy of this condition in the page is
+    // how a card order came to be refused in the browser by a server that would have taken it.
+    if (!canReportDeliveryProblem(order.status)) {
       return next(new ValidationError("This order cannot be reported as a delivery problem."));
     }
     if (order.deliveryDisputedAt) {
       return next(new ValidationError("A delivery problem is already reported for this order."));
     }
 
+    // The claim carries the same two statuses as the gate: a card order is `Paid`, and a claim that
+    // still demanded `Pending` would refuse every one of them after the gate had let it through.
     const claimed = await prisma.orders.updateMany({
-      where: { id: orderId, status: "Pending", deliveryStatus: "Delivered", AND: [unset("deliveryDisputedAt")] },
+      where: {
+        id: orderId,
+        status: { in: DELIVERY_DISPUTE_OPEN_STATUSES },
+        deliveryStatus: "Delivered",
+        AND: [unset("deliveryDisputedAt")],
+      },
       data: {
         deliveryDisputedAt: new Date(),
         ...(note ? { deliveryDisputeNote: note } : {}),
@@ -7291,7 +7306,14 @@ export const disputeDelivery = async (
     }
 
     const title = "Delivery problem reported";
-    const message = `The buyer reported a problem with the delivery of order ${orderReferenceOf(order)}${note ? `: ${note}` : "."} The order will not be auto-confirmed while the dispute is open.`;
+    // The hold sentence is per method, and only the cash one may promise anything about
+    // auto-confirm: no card order is auto-confirmed, so that clause would describe a mechanism the
+    // order does not have. The refund routing has its own copy; this line promises nothing about it.
+    const message = `The buyer reported a problem with the delivery of order ${orderReferenceOf(order)}${note ? `: ${note}` : "."} ${
+      isCashOnDeliveryOrder(order.paymentMethod)
+        ? "The order will not be auto-confirmed while the dispute is open."
+        : "The order is on hold while the dispute is open."
+    }`;
     try {
       if (order.shop?.sellerId) {
         await prisma.notifications.create({
