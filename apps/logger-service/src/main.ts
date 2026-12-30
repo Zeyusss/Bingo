@@ -1,6 +1,7 @@
 require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.env') });
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
+import { assertPrismaClientMatchesSchema } from "@packages/libs/prisma/client-schema-stamp";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN");
 
@@ -12,6 +13,11 @@ import { consumeKafkaMessages, logConsumerService } from './logger-consumer';
 import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import { adminSocketIdentity, AdminSocketIdentity } from './admin-socket-auth';
 import { adminSocketCloseCode } from './socket-revalidation';
+
+// The boot refuses on a client older than prisma/schema.prisma rather than serving until the first
+// write that names a new field and reporting it as an unknown argument (see client-schema-stamp.ts).
+assertPrismaClientMatchesSchema();
+
 const app = express();
 
 

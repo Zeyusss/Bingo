@@ -825,6 +825,10 @@
       "kind": "tool",
       "why": "An instrument, not a gate. It runs each spec file whole and then each case alone and prints the cases whose outcome changes with what ran before them - the tell for a double that leaks forward through a shared jest.clearAllMocks(). Wiring it into CI would need an exception for every file that uses a shared reset with a queued or persistent double (282 at the head it was written against), and a gate that needs 282 exceptions is a gate somebody disables. It also needs a checkout with node_modules and one jest invocation per case, so the full population is hours of runs: it is run by hand, its output is a list a lane works from, and it refuses with exit 2 rather than reporting clean when it compared nothing, and it prints four separate counts - compared, of those skipped in both runs, unaddressable by name, and dropped by --max-cases - so no one of them can be read as another; and a run where no case actually ran, or where jest wrote no report at all, refuses with exit 2 instead of reporting a clean sweep."
     },
+    "prisma-schema-stamp.js": {
+      "kind": "tool",
+      "why": "Runs wherever the Prisma client is generated - package.json's postinstall and Dockerfile.service after `npx prisma generate` - and writes the schema stamp that every service's boot compares itself against (packages/libs/prisma/client-schema-stamp.ts). Exits 0 when there is no schema or no client: during `npm ci` in the image build neither exists yet, and a failing stamp step would stop every image build. Its behaviour is driven by tests/unit/prisma-client-schema-stamp.spec.ts, which runs it against a tree it builds."
+    },
     "spec-text-reads.js": {
       "kind": "guard",
       "step": "Specs that read a file as text are in the map",

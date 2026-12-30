@@ -2,6 +2,7 @@
 require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.env') });
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
+import { assertPrismaClientMatchesSchema } from "@packages/libs/prisma/client-schema-stamp";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
 import { cookieSameSiteProblem } from "@packages/libs/auth/cookie-options";
 import { assertAdminTotpKeyUsable } from "@packages/libs/auth/secret-box";
@@ -27,6 +28,11 @@ import swaggerUi from 'swagger-ui-express';
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 const swaggerDocument = require('./swagger-output.json');
 
+
+
+// The boot refuses on a client older than prisma/schema.prisma rather than serving until the first
+// write that names a new field and reporting it as an unknown argument (see client-schema-stamp.ts).
+assertPrismaClientMatchesSchema();
 
 const app = express();
 

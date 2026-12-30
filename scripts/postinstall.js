@@ -38,6 +38,23 @@ const result = spawnSync(process.execPath, [prismaCli(), "generate", "--schema",
   stdio: "inherit",
 });
 
+if (result.status === 0) {
+  // The client is generated; stamp the schema it came from, beside it, so a service can refuse to
+  // start on a client older than prisma/schema.prisma (packages/libs/prisma/client-schema-stamp.ts).
+  // A generate that ran is the only moment the two are known to agree.
+  const stamp = spawnSync(process.execPath, [join(__dirname, "prisma-schema-stamp.js")], {
+    cwd: root,
+    stdio: "inherit",
+    env: { ...process.env, PRISMA_STAMP_ROOT: root },
+  });
+  if (stamp.status !== 0) {
+    console.warn(
+      `postinstall: the client was generated but stamping the schema exited ${stamp.status ?? "without a status"}. ` +
+        "Services refuse to start on an unstamped client, so run `npx prisma generate` in the repository root.",
+    );
+  }
+}
+
 if (result.status !== 0) {
   console.warn(
     `postinstall: prisma generate exited ${result.status ?? "without a status"}, so the client was not generated. ` +

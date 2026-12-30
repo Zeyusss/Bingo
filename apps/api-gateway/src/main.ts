@@ -1,4 +1,5 @@
 import express, { Request, Response, NextFunction } from "express";
+import { assertPrismaClientMatchesSchema } from "@packages/libs/prisma/client-schema-stamp";
 import { CORS_EXPOSED_HEADERS, parseCorsOrigins } from "@packages/utils/cors-origins";
 import { parseTrustProxy } from "@packages/utils/trust-proxy";
 import { originBackstop } from "@packages/middleware/origin-backstop";
@@ -22,6 +23,11 @@ import { SITE_CONFIG_TIMEOUT_LINE, SITE_CONFIG_WAIT_MS, waitForConfig } from "./
 import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import { v4 as uuidv4 } from 'uuid';
 import { EDGE_REFUSALS } from "./utils/edge-refusal-copy";
+
+
+// The boot refuses on a client older than prisma/schema.prisma rather than serving until the first
+// write that names a new field and reporting it as an unknown argument (see client-schema-stamp.ts).
+assertPrismaClientMatchesSchema();
 
 const app = express();
 

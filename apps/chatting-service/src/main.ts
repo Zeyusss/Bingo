@@ -1,4 +1,5 @@
 import * as dotenv from 'dotenv';
+import { assertPrismaClientMatchesSchema } from "@packages/libs/prisma/client-schema-stamp";
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
 dotenv.config();
@@ -26,6 +27,11 @@ import { errorMiddleware } from '@packages/error-handler/error-middleware';
 import router from './routes/chat.routes';
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 
+
+
+// The boot refuses on a client older than prisma/schema.prisma rather than serving until the first
+// write that names a new field and reporting it as an unknown argument (see client-schema-stamp.ts).
+assertPrismaClientMatchesSchema();
 
 const app = express();
 app.use(express.json());

@@ -18,6 +18,12 @@
     "tests/unit/guard-manifest.spec.ts",
     "tests/unit/order-event-seq-unique-index.spec.ts"
   ],
+  "Dockerfile.service": [
+    "tests/unit/prisma-client-schema-stamp.spec.ts"
+  ],
+  "apps/admin-service/src/main.ts": [
+    "tests/unit/prisma-client-schema-stamp.spec.ts"
+  ],
   "apps/admin-service/src/routes/admin.routes.ts": [
     "tests/unit/admin-write-limiter.spec.ts"
   ],
@@ -52,13 +58,15 @@
     "tests/unit/gateway-mount-error-handler.spec.ts",
     "tests/unit/gateway-proxy-errors.spec.ts",
     "tests/unit/origin-backstop.spec.ts",
+    "tests/unit/prisma-client-schema-stamp.spec.ts",
     "tests/unit/route-guards.spec.ts"
   ],
   "apps/auth-service/src/controllers/auth/seller.ts": [
     "tests/unit/is-deleted-writer-guard.spec.ts"
   ],
   "apps/auth-service/src/main.ts": [
-    "tests/unit/email-normalised-index-boot-check.spec.ts"
+    "tests/unit/email-normalised-index-boot-check.spec.ts",
+    "tests/unit/prisma-client-schema-stamp.spec.ts"
   ],
   "apps/auth-service/src/middleware/loginRateLimiter.ts": [
     "tests/unit/logout-replay.spec.ts"
@@ -72,8 +80,20 @@
   "apps/blog-service/src/controllers/blog.ts": [
     "tests/unit/blog-byline-view.spec.ts"
   ],
+  "apps/blog-service/src/main.ts": [
+    "tests/unit/prisma-client-schema-stamp.spec.ts"
+  ],
   "apps/blog-service/src/middleware/rateLimiter.ts": [
     "tests/unit/blog-rate-limit-buckets.spec.ts"
+  ],
+  "apps/chatting-service/src/main.ts": [
+    "tests/unit/prisma-client-schema-stamp.spec.ts"
+  ],
+  "apps/kafka-service/src/main.ts": [
+    "tests/unit/prisma-client-schema-stamp.spec.ts"
+  ],
+  "apps/logger-service/src/main.ts": [
+    "tests/unit/prisma-client-schema-stamp.spec.ts"
   ],
   "apps/order-service/src/controllers/order/analytics.ts": [
     "tests/unit/product-line-totals.spec.ts"
@@ -107,7 +127,8 @@
   ],
   "apps/order-service/src/main.ts": [
     "tests/unit/cleanup-abandoned-callers.spec.ts",
-    "tests/unit/create-order-limiter.spec.ts"
+    "tests/unit/create-order-limiter.spec.ts",
+    "tests/unit/prisma-client-schema-stamp.spec.ts"
   ],
   "apps/order-service/src/middleware/rateLimiter.ts": [
     "tests/unit/admin-refund-queue.spec.ts"
@@ -152,7 +173,14 @@
   "apps/product-service/src/jobs/cart-abandonment.job.ts": [
     "tests/unit/scheduled-job-timezone.spec.ts"
   ],
+  "apps/product-service/src/main.ts": [
+    "tests/unit/prisma-client-schema-stamp.spec.ts"
+  ],
+  "apps/recommendation-service/src/main.ts": [
+    "tests/unit/prisma-client-schema-stamp.spec.ts"
+  ],
   "apps/seller-service/src/main.ts": [
+    "tests/unit/prisma-client-schema-stamp.spec.ts",
     "tests/unit/seller-public-read-limiter.spec.ts"
   ],
   "apps/seller-service/src/routes/seller.routes.ts": [
@@ -295,6 +323,9 @@
   ],
   "scripts/jest-syntactic-transform.js": [
     "tests/unit/node-version-guard.spec.ts"
+  ],
+  "scripts/postinstall.js": [
+    "tests/unit/prisma-client-schema-stamp.spec.ts"
   ],
   "scripts/pr-verdict-gate.mjs": [
     "tests/unit/pr-verdict-base.spec.ts"

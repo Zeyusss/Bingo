@@ -1,6 +1,7 @@
 require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.env') });
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
+import { assertPrismaClientMatchesSchema } from "@packages/libs/prisma/client-schema-stamp";
 requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN");
 
 import { installGracefulShutdown } from "@packages/libs/lifecycle";
@@ -15,6 +16,11 @@ import router from './routes/recommendation.routes';
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 import { parseTrustProxy } from "@packages/utils/trust-proxy";
 
+
+
+// The boot refuses on a client older than prisma/schema.prisma rather than serving until the first
+// write that names a new field and reporting it as an unknown argument (see client-schema-stamp.ts).
+assertPrismaClientMatchesSchema();
 
 const app = express();
 // Row 210: the catalogue limiter keys on the account, and falls back to the
