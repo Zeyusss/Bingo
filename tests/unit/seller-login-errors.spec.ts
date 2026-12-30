@@ -240,6 +240,101 @@ describe("a seller row this build cannot read", () => {
     }
   });
 
+  it("answers a wrong-typed row with the same refusal as an out-of-enum one", async () => {
+    // Two spellings of one fault. A value outside the enum throws the unknown-request error the
+    // guard was built for; a value of the wrong TYPE throws a known request error with code P2023,
+    // and the guard recognised only the first - so the second escaped the catch and answered 500,
+    // while the admin panel read the same row, called it repairable and offered the repair. The
+    // seller is told the same thing either way, and the log names the row for the hand fix.
+    //
+    // The message is modelled on P2023's lead-in rather than captured: the client's sentence for a
+    // failed conversion begins "Inconsistent column data" and names the field. What the case pins
+    // is the guard's bound - the lead-in AND this field - which is the shape the panel's recogniser
+    // asks for, so the two surfaces recognise the same set by construction.
+    const wrongType: any = new Error(
+      "\nInvalid `prisma.sellers.findMany()` invocation:\n\n\nInconsistent column data: Could not convert the value in field `verificationStatus` to the enum `VerificationStatus`.",
+    );
+    wrongType.name = "PrismaClientKnownRequestError";
+    wrongType.code = "P2023";
+    const logged = jest.spyOn(console, "error").mockImplementation(() => {});
+    // Counted rather than queued: a once-chain left half-consumed by a failing case leaks into the
+    // next one, and the next one would then red for a reason that is not its own.
+    let calls = 0;
+    db.sellers.findMany.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) throw wrongType;
+      return [sellerRow];
+    });
+    compare.mockResolvedValue(true);
+
+    const { res, next } = await run("seller@example.test", "Correct1!");
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith({
+      status: "error",
+      message:
+        "We can't open your seller account because its verification record needs correcting. Please contact support with the email you signed up with, and they will fix it.",
+      accountStateUnreadable: true,
+    });
+    // Not an exception reaching the handler, which is the 500 this closes.
+    expect(next).not.toHaveBeenCalled();
+    const line = logged.mock.calls.map((call) => String(call[0])).find((text) => /seller-1/.test(text)) ?? "";
+    expect(line).toContain("this build cannot read");
+    // The value is not invented for a message that does not name one.
+    expect(line).toContain("value not named in the error");
+    logged.mockRestore();
+    db.sellers.findMany.mockReset();
+  });
+
+  it("keeps the identity gate: prose quoting the enum, outside a Prisma error, still escapes", async () => {
+    // The gate that makes the phrase tests safe, and the one this cut widened - from one error name
+    // to any Prisma client error or a P2023 code. A guard that accepted the phrase from anything
+    // would let a message that merely quotes it refuse a login by name, which is how a healthy row
+    // gets told its record needs correcting. The narrow read succeeds here, so a widened gate would
+    // answer 409 instead of rethrowing.
+    const prose: any = new Error("Value 'Escalated' not found in enum 'VerificationStatus'");
+    prose.name = "Error";
+    let calls = 0;
+    db.sellers.findMany.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) throw prose;
+      return [sellerRow];
+    });
+    compare.mockResolvedValue(true);
+
+    const { res, next } = await run("seller@example.test", "Correct1!");
+
+    expect(res.status).not.toHaveBeenCalledWith(409);
+    expect(next).toHaveBeenCalledWith(prose);
+    db.sellers.findMany.mockReset();
+  });
+
+  it("does not read a wrong-typed column as this one when the message names another field", async () => {
+    // The new arm's bound, which is the half most easily widened: P2023 covers every column the
+    // client cannot convert, so an unbounded arm would tell a seller their verification record is
+    // at fault for a bad value in a field this panel cannot repair. The narrow read succeeds here,
+    // which is what makes the difference observable - a widened catch would refuse by name instead
+    // of rethrowing.
+    const otherField: any = new Error(
+      "\nInvalid `prisma.sellers.findMany()` invocation:\n\n\nInconsistent column data: Could not convert the value in field `shopCategory` to the enum `ShopCategory`.",
+    );
+    otherField.name = "PrismaClientKnownRequestError";
+    otherField.code = "P2023";
+    let calls = 0;
+    db.sellers.findMany.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) throw otherField;
+      return [sellerRow];
+    });
+    compare.mockResolvedValue(true);
+
+    const { res, next } = await run("seller@example.test", "Correct1!");
+
+    expect(res.status).not.toHaveBeenCalledWith(409);
+    expect(next).toHaveBeenCalledWith(otherField);
+    db.sellers.findMany.mockReset();
+  });
+
   it("answers a blocked seller with the restriction, not with a verification record to correct", async () => {
     // The row is blocked AND carries a status this build cannot read. Both facts are true, and the
     // restriction is the one that decides the answer: the ordinary path refuses a blocked seller

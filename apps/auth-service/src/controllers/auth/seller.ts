@@ -537,9 +537,10 @@ const LOGIN_SELLER_SELECT = {
 } as const;
 
 /**
- * Whether a failed read is the enum one: a value in the row that this build's generated client
- * does not know. Nothing else takes the path below, so a database that is down or a query that
- * is wrong still reaches the error handler as the 500 it is.
+ * Whether a failed read is this column being unreadable: a value in the row that this build's
+ * generated client cannot convert - either outside the enum it knows, or of a type the enum cannot
+ * take at all. Nothing else takes the path below, so a database that is down or a query that is
+ * wrong still reaches the error handler as the 500 it is.
  */
 const UNREADABLE_VERIFICATION_STATUS =
   /not found in enum [\u0027\u0022]?VerificationStatus[\u0027\u0022]?(?![\w])/i;
@@ -551,8 +552,32 @@ const NAMED_UNREADABLE_VALUE =
 
 const unreadableVerificationStatus = (error: unknown): string | null => {
   const name = String((error as any)?.name ?? "");
+  const code = String((error as any)?.code ?? "");
   const message = String((error as any)?.message ?? "");
-  if (name !== "PrismaClientUnknownRequestError") return null;
+  // Prisma's own error, either spelling of it. A value outside the enum arrives as
+  // `PrismaClientUnknownRequestError`; a value of the wrong TYPE arrives as a known request error
+  // with code P2023, and this guard recognised only the first - so a row holding an object reached
+  // the error handler as a 500 with nothing a seller or an operator could act on, while the admin
+  // panel read the same row, called it repairable and offered the repair. Two surfaces reading one
+  // column and disagreeing about what a bad value means is the defect. The same pattern is in
+  // apps/admin-service/src/controllers/admin/sellers.ts, where the panel asks the same question about
+  // the same enum. Two copies rather than a shared module because the services do not import each
+  // other's code; they are kept identical on purpose and each has its own cases.
+  const prismaOwned = name.startsWith("PrismaClient") || code === "P2023";
+  if (!prismaOwned) return null;
+  // A value of the wrong type: the client cannot convert it at all and says so as inconsistent
+  // column data naming the field. Bounded to this field for the same reason the enum test below is
+  // bounded to this enum - another column's conversion failure is not this row's correction, and
+  // telling a seller their verification record is at fault for it is a false statement to them and
+  // a wrong instruction to support.
+  //
+  // No value is extracted from this message because it does not name one: the column could not be
+  // read, so there is nothing to quote. The sentinel the enum path already uses when a message
+  // names no value says exactly that, and the log line stays useful without it because it names
+  // the seller.
+  if (/inconsistent column data/i.test(message) && /verificationStatus/i.test(message)) {
+    return "(value not named in the error)";
+  }
   // The enum name arrives quoted by the client this build installs: captured on 2026-12-16 from
   // @prisma/client 6.10.1 against a seeded row, the message reads Value, the value in single
   // quotes, then "not found in enum" and the enum name in single quotes. A pattern that expected
@@ -577,7 +602,8 @@ const unreadableVerificationStatus = (error: unknown): string | null => {
   // anything. That premise is an assumption and not a measurement - no case here puts prose inside a
   // Prisma-named error, so nothing would notice if one could arrive - and it is the second half of
   // what the tolerance above rests on, next to the gate itself. The admin service's copy of this
-  // pattern carries the same note for the same reason.
+  // pattern carries the same note for the same reason, including what it asks of a reader: whoever
+  // decides whether to widen or narrow either guard should weigh this premise as untested.
   if (!UNREADABLE_VERIFICATION_STATUS.test(message)) return null;
   // The value itself, with or without the quotes a client version may put round it, because the
   // log line is the only place it appears and an operator needs it to find the row. A message that
