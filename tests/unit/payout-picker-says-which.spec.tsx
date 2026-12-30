@@ -230,6 +230,112 @@ describe("a name longer than the box", () => {
     expect(labels.join(" | ")).toContain("Mona Hassan");
   });
 
+describe("the box the picker is drawn in", () => {
+  // The budget used to be a constant taken at the narrowest width - 270 at 360 - and applied at
+  // every width, so at 1280 the name was cut to twenty characters in an 878px box with 648px free.
+  // These cases pin the two halves of the fix: the fit follows the box, and the twin comparison
+  // reads the same value the label was built from.
+  const withBoxWidth = (width: number) => {
+    const spy = jest.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width,
+      height: 40,
+      top: 0,
+      left: 0,
+      bottom: 40,
+      right: width,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    return () => spy.mockRestore();
+  };
+
+  it("fits the name to the box it is drawn in, not to the narrowest width", async () => {
+    // A 38-character name fits an 878px box with room to spare and does not fit the 270px one, so
+    // the same row reads differently at the two widths - which is the whole defect.
+    const restore = withBoxWidth(878);
+    try {
+      serve([row("wide", "Zeyad Mohamed", { label: "The shop rent account for the workshop" })]);
+      await renderPage();
+      const labels = Array.from(screen.getByRole("combobox").querySelectorAll("option")).map((option) =>
+        String(option.textContent ?? "").trim(),
+      );
+      const wide = labels.find((label) => label.includes("The shop rent"))!;
+      expect(wide).toContain("The shop rent account for the workshop");
+      expect(wide).not.toContain("\u2026");
+    } finally {
+      restore();
+    }
+  });
+
+  it("keeps the pre-measurement budget when the box reports no width", async () => {
+    // The first HTML is prerendered with no layout, and jsdom is the same shape: a box that
+    // measures 0 keeps the initial value rather than fitting the name to a negative room.
+    const restore = withBoxWidth(0);
+    try {
+      serve([
+        row("narrow", "Zeyad Mohamed", {
+          label: "The shop rent account for the workshop",
+          masked: "\u2022\u2022\u2022\u2022 5678",
+        }),
+      ]);
+      await renderPage();
+      const labels = Array.from(screen.getByRole("combobox").querySelectorAll("option")).map((option) =>
+        String(option.textContent ?? "").trim(),
+      );
+      const fitted = labels.find((label) => label.includes("The shop rent"))!;
+      expect(fitted.split(" \u00b7 ")[0].length).toBe(20);
+      expect(fitted).toContain("\u2022\u2022\u2022\u2022 5678");
+    } finally {
+      restore();
+    }
+  });
+
+  it("compares twins on the same fitted string the seller is shown, at whatever width that is", async () => {
+    // Two names sharing a hundred characters collide at 878 as surely as two sharing twenty collide
+    // at 270, and the account name is what separates them. A comparison left on the constant would
+    // cut one side to twenty characters, match nothing, and print two identical lines in a box wide
+    // enough to have told them apart.
+    const shared = `Workshop account alpha ${"x".repeat(80)}`;
+    const restore = withBoxWidth(878);
+    try {
+      serve([
+        row("alpha", "Zeyad Mohamed", { label: `${shared} two`, masked: "\u2022\u2022\u2022\u2022 5678" }),
+        row("bravo", "Mona Hassan", { label: `${shared} one`, masked: "\u2022\u2022\u2022\u2022 5678" }),
+      ]);
+      await renderPage();
+      const labels = Array.from(screen.getByRole("combobox").querySelectorAll("option")).map((option) =>
+        String(option.textContent ?? "").trim(),
+      );
+      expect(labels.length).toBe(2);
+      expect(new Set(labels).size).toBe(2);
+      expect(labels.join(" | ")).toContain("Zeyad Mohamed");
+      expect(labels.join(" | ")).toContain("Mona Hassan");
+      expect(labels.every((label) => label.includes("\u2022\u2022\u2022\u2022 5678"))).toBe(true);
+    } finally {
+      restore();
+    }
+  });
+
+  it("drops the name rather than a stub when the box is too narrow for one, so the mask survives", async () => {
+    // The suffix is appended after the cut and never fitted against it, so the one way this line can
+    // push the mask out of the box is a box too narrow for the name plus the mask. 120px is below
+    // the 143 that six characters need beside the 84px mask and the 8px slack.
+    const restore = withBoxWidth(120);
+    try {
+      serve([row("tiny", "Zeyad Mohamed", { label: "Shop rent", masked: "\u2022\u2022\u2022\u2022 5678" })]);
+      await renderPage();
+      const labels = Array.from(screen.getByRole("combobox").querySelectorAll("option")).map((option) =>
+        String(option.textContent ?? "").trim(),
+      );
+      expect(labels).toContain("\u2022\u2022\u2022\u2022 5678");
+      expect(labels.some((label) => label.startsWith("Shop"))).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+});
+
 describe("one name for one row", () => {
   it("names the destination the same way in the picker and in every archive control on the card", async () => {
     // The archive control read the rail while the picker read the seller's name, so one row was

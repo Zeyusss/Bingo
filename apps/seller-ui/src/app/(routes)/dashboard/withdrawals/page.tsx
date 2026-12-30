@@ -1,5 +1,5 @@
 "use client";
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { readStateIsStale, readStateOf } from "@packages/utils/query-read-state";
 import { toast } from "react-hot-toast";
@@ -396,14 +396,19 @@ export const destinationNameOf = (type?: string | null): string => {
  * over, clipped mid-word with the mask gone entirely.
  *
  * A character cap was the first version of this and it was the wrong instrument: 22 characters
- * only holds for average letters, and twenty-two capital Ws are about 13px each. Widths, then,
- * from the narrowest width the picker is framed at - 360, where the box measures 270 in the page's
- * own font: the mask 84, which never gives way; a character 8.5, wider than an average letter
- * because a name of capitals or digits is the case an average breaks on; and eight pixels held
- * back. That leaves 20 characters with no suffix. The account name is reserved only when the
- * comparison below found a twin, because only then is there a suffix to reserve.
+ * only holds for average letters, and twenty-two capital Ws are about 13px each. Widths, then:
+ * the mask 84, which never gives way; a character 8.5, wider than an average letter because a name
+ * of capitals or digits is the case an average breaks on; and eight pixels held back. The account
+ * name is reserved only when the comparison below found a twin, because only then is there a suffix
+ * to reserve.
+ *
+ * The box is the one number here that is measured rather than assumed, and it has to be: 270 is the
+ * select at 360, and the column is 878 at 1280, so a budget of 270 applied at every width cut the
+ * name to twenty characters in a box with six hundred pixels free. A corrected constant would be
+ * the same defect one width over, so the width comes from the element (`useBoxWidth` below) and
+ * 270 is only what a prerendered first frame has before there is a box to read.
  */
-const PICKER_BOX_PX = 270;
+const PICKER_BOX_INITIAL_PX = 270;
 const PICKER_MASK_PX = 84;
 const PICKER_GLYPH_PX = 8.5;
 const PICKER_SLACK_PX = 8;
@@ -412,8 +417,39 @@ const PICKER_SLACK_PX = 8;
 // stub beside a full account name is noise that reads like a name.
 const PICKER_NAME_MIN = 6;
 
-const pickerNameRoom = (reservedPx: number): number =>
-  Math.floor((PICKER_BOX_PX - PICKER_MASK_PX - reservedPx - PICKER_SLACK_PX) / PICKER_GLYPH_PX);
+const pickerNameRoom = (boxPx: number, reservedPx: number): number =>
+  Math.floor((boxPx - PICKER_MASK_PX - reservedPx - PICKER_SLACK_PX) / PICKER_GLYPH_PX);
+
+/**
+ * The rendered width of an element, and the reason the budget is measured rather than assumed.
+ *
+ * `initial` is what the first frame uses. Next prerenders this page, so the first HTML is built with
+ * no layout and no box to measure: the constant is the value that frame is drawn with, and the
+ * measurement replaces it on mount. That is one extra render, and the option text can change width
+ * once on the first frame - the alternative is a first frame with no budget at all.
+ *
+ * A box that reports 0 (jsdom, a hidden panel, a display:none ancestor) keeps `initial` rather than
+ * fitting the name to a negative room, and the observer follows the window and the column rather
+ * than reading once: the column stops growing at 1024, and a read on mount alone would keep the
+ * width the page happened to open at.
+ */
+const useBoxWidth = (ref: React.RefObject<HTMLElement | null>, initial: number): number => {
+  const [width, setWidth] = useState(initial);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const read = () => {
+      const measured = element.getBoundingClientRect().width;
+      setWidth(measured > 0 ? measured : initial);
+    };
+    read();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(read);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [ref, initial]);
+  return width;
+};
 
 const fitNameToRoom = (name: string, room: number): string =>
   name.length <= room ? name : `${name.slice(0, Math.max(1, room - 1)).trimEnd()}\u2026`;
@@ -1183,6 +1219,12 @@ const WithdrawalsPage = () => {
   // "••••••••••••" for every one of them. The account name is the only thing on the row that can
   // tell them apart, and it is already printed under the field for the selected row, so naming it
   // in the option adds no fact the screen was withholding.
+  // The picker's box, measured. Every reader of the fitted string below takes its room from this
+  // one value in this one render - the option labels, the twin comparison and the archive controls -
+  // because two of them reading different budgets is how a comparison stops matching the line it is
+  // comparing.
+  const pickerRef = useRef<HTMLSelectElement | null>(null);
+  const pickerBoxPx = useBoxWidth(pickerRef, PICKER_BOX_INITIAL_PX);
   const destinationIdentityOf = (row: Destination): string => {
     const mask = row.masked ?? row.identifierMasked ?? "";
     const named = String(row.label ?? "").trim();
@@ -1208,24 +1250,32 @@ const WithdrawalsPage = () => {
     // The comparison runs on the string the seller sees, not on the raw labels: two names that
     // differ at the twenty-fifth character render identically once fitted, and comparing the raw
     // text would find no twin and leave two identical lines with no rescue.
-    const bare = fitNameToRoom(named, pickerNameRoom(0));
+    // One room, computed once: the label, the twin comparison and the floor below all read this
+    // value, so the comparison cannot be made on a string the seller is not shown.
+    const room = pickerNameRoom(pickerBoxPx, 0);
+    const bare = fitNameToRoom(named, room);
     const twins = liveDestinations.filter((other) => {
       const otherNamed = String(other.label ?? "").trim();
       if (!otherNamed) return false;
       const otherMask = other.masked ?? other.identifierMasked ?? "";
-      return otherMask === mask && fitNameToRoom(otherNamed, pickerNameRoom(0)) === bare;
+      return otherMask === mask && fitNameToRoom(otherNamed, room) === bare;
     });
     const holder = String(row.holderName ?? "").trim();
     if (twins.length > 1 && holder) {
       // The account name is reserved only here, where the comparison found a twin and the suffix is
       // what tells the two rows apart. The name takes what is left, and gives up entirely when what
       // is left is not a name.
-      const room = pickerNameRoom((holder.length + 3) * PICKER_GLYPH_PX);
-      return room >= PICKER_NAME_MIN
-        ? `${fitNameToRoom(named, room)} · ${mask} · ${holder}`
+      const twinRoom = pickerNameRoom(pickerBoxPx, (holder.length + 3) * PICKER_GLYPH_PX);
+      return twinRoom >= PICKER_NAME_MIN
+        ? `${fitNameToRoom(named, twinRoom)} · ${mask} · ${holder}`
         : `${mask} · ${holder}`;
     }
-    return `${bare} · ${mask}`;
+    // The same floor the twin arm applies, and for the same reason: below it what is left is not a
+    // name, and a two-character stub beside the mask costs the pixels the mask needs. That is the
+    // only way this line can push the mask out of the box - the suffix is appended after the cut,
+    // never fitted against it - so the box being too narrow for a name is the one case where the
+    // name has to give way entirely rather than be cut.
+    return room >= PICKER_NAME_MIN ? `${bare} · ${mask}` : mask;
   };
   // The identity as the seller wrote it, for the confirmation rather than for the list.
   //
@@ -1917,6 +1967,7 @@ const WithdrawalsPage = () => {
               ) : null}
             </span>
             <select
+              ref={pickerRef}
               className="mt-1 w-full rounded-xl border border-gray-300 bg-white px-3 py-2.5 text-sm text-gray-900 shadow-sm focus:border-gray-900 focus:outline-none"
               value={selected}
               onChange={(event) => setDestinationId(event.target.value)}
