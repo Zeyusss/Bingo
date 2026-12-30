@@ -621,13 +621,25 @@ export const VERIFICATION_STATUSES = [
 export type VerificationStatusValue = (typeof VERIFICATION_STATUSES)[number];
 
 /**
- * Whether a failed read is the enum one: a value in the row that this build's
- * generated client does not know. Nothing else takes the fallback below.
+ * Whether a failed read is this column being unreadable: a value in the row that this build's
+ * generated client cannot convert - either outside the enum it knows, or of a type the enum cannot
+ * take at all. Nothing else takes the fallback below, so a database that is down or a query that is
+ * wrong still reaches the error handler as the 500 it is.
  */
 export const isUnreadableVerificationStatus = (error: unknown): boolean => {
   const name = String((error as any)?.name ?? "");
+  const code = String((error as any)?.code ?? "");
   const message = String((error as any)?.message ?? "");
-  if (name !== "PrismaClientUnknownRequestError") return false;
+  // Prisma's own error, either spelling of it. A value outside the enum arrives as
+  // `PrismaClientUnknownRequestError`; a value of the wrong TYPE arrives as a known request error
+  // with code P2023, and until this accepted that code the guard recognised only the first - so a
+  // row holding an object made the details read throw the very 409 this panel exists to replace.
+  const prismaOwned = name.startsWith("PrismaClient") || code === "P2023";
+  if (!prismaOwned) return false;
+  // A value of the wrong type: the client cannot convert it at all and says so as inconsistent
+  // column data naming the field. Bounded to this field for the same reason the enum test below is
+  // bounded to this enum - another column's conversion failure is not this row's repair.
+  if (/inconsistent column data/i.test(message) && /verificationStatus/i.test(message)) return true;
   // The client quotes the enum name; the quotes are optional here because a
   // version that stops quoting it is the same failure, and a guard that expected
   // one spelling is how the login fix missed every real row.

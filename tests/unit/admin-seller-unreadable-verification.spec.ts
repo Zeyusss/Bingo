@@ -107,6 +107,54 @@ describe("the seller detail panel and a verificationStatus this build cannot rea
     expect(res.status).not.toHaveBeenCalledWith(200);
   });
 
+  it("opens the row when the column holds a value of the wrong type, not just an unknown enum member", async () => {
+    // Measured on the running stack: a planted object in `verificationStatus` does not arrive as the
+    // enum error at all. The client cannot convert it, so it throws a KNOWN request error, code
+    // P2023, whose sentence is "Inconsistent column data: Failed to convert ... for the field
+    // verificationStatus". The guard recognised only the enum spelling, so the fallback never fired,
+    // the details read answered 409 RECORD_UNREADABLE, and the drawer showed "No details available."
+    // with no Repair control - the panel that repairs a row could not open the row.
+    const typeError = Object.assign(
+      new Error(
+        "\nInvalid `prisma.sellers.findUnique()` invocation:\n\nInconsistent column data: Failed to convert FieldValue to Enum(FileId(0), EnumId(10)) for the field verificationStatus.",
+      ),
+      { name: "PrismaClientKnownRequestError", code: "P2023" },
+    );
+    db.sellers.findUnique.mockRejectedValueOnce(typeError).mockResolvedValueOnce(readableSeller());
+    db.sellers.aggregateRaw.mockResolvedValue([
+      { _id: { $oid: sellerId }, verificationStatus: { some: "object" } },
+    ]);
+    const res = answer();
+
+    await getSellerDetails({ params: { sellerId } } as any, res, jest.fn());
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const body = res.json.mock.calls[0][0];
+    expect(body.seller.name).toBe("S");
+    // The stored value is carried through as it is, object and all: the admin is choosing a
+    // replacement for exactly that, and a flattened rendering would be a different fact.
+    expect(body.verificationStatusUnreadable).toMatchObject({ absent: false });
+    expect(body.verificationStatusUnreadable.storedValue).toEqual({ some: "object" });
+    expect(body.seller.verificationStatus).toBeNull();
+  });
+
+  it("does not take the type-mismatch arm for another column's conversion failure", async () => {
+    // Bounded to this field, like the enum test: a row whose OTHER column cannot be converted is not
+    // this panel's repair, and offering one would send an admin to fix the wrong thing.
+    const otherColumn = Object.assign(
+      new Error("Inconsistent column data: Failed to convert FieldValue to Enum(FileId(0)) for the field payoutMethod."),
+      { name: "PrismaClientKnownRequestError", code: "P2023" },
+    );
+    db.sellers.findUnique.mockRejectedValueOnce(otherColumn);
+    const res = answer();
+    const next = jest.fn();
+
+    await getSellerDetails({ params: { sellerId } } as any, res, next);
+
+    expect(next).toHaveBeenCalledWith(otherColumn);
+    expect(res.status).not.toHaveBeenCalled();
+  });
+
   it("does not relabel any other failure as unreadable", async () => {
     // A broad catch here would hide a database that is down, a wrong query or a missing
     // permission behind a label that tells an admin to repair a row that is fine.
