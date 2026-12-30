@@ -114,13 +114,16 @@ it("offers the cancel on a pending cash order stored as the channel the writers 
 
 it("reads the payment method through the shared test, not a regex over the stored value", () => {
   // The dispute site is behind a form this harness does not open, so it is pinned at the source:
-  // a regex over the column here would answer false for every row the writers now write.
+  // a regex over the column here would answer false for every row the writers now write. The
+  // dispute stamp asks the shared `canReportDeliveryProblem(order)` now, so the cancel button is
+  // the one place left that reads the column, and it reads it through the shared test.
   const source = readFileSync(
     join(__dirname, "../../apps/user-ui/src/app/(routes)/order/[orderId]/page.tsx"),
     "utf8",
   );
   expect(source).not.toMatch(/\/cash on delivery\/i/);
-  expect(source.match(/isCashOnDelivery\(order\?\.paymentMethod\)/g) ?? []).toHaveLength(2);
+  expect(source.match(/isCashOnDelivery\(order\?\.paymentMethod\)/g) ?? []).toHaveLength(1);
+  expect(source.match(/canReportDeliveryProblem\(order\)/g) ?? []).toHaveLength(1);
 });
 
 it("offers the button on a paid order with no refund state", async () => {
