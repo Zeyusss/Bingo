@@ -525,10 +525,11 @@ try {
     headTree: CUT_TREE,
     base: CUT_BASE,
     cwd: repo,
+    requireSignatures: 1,
   });
   check(
-    "a line carrying only a patch-id is stopped, because a patch-id names no diff to reconstruct",
-    byPatchId.status === 2 && /carries a patch-id and no base/.test(byPatchId.output),
+    "a line carrying only the cut's patch-id is admitted, because the id is the claim the gate can compare",
+    byPatchId.status === 0 && /reviewed the diff whose patch-id is/.test(byPatchId.output),
     `exit ${byPatchId.status}: ${byPatchId.output.trim().slice(0, 400)}`
   );
 
@@ -538,11 +539,12 @@ try {
     commits: [MOVED_BASE, REPLAY_HEAD],
     headTree: REPLAY_TREE,
     base: MOVED_BASE,
+    requireSignatures: 1,
     cwd: repo,
   });
   check(
-    "the same line on a replay is stopped for the same reason: the id is recorded, not compared",
-    replayedByPatchId.status === 2 && /carries a patch-id and no base/.test(replayedByPatchId.output),
+    "the same line still passes on a replay, which is the tax it exists to remove",
+    replayedByPatchId.status === 0 && /reviewed the diff whose patch-id is/.test(replayedByPatchId.output),
     `exit ${replayedByPatchId.status}: ${replayedByPatchId.output.trim().slice(0, 400)}`
   );
 
@@ -617,8 +619,8 @@ try {
     cwd: repo,
   });
   check(
-    "a prefix of the cut's patch-id is stopped for the same reason as a full one: neither names a diff",
-    prefix.status === 2 && /carries a patch-id and no base/.test(prefix.output) && /hash of the change/.test(prefix.output),
+    "a prefix of the cut's patch-id is refused, because the id is compared whole and never by prefix",
+    prefix.status === 1 && /not the diff being merged/.test(prefix.output),
     `exit ${prefix.status}: ${prefix.output.trim().slice(0, 400)}`
   );
   const baseIsHead = run({
@@ -934,6 +936,42 @@ try {
     "a fence left open in one comment does not swallow the next comment",
     fencedThenReal.status === 0 && /reviewer-b reviewed head commit/.test(fencedThenReal.output),
     `exit ${fencedThenReal.status}: ${fencedThenReal.output.trim().slice(0, 500)}`,
+  );
+
+  // THE LINE THAT SURVIVES A TEST-ONLY COMMIT ON TOP. #2998 was one file of test on a signed cut: the
+  // head moved, the tree moved, the diff the reviewers read did not - and the range form failed too,
+  // because the range's own diff had changed with the head. A comment naming only the patch-id of the
+  // diff reviewed is the shape that survives it, and it is what the decision of 30 Dec asks for.
+  const commentPatchIdOnly = run({
+    body: "## What\nA change whose reviewer named only the diff they read.\n",
+    head: REPLAY_HEAD,
+    headTree: REPLAY_TREE,
+    commits: [MOVED_BASE, REPLAY_HEAD],
+    base: MOVED_BASE,
+    requireSignatures: 1,
+    cwd: repo,
+    comments: [{ author: { login: "zeyusss" }, authorAssociation: "OWNER", body: `Reviewed-by: reviewer-a, patch-id ${CUT_PATCH_ID}\n` }],
+  });
+  check(
+    "a comment naming only the diff's patch-id passes, head and tree unmentioned",
+    commentPatchIdOnly.status === 0 && /reviewed the diff whose patch-id is/.test(commentPatchIdOnly.output),
+    `exit ${commentPatchIdOnly.status}: ${commentPatchIdOnly.output.trim().slice(0, 500)}`,
+  );
+
+  const commentWrongPatchId = run({
+    body: "## What\nA change whose reviewer named another diff.\n",
+    head: REPLAY_HEAD,
+    headTree: REPLAY_TREE,
+    commits: [MOVED_BASE, REPLAY_HEAD],
+    base: MOVED_BASE,
+    requireSignatures: 1,
+    cwd: repo,
+    comments: [{ author: { login: "zeyusss" }, authorAssociation: "OWNER", body: `Reviewed-by: reviewer-a, patch-id ${CHANGED_PATCH_ID}\n` }],
+  });
+  check(
+    "a comment naming a patch-id that is not the diff being merged is refused, and the refusal names the one it computed",
+    commentWrongPatchId.status === 1 && /not the diff being merged/.test(commentWrongPatchId.output) && commentWrongPatchId.output.includes(CUT_PATCH_ID),
+    `exit ${commentWrongPatchId.status}: ${commentWrongPatchId.output.trim().slice(0, 500)}`,
   );
 
   // Handed a comments file it cannot read, the gate refuses rather than reading it as "no comments":
