@@ -94,6 +94,21 @@ export const startStripeStub = async (port = 12111) => {
     return rows;
   };
 
+  /**
+   * Make the next `count` refund creates on an intent decline, the way a real provider does when
+   * the money is not there.
+   *
+   * The map is the one the refund route already reads, so a seeded decline is the same decline
+   * `failNextCreates` sets in process: one counter, one place it is spent, and no second mechanism
+   * to keep in step. Nothing is declined until something seeds it, which is what keeps the stub's
+   * answers identical for every drive that does not ask for a failure.
+   */
+  const seedDeclines = (intentId, count = 1) => {
+    const remaining = Math.max(0, Math.floor(Number(count) || 0));
+    declinesByIntent.set(intentId, remaining);
+    return remaining;
+  };
+
   // Routes that should never answer, for the check that a slow provider cannot
   // hold a request open. Keyed "METHOD /path", counted down per hit.
   const hangs = new Map();
@@ -384,6 +399,39 @@ export const startStripeStub = async (port = 12111) => {
         return json(res, 200, { seeded: disputesByIntent.get(intentId).length });
       }
 
+      // The declines a run can seed over HTTP, for the reason the disputes route above exists: a
+      // check that starts this stub as its own process holds no reference to the map. Without it no
+      // drive can make a refund fail, and a refund that fails is the only route to the row state
+      // that reads "not Paid and no refund recorded" - cancelling a paid card order refunds in full
+      // through this stub and lands the row on the refunded arm instead.
+      if (req.method === "POST" && url.pathname === "/__seed/declines") {
+        let body = {};
+        try {
+          body = raw ? JSON.parse(raw) : {};
+        } catch {
+          return json(res, 400, { error: { message: "stripe stub: seed body is not JSON" } });
+        }
+        const intentId = String(body.payment_intent ?? "");
+        if (!intentId) return json(res, 400, { error: { message: "stripe stub: seed needs payment_intent" } });
+        // A count is a number of declines. Anything that is not one is refused rather than read as
+        // zero, because a seed that quietly seeds nothing is the silence this route is here to end.
+        const count = body.count === undefined ? 1 : Number(body.count);
+        if (!Number.isFinite(count) || count < 0) {
+          return json(res, 400, { error: { message: "stripe stub: seed count is not a number of declines" } });
+        }
+        return json(res, 200, { seeded: seedDeclines(intentId, count) });
+      }
+
+      // How many declines are still waiting on an intent. A dispute is read back through the
+      // provider's own route because the provider has one; a decline only ever exists as the answer
+      // to the next create, so the count is read back here - which is what makes "seeded one" and
+      // "seeded none" two questions a check can tell apart.
+      if (req.method === "GET" && url.pathname === "/__seed/declines") {
+        const intentId = url.searchParams.get("payment_intent") ?? "";
+        if (!intentId) return json(res, 400, { error: { message: "stripe stub: seed read needs payment_intent" } });
+        return json(res, 200, { remaining: declinesByIntent.get(intentId) ?? 0 });
+      }
+
       // What the stub has been asked for. The workflow reads this after the
       // browser run: a stub that answers a probe proves it is listening, not
       // that the services were pointed at it, and a misspelt STRIPE_API_HOST
@@ -414,7 +462,9 @@ export const startStripeStub = async (port = 12111) => {
   await new Promise((resolve) => server.listen(port, "127.0.0.1", resolve));
 
   return {
-    port,
+    // The port the socket actually bound, not the argument: a check that asks for 0 gets whatever the
+    // OS gave it, and reading the argument back would hand it a port nothing is listening on.
+    port: server.address().port,
     calls,
     /** Give an intent a destination and an application fee, the way checkout does. */
     setIntent: (id, shape) => intents.set(id, { id, object: "payment_intent", status: "succeeded", ...shape }),
@@ -427,9 +477,9 @@ export const startStripeStub = async (port = 12111) => {
       refundsByIntent.set(intentId, list);
     },
     /** Answer the next N refund creates on this intent with a decline, the way a real one can. */
-    failNextCreates: (intentId, n = 1) => {
-      declinesByIntent.set(intentId, n);
-    },
+    failNextCreates: seedDeclines,
+    /** The same seeding over HTTP is POST /__seed/declines; this is the count a check reads back. */
+    declinesLeft: (intentId) => declinesByIntent.get(intentId) ?? 0,
     /**
      * What the provider answers when the service reads a charge back. `refunds` is
      * the list the charge holds; leave it out and the charge reports the refunds
