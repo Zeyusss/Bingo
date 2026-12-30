@@ -1,0 +1,31 @@
+import { recordRefundMovementIn } from "./movement";
+
+// The `other` escape's own fixture. `recordRefundedMinor` writes the column and appends nothing
+// itself; the one function that calls it appends a settlement of its own and passes no `moneyMoved`,
+// which the pairing reads as a reservation. That is the shape a pair can say `moves: false` in while
+// the function at that call site appends `refund_settled` - two facts logged by one function and only
+// one of them this write's, which is what `other` exists to excuse.
+export async function recordRefundedMinor(input: {
+  tx: any;
+  orderId: string;
+  amountMinor: number;
+}) {
+  await input.tx.orders.updateMany({
+    where: { id: input.orderId },
+    data: { refundedMinor: { increment: input.amountMinor } },
+  });
+}
+
+export async function withReservation(input: { tx: any; orderId: string; amountMinor: number }) {
+  const written = await recordRefundedMinor({
+    tx: input.tx,
+    orderId: input.orderId,
+    amountMinor: input.amountMinor,
+  });
+  await recordRefundMovementIn(input.tx, {
+    orderId: input.orderId,
+    kind: "refund_settled",
+    amountMinor: input.amountMinor,
+  });
+  return written;
+}

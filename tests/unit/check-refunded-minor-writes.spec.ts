@@ -331,6 +331,57 @@ describe("the refunded-minor census", () => {
     expect(result.unstatedAppends[0]).toContain("passes true");
   });
 
+  // The `other` escape: a pair may name a second append the function logs under a reason of its own.
+  // No entry in the real tree has ever carried one, so neither its acceptance nor its refusal has run
+  // until these two cases. They share the `other-reason` fixture, whose call to the primitive passes
+  // no `moneyMoved` - the one shape where a reservation pair can sit on a function that also appends
+  // a settlement.
+  function otherPair(extra: Record<string, unknown>) {
+    const first = run("other-reason");
+    const write = first.findings[0];
+    const call = first.descriptorCalls.find((candidate: any) => candidate.callee === write.fn);
+    expect(call).toBeTruthy();
+    expect(call.movesArg).toBe(false);
+    const site = `${call.file}:${call.fn}:${call.line}`;
+    const entry = {
+      file: write.file,
+      fn: write.fn,
+      stmt: write.stmt,
+      reason: REASON,
+      callers: [`${write.file}:withReservation`],
+      appendsAt: [`${write.file}:withReservation`],
+      money: [{ at: site, moves: false, kinds: ["refund_settled"], ...extra }],
+    };
+    return { site, entry };
+  }
+
+  it("excuses a settlement a pair names under `other`, when the reason says which append is which", () => {
+    const { site, entry } = otherPair({
+      other:
+        "The settlement this pair excuses is the refund_settled entry withReservation writes for the buyer's notice, not a movement of this write.",
+    });
+    const result = run("other-reason", { allow: [entry] });
+    expect(result.unstatedAppends).toEqual([]);
+    // And the same pair without the reason is the red the escape exists to answer, so this green is
+    // the escape working rather than the reservation arm having stopped reporting.
+    const { entry: withoutReason } = otherPair({});
+    const refused = run("other-reason", { allow: [withoutReason] });
+    expect(refused.unstatedAppends).toHaveLength(1);
+    expect(refused.unstatedAppends[0]).toContain(site);
+    expect(refused.unstatedAppends[0]).toContain("A settlement for a write that moved nothing");
+  });
+
+  it("reports an `other` too short to say which append is which, because the sentence is the whole escape", () => {
+    // The refusal is the half that rots: an acceptance case alone leaves it on faith. A reason under
+    // forty characters is a bare flag with words around it, and this branch is what stops a
+    // settlement hiding behind one.
+    const { site, entry } = otherPair({ other: "the buyer's notice" });
+    const result = run("other-reason", { allow: [entry] });
+    expect(result.unstatedAppends).toHaveLength(1);
+    expect(result.unstatedAppends[0]).toContain(site);
+    expect(result.unstatedAppends[0]).toContain("gives no reason of its own");
+  });
+
   it("reports a primitive that decides whether money moved and declares no movement for a site", () => {
     const entry = entryForFile("apps/order-service/src/utils/order-refund-record.ts", "recordRefundedMinor");
     const money = entry.money.filter((pair: any) => !pair.at.endsWith("withRefundedMinor:2058"));
