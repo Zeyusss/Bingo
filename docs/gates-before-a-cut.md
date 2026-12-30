@@ -99,3 +99,13 @@ filesystems were not.
 Run the tool, then the suites and type gates above, then write the gates line from what the commands
 printed - not from what was run last time. A gates line is a claim a reviewer will check by running
 the same commands, and the only way it stays true is if it is copied from their output.
+
+**A cut that adds a CI step runs that step's own command against its own diff, and reports the exit code
+with it.** On 2026-12-30 a step was cut whose first execution was the pull that added it, and it red on
+its own diff: the check compared a cut's added lines against master, the cut added a manifest entry whose
+first two lines repeat in every other entry, and the step reported the cut as duplicating itself. Nothing
+in the body had to be false for that - no gates line was missing, because no gates line was required.
+
+The requirement is the pair: the command, quoted as it was run, and the exit code it printed. A command
+without its exit code is indistinguishable from a command carried in a note, and a body that pastes a
+command nobody ran reads exactly like one that ran it.
