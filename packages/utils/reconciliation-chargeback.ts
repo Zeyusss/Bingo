@@ -304,8 +304,16 @@ export const handPayoutBlockedByDispute = (order: {
     return {
       blocked: true,
       lost: false,
+      // What a person can do about this has two arms, and the sentence has to say both or it sends
+      // them somewhere that refuses them. If the bank kept the money, the loss is recorded on the
+      // reconciliation queue: `closeLostChargeback` takes the amount the bank took, and refuses
+      // before the bank has decided, so that control is exactly this row's next step. If the
+      // dispute was decided in the shop's favour there is nothing to record at all - the provider's
+      // signed event is what reinstates the refund, and the row stops being blocked by itself.
+      // Naming only the queue would send a person to a control that refuses a win; naming only the
+      // event would leave a loss unrecorded, which is the arm with money on it.
       message:
-        "This order's payment is in a chargeback dispute: the bank may have taken the money back, so nothing was written. Record what the bank decided on the reconciliation queue first. If the dispute is won the refund is owed again, and this can be settled then.",
+        "This order's payment is in a chargeback dispute: the bank may have taken the money back, so nothing was written. If the bank has kept the money, record the loss on the reconciliation queue, which asks for the amount the bank took, and the refund can be settled once that is done. If the dispute was decided in the shop's favour, the refund is owed again and can be settled then - nothing has to be recorded for that.",
     };
   }
   return { blocked: false };
