@@ -182,3 +182,38 @@ it("refuses an empty base instead of reporting a pass about a range it never res
   }
 });
 
+it("does not report a run that already sat in the base, because that is not a block that landed between", () => {
+  // Row 4265. The census cut hit it: three of its own closers - `);`, `broke = true;`, `continue;`,
+  // `}` - are at master consecutively and at the base consecutively, because every other function in
+  // that file closes the same way. The check exists for a block that landed BETWEEN the base and the
+  // master, so a run the base already carried is the cut repeating what was already there, which is a
+  // different complaint. Putting the base comparison back reds this case and only this one.
+  const dir = repo();
+  try {
+    const baseBody = [
+      "const one = () => {",
+      "  try {",
+      "    work();",
+      "  } catch {",
+      "    broke = true;",
+      "    continue;",
+      "  }",
+      "};",
+      "",
+    ].join("\n");
+    write(dir, "a.js", baseBody);
+    const base = commit(dir, "base");
+    git(["checkout", "-q", "-b", "cut"], dir);
+    write(dir, "a.js", `${baseBody}const two = () => {\n  try {\n    other();\n  } catch {\n    broke = true;\n    continue;\n  }\n};\n`);
+    commit(dir, "the cut");
+    git(["checkout", "-q", "master"], dir);
+    write(dir, "b.js", "export const unrelated = 1;\n");
+    commit(dir, "an unrelated commit");
+    git(["checkout", "-q", "cut"], dir);
+
+    const out = run(["--base", base, "--master", "master"], dir);
+    expect(out).toContain("no hunk this branch adds already appears at master");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -99,6 +99,17 @@ export const findPresentHunks = ({ head = "HEAD", base, master, cwd = process.cw
     // three different places in the same file - a real false positive, on this cut's own ci.yml -
     // and a check that flags boilerplate gets turned off.
     const masterLines = atMaster.split("\n").map((line) => line.trim());
+    // The base's copy, because the check exists for a block that landed BETWEEN the base and the
+    // master: a run that already sat in the base is not news - the census cut hit three of its own
+    // closers (`);`, `broke = true;`, `continue;`, `}`), lines that are at master and at the base
+    // and in every other function of that file. A run present in the base is the cut repeating
+    // something the base already had, which is a different complaint and not this one.
+    let baseLines = null;
+    try {
+      baseLines = git(["show", `${base}:${file}`], cwd).split("\n").map((line) => line.trim());
+    } catch {
+      baseLines = null; // The file is new in this cut, so every one of its lines is new too.
+    }
     for (const hunk of addedHunks(head, base, file, cwd)) {
       // The run, not the whole hunk: a cut that carries a landed block usually carries its own lines
       // beside it, and demanding that the entire hunk be present is how a duplicate hides. Two
@@ -109,10 +120,12 @@ export const findPresentHunks = ({ head = "HEAD", base, master, cwd = process.cw
           run.push(line);
           continue;
         }
-        if (run.length >= 2 && appearsConsecutively(masterLines, run)) found.push({ file, first: run[0], lines: run.length });
+        if (run.length >= 2 && appearsConsecutively(masterLines, run) && !(baseLines && appearsConsecutively(baseLines, run)))
+          found.push({ file, first: run[0], lines: run.length });
         run = [];
       }
-      if (run.length >= 2 && appearsConsecutively(masterLines, run)) found.push({ file, first: run[0], lines: run.length });
+      if (run.length >= 2 && appearsConsecutively(masterLines, run) && !(baseLines && appearsConsecutively(baseLines, run)))
+        found.push({ file, first: run[0], lines: run.length });
     }
   }
   return found;
