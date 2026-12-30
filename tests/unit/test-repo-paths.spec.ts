@@ -1,0 +1,119 @@
+// The parser behind scripts/check-test-repo-paths.js, driven on the lines it has to read.
+//
+// The guard asks that every repo path a spec names as a literal exists. Its first parser read every
+// string literal on a line and tried each suffix of them as a path, so a line that reads one file and
+// asserts on another claimed the asserted one too - a phantom. And a `join(` the parser could not
+// finish was skipped in silence, which is a pass reporting clean over a shape it never read.
+//
+// Both are pinned here: the claim is the literals of the call that reads, not of the line, and a
+// shape the pass cannot parse is refused rather than dropped.
+const { classifyLine, joinArguments, literalClaims, main } = require("../../scripts/check-test-repo-paths") as {
+  classifyLine: (line: string) => { claims: string[]; unreadable: string | null };
+  joinArguments: (line: string) => { args: string | null }[];
+  literalClaims: (line: string, file: string, helpers?: string[], lists?: string[][]) => string[];
+  main: () => number;
+};
+
+const SPEC = "tests/unit/some.spec.ts";
+
+describe("the paths a line claims", () => {
+  it("claims the path a read joins from the repo root", () => {
+    const line = 'const source = readFileSync(join(ROOT, "scripts", "check-attribution-names.js"), "utf8");';
+    expect(classifyLine(line).claims).toEqual(["scripts/check-attribution-names.js"]);
+  });
+
+  it("does not claim a path the same line only asserts on", () => {
+    // The phantom: the read is one file, the assertion names another, and the first parser asked
+    // whether the *line* named the root - so `scripts/gone.js` was claimed by a line that never read
+    // it, and a rename of a file a case only asserts about became a finding against that case.
+    const line = 'expect(readFileSync(join(ROOT, "scripts", "check-attribution-names.js"), "utf8")).toContain("scripts/gone.js");';
+    // The read is a call of its own, so the segment pass still claims the file it reads...
+    expect(classifyLine(line).claims).toEqual(["scripts/check-attribution-names.js"]);
+    // ...and the path the matcher names is claimed by nothing.
+    expect(literalClaims(line, SPEC)).toEqual([]);
+    // And the read itself is still claimed, because it is a call of its own inside the assertion:
+    // the segment pass reads the join, which the assertion's parentheses do not hide.
+    expect(classifyLine('expect(readFileSync(join(ROOT, "scripts", "one.js"), "utf8")).toContain("x");').claims).toEqual([
+      "scripts/one.js",
+    ]);
+  });
+
+  it("still claims a path handed to a spawn or read through an object, which is not an assertion", () => {
+    // The fallback the phantom rule must not remove: a script path passed to spawnSync, and a path
+    // inside an object a same-file helper reads. Neither is an assertion, so both are claims.
+    expect(literalClaims('const run = spawnSync(process.execPath, ["scripts/typecheck-changed-specs.js", "--files", bad], { cwd: ROOT });', SPEC)).toEqual([
+      "scripts/typecheck-changed-specs.js",
+    ]);
+    expect(literalClaims('const cart = handlerSourceOf({ file: "apps/product-service/src/routes/cart.routes.ts", handler: "addToCart" }, ROOT);', SPEC)).toEqual([
+      "apps/product-service/src/routes/cart.routes.ts",
+    ]);
+  });
+
+  it("reads one call's literals and not the next call's", () => {
+    // Two joins on one line, which is how a case reads two files at once.
+    const line = 'const [a, b] = [readFileSync(join(ROOT, "scripts", "one.js"), "utf8"), readFileSync(join(ROOT, "scripts", "two.js"), "utf8")];';
+    expect(classifyLine(line).claims).toEqual(["scripts/one.js", "scripts/two.js"]);
+  });
+
+  it("splits a line into its calls, which is what makes the claim per-call", () => {
+    // The primitive the fix rests on: two joins on one line are two calls, and each carries its own
+    // arguments - the first parser had one flat list of every literal on the line.
+    const line = 'const [a, b] = [join(ROOT, "scripts", "one.js"), join(ROOT, "scripts", "two.js")];';
+    const calls = joinArguments(line);
+    expect(calls).toHaveLength(2);
+    expect(calls[0].args).toContain('"one.js"');
+    expect(calls[0].args).not.toContain("two.js");
+    expect(calls[1].args).toContain('"two.js"');
+  });
+
+  it("does not claim a join from a directory a case made", () => {
+    // `join(root, ...)` on a mkdtemp directory is a fixture being written, not a path being read.
+    const line = 'writeFileSync(join(root, "apps", "planted.ts"), "// planted");';
+    expect(classifyLine(line).claims).toEqual([]);
+  });
+});
+
+describe("the shapes the pass cannot parse", () => {
+  it("refuses a join whose arguments do not close on the line", () => {
+    const line = 'const source = readFileSync(join(ROOT, "scripts", "check-attribution-names.js"';
+    const verdict = classifyLine(line);
+    expect(verdict.claims).toEqual([]);
+    expect(verdict.unreadable).toContain("do not close on this line");
+  });
+
+  it("refuses a join carrying a template with an interpolation", () => {
+    // The path is assembled from a table, so no complete literal exists to check. Refused rather
+    // than skipped: a shape the pass cannot read must not produce a clean verdict.
+    const line = 'const source = readFileSync(join(ROOT, `apps/${app}/src/main.ts`), "utf8");';
+    const verdict = classifyLine(line);
+    expect(verdict.claims).toEqual([]);
+    expect(verdict.unreadable).toContain("template with an interpolation");
+  });
+
+  it("keeps the two calls apart when only one of them is unparseable", () => {
+    const line = 'const [a, b] = [readFileSync(join(ROOT, "scripts", "one.js"), "utf8"), readFileSync(join(ROOT, `apps/${app}/x.ts`), "utf8")];';
+    expect(classifyLine(line).unreadable).toContain("template with an interpolation");
+  });
+});
+
+describe("the run", () => {
+  it("reads the tree clean, with every declared shape still in it", () => {
+    // The wiring and the register in one assertion: a shape that is not declared fails the run, and
+    // a declared shape that has stopped appearing fails it too. Captured, because the run prints.
+    const write = console.log;
+    const writeError = console.error;
+    let out = "";
+    console.log = (line: string) => { out += `${line}\n`; };
+    console.error = (line: string) => { out += `${line}\n`; };
+    let status: number;
+    try {
+      status = main();
+    } finally {
+      console.log = write;
+      console.error = writeError;
+    }
+    expect(status).toBe(0);
+    expect(out).toContain("distinct path(s) named by");
+    expect(out).toContain("all present");
+  }, 60000);
+});
