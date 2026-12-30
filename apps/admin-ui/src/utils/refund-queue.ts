@@ -602,6 +602,26 @@ export function refundCapOf(order: RefundQueueRow): number | null {
   return Number.isFinite(total) && total > 0 ? total : null;
 }
 
+/**
+ * How much the row's own record claims went back PAST what the order was worth, in major units, or 0.
+ *
+ * `refundedMinor` above the order's total means the record claims more money returned than the order
+ * was worth - the anomaly the refunded-minor instrument exists to catch. The queue's "what is left"
+ * figure cannot show it: `refundOutstanding` subtracts the record from the total and clamps at zero,
+ * so an over-recorded row reads as fully refunded and the excess is printed nowhere. The queue is
+ * where a person would act on it, so the row says it.
+ *
+ * 0 for a row that is at or under its total, and for a row with no total to compare against: an
+ * order worth nothing cannot be over-refunded in any way this line could state honestly.
+ */
+export function refundRecordAboveTotal(order: RefundQueueRow): number {
+  const recorded = Number(order.refundedMinor ?? 0) / 100;
+  const total = Number(order.total ?? 0);
+  if (!Number.isFinite(recorded) || !Number.isFinite(total) || total <= 0) return 0;
+  const excess = recorded - total;
+  return excess > 0 ? excess : 0;
+}
+
 export function refundOutstanding(order: RefundQueueRow): number | null {
   const raw = order.refundOwedMinor;
   const recorded = raw === null || raw === undefined ? null : Number(raw);

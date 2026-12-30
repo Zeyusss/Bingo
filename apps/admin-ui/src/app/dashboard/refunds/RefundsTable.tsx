@@ -8,6 +8,7 @@ import {
   recordOwedWouldBeRead,
   refundCapOf,
   refundOutstanding,
+  refundRecordAboveTotal,
   settleNeedsReference,
   settleReferenceState,
   providerSent,
@@ -113,6 +114,10 @@ const RefundsTable = ({
         // parked it, or the order's total when it recorded none. `?? 0` on the total treated a
         // missing one as "no cap", which hid a recorded cap and read as permissive.
         const cap = refundCapOf(row);
+        // The record's own claim, when it is larger than the order. The owed figure above clamps at
+        // zero, so without this the row reads as fully refunded and the excess is silent - which is
+        // the one state the drift instrument can only report, shown to the person who could price it.
+        const aboveTotal = refundRecordAboveTotal(row);
         return (
           <li
             key={row.id}
@@ -289,6 +294,11 @@ const RefundsTable = ({
               ) : (
                 <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">Nothing left to refund</div>
               )}
+              {aboveTotal > 0 ? (
+                <div data-record-above-total className="text-xs text-amber-700 whitespace-normal">
+                  The record says {formatEgp(aboveTotal)} more went back than this order was worth
+                </div>
+              ) : null}
               <div className="text-xs text-gray-500 whitespace-normal lg:whitespace-nowrap">
                 {/* The whole line, from one reader: the stamp's distance and the count beside it are
                     two facts about the same thing, and the row printed them apart - "not attempted
