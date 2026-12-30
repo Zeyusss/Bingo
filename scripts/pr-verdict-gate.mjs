@@ -37,6 +37,27 @@
 // range - `head <sha>, tree <sha>, patch-id <id>, range <base>..<head>` is the whole line, and
 // the first three are for the reader while the range is what the gate compares.
 //
+// THE COMMENTS ARE READ TOO, AND THE CHANNEL CARRIES NO WEIGHT. Reviewers post their verdict as a
+// comment, and until this existed a fully signed pull read as a missing review: the workflow took the
+// body alone, so the workaround was a person copying signature lines into the body by hand - two of
+// five landings on 25 Dec, again on #2997, repeatedly on 30 Dec - and every copy is a chance to paste
+// the wrong coordinates into the artefact the gate trusts. The gate now reads the body and the
+// comments, each parsed on its own so a fence opened in one source cannot swallow the next, and a
+// line means the same thing in either place. That is safe rather than merely convenient because the
+// line names what it reviewed: a signature cannot be moved from one diff to another by editing or
+// deleting a comment, since the diff it names cannot change without becoming a different diff.
+//
+// A COMMENT COUNTS ONLY FROM THE WRITE SET. A body line can only come from someone who can write the
+// body; anyone who can comment can comment. So a comment is read only when its author's
+// `author_association` is OWNER, MEMBER or COLLABORATOR - the same people who could have edited the
+// body this gate already trusts, which is the same trust level and not a wider one. Every lane here
+// acts through one identity, so this needs no list and no configuration.
+//
+// A comment is read at check time, so an edit or a deletion before the run is seen: the same trust
+// level as the body, which the workflow also re-reads at check time rather than taking from the event
+// payload. What the gate cannot see is a signature deleted before it ran, and that is stated here
+// rather than left to be discovered.
+//
 // The patch-id is the gate's own arithmetic and never a number the body supplies. The gate resolves
 // the merge base of --base and --head itself, takes `git diff <merge-base> <head>`, and reads the id
 // out of `git patch-id --stable`, whole and never by prefix. Two ways that could have weakened it:
@@ -169,13 +190,18 @@
 //
 // Inputs, all required, none defaulted:
 //   --body-file <path>      the pull request body, verbatim
+//   --comments-file <path>  optional: the pull request's comments as GitHub's API returns them, a
+//                           JSON array of objects carrying `author.login`, `authorAssociation` and
+//                           `body`. Without it the gate reads the body alone and says so. With it, a
+//                           comment counts only from the write set above, and a missing or
+//                           unreadable file is a refusal rather than an empty list.
 //   --head <sha>            the head commit as the merge will see it
 //   --commits-file <path>   the PR's commits, one sha per line
 //   --head-tree <sha>       optional: the head commit's tree, so a verdict may name it
 //   --base <sha>            the branch being merged into, so a patch-id verdict can be checked.
 //                           Without it a patch-id verdict is refused rather than assumed
 //
-// Usage: node scripts/pr-verdict-gate.mjs --body-file b.txt --head <sha> --commits-file c.txt [--head-tree <sha>] [--base <sha>]
+// Usage: node scripts/pr-verdict-gate.mjs --body-file b.txt --head <sha> --commits-file c.txt [--head-tree <sha>] [--base <sha>] [--comments-file comments.json]
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 
@@ -189,6 +215,7 @@ const bodyFile = value("--body-file") ?? process.env.PR_BODY_FILE;
 const head = (value("--head") ?? process.env.PR_HEAD_SHA ?? "").trim().toLowerCase();
 const base = (value("--base") ?? process.env.PR_BASE_SHA ?? "").trim().toLowerCase();
 const commitsFile = value("--commits-file") ?? process.env.PR_COMMITS_FILE;
+const commentsFile = value("--comments-file") ?? process.env.PR_COMMENTS_FILE;
 
 // A `::error::` line from a step becomes an annotation on the run, and that is the only place the
 // checks list shows a reason: the red step says "verdict" and nothing else, so without this the
@@ -588,58 +615,109 @@ const indented = [];
 const unreadable = [];
 const badForLines = [];
 const rangeOnly = [];
-let inFence = false;
 let mentions = 0;
-for (const line of body.split("\n")) {
-  // A fenced block is a quotation, not a verdict. An example copied into a body must not
-  // satisfy the check - that is the case a reviewer found passing with no review behind it.
-  if (/^\s*(```|~~~)/.test(line)) {
-    inFence = !inFence;
-    continue;
+// A fence left open is per source, not per run: a comment that ends mid-quotation says nothing about
+// the body beside it, and reporting it as "the body's fence" would send a reader to the wrong text.
+const unclosedFences = [];
+// One source at a time: the body, then each accepted comment. A fence opened in one source must not
+// swallow the next, which is why this is a function called per text rather than one concatenation.
+const readReviewLines = (text, source = "the body") => {
+  let inFence = false;
+    for (const line of text.split("\n")) {
+    // A fenced block is a quotation, not a verdict. An example copied into a body must not
+    // satisfy the check - that is the case a reviewer found passing with no review behind it.
+    if (/^\s*(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    // A refusal is a line about a review, so it counts here too: counting only "Reviewed-by" made a
+    // body whose only review line was a refusal report zero mentions and print "nothing in the body
+    // says who reviewed which head", which is the opposite of what the body said.
+    // Only a line that STARTS with the label is an attempt at a signature. A sentence or a path that
+    // merely contains the words is not one, and counting it made a body naming
+    // `refused-by-two-writers.spec.ts` report a signature it never wrote - a false malformed-signature
+    // report on a required check, which sends a reader looking for a line that is not missing. The
+    // anchor is the one `parseReviewLine` uses, so the count and the parse cannot disagree about what
+    // an attempt is.
+    // A quotation is not a clearing either: an indented or fenced `Superseded:` line is somebody's
+    // example, and reading it as the cut's answer would let a body clear a refusal it never addressed.
+    const supersededLine = SUPERSEDED.exec(line);
+    if (supersededLine && indentColumns(line) < 4) {
+      const spelled = supersededLine[1].toLowerCase();
+      superseded.push({ field: /^patch/.test(spelled) ? "patch-id" : spelled, sha: supersededLine[2].toLowerCase() });
+      continue;
+    }
+    if (/^\s*(reviewed-by|refused-by)\s*:/i.test(line)) mentions += 1;
+    const parsed = parseReviewLine(line);
+    if (!parsed) continue;
+    if (indentColumns(line) >= 4) {
+      indented.push(line.trim());
+      continue;
+    }
+    if (parsed.bad) {
+      if (parsed.badFor) badForLines.push({ value: parsed.badFor, raw: line.trim() });
+      // A refusal that parses to nothing is the same drop as a refusal about a head nobody carries, and
+      // it is the easiest one to write by accident: the label and a name, and no field. It cannot be
+      // cleared, because a clearing names the thing the refusal named and this one names nothing, so it
+      // is collected here and answered by writing the field rather than by a `Superseded:` line.
+      if (/^\s*refused-by\s*:/i.test(line)) unreadableRefusals.push(line.trim());
+      unreadable.push(line.trim());
+      continue;
+    }
+    if (!parsed.fields.some((field) => IDENTIFYING.has(field.field))) {
+      // A line that names only a base, a merge-base or a range identifies a comparison, not the thing
+      // that was read, so it is refused by name rather than silently counted as nothing.
+      rangeOnly.push(parsed);
+      continue;
+    }
+    if (parsed.kind === "refusal") refusals.push(parsed);
+    else verdicts.push(parsed);
   }
-  if (inFence) continue;
-  // A refusal is a line about a review, so it counts here too: counting only "Reviewed-by" made a
-  // body whose only review line was a refusal report zero mentions and print "nothing in the body
-  // says who reviewed which head", which is the opposite of what the body said.
-  // Only a line that STARTS with the label is an attempt at a signature. A sentence or a path that
-  // merely contains the words is not one, and counting it made a body naming
-  // `refused-by-two-writers.spec.ts` report a signature it never wrote - a false malformed-signature
-  // report on a required check, which sends a reader looking for a line that is not missing. The
-  // anchor is the one `parseReviewLine` uses, so the count and the parse cannot disagree about what
-  // an attempt is.
-  // A quotation is not a clearing either: an indented or fenced `Superseded:` line is somebody's
-  // example, and reading it as the cut's answer would let a body clear a refusal it never addressed.
-  const supersededLine = SUPERSEDED.exec(line);
-  if (supersededLine && indentColumns(line) < 4) {
-    const spelled = supersededLine[1].toLowerCase();
-    superseded.push({ field: /^patch/.test(spelled) ? "patch-id" : spelled, sha: supersededLine[2].toLowerCase() });
-    continue;
+  if (inFence) unclosedFences.push(source);
+};
+readReviewLines(body);
+
+// The comments, when the caller hands them over. No file is the body-only reading this gate did
+// before comments existed, and the pass line says which it was rather than leaving a reader to
+// assume the comments were read and found empty.
+const WRITE_SET = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+let commentsRead = 0;
+let commentsSkipped = 0;
+if (commentsFile) {
+  let rawComments;
+  try {
+    rawComments = JSON.parse(readFileSync(commentsFile, "utf8"));
+  } catch (error) {
+    fail(
+      "the comments could not be read",
+      `${String(error && error.message)}\nThe workflow passes the pull request's comments as JSON. A gate that read an unreadable file as "no comments" would refuse a pull a reviewer had signed in a comment, which is the defect this input exists to remove.`
+    );
   }
-  if (/^\s*(reviewed-by|refused-by)\s*:/i.test(line)) mentions += 1;
-  const parsed = parseReviewLine(line);
-  if (!parsed) continue;
-  if (indentColumns(line) >= 4) {
-    indented.push(line.trim());
-    continue;
+  const list = Array.isArray(rawComments)
+    ? rawComments
+    : Array.isArray(rawComments && rawComments.comments)
+      ? rawComments.comments
+      : null;
+  if (!list) {
+    fail(
+      "the comments file is not a list of comments",
+      `got: ${JSON.stringify(rawComments).slice(0, 200)}\nThe file is what \`gh pr view --json comments\` answers: an array (or an object with a \`comments\` array) of objects carrying \`author.login\`, \`authorAssociation\` and \`body\`.`
+    );
   }
-  if (parsed.bad) {
-    if (parsed.badFor) badForLines.push({ value: parsed.badFor, raw: line.trim() });
-    // A refusal that parses to nothing is the same drop as a refusal about a head nobody carries, and
-    // it is the easiest one to write by accident: the label and a name, and no field. It cannot be
-    // cleared, because a clearing names the thing the refusal named and this one names nothing, so it
-    // is collected here and answered by writing the field rather than by a `Superseded:` line.
-    if (/^\s*refused-by\s*:/i.test(line)) unreadableRefusals.push(line.trim());
-    unreadable.push(line.trim());
-    continue;
+  for (const comment of list) {
+    const association = String(comment && (comment.authorAssociation ?? comment.author_association) || "").toUpperCase();
+    // The write set, and nothing else. A body line can only come from someone who can write the
+    // body; anyone who can comment can comment, so the association is what makes reading a comment
+    // the same trust level as reading the body rather than a wider one.
+    if (!WRITE_SET.has(association)) {
+      commentsSkipped += 1;
+      continue;
+    }
+    commentsRead += 1;
+    const who = (comment && comment.author && comment.author.login) || "a comment";
+    readReviewLines(String((comment && comment.body) || ""), `a comment by ${who}`);
   }
-  if (!parsed.fields.some((field) => IDENTIFYING.has(field.field))) {
-    // A line that names only a base, a merge-base or a range identifies a comparison, not the thing
-    // that was read, so it is refused by name rather than silently counted as nothing.
-    rangeOnly.push(parsed);
-    continue;
-  }
-  if (parsed.kind === "refusal") refusals.push(parsed);
-  else verdicts.push(parsed);
 }
 
 if (rangeOnly.length > 0) {
@@ -723,9 +801,9 @@ if (verdictsWithFor.length > 0) {
 }
 
 if (verdicts.length === 0) {
-  if (inFence) {
+  if (unclosedFences.length > 0) {
     fail(
-      "a code fence in the pull request body is never closed",
+      `a code fence in ${unclosedFences[0]} is never closed`,
       "Everything after an unclosed ``` or ~~~ reads as a quotation, so a verdict line below it is not a signature this can see. Close the fence, or move the verdict above it, and this check will read it."
     );
   }
@@ -747,10 +825,15 @@ if (verdicts.length === 0) {
     );
   }
   fail(
-    "no verdict line in the pull request body",
-    mentions > 0
+    commentsFile
+      ? "no verdict line in the pull request body or in a comment from the write set"
+      : "no verdict line in the pull request body",
+    (commentsFile
+      ? `Read the body and ${commentsRead} comment(s) whose author is in the write set (OWNER, MEMBER, COLLABORATOR)${commentsSkipped > 0 ? `; ${commentsSkipped} comment(s) skipped as outside it` : ""}. `
+      : "") +
+      (mentions > 0
       ? `The body mentions "Reviewed-by" on ${mentions} line(s) outside code blocks, but none reads "Reviewed-by: <name>, head <sha>", so none of them is a verdict this can check.`
-      : 'Nothing in the body says who reviewed which head. The body needs a line "Reviewed-by: <agent or name>, head <sha>" naming the head being merged (its commit, or that commit\'s tree).'
+      : 'Nothing in the body says who reviewed which head. The body needs a line "Reviewed-by: <agent or name>, head <sha>" naming the head being merged (its commit, or that commit\'s tree), and a reviewer may post it as a comment instead.')
   );
 }
 
@@ -1061,6 +1144,9 @@ if (matching.length >= requiredSignatures) {
   // The distinct names, not the matched lines. A gate that says "two signatures" and lists one name
   // twice is a gate reporting its own bug, and the doubled name is how the last hole was found.
   const names = matching.map((v) => v.reviewer);
+  console.log(
+    `pr verdict: sources - the body${commentsFile ? ` and ${commentsRead} comment(s) from the write set${commentsSkipped > 0 ? `, ${commentsSkipped} skipped as outside it` : ""}` : ", and no comments were handed to this run"}.`
+  );
   console.log(
     `pr verdict: OK - ${names.join(", ")} reviewed ${how}` +
       ` (head ${head}${headTree ? `, tree ${headTree}` : ""})` +

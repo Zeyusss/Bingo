@@ -78,7 +78,14 @@ A second opinion from an outside review service is welcome and is never a gate: 
 ### What a verdict line carries
 
 A verdict line names what was measured, not an adjective. The review half is the line itself -
-`Reviewed-by: <name>, head <sha>` - and a CI claim beside it has to carry the run id and the state
+`Reviewed-by: <name>, head <sha>` - and it may be posted as a comment on the pull request rather
+than written into the body: `pr-verdict` reads both, and a line means the same thing in either
+place. A comment counts only from an author GitHub reports as `OWNER`, `MEMBER` or `COLLABORATOR` -
+the write set, the same people who could have edited the body the check already reads - so nobody
+copies signature lines into a body by hand any more, and a comment from an account that merely
+commented is not a signature. The check reads the current comments at run time, the same way it
+re-reads the body, so an edited comment is seen and a comment deleted before the check ran is not.
+A CI claim beside the line has to carry the run id and the state
 word as the run page prints it: `queued`, `in_progress`, `completed`, and for a completed run
 `success`, `failure`, `cancelled` or `skipped`. A line that says "checks green" without a run id
 cannot be checked by the next reader, and one that cites a run on a different sha has cited a
@@ -305,5 +312,5 @@ checks - "not started" and "still running" are the same empty page.
 **The push and the PR are one step.** The paragraph above describes the empty page; this is the
 instruction that keeps it from being empty: open the pull request with the push, or do not push. A
 head with no PR has no runs and never will until one exists, so a review line naming that head names
-a commit nobody is merging, and `scripts/pr-verdict-gate.mjs` - which reads the PR body - has nothing
-to compare it against.
+a commit nobody is merging, and `scripts/pr-verdict-gate.mjs` - which reads the PR body and the
+pull request's comments - has nothing to compare it against.
