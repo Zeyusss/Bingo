@@ -191,8 +191,11 @@ it("keeps the no-record cell for a row no later read can price, and stops asking
   expect(reads).toBe(2);
   expect(screen.queryByText(/has not confirmed the figure/)).toBeNull();
   // The refunded row takes the closeOnly sentence - the state that names what the exit does. The
-  // absence sentence the panel used to print above it has no reachable state and is gone (row 4261;
-  // 1847 closes by that deletion).
+  // absence sentence is NOT gone: it belongs to `manual` and `manual_pending`, where a person acts
+  // next, and it is cased in the panel spec. An earlier attempt at this cut deleted it after
+  // concluding that no state reached it; that trace followed only the arms in view and missed the
+  // hand-over row, so the sentence stays and row 1847 stays open - this arm is a state a person
+  // reaches (row 4261).
   expect(screen.getByText(/so this screen cannot name a figure and cannot say how much is still owed/)).toBeTruthy();
   expect(screen.queryByText(/Check the provider before paying anything by hand/)).toBeNull();
 });
