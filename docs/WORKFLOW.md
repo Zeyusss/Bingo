@@ -78,17 +78,35 @@ A second opinion from an outside review service is welcome and is never a gate: 
 ### What a verdict line carries
 
 A verdict line names what was measured, not an adjective. The review half is the line itself -
-`Reviewed-by: <name>, patch-id <id>` - and it may be posted as a comment on the pull request rather
-than written into the body: `pr-verdict` reads both, and a line means the same thing in either place.
+`Reviewed-by: <name>, head <sha>, base <sha>` - and it may be posted as a comment on the pull request
+rather than written into the body: `pr-verdict` reads both, and a line means the same thing in either
+place.
 
-**Name the diff's patch-id and nothing else when the head may still move.** The id is the one fact
-that survives a re-parent, a merge-base move and a commit added on top for a reason the diff does not
-share - #2998 was one file of test added to a signed cut, which moved the head and the tree and left
-the change the reviewers read exactly as it was, and a `range` line failed there because the range's
-own diff had moved with the head. A line carrying only the patch-id is compared whole to the id the
-check computes from the merge base, and that comparison is the admission: no head, no tree and no
-base are required. `head` and `tree` still work where the head is settled, and a `range` still works
-where the base moved without touching the cut.
+**Name the head and the base together: `Reviewed-by: <name>, head <sha>, base <sha>`.** That pair is
+what the gate replays - it takes the diff `<base>..<head>`, compares the files and the changed lines
+in order against the diff being merged, and admits the line when they are the same change. It survives
+the thing that strands every other shape: a re-parent changes the head, changes the tree and leaves the
+change alone, so a line naming a tree stops being true the moment `master` moves under it, while a
+line naming a base keeps meaning the same diff. #2998 is the case it was learned on - one file of test
+added to a signed cut moved the head and the tree and left the change exactly as it was.
+
+**The pair has a limit, and it is the one that strands: it dies when the head is deleted.** The gate
+reads `git diff <base>..<head>` from the two commits the line names, so a head that only gained a
+commit still replays - that is #2998 - but a head removed by a force-push cannot be read at all, and
+equal content does not help because the gate never reaches the comparison. A line naming a deleted
+head fails with "names neither the head nor its tree, and no range whose content matches", and the
+same line with a base the checkout does not hold is stopped outright.
+
+**So choose by what the branch will do, not by preference.** Where the head may be force-pushed or
+deleted, name the **patch-id alone**: it names content and no commit, so it survives any rework - the
+id is compared whole to the one the check computes from the merge base, and the line itself needs no
+head, tree or base - the run does, because the workflow passes `--base` so the id has something to be
+computed over. Where the head will only gain commits, or the old head stays reachable, name **head and
+base**: it survives that move and a person can check it, which an id cannot offer. **Never a bare
+`tree`, and never a `head` with no base, on a cut that may still move.** And the patch-id must be
+computed over the merge base - `git diff $(git merge-base origin/master origin/pN)..origin/pN | git
+patch-id --stable` - never over the parent commit, or the comparison fails for the right reason and
+reads as the wrong one.
 
 A comment counts only from an author GitHub reports as `OWNER`, `MEMBER` or `COLLABORATOR` - the
 write set, the same people who could have edited the body the check already reads - so nobody copies

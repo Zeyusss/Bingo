@@ -237,8 +237,11 @@ the one that was signed, the signature on the diff stands, and the `Reviewed-by:
 naming the new id. Different digests on that basis is a content move, and that is a re-review, not a
 re-issue.
 
-That line is the only shape the gate reads, and only three fields in it count: `head`, `tree` and
-`patch-id`. A `Patch-ids:` line, a `Reviewed-by:` line carrying some other field, or a patch-id given
+That line is the only shape the gate reads, and three fields in it identify what was read: `head`,
+`tree` and `patch-id` - with `base` (or `merge-base`) beside them as the field that lets the gate
+replay the diff rather than compare a commit. That pair survives a head that moved while the commits
+it names are still reachable; a head deleted by a force-push leaves the patch-id as the only shape
+that survives, and `docs/WORKFLOW.md` states that choice rule in full. A `Patch-ids:` line, a `Reviewed-by:` line carrying some other field, or a patch-id given
 as a prefix is not enforced by `pr-verdict.yml` and will not pass it - the gate recomputes the id from
 the merge base itself and compares it whole. Nor is a verdict inside a fence or a four-column
 indented block a verdict: the gate strips those before it reads any line.
