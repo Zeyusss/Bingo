@@ -73,7 +73,11 @@ it("links to real categories when the request returns them", async () => {
   // A category link is only useful while /products is a page this app serves; the query string
   // is the filter, not the destination.
   expect(hrefIsServed(USER_APP, garden.getAttribute("href"))).toBe(true);
-  expect(screen.getByRole("link", { name: "Home & Living" }).getAttribute("href")).toBe("/products?categories=Home%20%26%20Living");
+  const home = screen.getByRole("link", { name: "Home & Living" });
+  expect(home.getAttribute("href")).toBe("/products?categories=Home%20%26%20Living");
+  // The same check as the link above, for the same reason: the first category's destination was
+  // asserted as a string only, so a 404 for it passed.
+  expect(hrefIsServed(USER_APP, home.getAttribute("href"))).toBe(true);
   expect(screen.queryByRole("link", { name: "Jewelry" })).toBeNull();
   expect(screen.getByRole("heading", { name: "Shop Categories" })).toBeTruthy();
 });

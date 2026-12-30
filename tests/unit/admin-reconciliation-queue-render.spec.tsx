@@ -725,6 +725,10 @@ describe("a row whose decision is owed on the expiry queue (row 1193)", () => {
       expect(queueLinks).toHaveLength(2);
       for (const link of queueLinks) {
         expect(link.getAttribute("href")).toBe("/dashboard/reconciliation-work");
+        // `hrefIsServed` resolves the href's first segment against the app directory's top-level
+        // folders, so this catches a section this app no longer serves. It does not catch a
+        // mistyped or renamed child path under a live section - both assertions here stay green.
+        expect(hrefIsServed(ADMIN_APP, link.getAttribute("href"))).toBe(true);
       }
       // The rows themselves are not hidden: both reasons are on the screen.
       expect(screen.getByText(/still reported this payment as open/)).toBeTruthy();
