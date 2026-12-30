@@ -150,6 +150,12 @@ const start = async () => {
       // metadata rather than from this list. The nine below are the guards a person remembered,
       // and they stay because each names the query it protects and the script that creates it; this
       // one is what catches the tenth, which nobody remembers until it is missing.
+      //
+      // First is about which sentence leads, not about survival: the gather runs every probe and
+      // collects each refusal, so a failure here is printed and so are the nine's. Putting the floor
+      // first means a stale probe among the nine - an index the push renamed, or one this database
+      // holds under another shape - cannot be the only thing a reader sees before the general answer
+      // that would have covered it.
       {
         what: "the schema's declared unique indexes",
         check: async () =>

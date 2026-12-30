@@ -67,6 +67,33 @@ describe("the uniques the schema declares, derived rather than listed", () => {
     // `_id` is the primary key, not a declared unique: every collection has one without a push.
     expect(declared.some((one) => Object.keys(one.key).includes("_id"))).toBe(false);
   });
+
+  it("skips the id field by name, not by trusting the client not to mark it unique", () => {
+    // Today's client marks `@id` without `isUnique`, which is why the case above passes without this
+    // filter. That is one Prisma version's answer, so the filter is measured on a model that says
+    // both: a client that started marking `_id` unique would otherwise refuse every boot on an index
+    // that no push creates.
+    const declared = declaredUniqueIndexes([
+      {
+        name: "Thing",
+        dbName: "things",
+        fields: [
+          { name: "_id", isId: true, isUnique: true },
+          { name: "slug", isUnique: true },
+        ],
+        uniqueIndexes: [],
+      },
+    ]);
+
+    expect(declared.map((one) => one.fields.join("+"))).toEqual(["slug"]);
+  });
+
+  it("refuses when the metadata cannot be read at all, instead of checking nothing", () => {
+    // The arm that decides whether the check ran. Returning an empty list here would answer
+    // "0 unique index(es) across 0 collection(s)", pass the boot, and leave every other case in this
+    // file green: the schema's uniques would go unchecked and nothing would say so.
+    expect(() => declaredUniqueIndexes([])).toThrow(/not readable/);
+  });
 });
 
 describe("the boot's refusal", () => {

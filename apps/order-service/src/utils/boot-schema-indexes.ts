@@ -63,8 +63,10 @@ const dbNameOf = (model: any, fieldName: string): string => {
  * Every unique index the schema declares, read from the generated client's metadata.
  *
  * A field marked `@unique` is one single-field index; a `@@unique([a, b])` is one composite. The
- * `_id` index is not here: Prisma declares it as the primary key, not as a unique, and every
- * collection has one whether the push ran or not.
+ * `_id` index is not here: every collection has one whether the push ran or not, so it can never be
+ * the index a deploy forgot. It is skipped by `isId` rather than by trusting the generated client not
+ * to also mark it `isUnique` - that is a fact about one Prisma version, and this check should not
+ * change its answer when the client is upgraded.
  *
  * Throws when the metadata cannot be read at all. That is a check that cannot run, and a boot that
  * passed on it would be the defect one layer down.
@@ -80,6 +82,8 @@ export const declaredUniqueIndexes = (models?: any[]): DeclaredUniqueIndex[] => 
   for (const model of datamodel) {
     const collection = model.dbName ?? model.name;
     for (const field of model.fields) {
+      // The primary key is not a declared unique, whatever the client says about it this version.
+      if (field.isId) continue;
       if (!field.isUnique) continue;
       const name = dbNameOf(model, field.name);
       declared.push({ model: model.name, collection, key: { [name]: 1 }, fields: [name] });
