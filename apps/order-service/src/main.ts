@@ -42,6 +42,7 @@ import { assertShopRefundIndex } from "./utils/shop-refund-index";
 import { assertWithdrawalReferenceIndex } from "./utils/withdrawal-reference-index";
 import { readOrderNumberIndex, seedOrderNumberCounter } from "./utils/order-number-index";
 import { requireIndexesAtBoot } from "./utils/boot-index-report";
+import { assertSchemaUniqueIndexes } from "./utils/boot-schema-indexes";
 import { assertOpenCaseIndex } from "./utils/open-case-index";
 import { createOrderLimiter } from './utils/create-order-limiter';
 import { parseTrustProxy } from '@packages/utils/trust-proxy';
@@ -145,6 +146,15 @@ const start = async () => {
   // leave the service serving without that guard. utils/boot-index-report.ts carries the argument.
   await requireIndexesAtBoot(
     [
+      // The derived floor, first: every unique index the schema declares, read from Prisma's own
+      // metadata rather than from this list. The nine below are the guards a person remembered,
+      // and they stay because each names the query it protects and the script that creates it; this
+      // one is what catches the tenth, which nobody remembers until it is missing.
+      {
+        what: "the schema's declared unique indexes",
+        check: async () =>
+          `schema unique indexes in place: ${await assertSchemaUniqueIndexes(prisma)}`,
+      },
       {
         what: "coupon_user_usage unique index",
         check: async () =>
