@@ -1189,6 +1189,11 @@ const WithdrawalsPage = () => {
     // A row that no writer in this tree produces - `label` is a required column and an empty one is
     // refused - kept because deleting the arm would render such a row with a leading separator and
     // no first token. It keeps exactly the wording it had, account-name suffix and all.
+    // The arm for a row with no name at all. Nothing in this tree can create one through the app -
+    // the refusal at packages/utils/seller-payout-destinations.ts:668 rejects a blank label before the
+    // write, and writePayoutDestination is the only create - so this is for a row written outside the
+    // app, or written before that refusal existed. It stays because such a row renders as the rail and
+    // the mask alone, which is exactly the ambiguity this file is about, and it costs one branch.
     if (!named) {
       const base = `${destinationNameOf(row.type)} · ${mask}`;
       const railTwins = liveDestinations.filter(
