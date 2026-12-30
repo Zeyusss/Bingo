@@ -40,6 +40,61 @@ const rootWith = (file: string, text: string) => rootWithFiles({ [file]: text })
 
 const raiseSource = () => readFileSync(join(__dirname, "../../", RAISE), "utf8");
 
+// A citation names a span as often as a line, and the first grammar stopped at the first number: the
+// `-73` was never part of the subject, so the end of a range was never examined. Five ranges reading
+// backwards sat in a tree that pass reported clean over. These cases pin the range form, the two
+// shapes it refuses, and the fact that the tree this cut is made on carries neither.
+describe("the range form", () => {
+  const target = Array.from({ length: 10 }, (_, i) => `export const line${i + 1} = ${i + 1};`).join("\n");
+  const withFloor = target.replace("export const line6 = 6;", "export const settleMarkerFloor = 6;");
+  const root = (citation: string) =>
+    rootWithFiles({
+      "apps/x/range-target.ts": withFloor,
+      "apps/x/citer.ts": `// The floor is raised in \`settleMarkerFloor\` at ${citation}, which is the line this is about.\n`,
+    });
+
+  it("reads a span, and finds the identifier in the middle of it", () => {
+    // Line 6 carries the token. A start-only reading with the two-line window looks at 2..4 and
+    // calls this a finding; the span reading looks at 2..8 and finds it.
+    const { code, out } = run(["--pass", "citations", "--root", root("range-target.ts:2-6")]);
+    expect(code).toBe(0);
+    expect(out).toContain("0 finding(s)");
+    expect(out).toContain("1 site(s) in subject");
+  });
+
+  it("refuses a span that reads backwards", () => {
+    const { code, out } = run(["--pass", "citations", "--root", root("range-target.ts:6-2")]);
+    expect(code).toBe(3);
+    expect(out).toContain("reads backwards");
+    expect(out).toContain("2 is before 6");
+    expect(out).toContain("inverted-range 1");
+  });
+
+  it("refuses a span with a third segment rather than reading the first two", () => {
+    const { code, out } = run(["--pass", "citations", "--root", root("range-target.ts:2-6-9")]);
+    expect(code).toBe(3);
+    expect(out).toContain("third range segment");
+    expect(out).toContain("unparseable-range 1");
+  });
+
+  it("refuses a span whose end is past the file", () => {
+    const { code, out } = run(["--pass", "citations", "--root", root("range-target.ts:2-99")]);
+    expect(code).toBe(3);
+    expect(out).toContain("ends past the end");
+    expect(out).toContain("10 lines");
+  });
+
+  it("finds no inverted or unparseable span in the tree this cut is made on", () => {
+    // The control. The five this row was written about have been corrected in the tree since; what
+    // this pins is that the pass now looks, and that the tree it runs over carries none.
+    const { out } = run(["--pass", "citations", "--root", join(__dirname, "../..")]);
+    expect(out).not.toContain("reads backwards");
+    expect(out).not.toContain("third range segment");
+    expect(out).not.toContain("inverted-range");
+    expect(out).not.toContain("unparseable-range");
+  }, 60000);
+});
+
 describe("the harness refuses what it cannot read", () => {
   it("exits 3, not 0, on a citation whose file is not in the tree", () => {
     const { code, out } = run(["--pass", "citations", "--root", FIXTURES]);

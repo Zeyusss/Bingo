@@ -33,6 +33,10 @@
 // Recognised citation shapes, written down so the boundary is a rule rather than a parser accident:
 //   <name>.<ext>:<digits>            where ext is ts, tsx, js, mjs, json or md
 //   <path>/<name>.<ext>:<digits>     resolved from the repository root
+//   either of the above, then `-<digits>`: a span. Both ends resolve, both are checked against the
+//     file, and the identifier the sentence names is looked for across the span and the window
+//     after it. A span whose second number is before its first names nothing, so it is refused: the
+//     first grammar read such a citation as its first number alone and never looked at the rest.
 // The measurement this cut ships rather than a gate is `scripts/claim-scan-baseline.json`: the first
 // run's three counts and the full finding list, which is the next cut's scope.
 //
@@ -50,7 +54,10 @@ const ROOT = path.join(__dirname, "..");
 // touched.
 const SKIP = new Set(["node_modules", ".git", ".next", "dist", "coverage", "fixtures"]);
 const EXTS = [".ts", ".tsx", ".js", ".mjs", ".json", ".md"];
-const CITATION = /([A-Za-z0-9_./-]+\.(?:ts|tsx|js|mjs|json|md)):(\d{1,6})/g;
+// A citation names a line, and often a span of them. The first grammar stopped at the first number,
+// so the second was never part of the subject and the end of a range was never examined - five
+// ranges reading backwards sat in a tree this pass reported clean over.
+const CITATION = /([A-Za-z0-9_./-]+\.(?:ts|tsx|js|mjs|json|md)):(\d{1,6})(?:-(\d{1,6}))?/g;
 const TOKEN = /`([A-Za-z_$][\w$]*)(?::[^`]*)?`/g;
 
 const rel = (p) => path.relative(ROOT, p).split(path.sep).join("/");
@@ -147,7 +154,7 @@ const scanCitations = (window, root) => {
   const refusals = [];
   const kinds = { "ambiguous-resolvable": 0, "ambiguous-no-token": 0, missing: 0, "out-of-range": 0 };
   const refuse = (where, kind, why) => {
-    kinds[kind] += 1;
+    kinds[kind] = (kinds[kind] ?? 0) + 1;
     refusals.push({ ...where, kind, why });
   };
   let clean = 0;
@@ -168,10 +175,21 @@ const scanCitations = (window, root) => {
     lines.forEach((line, index) => {
       if (!isSubjectLine(line)) return;
       for (const match of line.matchAll(CITATION)) {
-        const [, named, digits] = match;
+        const [, named, digits, endDigits] = match;
         const number = Number(digits);
+        const end = endDigits === undefined ? number : Number(endDigits);
         sites += 1;
         const where = { file: rel(file), line: index + 1 };
+        // A range the grammar could not finish - a third segment, or a trailing hyphen - is refused
+        // rather than read as the first two numbers and dropped past the rest.
+        if (/^-\d/.test(line.slice(match.index + match[0].length))) {
+          refuse(where, "unparseable-range", `"${line.slice(match.index, match.index + match[0].length + 8).trim()}" carries a third range segment, so this pass cannot say which span is meant`);
+          continue;
+        }
+        if (end < number) {
+          refuse(where, "inverted-range", `"${named}:${digits}-${endDigits}" reads backwards - ${end} is before ${number}, so the span it names is empty`);
+          continue;
+        }
         const tokens = [...line.matchAll(TOKEN)].map((token) => token[1]).filter((token) => !named.includes(token));
         let target = null;
         if (named.includes("/")) {
@@ -205,6 +223,10 @@ const scanCitations = (window, root) => {
           refuse(where, "out-of-range", `"${named}:${digits}" is past the end of ${rel(target)}, which has ${targetLines.length} lines`);
           continue;
         }
+        if (end > targetLines.length) {
+          refuse(where, "out-of-range", `"${named}:${digits}-${endDigits}" ends past the end of ${rel(target)}, which has ${targetLines.length} lines`);
+          continue;
+        }
         // A citation names a site, and a site is often a declaration line followed by the few lines
         // that carry what the sentence is about, so the window is part of the recognised shape
         // rather than a tolerance tuned until the tree looked clean: the number is printed with the
@@ -216,7 +238,10 @@ const scanCitations = (window, root) => {
           clean += 1;
           continue;
         }
-        const cited = targetLines.slice(number - 1, number - 1 + window + 1).join("\n");
+        // The span is the citation's own: a range is checked across the lines it names, with the
+        // same window after the last one. The first grammar checked only the start plus the window,
+        // so a sentence naming something in the middle of a long range read as a finding.
+        const cited = targetLines.slice(number - 1, end - 1 + window + 1).join("\n");
         if (tokens.some((token) => cited.includes(token))) clean += 1;
         else findings.push({ ...where, why: `"${named}:${digits}" points at ${JSON.stringify(targetLines[number - 1].trim().slice(0, 120))}, which carries none of ${tokens.map((t) => `\`${t}\``).join(", ")}` });
       }
