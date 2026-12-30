@@ -318,6 +318,38 @@ it("checks a priced card refund at the provider, and that arm needs no reference
   ));
 });
 
+// Row 1298's unverified shape. The queue lists a loss row so its close is reachable, and on an
+// unverified row the route refuses that close without the acknowledgement ("Use 'Check provider
+// refund'") - a control the screen does not render on a close row. The dialog sends the
+// acknowledgement the person is told about, and this case pins both halves: the sentence on screen
+// and the body on the wire.
+it("records the loss on an unverified row with the acknowledgement its dialog names", async () => {
+  await mount([row({
+    paymentMethod: "Credit Card",
+    refundStatus: "unverified",
+    chargebackLostAt: "2026-12-19T10:00:00.000Z",
+    chargebackLostMinor: 20000,
+    chargebackLossMinor: 20000,
+    canSettle: true,
+    canConfirmProvider: false,
+    settleKind: "close_chargeback_loss",
+  })]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Record the loss and close" }));
+  // What the acknowledgement means, said before the press rather than asserted silently.
+  expect(
+    await screen.findByText(/This row's refund was never confirmed, so recording the loss asks the payment provider/),
+  ).toBeTruthy();
+
+  post.mockResolvedValue({ data: { settled: true, closedAsChargebackLoss: true, chargebackLossMinor: 20000 } });
+  fireEvent.click(screen.getByRole("button", { name: /^Record the loss$/ }));
+  await waitFor(() => expect(post).toHaveBeenCalledWith(
+    "/order/api/admin-settle-refund/66f1a2b3c4d5e6f708091234",
+    { chargebackLossMinor: 20000, acknowledgeUnverified: true },
+    { requestOptions: { quiet: true } },
+  ));
+});
+
 it("checks an unpriced card refund at the provider without offering a hand payout", async () => {
   await mount([row({
     paymentMethod: "Credit Card",

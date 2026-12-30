@@ -118,6 +118,7 @@ import {
   CHARGEBACK_LOSS_NO_REFUND_NOTE,
   chargebackLossAbsentWhere,
   chargebackLossRecorded,
+  chargebackLossRecordedWhere,
   handPayoutBlockedByDispute,
 } from "@packages/utils/reconciliation-chargeback";
 import { pathParam } from "@packages/middleware/params";
@@ -8117,6 +8118,27 @@ export const PROVIDER_REFUSED_SEND_NOTE =
 // REFUND_RETRY_BACKOFF_MS in order-lifecycle.job.ts has four steps, so the
 // attempt count that never gets a backoff - the first one the job will not
 // retry - is 4, not 3. Kept in step with that array on purpose.
+/**
+ * The rows the refund queue lists that carry a recorded chargeback loss and have not been closed on
+ * it yet - row 1298's remaining shape.
+ *
+ * Typed `Prisma.ordersWhereInput` on purpose, and that type is the point rather than tidiness: the
+ * first version of this clause was written inline inside the queue's arm and named
+ * `chargebackLossMinor`, which is the API's display figure and not a column. Nothing caught it -
+ * the arm's object was cast to `ordersWhereInput` as a whole, which swallows a key that names
+ * nothing, and the spec reproduced the invented key in a hand-written literal, so the suite was
+ * green over a query that would have thrown. Returned as a typed value, an unknown key here is a
+ * compile error, and the spec asserts this function's own output rather than a copy of it.
+ */
+export const listedAfterLossWhere = (): Prisma.ordersWhereInput => ({
+  AND: [
+    chargebackLossRecordedWhere() as Prisma.ordersWhereInput,
+    // The column the order records, not the API field the screen shows: `chargebackLostMinor`.
+    { chargebackLostMinor: { gt: 0 } },
+    unset("chargebackLossClosedAt") as Prisma.ordersWhereInput,
+  ],
+});
+
 export const REFUND_QUEUE_STUCK_ATTEMPTS = 4;
 
 const hasRefundProviderToConfirm = (paymentMethod: string | null, paymentIntentId: string | null): boolean =>
@@ -8311,14 +8333,33 @@ export const getRefundsNeedingAttention = async (
             { refundStatus: { in: [...REFUND_QUEUE_LISTED_STATUSES] } },
             // Not an order a case already decided owes nothing.
             ...(refusedOrderIds.length ? [{ id: { notIn: refusedOrderIds } }] : []),
-            // Not an order the bank already took the money back on. A display rule,
-            // not money: the loss is recorded on the order and the seller's side of it
-            // is the ledger's, so a row here would ask a person to send a refund that
-            // is not owed. Asked through the shared clause rather than through this
-            // column, because the guard answers on the amount by itself: a row carrying
-            // the amount with the marker never written would stay in this queue and the
-            // payout of it would then be refused when the person tried.
-            chargebackLossAbsentWhere(),
+            // Not an order the bank already took the money back on - unless the loss is
+            // recorded and the row has not been closed on it yet. A display rule, not money:
+            // the loss is recorded on the order and the seller's side of it is the ledger's,
+            // so a row here would ask a person to send a refund that is not owed. Asked
+            // through the shared clause rather than through this column, because the guard
+            // answers on the amount by itself: a row carrying the amount with the marker never
+            // written would stay in this queue and the payout of it would then be refused when
+            // the person tried.
+            //
+            // The second branch is row 1298's remaining shape. A loss recorded on a refund that
+            // is `manual` or `manual_pending` was excluded by this clause and reached by no other
+            // arm - the stuck-pending arm lists `pending` only - so the row that has an exit
+            // (`settleManualOrderRefund`'s close, on the figure the person names) was listed
+            // nowhere and the exit was reachable by nobody. It is listed here now, and it is the
+            // close that closes it: `listedAfterLoss` gives it that kind instead of a payout, and
+            // a row already closed on its loss stays out on the stamp.
+            {
+              OR: [
+                // Cast for the reason the narrowed typecheck found: the two shared clauses answer
+                // `{ isSet: boolean }` and a union of plain object literals, and inside an array of
+                // `ordersWhereInput` the inferred element type is wider than Prisma's own. The
+                // values are the clauses' and are unchanged; the cast names the type they already
+                // are at the call site, where Prisma reads them.
+                chargebackLossAbsentWhere() as Prisma.ordersWhereInput,
+                listedAfterLossWhere(),
+              ],
+            },
           ],
         },
         {
@@ -8609,11 +8650,14 @@ export const getRefundsNeedingAttention = async (
         // was invited to close it again. The figure is part of the question too - the close route
         // refuses a lost chargeback that records no figure, so offering the control there offers
         // one whose only outcome is a 409.
+        // Row 1298: the status is not part of the question. It was `pending` with its retries
+        // spent, because that was the only shape this queue listed a loss row on; a loss recorded
+        // on a `manual` or `manual_pending` refund was listed nowhere at all, so the shape the
+        // queue most needed to show was the one it could not. What decides is the row's own facts:
+        // the bank took money back, the order carries the figure, and nobody has closed it yet.
         const listedAfterLoss =
           disputeBlock.blocked &&
           disputeBlock.lost &&
-          stateOf(order.refundStatus) === "pending" &&
-          Number(order.refundAttempts ?? 0) >= REFUND_QUEUE_STUCK_ATTEMPTS &&
           Math.max(0, Math.round(Number((order as { chargebackLostMinor?: number | null }).chargebackLostMinor ?? 0))) > 0 &&
           !(order as { chargebackLossClosedAt?: Date | null }).chargebackLossClosedAt;
         // Three facts, one field, because the row has to say one thing about all of them: nobody

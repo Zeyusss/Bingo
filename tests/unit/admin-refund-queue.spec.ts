@@ -116,6 +116,7 @@ import {
   REFUND_QUEUE_LISTED_STATUSES,
   REFUND_QUEUE_STATUSES,
   REFUND_QUEUE_STUCK_ATTEMPTS,
+  listedAfterLossWhere,
 } from "../../apps/order-service/src/controllers/order";
 
 const db = prisma as any;
@@ -298,6 +299,62 @@ describe("getRefundsNeedingAttention", () => {
     expect(row.chargebackLossMinor).toBe(30000);
   });
 
+  // Row 1298's other half. The close existed for a `pending` row with its retries spent, and a loss
+  // recorded on a `manual` or `manual_pending` refund was excluded by the first arm and listed by no
+  // other one - so the row had an exit and nothing could reach it. This is the shape that was filed
+  // on: a hand refund queued, the bank then took the money back, the status left alone.
+  it("lists a manual row whose loss is recorded, so the close it has can be reached", async () => {
+    db.orders.findMany.mockResolvedValue([
+      {
+        id: "order-4",
+        status: "Cancelled",
+        paymentMethod: "Cash on Delivery",
+        total: 300,
+        refundStatus: "manual",
+        refundAttempts: 1,
+        refundOwedMinor: 20000,
+        refundSettledMinor: 0,
+        chargebackLostAt: new Date(),
+        chargebackLostMinor: 20000,
+      },
+    ]);
+
+    const res = await call();
+
+    const row = body(res).orders[0];
+    expect(row.canSettle).toBe(true);
+    // The close, not a payout: the bank returned the money, so what is left is recording that.
+    expect(row.settleKind).toBe("close_chargeback_loss");
+    expect(row.chargebackLossMinor).toBe(20000);
+    expect(row.handPayoutBlockedLost).toBe(true);
+  });
+
+  it("does not list a manual row already closed on its loss", async () => {
+    // The stamp is the only thing that says a row is done - the close leaves the status where it
+    // was - so without this the widened arm would bring a closed row back with its button.
+    db.orders.findMany.mockResolvedValue([
+      {
+        id: "order-5",
+        status: "Cancelled",
+        paymentMethod: "Credit Card",
+        total: 300,
+        refundStatus: "manual",
+        refundAttempts: 1,
+        refundOwedMinor: 20000,
+        refundSettledMinor: 0,
+        chargebackLostAt: new Date(),
+        chargebackLostMinor: 20000,
+        chargebackLossClosedAt: new Date(),
+      },
+    ]);
+
+    const res = await call();
+
+    const row = body(res).orders[0];
+    expect(row.settleKind).toBeNull();
+    expect(row.canSettle).toBe(false);
+  });
+
   it("does not list a row already closed on its loss", async () => {
     // Row 1298's close leaves the status pending by design, so the only thing that says the row is
     // done is the stamp the close writes. Without it the row came back to the queue with its
@@ -433,7 +490,11 @@ describe("getRefundsNeedingAttention", () => {
     // (`packages/libs/mongo/unset.ts`). An absent intent is not on a drifted payment, so that row
     // belongs in this arm - and this entry is what makes the absence arm a red if it disappears.
     expect(isSetFieldsIn(where).sort()).toEqual([
+      // Two of the close stamp: the stuck-pending arm's own clause, and the loss-recorded branch
+      // this cut adds to the first arm so a row whose loss is recorded can be listed and closed.
       "chargebackLossClosedAt",
+      "chargebackLossClosedAt",
+      "chargebackLostAt",
       "chargebackLostAt",
       "chargebackLostAt",
       "chargebackLostMinor",
@@ -452,15 +513,27 @@ describe("getRefundsNeedingAttention", () => {
       AND: [
         { refundStatus: { in: [...REFUND_QUEUE_LISTED_STATUSES] } },
         {
-          AND: [
-            { OR: [{ chargebackLostAt: null }, { chargebackLostAt: { isSet: false } }] },
+          // Two ways a listed row belongs here: no loss on it at all, or a loss recorded with the
+          // figure and no close stamp yet. The second is row 1298's remaining shape - a loss on a
+          // `manual` or `manual_pending` refund was excluded here and listed by no other arm, so
+          // the row that has an exit had no way in to it.
+          OR: [
             {
-              OR: [
-                { chargebackLostMinor: null },
-                { chargebackLostMinor: { isSet: false } },
-                { chargebackLostMinor: { lte: 0 } },
+              AND: [
+                { OR: [{ chargebackLostAt: null }, { chargebackLostAt: { isSet: false } }] },
+                {
+                  OR: [
+                    { chargebackLostMinor: null },
+                    { chargebackLostMinor: { isSet: false } },
+                    { chargebackLostMinor: { lte: 0 } },
+                  ],
+                },
               ],
             },
+            // The listing clause is asserted as the function's own output, not as a copy of it:
+            // a hand-written literal reproduced an invented column name once and stayed green over
+            // a query that would have thrown (row 1298's second refusal).
+            listedAfterLossWhere(),
           ],
         },
       ],
@@ -558,15 +631,24 @@ describe("getRefundsNeedingAttention", () => {
         // its own, so it sits here as a nested entry rather than inline: both columns that
         // answer "did the bank take this money" are asked.
         {
-          AND: [
-            { OR: [{ chargebackLostAt: null }, { chargebackLostAt: { isSet: false } }] },
+          OR: [
             {
-              OR: [
-                { chargebackLostMinor: null },
-                { chargebackLostMinor: { isSet: false } },
-                { chargebackLostMinor: { lte: 0 } },
+              AND: [
+                { OR: [{ chargebackLostAt: null }, { chargebackLostAt: { isSet: false } }] },
+                {
+                  OR: [
+                    { chargebackLostMinor: null },
+                    { chargebackLostMinor: { isSet: false } },
+                    { chargebackLostMinor: { lte: 0 } },
+                  ],
+                },
               ],
             },
+            // Row 1298's remaining shape: a loss recorded, with the figure and no close stamp, on a
+            // refund status this queue lists. Without this branch the row was excluded here and
+            // listed by no other arm, so the exit existed and nothing could reach it. The clause is
+            // the function's own output, so a key that names no column cannot be reproduced here.
+            listedAfterLossWhere(),
           ],
         },
       ],

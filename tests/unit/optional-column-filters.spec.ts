@@ -1,6 +1,10 @@
 // The case sweep's clause builders live in a job module, which schedules its
 // crons when it loads and builds a prisma client. Mocked here so the shapes can be
 // asserted without either, the same way tests/unit/case-sweep.spec.ts does.
+// The queue's listing clause lives in the orders controller, which builds a Stripe client at module
+// load; the clause is a pure function and this file asserts what it selects, so the SDK is stubbed
+// rather than a key being invented for a test. Same shape as admin-refund-queue.spec.ts.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock('node-cron', () => ({ __esModule: true, default: { schedule: jest.fn(() => ({ stop: jest.fn() })) } }));
 jest.mock('@packages/libs/prisma', () => ({ __esModule: true, default: {} }));
 // The claim is what is under test here; the drain it hands the row to is proved elsewhere.
@@ -32,6 +36,9 @@ import { receiptSweepQuery, receiptSweepWhere } from '../../apps/order-service/s
 // So the wheres are pure exported functions and this file asserts their clause
 // shape without a database. A mocked prisma can never prove what a filter means.
 import { prismaDouble } from "../helpers/prisma-double";
+// The refund queue's listing clause for a row that carries a recorded loss (row 1298). It lives
+// with the queue it narrows rather than in packages/utils, because it is that queue's question.
+import { listedAfterLossWhere } from "../../apps/order-service/src/controllers/order/orders";
 import { notDeletedOptional, sameOptionalValueAsRead, unset } from "../../packages/libs/mongo/unset";
 import { unclearedDriftWhere } from "../../packages/utils/payment-drift";
 import {
@@ -1253,6 +1260,30 @@ describe("the chargeback loss filters, on the rows they turn on", () => {
     // Each arm answers the same question a different way, so the population is their union and
     // a row carrying none of the three is not in it.
     expect(await idsWhere(db, chargebackLossRecordedWhere())).toEqual(["amount-only", "dated", "ids-only"]);
+  });
+
+  // Row 1298: the clause that lists a loss row the refund queue would otherwise hide. It is the
+  // first builder in this file whose whole point is a key that names a column, so the case asserts
+  // the population and not the shape - a where that names nothing selects nothing here too, which
+  // is the check the queue's own structural case could not make.
+  it("lists the rows that carry a recorded loss, a figure, and no close stamp", async () => {
+    const db = prismaDouble({ orders: ORDER_FIELDS }, {
+      orders: [
+        ORDER("never-stamped"),
+        ORDER("no-figure", { chargebackLostAt: LOST_AT }),
+        ORDER("amount-only", { chargebackLostMinor: 250 }),
+        ORDER("dated-and-figured", { chargebackLostAt: LOST_AT, chargebackLostMinor: 250 }),
+        ORDER("closed", {
+          chargebackLostAt: LOST_AT,
+          chargebackLostMinor: 250,
+          chargebackLossClosedAt: LOST_AT,
+        }),
+      ],
+    });
+
+    // The figure is part of the question: a row the route would refuse for recording no loss is
+    // not one the close can be reached on, and a row already closed on its loss is done.
+    expect(await idsWhere(db, listedAfterLossWhere())).toEqual(["amount-only", "dated-and-figured"]);
   });
 
   it("stamps the orders of a payment that carry no loss, and re-stamps another dispute's", async () => {

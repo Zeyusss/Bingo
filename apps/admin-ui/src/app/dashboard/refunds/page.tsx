@@ -184,6 +184,15 @@ const RefundsNeedingAttentionPage = () => {
               chargebackLossMinor: Number(
                 rows.find((row) => row.id === id)?.chargebackLossMinor ?? 0
               ),
+              // Row 1298's unverified shape: the route refuses an unverified row without the
+              // acknowledgement ("Use 'Check provider refund'"), and this screen offers no such
+              // control on a close row - so without this the row was listed with a control whose
+              // only answer was that refusal. The dialog says the provider is checked when the loss
+              // is recorded, and this is that sentence in the request; the acknowledgement is the
+              // person's own act, sent on the row's own status rather than from a second gate.
+              ...(rows.find((row) => row.id === id)?.refundStatus === "unverified"
+                ? { acknowledgeUnverified: true }
+                : {}),
             }
           : {
               reference: String(referenceText ?? "").trim(),
@@ -269,6 +278,16 @@ const RefundsNeedingAttentionPage = () => {
               ? "Check whether the payment provider already sent this refund and record it if confirmed. No payout will be sent."
               : settleConfirmText(pendingSettle.refundStatus, pendingSettle.settleKind, pendingSettle.canConfirmProvider, pendingSettle.refundProviderState)}
           </p>
+          {closesAsChargebackLoss && pendingSettle.refundStatus === "unverified" && (
+            // What the acknowledgement means, said where the person presses it: this row's refund
+            // was never confirmed, so recording the loss asks the provider once and closes the row
+            // on that answer. A control that sent the acknowledgement silently would be the same
+            // defect one layer in - the operator would have asserted a check nobody told them about.
+            <p className="mb-3">
+              This row's refund was never confirmed, so recording the loss asks the payment provider
+              once and closes the row on what it answers.
+            </p>
+          )}
           {!providerOnly && !closesAsChargebackLoss && (<>
           <label htmlFor="settle-reference" className="block font-medium mb-1">
             Transfer or receipt reference

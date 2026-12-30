@@ -1416,6 +1416,29 @@ describe("a row whose chargeback loss is already recorded (row 1298)", () => {
     expect(db.notifications.create).not.toHaveBeenCalled();
   });
 
+  // Row 1298's second limit, measured rather than assumed: the row's reopening said a COD or
+  // manual-bank row may have no exit because the non-card rails answer `unknown` where a card rail
+  // answers `none` or `succeeded`. The close on the loss does not ask the provider at all - it reads
+  // the loss and the figure the person names - so a cash row closes the same way, and this is the
+  // case that says so rather than a comment claiming it.
+  it("closes a cash row on the loss too, because this close asks no provider", async () => {
+    db.orders.findUnique.mockResolvedValue({
+      ...lostRow,
+      paymentMethod: "Cash on Delivery",
+      paymentIntentId: null,
+    });
+
+    const res = await settleWith({ chargebackLossMinor: 20000 });
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json.mock.calls[0][0]).toMatchObject({
+      settled: true,
+      amountMinor: 0,
+      closedAsChargebackLoss: true,
+      chargebackLossMinor: 20000,
+    });
+  });
+
   it("still refuses a dispute that is only open", async () => {
     // 1281's refusal is the guard this cut must not go around: an open dispute may still be won,
     // and recording a loss on it would write off money the bank may hand back.
