@@ -88,7 +88,7 @@
     "swagger-autogen": "^2.23.7",
     "swagger-ui-express": "^5.0.1",
     "tailwind-merge": "^3.3.1",
-    "ua-parser-js": "^2.0.4",
+    "ua-parser-js": "^2.0.11",
     "uuid": "^14.0.3",
     "ws": "^8.23.1",
     "zod": "^4.6.7",
