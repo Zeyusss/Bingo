@@ -400,6 +400,11 @@
   "tests/unit/test-database-workflow-urls.spec.ts": {
     "name-followed-to-nothing": 1
   },
+  "tests/unit/test-repo-paths.spec.ts": {
+    "built-at-runtime": 2,
+    "literal-names-no-file": 6,
+    "name-followed-to-nothing": 1
+  },
   "tests/unit/token-version-bump-paired.spec.ts": {
     "built-at-runtime": 1
   },
