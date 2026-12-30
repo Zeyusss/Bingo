@@ -8484,6 +8484,11 @@ export const getRefundsNeedingAttention = async (
           // never fire and a refused check fell through to the stamp's send sentence.
           refundProviderRefusedAt: true,
           refundRefusalKind: true,
+          // What the provider said when this refund was last attempted, or that it was never asked.
+          // The queue's hand-payout sentence reads it: "the provider was never reached" and "the
+          // provider was asked and did not answer" lead a person to different actions, and paying by
+          // hand on the first is safe where on the second it may pay the buyer twice.
+          refundProviderState: true,
           // Whether a chargeback stands between this row and a hand payout. The
           // screen cannot answer it: a queued refund keeps its status while the
           // payment is disputed, on purpose.

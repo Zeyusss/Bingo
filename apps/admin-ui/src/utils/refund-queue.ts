@@ -71,6 +71,13 @@ export interface RefundQueueRow {
   canSettle?: boolean | null;
   /** Whether the server can check and record a refund the provider already sent. */
   canConfirmProvider?: boolean | null;
+  /**
+   * What the provider said when this refund was last attempted - `none` means it was never asked,
+   * `unknown` means it was asked and did not answer. Read by the hand-payout sentence and nowhere
+   * else: the two states lead a person to different actions, and paying by hand is safe on one of
+   * them and may pay the buyer twice on the other.
+   */
+  refundProviderState?: "succeeded" | "inflight" | "none" | "unknown" | null;
   refundPriceMissing?: boolean | null;
   /**
    * Which job this row is, decided by the server from the order's state: pay the buyer
@@ -203,6 +210,19 @@ export const settleConfirmText = (
    * two places deciding one fact is how the panel and the row came to disagree.
    */
   canConfirmProvider: boolean | null,
+  /**
+   * The provider's last reading for this row, when the row carries one. Passed in rather than read
+   * here, for the same reason `canConfirmProvider` is: the row holds the server's answer, and a
+   * second place deciding one fact is how the panel and the row come to disagree.
+   *
+   * It is read on one arm only - the hand payout. That is the row where a person is deciding whether
+   * to send money themselves, and the two answers change what is safe: a provider that was never
+   * asked cannot have sent the refund, so a hand payout cannot pay twice; a provider that was asked
+   * and did not answer may already be sending it, and paying again is the double payment the queue
+   * exists to prevent. On every other row the sentence already sends the person to the provider, and
+   * a state that changes nothing there would be a fact printed for its own sake.
+   */
+  refundProviderState?: "succeeded" | "inflight" | "none" | "unknown" | null,
 ): string =>
   // The kind first: it is the question this dialog asks, and it is the last thing a person
   // reads before the write. A confirm-first row asked "have you already paid the buyer by
@@ -222,7 +242,11 @@ export const settleConfirmText = (
         ? "A person recorded this amount as what the order still owes - a figure someone entered, not one the payment provider reports. No provider check is available on this row. Record it only if you have already paid the buyer by hand, with the reference that transfer carries; recording it marks the order refunded and takes the row off the queue."
         : "A person recorded this amount as what the order still owes - a figure someone entered, not one the payment provider reports. We could not tell whether a provider check applies to this row. This screen offers no way to ask; the provider's own records are where that question is answered. Record it only if you have already paid the buyer by hand, with the reference that transfer carries; recording it marks the order refunded and takes the row off the queue."
     : settleKind === "pay_by_hand"
-    ? "Have you already refunded the buyer by hand? This marks the order refunded and takes it off the queue."
+    ? refundProviderState === "none"
+      ? "The payment provider was never sent this refund, so a payout recorded here cannot pay the buyer twice. This marks the order refunded and takes it off the queue."
+      : refundProviderState === "unknown"
+        ? "The payment provider was asked about this refund and did not answer, so it may already be sending it. Check it at the provider before you pay the buyer again: this records a payout you have made by hand, marks the order refunded and takes it off the queue."
+        : "Have you already refunded the buyer by hand? This marks the order refunded and takes it off the queue."
     : settleKind === "close_chargeback_loss"
       ? "The bank already returned this money to the buyer, so nothing is sent from here. Confirming records the loss on the order and closes this row; it does not pay anyone."
     : settleKind === "confirm_provider_first"

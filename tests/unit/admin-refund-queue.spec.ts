@@ -712,6 +712,11 @@ describe("getRefundsNeedingAttention", () => {
       "refundAttempts",
       "refundLastAttemptAt",
       "refundedMinor",
+      // The provider's last reading, which the panel's hand-payout sentence is chosen from. The
+      // mocked findMany answers the fixture's field whatever the select asks, so dropping it here is
+      // silent on the row cases: a real query stops returning it, the panel falls back to its plain
+      // sentence, and a person pays by hand on a row whose provider may already be sending the money.
+      "refundProviderState",
       "total",
     ]) {
       // The column names are checked against the real schema by the e2e phase in
@@ -1644,6 +1649,19 @@ describe("which queue rows a person can settle", () => {
     // And it says why in the server's words, the sentence both case routes return for this mark,
     // rather than falling through to the screen's generic "needs a person".
     expect(row.providerCheckNote).toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE);
+  });
+
+  it("carries the provider's last reading, because the hand-payout sentence is chosen from it", async () => {
+    // The row has to carry the state or the sentence reads a field the server never sends - the
+    // defect this row family exists for. It is the same row the panel's hand-payout arm asks about.
+    db.orders.findMany.mockResolvedValue([
+      queueRow({ refundStatus: "manual", refundOwedMinor: 50000, refundProviderState: "unknown" }),
+    ]);
+    db.orders.count.mockResolvedValue(1);
+
+    const res = await call();
+
+    expect(body(res).orders[0].refundProviderState).toBe("unknown");
   });
 
   it("does not mark an ordinary row as needing the provider checked", async () => {
@@ -2939,6 +2957,32 @@ describe("the refund queue page", () => {
     expect(hand).toMatch(/by hand/i);
     // A row that arrives without a kind still gets the status switch it always had.
     expect(settleConfirmText("pending", null, null)).toMatch(/may still be sending this refund/i);
+  });
+
+  it("tells a hand payout apart from a provider that was asked and did not answer", () => {
+    // The one place `refundProviderState` changes what a person does. On the hand-payout row the
+    // person is deciding whether to send the money themselves: a provider that was never asked
+    // cannot have sent the refund, so paying here cannot pay twice; a provider that was asked and
+    // did not answer may already be sending it, and paying again is the double payment the queue
+    // exists to prevent. Two states, two instructions, and they are not interchangeable.
+    const neverAsked = settleConfirmText("manual", "pay_by_hand", null, "none");
+    const noAnswer = settleConfirmText("manual", "pay_by_hand", null, "unknown");
+    const unknownRow = settleConfirmText("manual", "pay_by_hand", null, null);
+
+    expect(neverAsked).toMatch(/was never sent this refund/i);
+    expect(neverAsked).not.toMatch(/did not answer/i);
+    expect(noAnswer).toMatch(/was asked about this refund and did not answer/i);
+    expect(noAnswer).toMatch(/Check it at the provider before you pay the buyer again/i);
+    expect(noAnswer).not.toMatch(/never sent this refund/i);
+    // A row whose state nothing has written keeps the sentence it had: a fact that changes nothing
+    // is not printed for its own sake.
+    expect(unknownRow).toBe(settleConfirmText("manual", "pay_by_hand", null));
+    expect(unknownRow).toMatch(/Have you already refunded the buyer by hand\?/);
+    // And the state is read on that row alone: a confirm-first row already sends the person to the
+    // provider, so its sentence does not move.
+    expect(settleConfirmText("manual", "confirm_provider_first", null, "unknown")).toBe(
+      settleConfirmText("manual", "confirm_provider_first", null),
+    );
   });
 
   it("asks a pending row a different question from a manual one", () => {

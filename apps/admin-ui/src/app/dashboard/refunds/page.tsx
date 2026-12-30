@@ -59,6 +59,8 @@ const RefundsNeedingAttentionPage = () => {
     referenceState?: "required" | "optional" | "unknown";
     /** The row's own `canConfirmProvider`, from the server, for the panel's provider sentence. */
     canConfirmProvider: boolean | null;
+    /** The row's own `refundProviderState`, for the hand-payout sentence and no other. */
+    refundProviderState?: RefundQueueRow["refundProviderState"];
   } | null>(null);
   const [reference, setReference] = useState("");
   const providerOnly = pendingSettle?.settleKind === "confirm_provider_only";
@@ -265,7 +267,7 @@ const RefundsNeedingAttentionPage = () => {
           <p className="mb-3">
             {providerOnly
               ? "Check whether the payment provider already sent this refund and record it if confirmed. No payout will be sent."
-              : settleConfirmText(pendingSettle.refundStatus, pendingSettle.settleKind, pendingSettle.canConfirmProvider)}
+              : settleConfirmText(pendingSettle.refundStatus, pendingSettle.settleKind, pendingSettle.canConfirmProvider, pendingSettle.refundProviderState)}
           </p>
           {!providerOnly && !closesAsChargebackLoss && (<>
           <label htmlFor="settle-reference" className="block font-medium mb-1">
@@ -339,11 +341,11 @@ const RefundsNeedingAttentionPage = () => {
           rows={rows}
           loading={loading}
           error={error}
-          onSettle={(id, status, kind, needsReference, referenceState, canConfirmProvider) => {
+          onSettle={(id, status, kind, needsReference, referenceState, canConfirmProvider, refundProviderState) => {
             setSettleError("");
             setNotice("");
             setReference("");
-            setPendingSettle({ id, refundStatus: status, settleKind: kind, needsReference, referenceState, canConfirmProvider: canConfirmProvider ?? null });
+            setPendingSettle({ id, refundStatus: status, settleKind: kind, needsReference, referenceState, canConfirmProvider: canConfirmProvider ?? null, refundProviderState: refundProviderState ?? null });
           }}
           settling={settling}
           onRecordOwed={(row, amountText) => void recordOwed(row, amountText)}

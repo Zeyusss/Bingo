@@ -58,6 +58,12 @@ const RefundsTable = ({
      * promise a provider check on a row whose route never performs one.
      */
     canConfirmProvider?: boolean | null,
+    /**
+     * The provider's last reading for this row. The panel's hand-payout sentence is chosen from it,
+     * because "never asked" and "asked and did not answer" are different instructions for the person
+     * deciding whether to send the money themselves.
+     */
+    refundProviderState?: RefundQueueRow["refundProviderState"],
   ) => void;
   settling?: string;
   /**
@@ -285,7 +291,7 @@ const RefundsTable = ({
                 // queue for good. The one job left is recording the loss, and the dialog behind this
                 // button names the figure the route will accept.
                 <button
-                  onClick={() => onSettle(row.id, row.refundStatus, row.settleKind, false)}
+                  onClick={() => onSettle(row.id, row.refundStatus, row.settleKind, false, undefined, row.canConfirmProvider, row.refundProviderState)}
                   disabled={settling === row.id}
                   className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
                 >
@@ -306,7 +312,7 @@ const RefundsTable = ({
                 <>
                   {row.canSettle && onSettle && (
                     <button
-                      onClick={() => onSettle(row.id, row.refundStatus, row.settleKind, settleNeedsReference(row), settleReferenceState(row), row.canConfirmProvider)}
+                      onClick={() => onSettle(row.id, row.refundStatus, row.settleKind, settleNeedsReference(row), settleReferenceState(row), row.canConfirmProvider, row.refundProviderState)}
                       disabled={settling === row.id}
                       className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
                     >
