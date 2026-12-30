@@ -125,17 +125,17 @@ jobs:
           fi
           git rev-parse refs/remotes/origin/pr-head > /tmp/pr-head.txt
           git rev-parse "refs/remotes/origin/pr-head^{tree}" > /tmp/pr-head-tree.txt
-          # The base recorded on the pull request, not the branch tip. On a merged pull request a
-          # rebase merge has already moved the tip onto the head, so the tip measures nothing and
-          # the gate would refuse a correct verdict for having nothing to recompute. The tip is
-          # the fallback, and it says which one it used either way.
-          if [ -n "${BASE_SHA}" ] && git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            git rev-parse "${BASE_SHA}^{commit}" > /tmp/pr-base.txt
-            echo "base: $(cat /tmp/pr-base.txt) (recorded on the pull request)"
-          else
-            git rev-parse refs/remotes/origin/pr-base > /tmp/pr-base.txt
-            echo "base: $(cat /tmp/pr-base.txt) (the branch tip - the event recorded no base sha this checkout can read)"
-          fi
+          # The base the pull request is based on NOW, not the one its event carried - the same
+          # rule the body and the comments above already follow, and the last input that did not.
+          # A re-run replays the payload, and any event created before a cut was re-parented
+          # carries the master tip as of that event while the head is fetched fresh: the gate then
+          # measures the landing diff from a base the head never had, that diff holds every commit
+          # landed since, and it refuses signatures naming exactly the right content (#3071). The
+          # script reads the base from the pull request, falls back to the event's value only when
+          # that read fails and the value resolves here, and exits 1 when neither does - it does
+          # not pass on the branch tip, which is what this step used to do.
+          node scripts/pr-base-sha.mjs --pr "$PR_NUMBER" --payload "${BASE_SHA}" > /tmp/pr-base.txt
+          echo "base: $(cat /tmp/pr-base.txt)"
           git rev-list "$(cat /tmp/pr-base.txt)"..refs/remotes/origin/pr-head > /tmp/pr-commits.txt
           head="$(cat /tmp/pr-head.txt)"
           base="$(cat /tmp/pr-base.txt)"

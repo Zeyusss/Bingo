@@ -168,6 +168,14 @@
       "kind": "library",
       "why": "The decision the master alert workflow makes: .github/workflows/master-flows-alert.yml requires it and tests/unit/master-flows-alert.spec.ts drives it, so the alert path is proven without breaking master to manufacture a failing run. It is not a ci.yml step because it needs a run payload and the issues API, and the unit spec is where it runs on every build."
     },
+    "pr-base-sha.mjs": {
+      "kind": "smoke",
+      "workflow": "pr-verdict.yml",
+      "step": "Write the body, the head and the commit list the gate reads",
+      "why": "It resolves the base the verdict gate measures a cut from, and it exists because that value was the one input still read out of the event payload while the head was fetched live. On a re-run, or on any event created before a cut was re-parented, the payload's base is the master tip as of that event while the head is the current one: the gate then measured the landing diff from a base the head never had, that diff carried every commit landed since, and it refused signatures naming exactly the right content with a sentence that reads as a content mismatch (#3071). The read is the pull request's own base, the payload is the fallback for a run whose API read fails, and a run that can establish neither exits 1 rather than passing on the branch tip, which is what the step used to do. It is declared smoke because the workflow that runs it is the one that judges every pull request, so its green here is a shape rather than a finding: tests/unit/pr-verdict-base.spec.ts drives the two decisions - the pull request's answer wins over the event's, and neither resolving is a failure - with a `gh` on PATH that answers whatever the case wants.",
+      "covers": "Which commit is this pull request's base, as of now: `gh pr view <n> --json baseRefOid`, resolved to a commit this clone holds, fetched by sha when it is missing. The fallback is the event's value, used only when the live read failed or answered nothing and only when that sha resolves here. A live base the clone cannot resolve is named and then falls through, so the message says which of the two answers was unusable. The stderr line names the source, so a wrong base carries its own evidence into the job log.",
+      "doesNotCover": "Whether the base is the right base in any other sense: it resolves what the pull request records and compares it to nothing. It cannot see a pull request whose recorded base was itself rewritten, and it does not re-run the gate - the step after it does. It says nothing about the head, the commit list or the body, which the same step reads separately. A `gh` that answers a well-formed sha for the wrong pull request would be followed, because the number is the caller's."
+    },
     "check-open-cases-per-order.mjs": {
       "kind": "smoke",
       "documented": "DEPLOY.md",

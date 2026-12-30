@@ -16,9 +16,12 @@ const WORKFLOW = fs.readFileSync(path.join(ROOT, ".github/workflows/pr-verdict.y
 const GATE = fs.readFileSync(path.join(ROOT, "scripts/pr-verdict-gate.mjs"), "utf8");
 
 describe("the verdict gate's base", () => {
-  it("takes the base recorded on the pull request, not the branch tip", () => {
-    expect(WORKFLOW).toContain("github.event.pull_request.base.sha");
-    expect(WORKFLOW).toMatch(/git rev-parse "\$\{BASE_SHA\}\^\{commit\}" > \/tmp\/pr-base\.txt/);
+  it("reads the base from the pull request now, not out of the event payload", () => {
+    // The payload's value is the fallback and nothing more. Reading it as the source is the defect:
+    // a re-run replays it, so an event older than the cut's re-parent hands the gate a master the
+    // head never had, and the refusal that produces reads as a content mismatch (#3071).
+    expect(WORKFLOW).toMatch(/node scripts\/pr-base-sha\.mjs --pr "\$PR_NUMBER" --payload "\$\{BASE_SHA\}"/);
+    expect(WORKFLOW).not.toMatch(/git rev-parse "\$\{BASE_SHA\}\^\{commit\}" > \/tmp\/pr-base\.txt/);
   });
 
   it("fetches that base by sha, so the commit is there on a runner", () => {
@@ -26,8 +29,10 @@ describe("the verdict gate's base", () => {
   });
 
   it("says which base it used, so a wrong one carries its own evidence", () => {
-    expect(WORKFLOW).toContain("(recorded on the pull request)");
-    expect(WORKFLOW).toContain("(the branch tip");
+    const SCRIPT = fs.readFileSync(path.join(ROOT, "scripts/pr-base-sha.mjs"), "utf8");
+    expect(SCRIPT).toContain("(read from the pull request now)");
+    expect(SCRIPT).toContain("(the event's value");
+    expect(WORKFLOW).toContain('echo "base: $(cat /tmp/pr-base.txt)"');
   });
 
   it("hands the gate that base and a commit list counted from it", () => {
@@ -70,6 +75,50 @@ describe("the verdict gate's base", () => {
     // The gate's own refusal, so a reader is sent to the base rather than to the verdict.
     expect(GATE).toContain("the base and the head are the same commit");
     expect(GATE).toContain("rebase merge");
+  });
+});
+
+// The base the gate is handed, run rather than read. The workflow's shape above says what the step
+// asks for; these two cases say what the script does when the pull request answers and when it does
+// not, which is the half a reader of the YAML cannot see.
+describe("the base the gate is handed", () => {
+  const runScript = (answers: string, payload: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pr-base-"));
+    try {
+      const gh = path.join(dir, "gh");
+      // A `gh` that answers whatever this case wants, so the case measures the script's decision
+      // rather than the network.
+      fs.writeFileSync(gh, `#!/bin/sh\nprintf '%s' "${answers}"\n`, { mode: 0o755 });
+      const run = spawnSync(process.execPath, [path.join(ROOT, "scripts/pr-base-sha.mjs"), "--pr", "3071", "--payload", payload], {
+        encoding: "utf8",
+        cwd: ROOT,
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ""}` },
+      });
+      return { status: run.status, stdout: run.stdout.trim(), stderr: run.stderr };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it("takes the pull request's own base when it answers, even though the event carried another", () => {
+    // The head's parent, which is what the pull request records now; the event's value is an older
+    // master that still resolves here, so a script reading the payload would print that instead.
+    const live = spawnSync("git", ["rev-parse", "HEAD"], { cwd: ROOT, encoding: "utf8" }).stdout.trim();
+    const older = spawnSync("git", ["rev-parse", "HEAD~1"], { cwd: ROOT, encoding: "utf8" }).stdout.trim();
+    expect(live).toMatch(/^[0-9a-f]{40}$/);
+    expect(older).toMatch(/^[0-9a-f]{40}$/);
+    const run = runScript(live, older);
+    expect(run.status).toBe(0);
+    expect(run.stdout).toBe(live);
+  });
+
+  it("fails when neither the pull request nor the event names a commit this clone has", () => {
+    // The case that has to bite: the read answers nothing and the payload names nothing real. The
+    // step used to pass on the branch tip here, which is a commit the cut was never measured from.
+    const run = runScript("", "0".repeat(40));
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain("no base could be established");
   });
 });
 
