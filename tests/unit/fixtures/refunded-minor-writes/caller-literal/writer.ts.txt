@@ -1,0 +1,35 @@
+import { recordRefundMovementIn } from "./movement";
+
+// A primitive that writes the column and appends nothing itself - the movement is logged by its
+// callers, which is the shape `recordRefundedMinor` has - one function that logs the movement, and
+// one passthrough call that passes a literal `moneyMoved: true` where the pairing will declare
+// `"caller"`. The fixture exists to enter the passthrough arm's own check: a pair that says the
+// decision is at this function's callers while the call has already answered it with a literal.
+export async function recordRefundedMinor(input: {
+  tx: any;
+  orderId: string;
+  amountMinor: number;
+  moneyMoved?: boolean;
+}) {
+  await input.tx.orders.updateMany({
+    where: { id: input.orderId },
+    data: { refundedMinor: { increment: input.amountMinor } },
+  });
+}
+
+export async function logTheMovement(input: { tx: any; orderId: string; amountMinor: number }) {
+  await recordRefundMovementIn(input.tx, {
+    orderId: input.orderId,
+    kind: "refund_committed",
+    amountMinor: input.amountMinor,
+  });
+}
+
+export async function withRefundedMinorLike(input: { tx: any; orderId: string; amountMinor: number }) {
+  return recordRefundedMinor({
+    tx: input.tx,
+    orderId: input.orderId,
+    amountMinor: input.amountMinor,
+    moneyMoved: true,
+  });
+}

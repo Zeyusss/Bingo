@@ -47,15 +47,20 @@
 //        is named and every named append site appends.
 //
 //        For the primitives whose call decides whether money moved (`MONEY_PRIMITIVES`), a `callers`
-//        entry also carries `money`: one entry per append site saying which way its write went
-//        (`moves: true`, `false`, or "status" when the kind follows the status) and the kinds it
-//        claims, each of which must be logged. An append proves the log heard the write; the pairing proves it heard the right
-//        thing - a site that moved money without a `refund_settled` leaves the fold behind the
-//        column, and a settlement for a write that moved nothing tells the fold money came back that
-//        did not. A function can log two facts and only one of them is this write's, so a pair may
-//        carry `other` with a reason, and the reason is required rather than a flag: it is the
-//        sentence that says which append is which, and a bare flag would let a settlement hide
-//        behind it.
+//        entry also carries `money`: one entry per CALL SITE, keyed `path:function:line`, because one
+//        function can call the primitive twice and pass a different `moneyMoved` each time. Each pair
+//        says which way that call went - `moves: true`, `false`, "status" when the kind follows the
+//        status, or "caller" when the call passes its own parameter and the decision is at that
+//        function's callers - and the kinds it claims, each of which must be logged. An append proves
+//        the log heard the write; the pairing proves it heard the right thing - a site that moved
+//        money without a `refund_settled` leaves the fold behind the column, and a settlement for a
+//        write that moved nothing tells the fold money came back that did not. A function can log two
+//        facts and only one of them is this write's, so a pair MAY carry `other` with a reason: the
+//        reason is required rather than a flag (a string of at least 40 characters, checked), because
+//        it is the sentence that says which append is which, and a bare flag would let a settlement
+//        hide behind it. The escape is available and no entry uses it today - the one that did was
+//        deleted with the declaration it excused - and it stays because removing a validation arm is
+//        its own change with its own cases.
 //
 //        The pairing runs for the entries whose function is in `MONEY_PRIMITIVES`, and for no others:
 //        the gate is `MONEY_PRIMITIVES.has(entry.fn)`, and the set holds `recordRefundedMinor` alone.
@@ -319,27 +324,27 @@ const ALLOW = [
     // carrying one of them is a finding. The two reservation sites log `refund_committed`, because
     // `moneyMoved` is absent on their call and `recordRefundedMinor` takes the reservation arm: no
     // money moved, so a `refund_settled` there would tell the fold money came back that did not.
+    // Keyed on the call site, not the function. `decideCase` calls the primitive twice and passes a
+    // different `moneyMoved` each time - the status at one call, the literal `true` at the other -
+    // so a function key could not express the difference and a per-arm comparison could not be built
+    // on it. The line in the key is the call's own.
     money: [
       {
-        at: "apps/order-service/src/utils/case-decision.ts:decideCase",
+        at: "apps/order-service/src/utils/case-decision.ts:decideCase:2946",
         moves: "status",
         kinds: ["refund_committed", "refund_settled"],
       },
       {
-        at: "apps/order-service/src/utils/case-refund-reinstated.ts:repriceForClearedLoss",
-        moves: false,
-        kinds: ["refund_committed"],
+        at: "apps/order-service/src/utils/case-decision.ts:decideCase:3507",
+        moves: true,
+        kinds: ["refund_settled"],
       },
       {
-        at: "apps/order-service/src/controllers/order/cases.ts:clearUnattributedRefund",
-        moves: false,
+        // A passthrough: the call passes `input.moneyMoved`, so the decision is at this function's
+        // own callers and the kinds are the ones their append sites write.
+        at: "apps/order-service/src/utils/order-refund-record.ts:withRefundedMinor:2058",
+        moves: "caller",
         kinds: ["refund_committed"],
-        // The other append in that function, named so it is not mistaken for this write's: the
-        // attribution path logs the marker's own movement with `case-attributed:<caseId>:<amount>`,
-        // which is money the provider already moved and this clear is naming, not money this write
-        // added to the column.
-        other:
-          "The attribution arm logs the marker's own movement with case-attributed:<caseId>:<amount>; that is money the provider already moved and this clear is naming, not money the reservation added.",
       },
     ],
     stmt: "const written = await input.tx.orders.updateMany({ where: { id: input.orderId, ...(unset ? { OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] } : { refundedMinor: alreadyRefunded }), // The marker, pinned to the figure this transaction read, on EVERY path that reaches this // write. It is not conditional on this write carrying the marker, and an earlier version of // this comment said it was: every path here prices its committed figure from // `fresh?.refundSettledMinor` - `committedRefundDelta`'s `settledBeforeMinor` on the // moneyMoved arm, `reservationDelta`'s `movedMinor` on the other - so a marker that rose in // the window makes both figures stale, whether or not the marker itself is written. Measured // on the pending-decision shape (`moneyMoved: true, moneySettled: false`) with the marker // raised 0 to 20000 inside the window: unpinned, the call answers ok and 5000 of committed // money is never counted. // // A top-level AND beside the OR above, not inside it: `sameNumberAsRead` answers an absent // marker with its own `{ OR: [...] }`, and a second top-level OR key would replace the first // rather than merge with it - the committed-figure arm would disappear on exactly the rows // whose marker is null, which are the ones this pin exists for. That composition is carried // by the \"keeps the committed-figure arm\" case, not by this paragraph. AND: [sameNumberAsRead(\"refundSettledMinor\", fresh?.refundSettledMinor)], // No id clause: the claim is decided above, from the row this transaction read. }, data: { // An increment, never an assignment: it can only add to what the order has // already refunded, whoever else is writing. refundedMinor: unset ? committedMinor : { increment: committedMinor }, // The settled marker rides this same guarded write, under this same condition: a // refund that moved and a refund that was only committed differ by this field and // by nothing else, so writing them apart is how they drift. ...((input.moneySettled ?? input.moneyMoved) ? settledMarkerFor({ currentMarker: fresh?.refundSettledMinor ?? null, statusBefore: fresh?.refundStatus ?? null, amountMovedMinor: input.amountMinor, committedTotalAfterMinor: alreadyRefunded + committedMinor, now: new Date(), refundIds: input.refundId ? [input.refundId] : undefined, }).data : {}), updatedAt: new Date(), }, });",
@@ -766,12 +771,28 @@ function scanFile(file, text) {
       }
     }
     if (ts.isCallExpression(node) && DESCRIPTOR_WRITERS.has(calleeName(node))) {
+      // What the call itself passes for `moneyMoved`, read from the argument rather than from the
+      // declaration: absent is a reservation, the literal `true` is money that moved, and anything
+      // else is the caller deciding from the status. This is what makes a per-call key meaningful -
+      // two calls to one function can pass different things, and the declaration has to match the
+      // call it names rather than the function it sits in.
+      const callData = node.arguments.find((argument) => ts.isObjectLiteralExpression(argument));
+      const movesProperty =
+        callData && ts.isObjectLiteralExpression(callData)
+          ? callData.properties.find((property) => ts.isPropertyAssignment(property) && propKey(property) === "moneyMoved")
+          : undefined;
+      const movesArg = !movesProperty
+        ? false
+        : ts.isPropertyAssignment(movesProperty) && movesProperty.initializer.kind === ts.SyntaxKind.TrueKeyword
+          ? true
+          : "status";
       descriptorCalls.push({
         rule: DECLARATION_RULE,
         callee: calleeName(node),
         file,
         fn: enclosingFnName(node),
         line: source.getLineAndCharacterOfPosition(node.getStart()).line + 1,
+        movesArg,
       });
     }
     if (ts.isCallExpression(node) && calleeName(node) === WRITER) {
@@ -962,18 +983,67 @@ function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW, realTree = 
       // money came back.
       if (MONEY_PRIMITIVES.has(entry.fn)) {
         const money = Array.isArray(entry.money) ? entry.money : [];
+        // The key is the call site, not the function: one function can call the primitive twice and
+        // pass a different `moneyMoved` each time, and a function key cannot tell the two apart.
+        const calls = descriptorCalls.filter((call) => call.callee === entry.fn);
         const named = new Set(money.map((pair) => String(pair.at)));
-        const missing = appendsAt.filter((site) => !named.has(String(site)));
+        const missing = calls
+          .map((call) => `${call.file}:${call.fn}:${call.line}`)
+          .filter((site) => !named.has(site));
         if (money.length === 0 || missing.length) {
           unstatedAppends.push(
-            `${where} decides whether money moved and declares no movement for ${missing.length ? missing.join(", ") : "any append site"}. Each append site says whether its write moved money and which kind it logs, because an append proves the log heard the write and this proves it heard the right thing.`
+            `${where} decides whether money moved and declares no movement for ${missing.length ? missing.join(", ") : "any call site"}. Each call site says whether its own call moved money and which kind the caller logs, because an append proves the log heard the write and this proves it heard the right thing.`
+          );
+          continue;
+        }
+        const extra = money
+          .map((pair) => String(pair.at))
+          .filter((site) => !calls.some((call) => `${call.file}:${call.fn}:${call.line}` === site));
+        if (extra.length) {
+          unstatedAppends.push(
+            `${where} declares ${extra.join(", ")} as a call site and no call to ${entry.fn} is there. The call has gone or its line has moved: re-read it and name the call that is there.`
           );
           continue;
         }
         let broke = false;
         for (const pair of money) {
-          const [pairFile, pairFn] = String(pair.at).split(":");
+          const [pairFile, pairFn, pairLine] = String(pair.at).split(":");
+          const call = calls.find(
+            (candidate) => candidate.file === pairFile && candidate.fn === pairFn && String(candidate.line) === pairLine
+          );
           const shape = shapeFor(pairFile, pairFn);
+          // A passthrough passes its own parameter and its callers decide, so the kinds are the ones
+          // the append sites write rather than the ones this function does.
+          if (pair.moves === "caller") {
+            const sites = appendsAt.map((site) => {
+              const [siteFile, siteFn] = String(site).split(":");
+              return shapeFor(siteFile, siteFn)?.kinds ?? [];
+            });
+            const wantedCaller = Array.isArray(pair.kinds) ? pair.kinds : [];
+            const absentCaller = wantedCaller.filter((kind) => !sites.every((kinds) => kinds.includes(kind)));
+            if (call && call.movesArg !== "status") {
+              unstatedAppends.push(
+                `${where} declares ${pair.at} decides its movement at its callers and that call passes ${String(call.movesArg)}, so the decision is here and not below. A passthrough passes its parameter; a literal is this site's own answer.`
+              );
+              broke = true;
+              continue;
+            }
+            if (absentCaller.length) {
+              unstatedAppends.push(
+                `${where} declares ${pair.at} logs ${absentCaller.join(", ")} at its callers and not every append site writes ${absentCaller.join(", ")}.`
+              );
+              broke = true;
+              continue;
+            }
+            continue;
+          }
+          if (call && pair.moves !== call.movesArg) {
+            unstatedAppends.push(
+              `${where} declares ${pair.at} as ${JSON.stringify(pair.moves)} and that call passes ${JSON.stringify(call.movesArg)}. The key is the call site, so the declaration has to match what the call itself says about money moving.`
+            );
+            broke = true;
+            continue;
+          }
           const kinds = shape?.kinds ?? [];
           const wanted = Array.isArray(pair.kinds) ? pair.kinds : [];
           const absent = wanted.filter((kind) => !kinds.includes(kind));

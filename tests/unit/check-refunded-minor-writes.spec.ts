@@ -239,23 +239,104 @@ describe("the refunded-minor census", () => {
 
   // RM4: the pairing. An append proves the log heard the write; the pairing proves it heard the
   // right thing - the kind against whether money moved.
-  it("reports a reservation site that declares money moved, because the kind is the fact", () => {
+  it("reports a pair whose declaration disagrees with the call it names, because the key is the call site", () => {
     const entry = entryForFile("apps/order-service/src/utils/order-refund-record.ts", "recordRefundedMinor");
     const money = entry.money.map((pair: any) =>
-      pair.at.endsWith("repriceForClearedLoss") ? { ...pair, moves: true } : pair,
+      pair.at.endsWith("withRefundedMinor:2058") ? { ...pair, moves: true } : pair,
     );
     const result = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money }] });
     expect(result.unstatedAppends).toHaveLength(1);
-    expect(result.unstatedAppends[0]).toContain("repriceForClearedLoss");
-    expect(result.unstatedAppends[0]).toContain("moves money and that function appends no refund_settled");
+    expect(result.unstatedAppends[0]).toContain("withRefundedMinor:2058");
+    expect(result.unstatedAppends[0]).toContain("that call passes");
+    expect(result.unstatedAppends[0]).toContain("The key is the call site");
+  });
+
+  it("keys each call site, so two calls to one function cannot share one movement", () => {
+    // `decideCase` calls the primitive twice and passes a different `moneyMoved` each time. The
+    // declaration keys on the call site, and the check reads what the call itself passes - so
+    // swapping the two calls' declared movement is a finding that names the call, not the function.
+    const entry = entryForFile("apps/order-service/src/utils/order-refund-record.ts", "recordRefundedMinor");
+    const swapped = entry.money.map((pair: any) => {
+      if (pair.at.endsWith("decideCase:2946")) return { ...pair, moves: true };
+      if (pair.at.endsWith("decideCase:3507")) return { ...pair, moves: "status" };
+      return pair;
+    });
+    const result = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money: swapped }] });
+    expect(result.unstatedAppends).toHaveLength(2);
+    expect(result.unstatedAppends[0]).toContain("decideCase:2946");
+    expect(result.unstatedAppends[0]).toContain("that call passes");
+    expect(result.unstatedAppends[1]).toContain("decideCase:3507");
+    // And a pair naming a line no call sits on is a dead entry rather than a claim.
+    const moved = entry.money.map((pair: any) =>
+      pair.at.endsWith("decideCase:3507") ? { ...pair, at: pair.at.replace(":3507", ":3599") } : pair,
+    );
+    const gone = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money: moved }] });
+    expect(gone.unstatedAppends.some((message: string) => message.includes(":3507"))).toBe(true);
+    // Moving one pair leaves its own call unnamed, so that red is the missing-site sentence and it
+    // says nothing about the dead line. The dead-entry sentence needs the state where every real call
+    // is named and one pair sits on a line no call occupies - a fourth pair, not a moved one.
+    const extra = [
+      ...entry.money,
+      {
+        at: "apps/order-service/src/utils/case-decision.ts:decideCase:3599",
+        moves: true,
+        kinds: ["refund_settled"],
+      },
+    ];
+    const dead = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money: extra }] });
+    expect(dead.unstatedAppends.some((message: string) => message.includes(":3599") && message.includes("no call to"))).toBe(true);
+  });
+
+  it("holds a passthrough's kinds to the append sites, not to the function it sits in", () => {
+    // The other half of the `caller` word. `withRefundedMinor` appends nothing itself: its movement is
+    // the callers', so the kinds are checked against every append site - and `repriceForClearedLoss`
+    // writes only `refund_committed`, so declaring `refund_settled` here has to red naming that site.
+    // Deleting the branch that does this comparison leaves the suite green without this case.
+    const entry = entryForFile("apps/order-service/src/utils/order-refund-record.ts", "recordRefundedMinor");
+    const money = entry.money.map((pair: any) =>
+      pair.at.endsWith("withRefundedMinor:2058") ? { ...pair, kinds: [...pair.kinds, "refund_settled"] } : pair,
+    );
+    const result = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money }] });
+    expect(result.unstatedAppends).toHaveLength(1);
+    expect(result.unstatedAppends[0]).toContain("withRefundedMinor:2058");
+    expect(result.unstatedAppends[0]).toContain("refund_settled");
+  });
+
+  it("reports a passthrough pair whose call has already answered the movement, because a passthrough passes its parameter", () => {
+    // The passthrough arm's own check. The fixture tree has a real call to the primitive that passes a
+    // literal `moneyMoved: true` while the pair declares `"caller"`: the decision is at this function's
+    // callers, or it is here, and a literal says it is here. Disabling that branch - `if (false && call
+    // && call.movesArg !== "status")` - leaves every other case green, which is what this one holds.
+    const first = run("caller-literal");
+    const write = first.findings[0];
+    const base = {
+      file: write.file,
+      fn: write.fn,
+      stmt: write.stmt,
+      reason: REASON,
+      callers: [`${write.file}:withRefundedMinorLike`],
+      appendsAt: [`${write.file}:logTheMovement`],
+    };
+    // The call site's key is read from the walk's own record of the call rather than counted by hand,
+    // so a fixture edit cannot leave this case pointing at a line nothing sits on.
+    const call = first.descriptorCalls.find((candidate: any) => candidate.callee === write.fn);
+    expect(call).toBeTruthy();
+    expect(call.movesArg).toBe(true);
+    const site = `${call.file}:${call.fn}:${call.line}`;
+    const result = run("caller-literal", {
+      allow: [{ ...base, money: [{ at: site, moves: "caller", kinds: ["refund_committed"] }] }],
+    });
+    expect(result.unstatedAppends).toHaveLength(1);
+    expect(result.unstatedAppends[0]).toContain("decides its movement at its callers");
+    expect(result.unstatedAppends[0]).toContain("passes true");
   });
 
   it("reports a primitive that decides whether money moved and declares no movement for a site", () => {
     const entry = entryForFile("apps/order-service/src/utils/order-refund-record.ts", "recordRefundedMinor");
-    const money = entry.money.filter((pair: any) => !pair.at.endsWith("clearUnattributedRefund"));
+    const money = entry.money.filter((pair: any) => !pair.at.endsWith("withRefundedMinor:2058"));
     const result = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money }] });
     expect(result.unstatedAppends).toHaveLength(1);
-    expect(result.unstatedAppends[0]).toContain("clearUnattributedRefund");
+    expect(result.unstatedAppends[0]).toContain("withRefundedMinor:2058");
     expect(result.unstatedAppends[0]).toContain("declares no movement");
   });
 
