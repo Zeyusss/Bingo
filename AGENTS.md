@@ -212,8 +212,17 @@ that is the only check there is.
 ## Working rules
 
 - Touch only the faulty line. Pin the current behaviour with a test before you change it.
-- Nothing is paid for without Zeyad's explicit yes. That covers purchases, plans and dependency
-  upgrades.
+- Nothing is paid for without Zeyad's explicit yes. That covers purchases, plans, and any dependency
+  upgrade that costs money.
+  The first version of this line said "dependency upgrades" without qualification, which read as
+  requiring his yes for a free security patch: the rule was tightened by mistake there, and this
+  corrects it rather than extending it. The clarification is the coordinating agent's, not his words.
+  His instruction of 24 November 2026, given on WhatsApp while discussing freelance-platform setup
+  fees, was that nothing should be paid for. The message is cited rather than quoted because this
+  repository is public and those words are his to publish. The broad reading of this rule, that it
+  covers every purchase, plan and paid upgrade, is inferred from that message rather than recorded as
+  a general rule; the qualifier above narrows only what that inference must not swallow, and nothing
+  that could spend money is looser than it was.
 - Bingo first. Noor waits unless he says otherwise.
 - No agent spawns another agent.
 - Every task ends with a short handoff written where the next agent will look: the PR conversation
