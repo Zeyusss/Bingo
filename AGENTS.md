@@ -211,6 +211,10 @@ that is the only check there is.
 
 ## Working rules
 
+- A private message is cited, never quoted, in anything that reaches this repository or a pull
+  comment. A citation is the message id and its date, and the reader does not need the words. That
+  covers a commit message, a comment, a doc and a note attached to a rule: the quote is the part that
+  cannot be taken back, and the id is the part that lets a reader check the claim.
 - Touch only the faulty line. Pin the current behaviour with a test before you change it.
 - Nothing is paid for without Zeyad's explicit yes. That covers purchases, plans, and any dependency
   upgrade that costs money.
@@ -228,8 +232,9 @@ that is the only check there is.
 - Every task ends with a short handoff written where the next agent will look: the PR conversation
   for a change. Not a file in the tree (`docs/WORKFLOW.md`, "Never"), and not only in chat.
 
-Check: none mechanical. A missing handoff is visible on the PR, and a payment without his yes is
-visible on the statement.
+Check: none mechanical. A missing handoff is visible on the PR, a payment without his yes is
+visible on the statement, and a private message quoted rather than cited is visible in the text that
+carries it.
 
 ## Pushing
 
