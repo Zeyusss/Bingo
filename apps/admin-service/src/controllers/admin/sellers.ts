@@ -691,13 +691,35 @@ export const storedVerificationStatus = async (
  * all four, which is false for the empty string and for every non-string, on the one screen where
  * the admin cannot check it against the database.
  */
+/**
+ * How much of a stored value the refusal shows: 60 characters in total, the marker included.
+ *
+ * The value is shown so an admin can identify the row, not so the row can be reproduced - a stored
+ * object can be kilobytes long, and a fragment cut at a fixed count with no marker reads as the
+ * whole value, which is a claim about a row nobody checked. The budget is the whole fragment rather
+ * than the slice, because a constant of 60 that renders 63 characters on the screen is a number the
+ * code and the admin disagree about.
+ *
+ * The shape that reaches this is an object or an array in the column: a plain string that is not a
+ * member of the enum takes the repair path instead, and a string that is a member is short. So the
+ * value shown here is JSON, and a cut through it is what the marker exists to disclose.
+ */
+export const STORED_VALUE_SHOWN_CHARS = 60;
+
+const shownStoredValue = (value: unknown): string => {
+  const json = JSON.stringify(value ?? null) ?? "null";
+  return json.length <= STORED_VALUE_SHOWN_CHARS
+    ? json
+    : `${json.slice(0, STORED_VALUE_SHOWN_CHARS - 3)}...`;
+};
+
 export const unrepairableVerificationStatusSentence = (stored: {
   value?: unknown;
   absent?: boolean;
 }): string => {
   const shown = stored.absent
     ? "absent, which reads as its default"
-    : `${typeof stored.value} ${JSON.stringify(stored.value ?? null).slice(0, 60)}`;
+    : `${typeof stored.value} ${shownStoredValue(stored.value)}`;
   return (
     `This seller's verification status is stored as ${shown}, and this repair only replaces a status this build cannot read. ` +
     "A status that reads is a review decision rather than a repair: use the verifications screen, which records the reviewer, the time and the notes, and sets the flags an approved seller needs. " +

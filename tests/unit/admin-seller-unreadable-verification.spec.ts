@@ -293,6 +293,45 @@ describe("repairing the value", () => {
     expect(audit).not.toHaveBeenCalled();
   });
 
+  it("cuts a long stored value with a marker, and never past the length it says", async () => {
+    // The shape that reaches this sentence is a value of another type, and an object in an enum
+    // column can be kilobytes long. Cut at a fixed count with no marker, the fragment reads as the
+    // whole value: the admin sees a broken fragment and has nothing saying it was shortened. The
+    // assertion is on the rendered sentence, not on a length - a fragment with a marker and one
+    // without are the same length apart from the marker.
+    const storedValue = { note: "x".repeat(200) };
+    db.sellers.findUnique.mockResolvedValueOnce({ id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") });
+    db.sellers.aggregateRaw.mockResolvedValue([{ verificationStatus: storedValue }]);
+
+    const { res } = await repair({ verificationStatus: "Pending" });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    const said = String(res.json.mock.calls[0][0].message);
+    // 60 characters in total: 57 of the JSON, then the marker.
+    const shown = `${JSON.stringify(storedValue).slice(0, 57)}...`;
+    expect(shown).toHaveLength(60);
+    expect(said).toContain(`object ${shown}`);
+    // Nothing of the value past the budget, and no fragment that ends as though it were whole.
+    expect(said).not.toContain("x".repeat(58));
+    expect(said).not.toContain(JSON.stringify(storedValue).slice(0, 58));
+    expect(said).toContain("and this repair only replaces a status this build cannot read");
+    expect(db.sellers.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("shows a value that fits whole, with no marker", async () => {
+    // The other direction: a marker on everything would tell an admin that a value this build shows
+    // in full had been cut.
+    db.sellers.findUnique.mockResolvedValueOnce({ id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") });
+    db.sellers.aggregateRaw.mockResolvedValue([{ verificationStatus: { kind: "weird" } }]);
+
+    const { res } = await repair({ verificationStatus: "Pending" });
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    const said = String(res.json.mock.calls[0][0].message);
+    expect(said).toContain('object {"kind":"weird"}');
+    expect(said).not.toContain("...");
+  });
+
   it("refuses when the stored value cannot be read, rather than writing blind", async () => {
     db.sellers.findUnique.mockResolvedValueOnce({ id: sellerId, updatedAt: new Date("2026-12-16T09:00:00Z") });
     db.sellers.aggregateRaw.mockRejectedValue(new Error("connection reset"));
