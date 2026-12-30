@@ -1,0 +1,184 @@
+// A cut prepared against an older master can carry a block that landed in between, and git drops it
+// only when the block is byte-identical. #2837's census step arrived a second time that way and a
+// person reading the diff against the new parent was the only thing that caught it.
+//
+// The case builds real repositories rather than faking the diff: the question is what the script
+// reads from git, so a fake of git would answer the question instead of asking it.
+import { execFileSync } from "child_process";
+import fs from "fs";
+import os from "os";
+import path from "path";
+
+const SCRIPT = path.join(__dirname, "../../scripts/check-prepared-cut-duplicates.mjs");
+
+const run = (args: string[], cwd: string) =>
+  execFileSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
+const git = (args: string[], cwd: string) =>
+  execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+
+const repo = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "prepared-cut-"));
+  git(["init", "-q", "-b", "master"], dir);
+  git(["config", "user.email", "case@test.invalid"], dir);
+  git(["config", "user.name", "case"], dir);
+  return dir;
+};
+
+const write = (dir: string, file: string, body: string) => {
+  fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+  fs.writeFileSync(path.join(dir, file), body);
+};
+
+const commit = (dir: string, message: string) => {
+  git(["add", "-A"], dir);
+  git(["commit", "-q", "-m", message], dir);
+  return git(["rev-parse", "HEAD"], dir).trim();
+};
+
+const BASE_CI = ["name: ci", "jobs:", "  main:", "    steps:", "      - name: Existing step", "        run: node scripts/existing.js", ""].join("\n");
+
+const BLOCK = [
+  "      - name: Refunded-minor census",
+  "        run: node scripts/check-refunded-minor-writes.js --strict",
+  "        if: always()",
+  "",
+].join("\n");
+
+it("reports a hunk the cut adds that already landed at master between its base and now", () => {
+  const dir = repo();
+  try {
+    write(dir, "ci.yml", BASE_CI);
+    const base = commit(dir, "base");
+
+    // The cut, prepared against `base`: it carries the block plus its own step.
+    git(["checkout", "-q", "-b", "cut"], dir);
+    write(dir, "ci.yml", `${BASE_CI}${BLOCK}      - name: The cut's own step\n        run: node scripts/its-own.js\n`);
+    commit(dir, "the cut");
+
+    // Meanwhile the same block landed on master, as a separate commit.
+    git(["checkout", "-q", "master"], dir);
+    write(dir, "ci.yml", `${BASE_CI}${BLOCK}`);
+    commit(dir, "the block lands separately");
+    git(["checkout", "-q", "cut"], dir);
+
+    expect(() => run(["--base", base, "--master", "master"], dir)).toThrow();
+    const report = (() => {
+      try {
+        run(["--base", base, "--master", "master"], dir);
+        return "";
+      } catch (error: any) {
+        return String(error.stderr ?? "");
+      }
+    })();
+    expect(report).toContain("already appear at master");
+    expect(report).toContain("ci.yml");
+    expect(report).toContain("Refunded-minor census");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("does not report a run whose lines are at master in another order", () => {
+  // Found on this cut's own ci.yml: added lines that each exist at master, in a different order and
+  // different steps, were reported as a duplicate by a set match. A check that flags boilerplate is a
+  // check somebody turns off. The two lines below are at master consecutively, and the cut adds them
+  // reversed - present as a set, never as a block.
+  const dir = repo();
+  try {
+    const masterBody = [
+      "name: ci",
+      "jobs:",
+      "  main:",
+      "    steps:",
+      "      - name: One",
+      "        if: github.event_name == 'pull_request'",
+      "        run: |",
+      "          echo one",
+      "",
+    ].join("\n");
+    write(dir, "ci.yml", masterBody);
+    const base = commit(dir, "base");
+    git(["checkout", "-q", "-b", "cut"], dir);
+    write(dir, "ci.yml", `${masterBody}      - name: The cut's own step\n        run: |\n        if: github.event_name == 'pull_request'\n          echo three\n`);
+    commit(dir, "the cut");
+    git(["checkout", "-q", "master"], dir);
+    write(dir, "other.yml", "name: something else\n");
+    commit(dir, "an unrelated commit");
+    // Back on the cut: the checker reads HEAD, and a case that leaves the repository on master is
+    // asking about a branch with no changes in it.
+    git(["checkout", "-q", "cut"], dir);
+
+    const out = run(["--base", base, "--master", "master"], dir);
+    expect(out).toContain("no hunk this branch adds already appears at master");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+});
+
+it("does not compare a data file, where a repeated two-line run is structure rather than a duplicate", () => {
+  // The false positive this cut hit on its own pull: a manifest's `"kind"` / `"job"` pair repeats once
+  // per entry by design, so a consecutive two-line match there says nothing. Removing the skip makes
+  // this case red, which is what keeps the boundary a rule rather than a convenient number.
+  const dir = repo();
+  try {
+    const manifest = [
+      "{",
+      '  "scripts": {',
+      '    "check-one.js": {',
+      '      "kind": "guard",',
+      '      "job": "identity",',
+      '      "covers": "one"',
+      "    },",
+      '    "check-two.js": {',
+      '      "kind": "guard",',
+      '      "job": "identity",',
+      '      "covers": "two"',
+      "    }",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+    write(dir, "scripts/guard-manifest.json", manifest);
+    const base = commit(dir, "base");
+    git(["checkout", "-q", "-b", "cut"], dir);
+    // The cut appends an entry whose first two lines are the pair already in the file.
+    write(dir, "scripts/guard-manifest.json", manifest.replace('      "covers": "two"\n    }', '      "covers": "two"\n    },\n    "check-three.js": {\n      "kind": "guard",\n      "job": "identity",\n      "covers": "three"\n    }'));
+    commit(dir, "the cut");
+    git(["checkout", "-q", "master"], dir);
+    write(dir, "other.json", "{}\n");
+    commit(dir, "an unrelated commit");
+    git(["checkout", "-q", "cut"], dir);
+
+    const out = run(["--base", base, "--master", "master"], dir);
+    expect(out).toContain("no hunk this branch adds already appears at master");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it("refuses an empty base instead of reporting a pass about a range it never resolved", () => {
+  // A shallow clone makes `git merge-base` exit 1 with nothing on stdout, and a failing command
+  // substitution inside an argument does not stop the script: it was handed an empty base and printed
+  // a pass. A check that compared nothing must not read as a pass.
+  const dir = repo();
+  try {
+    write(dir, "ci.yml", "name: ci\n");
+    commit(dir, "base");
+
+    let stderr = "";
+    let status = 0;
+    try {
+      run(["--base", "", "--master", "master"], dir);
+    } catch (error: any) {
+      stderr = String(error.stderr ?? "");
+      status = Number(error.status ?? 0);
+    }
+    expect(stderr).toContain("CANNOT RUN: no base to compare against");
+    expect(status).toBe(2);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+

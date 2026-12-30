@@ -109,6 +109,21 @@ jobs:
         if: github.event_name == 'push'
         run: git fetch --no-tags origin "+refs/heads/master:refs/remotes/origin/master"
 
+      # A prepared cut is compared against the base it would land on, not the tree it was built on.
+      # A cut that queued for hours can carry a block that landed in between, and git drops the
+      # duplicate only when the block is byte-identical: reword one comment inside it and both copies
+      # survive, which is how #2837's census step arrived a second time. The two refs are the ones
+      # fetched above, so this reads the same range the identity check does - and the head is passed
+      # explicitly because a pull-request checkout is the merge commit, not the cut.
+      - name: A prepared cut adds nothing that already landed on its base
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          node scripts/check-prepared-cut-duplicates.mjs \
+            --head origin/pr-head \
+            --base "$(git merge-base origin/pr-head origin/pr-base)" \
+            --master origin/pr-base
+
       - name: Every commit carries the user's identity and its PR number
         id: identity
         env:
