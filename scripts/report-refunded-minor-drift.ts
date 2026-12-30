@@ -63,10 +63,10 @@
 // WHAT THIS OUTPUT IS FOR, AND THE ONE WAY IT MAKES THINGS WORSE.
 //
 // `writable` is a statement about provenance, not an action. The provenance is `events`, so the log
-// already carries the figure and the column can be rebuilt from the fold without a new event. This
-// pass does not do it - it writes nothing, and a spec asserts that with a db double whose every
-// write throws. Without that sentence, `writable` reads as "this run writes it", which is the
-// opposite of true.
+// already carries the figure and the column can be rebuilt from the fold without a new event - the
+// mechanism is there, and no script does it (see the list below). This pass does not either: it
+// writes nothing, and a spec asserts that with a db double whose every write throws. Without that
+// sentence, `writable` reads as "this run writes it", which is the opposite of true.
 //
 // The writable line does name the column and the figure it would take - `repair refundSettledMinor
 // to 5000` - because a person has to see the drift before they can decide anything about it. It is a
@@ -80,7 +80,13 @@
 //
 //   - the fold is the account and the column is the claim;
 //   - a hand-written figure is the defect and not the repair;
-//   - the only supported repair is an append that records the money.
+//   - the only supported repair is an append that records money the log does not already carry.
+//
+// That last clause is narrower than it first reads, and the narrowing is the point: on a writable
+// row the log ALREADY carries the figure - that is what `writable` means - so an append written to
+// "repair" one of these rows adds money the fold already counts and pushes the column further
+// behind. The append is for money the account does not have, which is a different row and a
+// different cut.
 //
 // What does not repair these rows, said here so nobody reaches for it:
 //
@@ -89,10 +95,15 @@
 //     this marker;
 //   - `scripts/backfill-refund-settled.js` is a one-time status-rule backfill for markers that are
 //     absent or zero - a row whose status already says "refunded" gets the committed total - and not
-//     a rebuild of the fold.
+//     a rebuild of the fold;
+//   - `scripts/backfill-refund-owed.js` fills an absent marker from a payout ledger row, and only
+//     when it flips a case that has already settled. It fills a blank; it does not compare a marker
+//     against the fold, and it cannot repair a row this report lists as writable.
 //
-// There is no supported rebuild of this column today, and where that is the answer this header says
-// so rather than implying that one of the two scripts will do it.
+// Those are the three scripts that touch this column or the one beside it, checked rather than
+// remembered: two of them write the marker and only ever to fill a blank, and the third repairs the
+// commitment. There is no supported rebuild of this column today, and where that is the answer this
+// header says so rather than implying that one of the three will do it.
 //
 // Nothing runs this. It is manual by design - no `ci.yml` step and no schedule - because a pass that
 // prints drift and writes nothing needs a person to read it, and a schedule would produce a daily
