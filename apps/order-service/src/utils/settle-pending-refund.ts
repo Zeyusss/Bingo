@@ -678,9 +678,17 @@ export type SettleRefundDeps = {
  * the `refundProviderState` column and a wrong arm of it is a buyer told the opposite of what is
  * happening to their money.
  *
- * `null` means no provider was asked and none could be: cash, or a payment with no provider on it.
- * It is not `unknown`, which is a provider that was asked and did not answer - the two read the same
- * only to a writer that never tried.
+ * `none` is a fact about the order and not about a reply: no refund is live for it. Two routes reach
+ * that fact and it is the same fact - a provider answered that it holds no refund, or the payment
+ * method means nothing could be live, which is a cash order returning `not-issued` without asking
+ * anyone (`processRefund.ts:607-610`). The hand-payout sentence is chosen from this value, so a
+ * comment that names who established the fact instead of what the fact says builds that sentence on
+ * the wrong thing.
+ *
+ * `unknown` is a provider that was asked and gave no usable reading, so it may already be sending
+ * this money. `null` is no reading at all: the row predates the column, or nothing has asked yet -
+ * to a reader those are one thing, which is why that row is left silent rather than given a
+ * sentence.
  */
 export const providerStateOnHandOver = (
   answer: RefundIssuedAnswer,
@@ -688,8 +696,10 @@ export const providerStateOnHandOver = (
 ): RefundProviderState | null => {
   // The pre-flight read found a live refund, so the state read below it is the answer.
   if (answer === 'issued') return paidOut;
-  // The provider answered that it holds no refund for this order: nothing is live, and the money is
-  // a person's to send. This is the arm that separates a hand-over from a wait.
+  // Nothing is live for this order, and the money is a person's to send. Either a provider answered
+  // that it holds no refund, or the payment method means nothing could be live - a cash order comes
+  // back `not-issued` from the arm above without anyone being asked, and both routes are the same
+  // fact to the sentence that reads it. This is the arm that separates a hand-over from a wait.
   if (answer === 'not-issued') return 'none';
   // Asked and not answered, either for now or for good; or answered with a refund whose share
   // nothing can attribute to this order. `unknown` is the honest reading and the one that keeps a

@@ -8484,12 +8484,13 @@ export const getRefundsNeedingAttention = async (
           // never fire and a refused check fell through to the stamp's send sentence.
           refundProviderRefusedAt: true,
           refundRefusalKind: true,
-          // What the provider said when this refund was last attempted: `none` is an answer - it
-          // holds no refund, so nothing is live - `unknown` is a question it did not answer, and a
-          // null reading says nobody asked. The queue's hand-payout sentence reads it: "nothing is
-          // live at the provider" and "asked and did not answer" lead a person to different
-          // actions, and paying by hand on the first is safe where on the second it may pay the
-          // buyer twice.
+          // What the provider said when this refund was last attempted, or the fact that nothing is
+          // live without a provider being asked. `none` says no refund is live for this order - a
+          // provider answered it holds none, or the payment method means nothing could be live -
+          // `unknown` is a question it did not answer, and a null reading says nobody asked yet or
+          // the row predates the column. The queue's hand-payout sentence reads it: "nothing is
+          // live" and "asked and did not answer" lead a person to different actions, and paying by
+          // hand on the first is safe where on the second it may pay the buyer twice.
           refundProviderState: true,
           // Whether a chargeback stands between this row and a hand payout. The
           // screen cannot answer it: a queued refund keeps its status while the

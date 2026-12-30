@@ -73,12 +73,14 @@ export interface RefundQueueRow {
   canConfirmProvider?: boolean | null;
   /**
    * The provider's last reading on this refund, for the hand-payout sentence and nowhere else.
-   * `none` is a reading: the provider answered that it holds no refund, so nothing is live, the
+   * `none` is a fact about the order rather than about a reply: no refund is live for it, whether a
+   * provider answered that it holds none or the payment method means nothing could be live. The
    * money is a person's to send, and a hand payout cannot pay the buyer twice. `unknown` is a
    * provider that was asked and gave no usable reading, so it may already be sending it. `null` is
-   * not a reading at all - it says nobody asked, and those rows keep the plain question. The two
-   * readings lead a person to different actions, which is why the sentence is chosen from this
-   * column and never from `refundNote`, a sentence a person wrote.
+   * no reading at all - the row predates the column, or nothing has asked yet, which are one thing
+   * to a reader - and those rows keep the plain question. The readings lead a person to different
+   * actions, which is why the sentence is chosen from this column and never from `refundNote`, a
+   * sentence a person wrote.
    */
   refundProviderState?: "succeeded" | "inflight" | "none" | "unknown" | null;
   refundPriceMissing?: boolean | null;
@@ -219,12 +221,13 @@ export const settleConfirmText = (
    * second place deciding one fact is how the panel and the row come to disagree.
    *
    * It is read on one arm only - the hand payout. That is the row where a person is deciding whether
-   * to send money themselves, and the readings change what is safe: `none` is the provider saying it
-   * holds no refund, so nothing was sent and a hand payout cannot pay twice; `unknown` is a provider
-   * that was asked and could not be read, so it may already be sending it, and paying again is the
-   * double payment the queue exists to prevent. `null` is neither reading - nobody asked - and that
-   * row keeps the plain question. On every other row the sentence already sends the person to the
-   * provider, and a state that changes nothing there would be a fact printed for its own sake.
+   * to send money themselves, and the readings change what is safe: `none` says no refund is live for
+   * this order, so a hand payout cannot pay twice, whether a provider answered that or the payment
+   * method means nothing could be live; `unknown` is a provider that was asked and could not be read,
+   * so it may already be sending it, and paying again is the double payment the queue exists to
+   * prevent. `null` is neither reading - nobody asked - and that row keeps the plain question. On
+   * every other row the sentence already sends the person to the provider, and a state that changes
+   * nothing there would be a fact printed for its own sake.
    */
   refundProviderState?: "succeeded" | "inflight" | "none" | "unknown" | null,
 ): string =>

@@ -2961,11 +2961,12 @@ describe("the refund queue page", () => {
 
   it("tells a hand payout apart from a provider that was asked and did not answer", () => {
     // The one place `refundProviderState` changes what a person does. On the hand-payout row the
-    // person is deciding whether to send the money themselves: a provider that answered it holds no
-    // refund has nothing live, so paying here cannot pay twice; a provider that was asked and did
-    // not answer may already be sending it, and paying again is the double payment the queue exists
-    // to prevent. Two readings, two instructions, and they are not interchangeable - and a null
-    // reading is a third thing, nobody asked, which keeps the sentence the row always had.
+    // person is deciding whether to send the money themselves: `none` says no refund is live for
+    // this order - a provider answered it holds none, or the payment method means nothing could be
+    // live - so paying here cannot pay twice; a provider that was asked and did not answer may
+    // already be sending it, and paying again is the double payment the queue exists to prevent.
+    // Two readings, two instructions, and they are not interchangeable - and a null reading is a
+    // third thing, nobody asked, which keeps the sentence the row always had.
     const nothingLive = settleConfirmText("manual", "pay_by_hand", null, "none");
     const noAnswer = settleConfirmText("manual", "pay_by_hand", null, "unknown");
     const unknownRow = settleConfirmText("manual", "pay_by_hand", null, null);
