@@ -606,3 +606,24 @@ describe("typecheck-changed-specs", () => {
     removeFixturesDirIfEmpty(own);
     expect(fs.existsSync(own)).toBe(false);
   });
+
+describe("the spec project's module detection", () => {
+  it("keeps the pin the two changed-file instruments depend on", () => {
+    // The pin is load-bearing, not decorative: both instruments override `module` to `esnext`, whose
+    // detection default is `auto`, so without this line a spec with no top-level import is a script
+    // and two changed specs sharing a top-level name collide into one global scope (TS6200, measured
+    // on reopen-refusal-chargeback-lost and reopen-refusal-settled-figure). Removing it reds nothing
+    // by itself - the false red needs a diff that touches two colliding files - so this case is the
+    // only thing that notices the line going away.
+    const config = fs.readFileSync(path.join(__dirname, "../../tests/tsconfig.specs.json"), "utf8");
+    // Comments stripped before the match, or the assertion is satisfiable by prose: replacing the
+    // option with `// "moduleDetection": "force"` would leave this case green while the pin is gone -
+    // and this case is the only thing that notices the line going away. The idiom is the one
+    // scripts/typecheck-changed-tests.js uses for the same reason.
+    const withoutComments = config
+      .split("\n")
+      .filter((line) => !line.trim().startsWith("//"))
+      .join("\n");
+    expect(withoutComments).toMatch(/"moduleDetection"\s*:\s*"force"/);
+  });
+});
