@@ -30,6 +30,7 @@ const {
   MODEL,
   DEFAULT_ROOTS,
   PATCH_HELPERS,
+  MONEY_PRIMITIVES,
 } = require("../../scripts/check-refunded-minor-writes");
 
 const FIXTURES = path.join(__dirname, "fixtures/refunded-minor-writes");
@@ -285,6 +286,44 @@ describe("the refunded-minor census", () => {
     ];
     const dead = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money: extra }] });
     expect(dead.unstatedAppends.some((message: string) => message.includes(":3599") && message.includes("no call to"))).toBe(true);
+  });
+
+  it("runs the pairing only for the primitives the set names, not for every entry that declares a caller", () => {
+    // The gate is `MONEY_PRIMITIVES.has(entry.fn)`, and this header has been wrong twice about which
+    // gate it reads, so the sentence that names it needs a case that moves the set alone.
+    // `refundRecord` is outside the set: it declares `callers`, its append is `cancelOrder`'s, and a
+    // `money` array on it is read by nothing. The same entry with the same pair is silent while the
+    // function is out of the set and reds the moment the set names it - and the two halves are
+    // separable, because a case that moved the declaration and the set together would pass with
+    // either half missing.
+    const entry = entryForFile("apps/order-service/src/controllers/order/orders.ts", "refundRecord");
+    const declared = {
+      ...entry,
+      money: [
+        {
+          at: "apps/order-service/src/controllers/order/orders.ts:refundRecord:1",
+          moves: true,
+          kinds: ["refund_settled"],
+        },
+      ],
+    };
+    // (a) the declaration alone: the pairing does not run for this function, so a pair that would red
+    // inside the gate is not read at all.
+    const outside = scan({ rootDir: REPO_ROOT, realTree: false, allow: [declared] });
+    expect(outside.unstatedAppends).toEqual([]);
+    // (b) the set alone: the same entry, unchanged, is now paired - and its pair names a line no call
+    // to the primitive occupies, which is a finding inside the gate.
+    MONEY_PRIMITIVES.add("refundRecord");
+    try {
+      const inside = scan({ rootDir: REPO_ROOT, realTree: false, allow: [declared] });
+      expect(inside.unstatedAppends).toHaveLength(1);
+      expect(inside.unstatedAppends[0]).toContain("refundRecord");
+      expect(inside.unstatedAppends[0]).toContain("no call to refundRecord is there");
+    } finally {
+      MONEY_PRIMITIVES.delete("refundRecord");
+    }
+    // The set is back as it was found, so the rest of the suite scans the real gate.
+    expect(scan({ rootDir: REPO_ROOT, realTree: false, allow: [declared] }).unstatedAppends).toEqual([]);
   });
 
   it("holds a passthrough's kinds to the append sites, not to the function it sits in", () => {
