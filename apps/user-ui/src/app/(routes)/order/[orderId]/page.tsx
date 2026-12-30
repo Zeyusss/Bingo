@@ -548,7 +548,7 @@ const page = () => {
       // every card order before the request left the browser, and the route that would have taken it
       // never heard of it. The ask is on record either way, and a stamp that fails leaves the screen
       // reading the server's answer below.
-      const stampApplies = canReportDeliveryProblem(order?.status);
+      const stampApplies = canReportDeliveryProblem(order);
       let stamped = false;
       try {
         if (!stampApplies) throw new Error("no stamp on this order");

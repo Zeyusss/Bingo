@@ -153,6 +153,8 @@ it("keeps the ask when only the stamp is refused, and says nothing about the ref
 
 const CARD_SENTENCE = "If our team decides in your favour, the order is cancelled and your payment goes back to your card.";
 const CASH_SENTENCE = "The order will not be marked as received automatically until our team resolves it.";
+const MANUAL_SENTENCE =
+  "If our team decides in your favour, the order is cancelled and the refund is recorded for our team to send.";
 
 it("posts the stamp for a card order, draws the banner and says what a decision does", async () => {
   // The case the page could not reach: a card order completes into `Paid`, and the page's own copy of
@@ -212,6 +214,35 @@ it("keeps the cash sentence and the cash banner", async () => {
     expect(screen.getByText(`You reported a problem with this delivery. ${CASH_SENTENCE}`)).toBeTruthy()
   );
   expect(screen.queryByText(new RegExp(CARD_SENTENCE))).toBeNull();
+});
+
+it("promises the manual refund to a row whose method names no channel", async () => {
+  // A row whose label `channelOf` does not know is accepted by the route and records its refund as
+  // `manual`. The card sentence would name a card that was never charged and the cash sentence would
+  // promise a receipt the row never had, so the third sentence is the only one of the three that is
+  // true for it - and nothing else in this spec renders such a row.
+  const noChannel = { ...deliveredCodOrder(), status: "Paid", paymentMethod: "paid at the door" };
+  queueOrderReads({ data: { order: noChannel } });
+  postMock.mockImplementation((url: string) =>
+    String(url).includes("/help-request")
+      ? Promise.resolve({ data: { helpRequest: { id: "h1", createdAt: new Date().toISOString() } } })
+      : Promise.resolve({ data: { success: true } })
+  );
+
+  render(<OrderPage />);
+  await openThePanel();
+
+  await waitFor(() =>
+    expect(postMock.mock.calls.some(([url]) => String(url).includes("/dispute-delivery/"))).toBe(true)
+  );
+  await waitFor(() =>
+    expect(toast.success).toHaveBeenCalledWith(`Your problem is recorded. ${MANUAL_SENTENCE}`)
+  );
+  await waitFor(() =>
+    expect(screen.getByText(`You reported a problem with this delivery. ${MANUAL_SENTENCE}`)).toBeTruthy()
+  );
+  expect(screen.queryByText(new RegExp(CARD_SENTENCE))).toBeNull();
+  expect(screen.queryByText(new RegExp(CASH_SENTENCE))).toBeNull();
 });
 
 it("draws no banner once a decision has cleared the stamp", async () => {

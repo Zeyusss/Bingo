@@ -20,6 +20,12 @@ jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
 import prisma from "@packages/libs/prisma";
 import { disputeDelivery } from "../../apps/order-service/src/controllers/order/orders";
 import { prismaDouble } from "../helpers/prisma-double";
+import {
+  DELIVERY_DISPUTE_OPEN_STATUSES,
+  DELIVERY_DISPUTE_UNSET_COLUMNS,
+  canReportDeliveryProblem,
+} from "@packages/utils/delivery-dispute";
+import { unset } from "@packages/libs/mongo/unset";
 
 const SCHEMA = {
   orders: [
@@ -182,6 +188,65 @@ describe("the gate still refuses what it is for", () => {
     expect(next).not.toHaveBeenCalled();
     const bodies = (double.rows.notifications ?? []).map((row: any) => String(row.message));
     expect(bodies.some((body: string) => /will not be auto-confirmed while the dispute is open/.test(body))).toBe(true);
+  });
+
+  it("asks the same question in the gate and in the claim, off one list", async () => {
+    // The module exists so the gate and the claim cannot disagree, and a predicate that spells its
+    // own statuses beside the list defeats it silently: the claim reads the list, the gate reads the
+    // literal, and a status added to one of them changes half the route with every case green. So the
+    // predicate's answer is compared to the list's membership for statuses the list does not hold,
+    // and then the route is driven: what the door does is what the list says.
+    for (const status of ["Pending", "Paid", "Cancelled", "Shipped", "Refunded", "Processing"]) {
+      expect(canReportDeliveryProblem({ status })).toBe(DELIVERY_DISPUTE_OPEN_STATUSES.includes(status));
+    }
+    // The list is the two statuses a delivered order can be reported in. A third one here is a
+    // decision about who may report, and it has to be made in the open rather than added quietly.
+    expect([...DELIVERY_DISPUTE_OPEN_STATUSES].sort()).toEqual(["Paid", "Pending"]);
+
+    // The refund half is one list too, and the resolution's claim reads it: a report on a row whose
+    // money is already dealt with opens a dispute that no arm can close.
+    expect(DELIVERY_DISPUTE_UNSET_COLUMNS).toEqual(["refundStatus"]);
+    expect(canReportDeliveryProblem({ status: "Paid", refundStatus: "refunded" })).toBe(false);
+
+    for (const row of [
+      { status: "Pending" },
+      { status: "Paid" },
+      { status: "Cancelled" },
+      { status: "Paid", refundStatus: "refunded" },
+    ]) {
+      double.setRows("orders", [delivered(row)]);
+      const { next } = await report(delivered(row));
+      const accepted = Boolean(storedOrder()?.deliveryDisputedAt) && next.mock.calls.length === 0;
+      expect({ row, accepted }).toEqual({ row, accepted: canReportDeliveryProblem(row) });
+    }
+
+    // And the claim writes the same columns the gate reads. A gate that refuses a refunded row while
+    // the claim would take it is a dispute opened on a row no arm can close, which is the shape this
+    // half exists to prevent - so the claim's own where is read, not assumed.
+    double.setRows("orders", [delivered({ status: "Paid", paymentMethod: "Credit Card" })]);
+    await report(delivered({ status: "Paid", paymentMethod: "Credit Card" }));
+    const claim = double.calls
+      .filter((call) => call.model === "orders" && call.op === "updateMany")
+      .pop();
+    const and = claim?.args?.where?.AND ?? [];
+    for (const column of DELIVERY_DISPUTE_UNSET_COLUMNS) {
+      expect(and).toContainEqual(unset(column));
+    }
+  });
+
+  it("refuses a row whose refund is already recorded, which no dispute on it could be closed", async () => {
+    // The commonest refunded row there is: a card order the provider has settled and refunded. It is
+    // `Paid`, so widening the gate to `Paid` made it reachable, and the resolution's claim requires
+    // `refundStatus` absent on both arms - a dispute opened here would answer 409 on every arm and
+    // leave the buyer's banner up with no way to close it.
+    const { next } = await report(delivered({ status: "Paid", paymentMethod: "Credit Card", refundStatus: "refunded" }));
+
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(String(next.mock.calls[0][0]?.message)).toBe(
+      "This order cannot be reported as a delivery problem."
+    );
+    // Nothing was written: the refusal is before the claim, not a claim that matched nothing.
+    expect(storedOrder()?.deliveryDisputedAt ?? null).toBeNull();
   });
 
   it("refuses a second report on the same order", async () => {

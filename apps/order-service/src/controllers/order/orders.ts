@@ -128,7 +128,11 @@ import {
   handPayoutReference,
 } from "@packages/utils/hand-payout-reference";
 import { CHANNELS, channelOf, isCashOnDelivery as isCashOnDeliveryOrder } from "../../utils/payment-method";
-import { DELIVERY_DISPUTE_OPEN_STATUSES, canReportDeliveryProblem } from "@packages/utils/delivery-dispute";
+import {
+  DELIVERY_DISPUTE_OPEN_STATUSES,
+  DELIVERY_DISPUTE_UNSET_COLUMNS,
+  canReportDeliveryProblem,
+} from "@packages/utils/delivery-dispute";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import {
   caseHoldsTheMoney,
@@ -6561,7 +6565,9 @@ export const resolveDeliveryDispute = async (
             id: orderId,
             deliveryDisputedAt: { not: null },
             AND: [
-              unset("refundStatus"),
+              // From the same list the report route's gate and claim read, so the door that opens a
+              // dispute and the door that closes it cannot ask for different things.
+              ...DELIVERY_DISPUTE_UNSET_COLUMNS.map((column) => unset(column)),
               // The case hold, asked again at the write (row 1470). The read above
               // refuses a held order, and a case that opens between that read and this
               // claim took the money with it: the claim used to match, the order was
@@ -7276,10 +7282,14 @@ export const disputeDelivery = async (
     // kept every card order out); what the method decides is who sends the money back, and that is
     // the resolution's question (`resolveDeliveryDispute`, where the provider arm and the manual
     // arm are one `if` apart). Every other status is a row whose money has moved or whose order has
-    // ended, and reporting one of those would put a second refund path on it. The predicate is the
-    // shared one, because the page asks it before it posts: a copy of this condition in the page is
-    // how a card order came to be refused in the browser by a server that would have taken it.
-    if (!canReportDeliveryProblem(order.status)) {
+    // ended, and reporting one of those would put a second refund path on it. A row whose refund is
+    // already recorded is refused too, and for a reason this door owes the buyer: the resolution's
+    // claim requires `refundStatus` to be absent on both of its arms, so a dispute opened on such a
+    // row can never be closed - every arm answers 409 and the banner stays up for good. The
+    // predicate is the shared one, because the page asks it before it posts: a copy of this
+    // condition in the page is how a card order came to be refused in the browser by a server that
+    // would have taken it.
+    if (!canReportDeliveryProblem(order)) {
       return next(new ValidationError("This order cannot be reported as a delivery problem."));
     }
     if (order.deliveryDisputedAt) {
@@ -7287,13 +7297,19 @@ export const disputeDelivery = async (
     }
 
     // The claim carries the same two statuses as the gate: a card order is `Paid`, and a claim that
-    // still demanded `Pending` would refuse every one of them after the gate had let it through.
+    // still demanded `Pending` would refuse every one of them after the gate had let it through. It
+    // carries the same unset columns too, from the same list the resolution claims on: the gate
+    // refuses a row whose refund is recorded, and this is the write that would otherwise open a
+    // dispute on one.
     const claimed = await prisma.orders.updateMany({
       where: {
         id: orderId,
         status: { in: DELIVERY_DISPUTE_OPEN_STATUSES },
         deliveryStatus: "Delivered",
-        AND: [unset("deliveryDisputedAt")],
+        AND: [
+          unset("deliveryDisputedAt"),
+          ...DELIVERY_DISPUTE_UNSET_COLUMNS.map((column) => unset(column)),
+        ],
       },
       data: {
         deliveryDisputedAt: new Date(),
