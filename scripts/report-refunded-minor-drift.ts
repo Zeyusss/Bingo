@@ -60,6 +60,45 @@
 // would be a refresh, a decision, or a figure the order's own ceiling explains. This script writes
 // nothing, and a spec asserts that with a db double whose update and updateMany throw.
 //
+// WHAT THIS OUTPUT IS FOR, AND THE ONE WAY IT MAKES THINGS WORSE.
+//
+// `writable` is a statement about provenance, not an action. The provenance is `events`, so the log
+// already carries the figure and the column can be rebuilt from the fold without a new event. This
+// pass does not do it - it writes nothing, and a spec asserts that with a db double whose every
+// write throws. Without that sentence, `writable` reads as "this run writes it", which is the
+// opposite of true.
+//
+// The writable line does name the column and the figure it would take - `repair refundSettledMinor
+// to 5000` - because a person has to see the drift before they can decide anything about it. It is a
+// proposal for a repair and not a value to type into anything: the figure is the fold's, and a
+// figure a person types is a claim the log does not carry.
+//
+// That is the limit of this output, and the reason this header exists: a person reads the read-only
+// set, sees the column says 12000 where the log says 10000, and writes 10000 into the column by
+// hand. The column then carries a figure no append describes - the defect this pass was built to
+// find, created by this pass's own output. So three sentences, and they are the rule, not a note:
+//
+//   - the fold is the account and the column is the claim;
+//   - a hand-written figure is the defect and not the repair;
+//   - the only supported repair is an append that records the money.
+//
+// What does not repair these rows, said here so nobody reaches for it:
+//
+//   - `scripts/repair-refunded-minor.js` repairs the commitment column, `refundedMinor`. Its own
+//     header says it does not touch `refundSettledMinor`, and its population is the commitment, not
+//     this marker;
+//   - `scripts/backfill-refund-settled.js` is a one-time status-rule backfill for markers that are
+//     absent or zero - a row whose status already says "refunded" gets the committed total - and not
+//     a rebuild of the fold.
+//
+// There is no supported rebuild of this column today, and where that is the answer this header says
+// so rather than implying that one of the two scripts will do it.
+//
+// Nothing runs this. It is manual by design - no `ci.yml` step and no schedule - because a pass that
+// prints drift and writes nothing needs a person to read it, and a schedule would produce a daily
+// artefact nobody opens. Nobody should wait for a run that is not coming. There is no `--json`
+// either, until someone wants to diff two runs; that day it is one flag, not a redesign.
+//
 // Exit 0 whatever it finds - this is a report, not a gate. It exits non-zero only when the pass
 // could not run at all, because a crash is not a report.
 import prisma from "@packages/libs/prisma";
