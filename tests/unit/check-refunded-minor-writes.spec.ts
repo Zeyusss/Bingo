@@ -429,6 +429,37 @@ describe("the refunded-minor census", () => {
     expect(result.unstatedAppends[0]).toContain("gives no reason of its own");
   });
 
+  // The escape's blast radius. `other` excuses one thing - a reservation at a function that also
+  // appends a settlement - and nothing else: a kind the function does not write still reds, and a
+  // declaration that disagrees with its own call still reds, whatever the reason says. Both guards
+  // read as incidental conditions beside a reason field, so a later cut that adds `&& !pair.other`
+  // to either of them would make the escape do what its name suggests and nothing would notice.
+  it("refuses a kind the function does not write, whatever the `other` reason says", () => {
+    const { site, entry } = otherPair({
+      kinds: ["refund_settled", "refund_committed"],
+      other:
+        "The settlement this pair excuses is the refund_settled entry withReservation writes for the buyer's notice, not a movement of this write.",
+    });
+    const result = run("other-reason", { allow: [entry] });
+    expect(result.unstatedAppends).toHaveLength(1);
+    expect(result.unstatedAppends[0]).toContain(site);
+    expect(result.unstatedAppends[0]).toContain("refund_committed");
+    expect(result.unstatedAppends[0]).toContain("A kind the entry names that the site does not write");
+  });
+
+  it("refuses a declaration that disagrees with its own call, whatever the `other` reason says", () => {
+    const { site, entry } = otherPair({
+      moves: true,
+      other:
+        "The settlement this pair excuses is the refund_settled entry withReservation writes for the buyer's notice, not a movement of this write.",
+    });
+    const result = run("other-reason", { allow: [entry] });
+    expect(result.unstatedAppends).toHaveLength(1);
+    expect(result.unstatedAppends[0]).toContain(site);
+    expect(result.unstatedAppends[0]).toContain("that call passes");
+    expect(result.unstatedAppends[0]).toContain("The key is the call site");
+  });
+
   it("reports a primitive that decides whether money moved and declares no movement for a site", () => {
     const entry = entryForFile("apps/order-service/src/utils/order-refund-record.ts", "recordRefundedMinor");
     const money = entry.money.filter((pair: any) => !pair.at.endsWith("withRefundedMinor:2058"));
