@@ -286,6 +286,36 @@ describe("a seller row this build cannot read", () => {
     db.sellers.findMany.mockReset();
   });
 
+  it("still reaches the handler when the database cannot be reached", async () => {
+    // The rule at `seller.ts:642-643`, pinned by a case instead of by the comment that states it:
+    // "a database that cannot be reached must keep reaching the handler as the 500 it is". A
+    // connection failure is Prisma's own error and carries a Prisma client name, so it passes the
+    // ownership gate - what keeps it out of the refusal is the message, which is about the server
+    // and names neither this field nor this enum. Without this case, an arm that treated any
+    // client error as an unreadable row would tell every seller whose database blinked that their
+    // verification record needs correcting, and nothing in the file would notice.
+    const unreachable: any = new Error(
+      "\nInvalid `prisma.sellers.findMany()` invocation:\n\n\nCan't reach database server at `localhost:27017`\n\nPlease make sure your database server is running at `localhost:27017`.",
+    );
+    unreachable.name = "PrismaClientInitializationError";
+    let calls = 0;
+    db.sellers.findMany.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) throw unreachable;
+      return [sellerRow];
+    });
+    compare.mockResolvedValue(true);
+
+    const { res, next } = await run("seller@example.test", "Correct1!");
+
+    expect(res.status).not.toHaveBeenCalledWith(409);
+    expect(next).toHaveBeenCalledWith(unreachable);
+    // The narrow read is what makes the difference observable: a guard that recognised this error
+    // would answer by name instead of throwing.
+    expect(calls).toBe(1);
+    db.sellers.findMany.mockReset();
+  });
+
   it("keeps the identity gate: prose quoting the enum, outside a Prisma error, still escapes", async () => {
     // The gate that makes the phrase tests safe, and the one this cut widened - from one error name
     // to any Prisma client error or a P2023 code. A guard that accepted the phrase from anything
