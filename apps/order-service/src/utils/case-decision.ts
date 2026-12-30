@@ -573,7 +573,10 @@ export const ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE =
  * order the person is acting on carries an open case.
  *
  * Every route that refuses this mark reads this, and so does the queue row that lists it, so a person
- * meets one vocabulary at both surfaces instead of a screen and a route that disagree. The choice is
+ * meets one vocabulary at both surfaces instead of a screen and a route that disagree. The case is an
+ * argument rather than something this reads off an order, because the caller is the only thing that
+ * knows which case it means: a route acts on an order and passes that order's case, and the queue row
+ * passes the case it resolved for the payment, which can sit on a different order. The choice is
  * not cosmetic: the longer sentence's exit is "clear the unattributed refund on the order's case", and
  * on an order with no open case that door does not exist - which is what a live row proved, a card
  * telling a person to clear a mark on a case the payment did not have.
@@ -585,10 +588,22 @@ export const ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE =
  * drifted payment's row is built from, and whether any of them can carry the clear - belongs to the
  * queue row that asks it, and is answered there.
  */
-export const orderRefundUnattributedMessage = (
-  order: { openCaseId?: string | null } | null | undefined,
-): string =>
-  order?.openCaseId ? ORDER_REFUND_UNATTRIBUTED_MESSAGE : ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE;
+/**
+ * The same state on a payment whose cases are more than one.
+ *
+ * A drifted payment is one fact about a payment, and a payment can carry several orders - which is
+ * why its row is built from a representative at all. Two of those orders can each carry an open
+ * case, and then the row has a real choice to make and no ground to make it on: either case would
+ * clear the same payment-level mark, and the figure a person types is priced against the order the
+ * case belongs to, so the two doors lead to different arithmetic. Picking one by id order would be a
+ * page guessing about money, so this says the state instead and leaves the choice where it belongs,
+ * with the person who knows which order the money is about.
+ */
+export const ORDER_REFUND_UNATTRIBUTED_MESSAGE_SEVERAL_CASES =
+  "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. More than one order on this payment carries an open case, so clear the unattributed refund on the order the refund belongs to, or settle it at the payment provider.";
+
+export const orderRefundUnattributedMessage = (openCaseId?: string | null): string =>
+  openCaseId ? ORDER_REFUND_UNATTRIBUTED_MESSAGE : ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE;
 
 
 /**
@@ -1236,7 +1251,7 @@ export const settleManualRefund = async (input: {
       // which is the part a person reads.
       refusal = {
         reason: "order_refund_unattributed",
-        message: orderRefundUnattributedMessage(fresh),
+        message: orderRefundUnattributedMessage(fresh?.openCaseId),
       };
       return;
     }
@@ -2333,7 +2348,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
         ok: false,
         code: 409,
         reason: "order_refund_blocked",
-        message: orderRefundUnattributedMessage(order),
+        message: orderRefundUnattributedMessage(order.openCaseId),
       };
     }
     const blocked =

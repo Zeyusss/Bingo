@@ -49,6 +49,15 @@ export interface RefundQueueRow {
    */
   openCaseId?: string | null;
   /**
+   * The order the case above belongs to, when the case is not the row's own.
+   *
+   * The clear route prices the figure a person types against the total of the order the case
+   * belongs to, so this is the order the number will be measured against. On a row whose case sits
+   * on a sibling order of the same payment the two differ, and a screen that does not name it asks
+   * a person to type against a figure it never shows them. Null when there is no case at all.
+   */
+  openCaseOrderNumber?: string | null;
+  /**
    * When the case sweep first saw this case decided, past its payout deadline, with no
    * payout recorded - null while a person is still inside the day.
    *

@@ -58,9 +58,9 @@ const caplessRow = {
   shop: { id: "s1", name: "Cairo Crafts" },
 };
 
-const renderPage = async () => {
+const renderPage = async (row: Record<string, unknown> = caplessRow) => {
   get.mockResolvedValue({
-    data: { success: true, orders: [caplessRow], total: 1, totalPages: 1, currentPage: 1 },
+    data: { success: true, orders: [row], total: 1, totalPages: 1, currentPage: 1 },
   });
   post.mockResolvedValue({ data: { cleared: true, amountMinor: 0, refundedMinor: 0, refundOwedMinor: 25000 } });
 
@@ -83,6 +83,28 @@ it("defines the conversion once, in its own module", () => {
   const queueModule = require("../../apps/admin-ui/src/utils/refund-queue");
   expect(queueModule.refundOwedMinorFromEgp).toBeUndefined();
   expect(typeof refundOwedMinorFromEgp).toBe("function");
+});
+
+it("names the order the figure will be measured against when the case is not the row's own", async () => {
+  // The clear route prices the figure against the total of the order its case belongs to, so on a
+  // row whose case sits on a sibling order of the same payment the person is typing against a
+  // figure this row never shows them. Naming that order is what turns the route's "more than this
+  // order can still owe" refusal into something a person can check.
+  await renderPage({ ...caplessRow, openCaseOrderNumber: "ORD-1013" });
+
+  const named = document.querySelector("[data-record-owed-order]") as HTMLElement;
+  expect(named).toBeTruthy();
+  expect(named.textContent).toContain("ORD-1013");
+  // It sits inside the control, beside the field it qualifies, rather than anywhere on the row.
+  expect(named.closest("[data-record-owed]")).toBeTruthy();
+});
+
+it("names no second order when the case is the row's own", async () => {
+  // The same control on the ordinary row: one order, already named by the row itself, and a line
+  // repeating it would be the row saying one fact twice.
+  await renderPage();
+
+  expect(document.querySelector("[data-record-owed-order]")).toBeNull();
 });
 
 it("refuses a blank amount in the page, and sends nothing", async () => {

@@ -218,6 +218,18 @@ const RefundsTable = ({
                       data-record-owed
                       className="mt-1 flex flex-col items-stretch gap-2 lg:items-end xl:flex-row xl:items-end xl:justify-end"
                     >
+                      {row.openCaseOrderNumber ? (
+                        // Named on the row rather than left to the case id: the route prices this
+                        // figure against that order's total, so a figure refused as too large is
+                        // refused against an order the person can see. Without it the same refusal
+                        // reads as the row arguing with itself.
+                        <span
+                          data-record-owed-order
+                          className="text-[11px] font-normal text-gray-600 lg:text-right"
+                        >
+                          Record what belongs to {row.openCaseOrderNumber}
+                        </span>
+                      ) : null}
                       <label className="flex flex-col gap-0.5 text-[11px] font-normal text-gray-600">
                         Amount owed (EGP)
                         <input

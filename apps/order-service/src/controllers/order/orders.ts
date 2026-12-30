@@ -21,7 +21,10 @@ import {
 import { cancelledAfterPaymentStampWhere } from "../../utils/cancelled-after-payment";
 import { refundOnRecordRefusal } from "../../utils/order-cancel-refund-on-record";
 import { refundPromiseKey } from "@packages/utils/refund-promise-key";
-import { orderRefundUnattributedMessage } from "../../utils/case-decision";
+import {
+  ORDER_REFUND_UNATTRIBUTED_MESSAGE_SEVERAL_CASES,
+  orderRefundUnattributedMessage,
+} from "../../utils/case-decision";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { appendCloseRefundUnverifiedIn, hasProviderRefundRefusal, refundUnverifiedTransition } from "../../utils/order-refund-record";
 import { refundableFrom } from "../../utils/settle-pending-refund";
@@ -8240,23 +8243,53 @@ export const getRefundsNeedingAttention = async (
     // only the order column. Where both speak for the same payment the payment-level row wins and
     // the order arm excludes that payment, so one drift cannot be counted twice - once through the
     // payment and once per stamped order - which is the double count this split has to avoid.
-    const driftedPaymentRepresentativeOrderIds = driftedPaymentIntentIds.length
-      ? [
-          ...(
-            await prisma.orders.findMany({
-              where: { paymentIntentId: { in: driftedPaymentIntentIds }, isDeleted: false },
-              select: { id: true, paymentIntentId: true },
-              orderBy: { id: "asc" },
-            })
-          )
-            .filter((row: any) => row?.id && !refusedOrderIds.includes(row.id))
-            .reduce((one: Map<string, string>, row: any) => {
-              if (!one.has(row.paymentIntentId)) one.set(row.paymentIntentId, row.id);
-              return one;
-            }, new Map<string, string>())
-            .values(),
-        ]
+    const driftedPaymentOrders = driftedPaymentIntentIds.length
+      ? (
+          await prisma.orders.findMany({
+            where: { paymentIntentId: { in: driftedPaymentIntentIds }, isDeleted: false },
+            // The case is read here, on the same rows that pick the representative, because the
+            // clear control needs one and the representative is not where it has to live. A
+            // drifted payment is one fact about the payment, and the case a person records the
+            // figure on can sit on any order of it - the clear route derives its order from the
+            // case and asks the drift of the payment, so a sibling's case passes every guard.
+            select: { id: true, paymentIntentId: true, openCaseId: true, orderNumber: true },
+            orderBy: { id: "asc" },
+          })
+        ).filter((row: any) => row?.id && !refusedOrderIds.includes(row.id))
       : [];
+    const driftedPaymentRepresentativeOrderIds = [
+      ...driftedPaymentOrders
+        .reduce((one: Map<string, string>, row: any) => {
+          if (!one.has(row.paymentIntentId)) one.set(row.paymentIntentId, row.id);
+          return one;
+        }, new Map<string, string>())
+        .values(),
+    ];
+    // The cases a drifted payment's row can record a figure on, wherever on the payment they sit.
+    // The row is built from the representative order and the case does not have to be that
+    // order's: the clear route derives its order from the case and asks the drift of the payment,
+    // so a sibling's case passes every guard. What the representative still decides is what the
+    // row displays; it stops deciding whether the one action that ends the state is offered.
+    //
+    // Every distinct case, not the first one. Two orders on one payment can each carry an open
+    // case, and then the row has a choice it has no ground to make - both cases clear the same
+    // payment-level mark, and the figure a person types is priced against the order its case
+    // belongs to, so the two doors lead to different arithmetic. The row says that state rather
+    // than picking by id order.
+    const casesOnDriftedPayment = new Map<
+      string,
+      { caseId: string; orderNumber: string | null }[]
+    >();
+    for (const row of driftedPaymentOrders as any[]) {
+      const key = String(row?.paymentIntentId ?? "");
+      if (!key || !row?.openCaseId) continue;
+      const list = casesOnDriftedPayment.get(key) ?? [];
+      const caseId = String(row.openCaseId);
+      if (!list.some((one) => one.caseId === caseId)) {
+        list.push({ caseId, orderNumber: row.orderNumber ? String(row.orderNumber) : null });
+        casesOnDriftedPayment.set(key, list);
+      }
+    }
     const where = {
       // A plain false. Prisma cannot express "no value there" for this field: it
       // is required in the schema, so `isSet: false` is refused at runtime, and
@@ -8644,6 +8677,27 @@ export const getRefundsNeedingAttention = async (
           !providerRefused &&
           !providerRefusedCheck &&
           hasRefundProviderToConfirm(order.paymentMethod, paymentIntentId);
+        // One fact, read once, used by the control and by the sentence that explains it. The
+        // order's own case first, because that is the order the row displays; a case elsewhere on
+        // the payment when it has none, because that is still the door that ends this state - and
+        // only when the payment carries exactly one, because two of them are a choice this row
+        // cannot make. The order number travels with the case and not with the row: the figure a
+        // person types is bounded by the total of the order the case belongs to, so the screen has
+        // to name the order it will be measured against, or the refusal is a number with no order
+        // in it.
+        const casesOnThePayment = casesOnDriftedPayment.get(String(paymentIntentId ?? "")) ?? [];
+        const caseElsewhere = order.openCaseId
+          ? null
+          : casesOnThePayment.length === 1
+            ? casesOnThePayment[0]
+            : null;
+        const rowOpenCaseId = order.openCaseId ?? caseElsewhere?.caseId ?? null;
+        const rowOpenCaseOrderNumber = order.openCaseId
+          ? ((order as any).orderNumber ?? null)
+          : caseElsewhere?.orderNumber ?? null;
+        // The state where the row must not choose: the payment carries more than one case and this
+        // order carries none of them.
+        const paymentCasesAreSeveral = !order.openCaseId && casesOnThePayment.length > 1;
         return {
         ...order,
         handPayoutBlocked: disputeBlock.blocked
@@ -8709,7 +8763,11 @@ export const getRefundsNeedingAttention = async (
         // The control on a capless row posts to the order's open case, and it renders only where
         // that case and the unattributed mark are both there - so the row cannot offer an action
         // the route would refuse with a 404 or a 409.
-        openCaseId: order.openCaseId ?? null,
+        openCaseId: rowOpenCaseId,
+        // The order the case above belongs to, which is the order the clear route will price a
+        // figure against. Null when there is no case to hand over, and the row then offers no
+        // control.
+        openCaseOrderNumber: rowOpenCaseOrderNumber,
         // The row is here because the provider and the record disagree about the money, not because
         // a refund is waiting to be sent. The screen says which, so a person does not pay a row that
         // has to be checked at the provider first.
@@ -8729,7 +8787,11 @@ export const getRefundsNeedingAttention = async (
           // do before paying by hand. And the instruction to clear the mark "on the order's case"
           // is only true where there is a case: `openCaseId` is null on a row whose mark predates
           // one, and that screen does not exist for the person reading the row.
-          driftUnattributed ? orderRefundUnattributedMessage(order) : null,
+          driftUnattributed
+            ? paymentCasesAreSeveral
+              ? ORDER_REFUND_UNATTRIBUTED_MESSAGE_SEVERAL_CASES
+              : orderRefundUnattributedMessage(rowOpenCaseId)
+            : null,
           // Then the provider. One sentence for both refusals, and the row now says which one it
           // was: `refundRefusalKind` carries `refused_check` or `refused_send`, written by the two
           // arms of the cancel door. The sentence is deliberately the same for both - it names the
@@ -9174,7 +9236,7 @@ export const settleManualOrderRefund = async (
       (order as { refundUnattributedAt?: unknown }).refundUnattributedAt ||
       (await driftStampFor(prisma, (order as { paymentIntentId?: string | null }).paymentIntentId))
     ) {
-      return sendApiError(res, 409, orderRefundUnattributedMessage(order));
+      return sendApiError(res, 409, orderRefundUnattributedMessage(order.openCaseId));
     }
 
     // What the provider said, for the log line that records the hand payout: a
@@ -9200,7 +9262,7 @@ export const settleManualOrderRefund = async (
       // the two would be paid over on the one route whose whole purpose is to stop a second payout.
       // The case route reads tx.payment_drifts inside its own transaction; this is that shape.
       if (await driftStampFor(tx, (order as { paymentIntentId?: string | null }).paymentIntentId)) {
-        disputeInside = orderRefundUnattributedMessage(order);
+        disputeInside = orderRefundUnattributedMessage(order.openCaseId);
         return true;
       }
       const blocked = handPayoutBlockedByDispute(fresh ?? {});

@@ -102,6 +102,7 @@ import { netRevenueOf, refundStillOwedMinor } from "@packages/utils/order-status
 import { refundAlreadyIssued, refundStateAtProvider } from "../../apps/order-service/src/utils/processRefund";
 import {
   ORDER_REFUND_UNATTRIBUTED_MESSAGE,
+  ORDER_REFUND_UNATTRIBUTED_MESSAGE_SEVERAL_CASES,
   ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE,
 } from "../../apps/order-service/src/utils/case-decision";
 import { PROVIDER_REFUSED_REFUND_OPERATOR_LINE } from "@packages/utils/operator-refund-copy";
@@ -1865,6 +1866,90 @@ describe("which queue rows a person can settle", () => {
     // can catch it; only this one can, and without it a revert of the wording is invisible here.
     expect(row.providerCheckNote).toContain("no open case");
     expect(row.openCaseId).toBeNull();
+  });
+
+  it("hands over a case from another order on the payment, and names the order it belongs to", async () => {
+    // The row is built from the payment's representative order, and the case does not have to be
+    // that order's. The clear route derives its order from the case and asks the drift of the
+    // payment, so a sibling's case passes every guard on the route - and before this the queue
+    // offered no control on exactly the rows the route would have accepted. What the row must also
+    // carry is the order the case belongs to, because that is the order the route prices a figure
+    // against, and a screen that does not name it asks a person to type against a figure it never
+    // shows them.
+    db.payment_drifts.findMany
+      .mockImplementationOnce(() => Promise.resolve([{ paymentIntentId: "pi-drifted" }]))
+      .mockImplementationOnce(() => Promise.resolve([{ paymentIntentId: "pi-drifted" }]));
+    db.order_cases.findMany.mockResolvedValue([]);
+    db.orders.findMany
+      .mockImplementationOnce(() =>
+        Promise.resolve([
+          // The representative, and it carries no case of its own.
+          { id: "order-a", paymentIntentId: "pi-drifted", openCaseId: null, orderNumber: "ORD-1021" },
+          { id: "order-b", paymentIntentId: "pi-drifted", openCaseId: "case-b", orderNumber: "ORD-1013" },
+        ]),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve([
+          queueRow({
+            refundStatus: "manual",
+            paymentIntentId: "pi-drifted",
+            refundUnattributedAt: new Date("2026-12-13T09:00:00Z"),
+            openCaseId: null,
+          }),
+        ]),
+      );
+    db.orders.count.mockResolvedValue(1);
+
+    const row = body(await call()).orders[0];
+
+    // The control's gate, handed the case the route will accept.
+    expect(row.openCaseId).toBe("case-b");
+    // And the order that case belongs to, which is not the row's own.
+    expect(row.openCaseOrderNumber).toBe("ORD-1013");
+    // The sentence follows the same fact: there is a case to clear the mark on, so it names one.
+    expect(row.providerCheckNote).toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE);
+    expect(row.providerCheckNote).not.toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE);
+  });
+
+  it("says so when more than one order on the payment carries a case, instead of picking one", async () => {
+    // Two cases on one payment are two doors to the same mark, and they are not interchangeable:
+    // the clear route prices the figure against the total of the order its case belongs to, so a
+    // row that picked one by id order would be a page guessing about money. The row offers no
+    // control and says the state, which leaves the choice with the person who knows which order
+    // the refund belongs to.
+    db.payment_drifts.findMany
+      .mockImplementationOnce(() => Promise.resolve([{ paymentIntentId: "pi-drifted" }]))
+      .mockImplementationOnce(() => Promise.resolve([{ paymentIntentId: "pi-drifted" }]));
+    db.order_cases.findMany.mockResolvedValue([]);
+    db.orders.findMany
+      .mockImplementationOnce(() =>
+        Promise.resolve([
+          { id: "order-a", paymentIntentId: "pi-drifted", openCaseId: null, orderNumber: "ORD-1021" },
+          { id: "order-b", paymentIntentId: "pi-drifted", openCaseId: "case-b", orderNumber: "ORD-1013" },
+          { id: "order-c", paymentIntentId: "pi-drifted", openCaseId: "case-c", orderNumber: "ORD-1014" },
+        ]),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve([
+          queueRow({
+            refundStatus: "manual",
+            paymentIntentId: "pi-drifted",
+            refundUnattributedAt: new Date("2026-12-13T09:00:00Z"),
+            openCaseId: null,
+          }),
+        ]),
+      );
+    db.orders.count.mockResolvedValue(1);
+
+    const row = body(await call()).orders[0];
+
+    // No control: nothing to hand over that would not be a guess.
+    expect(row.openCaseId).toBeNull();
+    expect(row.openCaseOrderNumber).toBeNull();
+    // And the sentence names the state rather than sending a person to a case it did not pick.
+    expect(row.providerCheckNote).toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE_SEVERAL_CASES);
+    expect(row.providerCheckNote).toContain("More than one order on this payment");
+    expect(row.providerCheckNote).not.toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE);
   });
 
   it("says both sentences when a row carries two of the three facts, action first", async () => {
