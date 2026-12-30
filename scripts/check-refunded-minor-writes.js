@@ -46,12 +46,24 @@
 //        a mapping and this check does not pretend they are; what it proves is that every consumer
 //        is named and every named append site appends.
 //
-//        The callers half runs for the three descriptor writers in `DESCRIPTOR_WRITERS` -
-//        `providerRefundWrite`, `recordRefundedMinor` and the writer itself. An entry outside that
-//        set can declare `callers` and nothing reads the claim: the walk collects call sites only
-//        for a callee in the set, and the dead-entry direction is gated on the entry's function
-//        being in it too. That is a gap in this rule rather than a licence to declare anything, and
-//        it is filed as its own row.
+//        For the primitives whose call decides whether money moved (`MONEY_PRIMITIVES`), a `callers`
+//        entry also carries `money`: one entry per append site saying which way its write went
+//        (`moves: true`, `false`, or "status" when the kind follows the status) and the kinds it
+//        claims, each of which must be logged. An append proves the log heard the write; the pairing proves it heard the right
+//        thing - a site that moved money without a `refund_settled` leaves the fold behind the
+//        column, and a settlement for a write that moved nothing tells the fold money came back that
+//        did not. A function can log two facts and only one of them is this write's, so a pair may
+//        carry `other` with a reason, and the reason is required rather than a flag: it is the
+//        sentence that says which append is which, and a bare flag would let a settlement hide
+//        behind it.
+//
+//        The callers half runs for any entry that declares `callers`, the pairing below included.
+//        `DESCRIPTOR_WRITERS` - `providerRefundWrite`, `recordRefundedMinor` and the writer itself -
+//        gates the two directions that read it: the dead-entry check, and the undeclared call-site
+//        direction, because the walk collects a call site only for a callee in the set. So an entry
+//        outside that set is paired and is exempt from both, which means an unnamed call site at
+//        its function is not a finding either. That is a gap in this rule rather than a licence to
+//        declare anything, and it is filed as its own row.
 //
 // What it cannot see, stated rather than left to be discovered:
 //  - a patch built in one file and spread into a write in another, which needs a resolver this
@@ -175,6 +187,26 @@ const MOVEMENT_KINDS = new Set([
 // site goes through, and its own statement writes the column.
 const DESCRIPTOR_WRITERS = new Set(["providerRefundWrite", "recordRefundedMinor", WRITER]);
 
+// The primitives whose call decides whether money moved, so their `callers` entries must also say,
+// per append site, which way the write went and which kind the caller logs. One name today; a list
+// rather than a condition on the function name, so adding the second is a visible edit.
+//
+// Any entry that declares `callers` enters the branch that runs the pairing, so a primitive added
+// here is paired as soon as its entry names its callers. It is not inert: adding it alone reds the
+// census when it declares no movement and its callers append, which is the check working rather than
+// a trap. `DESCRIPTOR_WRITERS` is not the door to the pairing: it gates the two directions that read
+// it - the dead-entry check, and the undeclared call-site direction, because the walk collects a call
+// site only for a callee in the set. So a name outside the set is still paired and is exempt from
+// both, which means an unnamed call site at its function is not a finding either. A second primitive
+// is added in both places because the set is what those two directions read, not because the pairing
+// needs it.
+//
+// The comparison is against the union of kinds the function appends, not against each arm: a site
+// that loses a kind reds, and a function whose two arms are swapped - the settlement arm logging
+// `refund_committed` and the reservation arm `refund_settled` - stays green with the same pairings,
+// measured. Pairing per arm is a row of its own, not something this check claims.
+const MONEY_PRIMITIVES = new Set(["recordRefundedMinor"]);
+
 // Every statement in the tree that writes the column, with the reason it is not routed. Keyed on the
 // file, the enclosing function and the whole normalised statement, one entry per occurrence, so an
 // edit to any of them makes its entry dead and a second write inside one of these functions is a
@@ -270,6 +302,36 @@ const ALLOW = [
       "apps/order-service/src/utils/case-decision.ts:decideCase",
       "apps/order-service/src/utils/case-refund-reinstated.ts:repriceForClearedLoss",
       "apps/order-service/src/controllers/order/cases.ts:clearUnattributedRefund",
+    ],
+    // Which way each append site's write went, and the kind it logs for it. This is the pairing the
+    // census did not have: an append proves the log heard about the write, and this proves it heard
+    // the right thing. `decideCase` answers from the status, so it carries both kinds - the settled
+    // arm logs `refund_settled` and the not-sent arm `refund_committed`, and a site that stopped
+    // carrying one of them is a finding. The two reservation sites log `refund_committed`, because
+    // `moneyMoved` is absent on their call and `recordRefundedMinor` takes the reservation arm: no
+    // money moved, so a `refund_settled` there would tell the fold money came back that did not.
+    money: [
+      {
+        at: "apps/order-service/src/utils/case-decision.ts:decideCase",
+        moves: "status",
+        kinds: ["refund_committed", "refund_settled"],
+      },
+      {
+        at: "apps/order-service/src/utils/case-refund-reinstated.ts:repriceForClearedLoss",
+        moves: false,
+        kinds: ["refund_committed"],
+      },
+      {
+        at: "apps/order-service/src/controllers/order/cases.ts:clearUnattributedRefund",
+        moves: false,
+        kinds: ["refund_committed"],
+        // The other append in that function, named so it is not mistaken for this write's: the
+        // attribution path logs the marker's own movement with `case-attributed:<caseId>:<amount>`,
+        // which is money the provider already moved and this clear is naming, not money this write
+        // added to the column.
+        other:
+          "The attribution arm logs the marker's own movement with case-attributed:<caseId>:<amount>; that is money the provider already moved and this clear is naming, not money the reservation added.",
+      },
     ],
     stmt: "const written = await input.tx.orders.updateMany({ where: { id: input.orderId, ...(unset ? { OR: [{ refundedMinor: null }, { refundedMinor: { isSet: false } }] } : { refundedMinor: alreadyRefunded }), // The marker, pinned to the figure this transaction read, on EVERY path that reaches this // write. It is not conditional on this write carrying the marker, and an earlier version of // this comment said it was: every path here prices its committed figure from // `fresh?.refundSettledMinor` - `committedRefundDelta`'s `settledBeforeMinor` on the // moneyMoved arm, `reservationDelta`'s `movedMinor` on the other - so a marker that rose in // the window makes both figures stale, whether or not the marker itself is written. Measured // on the pending-decision shape (`moneyMoved: true, moneySettled: false`) with the marker // raised 0 to 20000 inside the window: unpinned, the call answers ok and 5000 of committed // money is never counted. // // A top-level AND beside the OR above, not inside it: `sameNumberAsRead` answers an absent // marker with its own `{ OR: [...] }`, and a second top-level OR key would replace the first // rather than merge with it - the committed-figure arm would disappear on exactly the rows // whose marker is null, which are the ones this pin exists for. That composition is carried // by the \"keeps the committed-figure arm\" case, not by this paragraph. AND: [sameNumberAsRead(\"refundSettledMinor\", fresh?.refundSettledMinor)], // No id clause: the claim is decided above, from the row this transaction read. }, data: { // An increment, never an assignment: it can only add to what the order has // already refunded, whoever else is writing. refundedMinor: unset ? committedMinor : { increment: committedMinor }, // The settled marker rides this same guarded write, under this same condition: a // refund that moved and a refund that was only committed differ by this field and // by nothing else, so writing them apart is how they drift. ...((input.moneySettled ?? input.moneyMoved) ? settledMarkerFor({ currentMarker: fresh?.refundSettledMinor ?? null, statusBefore: fresh?.refundStatus ?? null, amountMovedMinor: input.amountMinor, committedTotalAfterMinor: alreadyRefunded + committedMinor, now: new Date(), refundIds: input.refundId ? [input.refundId] : undefined, }).data : {}), updatedAt: new Date(), }, });",
     reason:
@@ -885,6 +947,65 @@ function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW, realTree = 
         );
         continue;
       }
+      // The pairing: for a primitive whose call decides whether money moved, every append site says
+      // which way it went and which kind it logs. The kind is checked against the kinds the function
+      // actually appends, and the movement against `refund_settled`, which is the one kind that says
+      // money came back.
+      if (MONEY_PRIMITIVES.has(entry.fn)) {
+        const money = Array.isArray(entry.money) ? entry.money : [];
+        const named = new Set(money.map((pair) => String(pair.at)));
+        const missing = appendsAt.filter((site) => !named.has(String(site)));
+        if (money.length === 0 || missing.length) {
+          unstatedAppends.push(
+            `${where} decides whether money moved and declares no movement for ${missing.length ? missing.join(", ") : "any append site"}. Each append site says whether its write moved money and which kind it logs, because an append proves the log heard the write and this proves it heard the right thing.`
+          );
+          continue;
+        }
+        let broke = false;
+        for (const pair of money) {
+          const [pairFile, pairFn] = String(pair.at).split(":");
+          const shape = shapeFor(pairFile, pairFn);
+          const kinds = shape?.kinds ?? [];
+          const wanted = Array.isArray(pair.kinds) ? pair.kinds : [];
+          const absent = wanted.filter((kind) => !kinds.includes(kind));
+          if (absent.length) {
+            unstatedAppends.push(
+              `${where} declares ${pair.at} logs ${absent.join(", ")} and that function logs ${kinds.length ? kinds.join(", ") : "no refund kind"}. A kind the entry names that the site does not write is a claim the log does not support.`
+            );
+            broke = true;
+            continue;
+          }
+          if (pair.moves === true && !kinds.includes("refund_settled")) {
+            unstatedAppends.push(
+              `${where} declares ${pair.at} moves money and that function appends no refund_settled. Money that moved is the one fact a refund_settled carries, and a write that raises the column without it leaves the fold behind the column.`
+            );
+            broke = true;
+            continue;
+          }
+          if (pair.moves === false && kinds.includes("refund_settled") && !pair.other) {
+            unstatedAppends.push(
+              `${where} declares ${pair.at} a reservation - no money moved - and that function appends refund_settled. A settlement for a write that moved nothing tells the fold money came back that did not.`
+            );
+            broke = true;
+            continue;
+          }
+          if (pair.other && (typeof pair.other !== "string" || pair.other.trim().length < 40)) {
+            unstatedAppends.push(
+              `${where} declares another append at ${pair.at} and gives no reason of its own. A function can log two facts and only one of them is this write's; the sentence is what says which, and a bare flag would let a settlement hide behind it.`
+            );
+            broke = true;
+            continue;
+          }
+          if (pair.moves === "status" && !(kinds.includes("refund_settled") && kinds.includes("refund_committed"))) {
+            unstatedAppends.push(
+              `${where} declares ${pair.at} decides its kind from the status, and that function does not append both refund_settled and refund_committed. One arm of the decision has lost its append.`
+            );
+            broke = true;
+          }
+        }
+        if (broke) continue;
+        declared.money = (declared.money ?? 0) + money.length;
+      }
       declared.callers += 1;
       continue;
     }
@@ -977,7 +1098,8 @@ function report(result, { strict = false, json = false } = {}) {
     if (result.declared) {
       console.log(
         `movements declared: ${result.declared.appends} appends, ${result.declared.callers} with appending callers, ` +
-          `${result.declared.correction} correction(s), ${(result.unstatedAppends ?? []).length} unstated`
+          `${result.declared.correction} correction(s), ${result.declared.money ?? 0} movement pairing(s), ` +
+          `${(result.unstatedAppends ?? []).length} unstated`
       );
     }
     console.log(
@@ -1027,6 +1149,7 @@ module.exports = {
   APPEND_HELPERS,
   MOVEMENT_KINDS,
   DESCRIPTOR_WRITERS,
+  MONEY_PRIMITIVES,
   MODEL,
   WRITE_CALLEES,
   WRITE_KEYS,

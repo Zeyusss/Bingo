@@ -237,9 +237,34 @@ describe("the refunded-minor census", () => {
     expect(result.unstatedAppends[0]).toContain("no append of a refund kind");
   });
 
+  // RM4: the pairing. An append proves the log heard the write; the pairing proves it heard the
+  // right thing - the kind against whether money moved.
+  it("reports a reservation site that declares money moved, because the kind is the fact", () => {
+    const entry = entryForFile("apps/order-service/src/utils/order-refund-record.ts", "recordRefundedMinor");
+    const money = entry.money.map((pair: any) =>
+      pair.at.endsWith("repriceForClearedLoss") ? { ...pair, moves: true } : pair,
+    );
+    const result = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money }] });
+    expect(result.unstatedAppends).toHaveLength(1);
+    expect(result.unstatedAppends[0]).toContain("repriceForClearedLoss");
+    expect(result.unstatedAppends[0]).toContain("moves money and that function appends no refund_settled");
+  });
+
+  it("reports a primitive that decides whether money moved and declares no movement for a site", () => {
+    const entry = entryForFile("apps/order-service/src/utils/order-refund-record.ts", "recordRefundedMinor");
+    const money = entry.money.filter((pair: any) => !pair.at.endsWith("clearUnattributedRefund"));
+    const result = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money }] });
+    expect(result.unstatedAppends).toHaveLength(1);
+    expect(result.unstatedAppends[0]).toContain("clearUnattributedRefund");
+    expect(result.unstatedAppends[0]).toContain("declares no movement");
+  });
+
   it("holds every entry in the real tree to a declaration, and keeps the repair script a correction", () => {
     const result = scan({ rootDir: REPO_ROOT, realTree: true });
     expect(result.unstatedAppends).toEqual([]);
+    // The pairing is declared for every append site of the primitive that decides whether money
+    // moved: one status-driven site and two reservations.
+    expect(result.declared.money).toBe(3);
     // The one site that must not append is declared as the one site that must not append: an entry
     // for it that said `appends` would be the finding, and this is the case that pins the state
     // rather than the count.
