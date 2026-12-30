@@ -61,8 +61,8 @@
       "reason": "Count 11 -> 12 on 21 Dec for the no-intent arm (row 1301): an order that carries no payment intent is refused in its own sentence rather than with the never-taken one, which reported what a provider was never asked. The eleven that were here are unchanged. admin decision and reconciliation sentences; the reader is an operator"
     },
     "apps/order-service/src/controllers/order/reconciliation.ts::closeLostChargeback::phrase": {
-      "count": 8,
-      "reason": "admin decision and reconciliation sentences; the reader is an operator"
+      "count": 9,
+      "reason": "admin decision and reconciliation sentences; the reader is an operator, and the close now refuses a loss smaller than the refund the order still owes (row 3449) instead of cancelling the whole queued refund - one refusal more, for the same reader"
     },
     "apps/order-service/src/controllers/order/withdrawals.ts::adminDecideWithdrawal::phrase": {
       "count": 1,

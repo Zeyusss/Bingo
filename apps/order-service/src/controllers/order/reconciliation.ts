@@ -1016,6 +1016,29 @@ export const closeLostChargeback = async (
       );
     }
 
+    // Row 3449: a loss smaller than the refund this order still owes the buyer is not the whole
+    // story, and the arm below assumes it is. That arm cancels the queued refund and writes "nothing
+    // is sent and nothing is owed" because the bank returned the buyer's money - true when the bank
+    // took all of it, false when it took part. On the smaller loss the write leaves the difference
+    // owed to the buyer with nothing on the order recording it: the refund status goes, the owed
+    // figure goes, and what the buyer is still owed exists only in the two numbers that were just
+    // written away.
+    //
+    // Refused rather than recorded, and the reason is the next row on this list: a remainder left
+    // owed on a row carrying a loss has no exit, because every sweep and every queue that pays a
+    // refund skips a row carrying a loss - `chargebackLossAbsentWhere` in
+    // packages/utils/reconciliation-chargeback.ts, asked by `pendingRefundSweepWhere` and by the
+    // admin queue's own filters. Writing it down would record money nothing can send. The queued
+    // refund has to come down to what the bank took, and then the two figures agree and this close
+    // is the whole story it claims to be.
+    if (abandonedRefund && amountMinor < abandonedRefund.owedMinor) {
+      return sendApiError(
+        res,
+        409,
+        `The bank took ${formatEgp(amountMinor / 100)} and this order still owes the buyer ${formatEgp(abandonedRefund.owedMinor / 100)} in a refund that is queued. Recording the loss now would cancel that whole refund and leave ${formatEgp((abandonedRefund.owedMinor - amountMinor) / 100)} owed to the buyer with nothing on the order saying so. Nothing was changed. The queued refund has to come down to what the bank took before this loss can be recorded, and no screen here can do that yet: it needs a person who can.`,
+      );
+    }
+
     // One conditional write, and the clause is the state this action read: a
     // status change, a second clear or a won dispute that took the stamp off in
     // between makes it match nothing, and the caller is told to reload rather
@@ -1306,8 +1329,10 @@ export const closeLostChargeback = async (
           // reservedRefundHoldMinorForShop reading a live reservation, so the seller's
           // available figure stays reduced for a payout that will never happen.
           //
-          // The refund queue will not pay this row: it excludes a row carrying a loss
-          // (settle-pending-refund.ts:243). The case's own close releases a reservation on
+          // The refund queue will not pay this row: it excludes a row carrying a loss, through
+          // `chargebackLossAbsentWhere` (packages/utils/reconciliation-chargeback.ts) - the rule,
+          // named rather than a line, because the line this cited had drifted off the arithmetic it
+          // claimed to be. The case's own close releases a reservation on
           // the case path instead (case-decision.ts:579), so this close is not the only
           // writer that releases one.
           //

@@ -408,6 +408,43 @@ describe("closing a lost chargeback", () => {
     expect(clearAt).toBeLessThan(closedAt);
   });
 
+  // Row 3449. The drive that found it was 100.00 queued against 50.00 lost: the arm below cancels
+  // the whole queued refund and writes that nothing is owed, which is true only when the bank took
+  // all of it. On a smaller loss the other 50.00 is still the buyer's, and that write leaves it owed
+  // with nothing on the order recording it.
+  it("refuses a loss smaller than the refund the order still owes, instead of cancelling all of it", async () => {
+    refundStateAtProvider.mockResolvedValue("none");
+    const { res, next } = await call(
+      { reason: "Stripe shows the dispute closed as lost", amountMinor: 5000 },
+      lostChargebackOrder({
+        total: 100,
+        refundStatus: "pending",
+        refundOwedMinor: 10000,
+        refundSettledMinor: 0,
+        refundSettledBaseMinor: 0,
+      }),
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(statusOf(res)).toBe(409);
+    // Both figures, and the remainder the write would have written away.
+    expect(refusal(res)).toContain("took 50.00 EGP");
+    expect(refusal(res)).toContain("owes the buyer 100.00 EGP");
+    expect(refusal(res)).toContain("leave 50.00 EGP owed to the buyer");
+    expect(refusal(res)).toContain("Nothing was changed");
+    // And it does not send a person to a control that is not there. The only route that writes
+    // `refundOwedMinor` is the unattributed-refund route, which refuses a queued refund on a
+    // dispute row, and the refunds queue pays a queued refund rather than reducing it - so the
+    // sentence says the refund has to come down and that no screen here can do it yet.
+    expect(refusal(res)).toContain("no screen here can do that yet");
+    expect(refusal(res)).toContain("it needs a person who can");
+    expect(refusal(res)).not.toMatch(/Bring the queued refund down/);
+    // Nothing written at all: no loss, no cancelled refund, no audit row.
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.audit_logs.create).not.toHaveBeenCalled();
+    expect(syncSellerLedgerInTransaction).not.toHaveBeenCalled();
+  });
+
   it("asks the provider about a pending refund and closes when nothing is live, cancelling it", async () => {
     refundStateAtProvider.mockResolvedValue("none");
     const { res } = await call(
