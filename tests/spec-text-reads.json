@@ -607,6 +607,9 @@
     "tests/unit/prisma-client-schema-stamp.spec.ts",
     "tests/unit/typecheck-gate.spec.ts"
   ],
+  "scripts/pr-base-sha.mjs": [
+    "tests/unit/pr-verdict-base.spec.ts"
+  ],
   "scripts/pr-verdict-gate.mjs": [
     "tests/unit/pr-verdict-base.spec.ts"
   ],
