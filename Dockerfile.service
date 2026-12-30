@@ -12,7 +12,10 @@ WORKDIR /repo
 COPY package.json package-lock.json ./
 RUN npm ci --legacy-peer-deps
 COPY . .
-RUN npx prisma generate
+# The stamp records which schema the client was generated from, so a service refuses to start on a
+# client older than prisma/schema.prisma. It is written beside the client, which :22 copies with
+# node_modules, and it has to be written here because this is where the image's client is made.
+RUN npx prisma generate && node scripts/prisma-schema-stamp.js
 RUN npx nx build ${SERVICE} --skip-nx-cache
 
 FROM node:24-alpine

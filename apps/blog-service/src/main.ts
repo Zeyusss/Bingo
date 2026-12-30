@@ -3,6 +3,7 @@ require("dotenv").config({
 });
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
+import { assertPrismaClientMatchesSchema } from "@packages/libs/prisma/client-schema-stamp";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
 // Row 299: REFRESH_TOKEN_SECRET is what the CSRF check verifies with - the token
 // is an HMAC of the refresh session keyed from it - so a service without it
@@ -31,6 +32,11 @@ import { mountHealthRoutes } from "@packages/middleware/health";
 import prisma from "@packages/libs/prisma";
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 import { parseTrustProxy } from "@packages/utils/trust-proxy";
+
+
+// The boot refuses on a client older than prisma/schema.prisma rather than serving until the first
+// write that names a new field and reporting it as an unknown argument (see client-schema-stamp.ts).
+assertPrismaClientMatchesSchema();
 
 const app = express();
 

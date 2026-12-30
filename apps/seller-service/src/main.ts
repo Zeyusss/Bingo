@@ -1,6 +1,7 @@
 require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.env') });
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
+import { assertPrismaClientMatchesSchema } from "@packages/libs/prisma/client-schema-stamp";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
 // Row 299: REFRESH_TOKEN_SECRET is what the CSRF check verifies with, so a
 // service without it would refuse every write it guards. Missing is a boot
@@ -27,6 +28,11 @@ import { parseTrustProxy } from "@packages/utils/trust-proxy";
 import router from "./routes/seller.routes";
 import "./jobs/shop-deletion.job";
 import { applyExpress4Compat } from "@packages/middleware/express4-compat";
+
+
+// The boot refuses on a client older than prisma/schema.prisma rather than serving until the first
+// write that names a new field and reporting it as an unknown argument (see client-schema-stamp.ts).
+assertPrismaClientMatchesSchema();
 
 const app = express();
 

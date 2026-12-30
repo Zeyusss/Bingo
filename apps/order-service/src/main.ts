@@ -2,6 +2,7 @@
 require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.env') });
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
+import { assertPrismaClientMatchesSchema } from "@packages/libs/prisma/client-schema-stamp";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
 // REFRESH_TOKEN_SECRET is what the CSRF check verifies with - the token is an
 // HMAC of the refresh session keyed from it - so a service without it would
@@ -52,6 +53,11 @@ import { parseTrustProxy } from '@packages/utils/trust-proxy';
 // public API URL in production means no link that can work, and that stops boot
 // rather than reaching a buyer as http://localhost:8080.
 assertPublicApiUrlConfigured();
+
+
+// The boot refuses on a client older than prisma/schema.prisma rather than serving until the first
+// write that names a new field and reporting it as an unknown argument (see client-schema-stamp.ts).
+assertPrismaClientMatchesSchema();
 
 const app = express();
 

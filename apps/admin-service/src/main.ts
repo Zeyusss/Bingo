@@ -2,6 +2,7 @@
 require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.env') });
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
+import { assertPrismaClientMatchesSchema } from "@packages/libs/prisma/client-schema-stamp";
 import { parseCorsOrigins } from '@packages/utils/cors-origins';
 import { parseTrustProxy } from "@packages/utils/trust-proxy";
 // Row 299: REFRESH_TOKEN_SECRET is what the CSRF check verifies with, so a
@@ -31,6 +32,11 @@ import { applyExpress4Compat } from "@packages/middleware/express4-compat";
 
 const corsOrigins = parseCorsOrigins(process.env.CORS_ORIGINS);
 
+
+
+// The boot refuses on a client older than prisma/schema.prisma rather than serving until the first
+// write that names a new field and reporting it as an unknown argument (see client-schema-stamp.ts).
+assertPrismaClientMatchesSchema();
 
 const app = express();
 // Nothing was set here before, so Express trusted no proxy and req.ip was always

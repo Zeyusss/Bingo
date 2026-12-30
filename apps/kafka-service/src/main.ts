@@ -1,8 +1,14 @@
 import * as dotenv from "dotenv";
+import { assertPrismaClientMatchesSchema } from "@packages/libs/prisma/client-schema-stamp";
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
 dotenv.config();
 requireEnv("DATABASE_URL", "INTERNAL_SERVICE_TOKEN");
+
+// The boot refuses on a client older than prisma/schema.prisma rather than serving until the first
+// write that names a new field and reporting it as an unknown argument (see client-schema-stamp.ts).
+assertPrismaClientMatchesSchema();
+
 
 import { kafka, kafkaEnabled } from "@packages/libs/kafka";
 import { installGracefulShutdown } from "@packages/libs/lifecycle";

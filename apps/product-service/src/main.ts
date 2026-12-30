@@ -1,6 +1,7 @@
 require('dotenv').config({ path: require('path').resolve(__dirname, '../../../.env') });
 
 import { requireEnv } from "@packages/libs/validation/requireEnv";
+import { assertPrismaClientMatchesSchema } from "@packages/libs/prisma/client-schema-stamp";
 import { parseCorsOrigins } from "@packages/utils/cors-origins";
 import { parseTrustProxy } from "@packages/utils/trust-proxy";
 // REFRESH_TOKEN_SECRET is what the CSRF check verifies with - the token is an
@@ -39,6 +40,11 @@ const swaggerDocument = require('./swagger-output.json');
 // NEXT_PUBLIC_SERVER_URL used to ship http://localhost:8080 in every email, which
 // a buyer discovers by clicking. Boot refuses instead, in production only.
 assertPublicApiUrlConfigured();
+
+
+// The boot refuses on a client older than prisma/schema.prisma rather than serving until the first
+// write that names a new field and reporting it as an unknown argument (see client-schema-stamp.ts).
+assertPrismaClientMatchesSchema();
 
 const app = express();
 
