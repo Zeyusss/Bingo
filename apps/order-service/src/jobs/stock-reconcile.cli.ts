@@ -17,6 +17,9 @@
 // order-lifecycle.job.ts runs hourly on its own.
 import { PrismaClient } from '@prisma/client';
 import { reconcileReservedStock } from '../utils/stock-reconcile';
+import { assertPrismaClientMatchesSchema } from '@packages/libs/prisma/client-schema-stamp';
+
+
 
 const apply = process.argv.includes('--apply');
 
@@ -36,6 +39,11 @@ const maxFixes = (() => {
 })();
 
 const main = async () => {
+  // Coverage is a call, not an import. Every service's main.ts asks this before it builds a client;
+  // this entrypoint builds its own, so without the same line a scheduled repair runs on a client
+  // older than the schema and fails the first write that names a new field - naming the field, not
+  // the cause. First statement in main(), before the client exists.
+  assertPrismaClientMatchesSchema();
   const prisma = new PrismaClient();
   try {
     const result = await reconcileReservedStock({

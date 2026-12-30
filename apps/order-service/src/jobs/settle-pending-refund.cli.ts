@@ -15,6 +15,9 @@
 import { PrismaClient } from '@prisma/client';
 import { PENDING_REFUND_SELECT, refundableFrom, settlePendingRefund } from '../utils/settle-pending-refund';
 import { processRefund, refundAlreadyIssued, refundAtProvider } from '../utils/processRefund';
+import { assertPrismaClientMatchesSchema } from '@packages/libs/prisma/client-schema-stamp';
+
+
 
 type CliDeps = Parameters<typeof settlePendingRefund>[1] & {
   prisma: {
@@ -67,7 +70,12 @@ export const runIds = async (ids: string[], deps: CliDeps): Promise<{ failures: 
   return { failures };
 };
 
-const main = async () => {
+export const main = async () => {
+  // Coverage is a call, not an import. Every service's main.ts asks this before it builds a client;
+  // this entrypoint builds its own, so without the same line a scheduled repair runs on a client
+  // older than the schema and fails the first write that names a new field - naming the field, not
+  // the cause. First statement in main(), before the client exists.
+  assertPrismaClientMatchesSchema();
   const ids = process.argv.slice(2);
   if (ids.length === 0) {
     console.error('Give at least one order id.');
