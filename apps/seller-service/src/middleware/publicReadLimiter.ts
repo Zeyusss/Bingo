@@ -1,4 +1,5 @@
 import { ipKeyGenerator } from "express-rate-limit";
+import { accountRateLimitKey } from "@packages/middleware/accountRateLimitKey";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import { isValidSlug } from "@packages/utils/slug";
 
@@ -166,12 +167,9 @@ export const sellerWriteOptions = (max: number = SELLER_WRITE_MAX) => ({
   store: new RedisRateLimitStore(SELLER_WRITE_STORE),
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req: any) =>
-    req.seller?.id
-      ? `seller:${req.seller.id}`
-      : req.user?.id
-        ? `user:${req.user.id}`
-        : ipKeyGenerator(String(req.ip ?? ""), 56),
+  // The account whichever of `req.user` / `req.seller` the guard populated, with the role in the
+  // key. See `accountRateLimitKey`: reading `req.user` alone keys every seller on their address.
+  keyGenerator: (req: any) => accountRateLimitKey(req),
   message: tooMany("Too many changes. Please wait a minute and try again."),
 });
 
@@ -189,12 +187,9 @@ export const sellerAccountReadOptions = (max: number = SELLER_ACCOUNT_READ_MAX) 
   store: new RedisRateLimitStore(SELLER_ACCOUNT_READ_STORE),
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req: any) =>
-    req.seller?.id
-      ? `seller:${req.seller.id}`
-      : req.user?.id
-        ? `user:${req.user.id}`
-        : ipKeyGenerator(String(req.ip ?? ""), 56),
+  // The account whichever of `req.user` / `req.seller` the guard populated, with the role in the
+  // key. See `accountRateLimitKey`: reading `req.user` alone keys every seller on their address.
+  keyGenerator: (req: any) => accountRateLimitKey(req),
   message: tooMany("Too many requests. Please wait a minute and try again."),
 });
 
@@ -224,8 +219,7 @@ export const sellerReportReviewOptions = (max: number = SELLER_REPORT_REVIEW_MAX
   store: new RedisRateLimitStore(SELLER_REPORT_REVIEW_STORE),
   standardHeaders: true,
   legacyHeaders: false,
-  keyGenerator: (req: any) =>
-    req.seller?.id ? `seller:${req.seller.id}` : ipKeyGenerator(String(req.ip ?? ""), 56),
+  keyGenerator: (req: any) => accountRateLimitKey(req),
   message: tooMany("Too many review reports. Please wait a minute and try again."),
 });
 

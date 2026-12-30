@@ -1,4 +1,5 @@
 import { rateLimit, ipKeyGenerator } from "express-rate-limit";
+import { accountRateLimitKey } from "@packages/middleware/accountRateLimitKey";
 import { RedisRateLimitStore } from "@packages/libs/redis/rate-limit-store";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
 import { requireCsrf } from "@packages/middleware/csrf";
@@ -76,8 +77,11 @@ const anyCsrf = requireCsrf(["user", "seller"]);
      store: new RedisRateLimitStore("message-delete"),
      standardHeaders: true,
      legacyHeaders: false,
-     keyGenerator: (req: any) =>
-       `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+     // The account the guards put on the request, seller or buyer. `req.user` alone is unset for a
+     // seller by construction (`isAuthenticated` writes `req.seller` for that role), so this key fell
+     // to the address for every seller and shared one 30-a-minute bucket between every seller behind
+     // one NAT. `accountRateLimitKey` reads whichever account the guard populated.
+     keyGenerator: (req: any) => accountRateLimitKey(req),
      message: {
        success: false,
        message: "Too many messages withdrawn. Please wait a minute and try again.",

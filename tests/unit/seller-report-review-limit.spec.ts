@@ -31,6 +31,7 @@ import {
   sellerReportReviewOptions,
   sellerWriteOptions,
 } from "../../apps/seller-service/src/middleware/publicReadLimiter";
+import { accountRateLimitKey } from "../../packages/middleware/accountRateLimitKey";
 
 // The store is a Map keyed by the Redis key, which is what makes the per-key arithmetic
 // visible; the counters are cleared between cases.
@@ -205,6 +206,24 @@ it("keys the authorized reads on the account, read out of the store, so one addr
   } finally {
     await app.close();
   }
+});
+
+// The key itself, for the limiters whose route is built inline and cannot be booted here: the chat
+// service's message delete is the one this helper was written for, and `isAuthenticated` puts a
+// seller on `req.seller` and every other role on `req.user`, so a key reading `req.user` alone keys
+// every seller on their address - one bucket per carrier NAT, which is the case a per-account key
+// prevents. The read bucket's own two-sellers case above is the same fact for the seller-service
+// routes, measured through the store.
+it("keys on whichever account the guard populated, and only falls to the address with none", () => {
+  expect(accountRateLimitKey({ seller: { id: "seller-a" }, ip: "203.0.113.7" })).toBe("seller:seller-a");
+  expect(accountRateLimitKey({ user: { id: "buyer-a" }, ip: "203.0.113.7" })).toBe("user:buyer-a");
+  // The role is in the key, not only the id: a user id and a seller id are ObjectIds in the same
+  // format, so `user-<id>` alone would let the two collide on one bucket.
+  expect(accountRateLimitKey({ seller: { id: "same" }, user: { id: "same" }, ip: "203.0.113.7" })).toBe("seller:same");
+  expect(accountRateLimitKey({ user: { id: "same" }, ip: "203.0.113.7" })).toBe("user:same");
+  // No account: the address, so a limiter cannot throw. Unreachable behind the guards, and it has to
+  // stay that way - a fallback, not a bucket for anonymous callers.
+  expect(accountRateLimitKey({ ip: "203.0.113.7" })).toBe("203.0.113.7");
 });
 
 it("takes the write ceiling for writes and the read ceiling for reads", () => {
