@@ -445,6 +445,10 @@ describe("the amount this screen tells a person to hand over", () => {
     // The paragraph states what the order reads and what the exit does, and never claims
     // where the money is: a zero marker cannot prove the buyer has it.
     expect(screen.getByText(/The order reads as refunded, so this case can be closed from here without a hand payout/)).toBeTruthy();
+    // The paragraph's last clause is the one a reader acts on, and it is the one a rewrite would
+    // drop: the exit records a settlement, it does not pay anybody. Asserted from that clause rather
+    // than from the opening, because the opening is what this arm shares with its sibling.
+    expect(screen.getByText(/recording it closes the case as settled, and it pays nobody/)).toBeTruthy();
     expect(screen.queryByText(/the money is already back with the buyer/)).toBeNull();
     // The half that tells this arm from its sibling, asserted rather than left to the clause both
     // arms now share. Both open with "does not record what has already been returned", so a swap of
@@ -471,6 +475,10 @@ describe("the amount this screen tells a person to hand over", () => {
     fireEvent.change(screen.getByLabelText("Note for the case (optional)"), { target: { value: "seen in Stripe" } });
     fireEvent.click(screen.getByText("Close without a hand payout"));
     expect(screen.getByText(/closes the case as settled without a hand payout/)).toBeTruthy();
+    // And the confirmation says the same thing about the money in its own words: the click records a
+    // settlement, and nothing leaves this screen. A close that pays nobody must not read as a payout
+    // once the button is pressed, which is the sentence this holds.
+    expect(screen.getByText(/It does not send any money/)).toBeTruthy();
     expect(screen.queryByText(/you paid/)).toBeNull();
     fireEvent.click(screen.getByText("Yes, close the case"));
     await waitFor(() => expect(postMock).toHaveBeenCalledTimes(1));
