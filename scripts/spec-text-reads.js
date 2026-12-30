@@ -68,7 +68,7 @@ const rel = (p) => {
  * tried because both spellings are in the tree: relative to the spec (`../../scripts/x.mjs`) and
  * relative to the repo root (`scripts/x.mjs`).
  */
-const targetsOf = (specAbs, argument) => {
+const targetsOf = (specAbs, argument, source = "", depth = 3) => {
   const found = new Set();
   const literals = [...argument.matchAll(/["'`]([^"'`$\n]+)["'`]/g)].map((m) => m[1]);
   for (const literal of literals) {
@@ -80,7 +80,71 @@ const targetsOf = (specAbs, argument) => {
       if (r) found.add(r);
     }
   }
+  // A path written down once and used by name is still a path somebody wrote down. Half the reads
+  // this scanner could not resolve are of the shape `const PAGE = path.join(__dirname, "..", "..",
+  // "apps/x/page.tsx")` then `readFileSync(PAGE)`, and a quarter more build it in a local helper
+  // called with a literal (`read("apps/x/page.tsx")`). Both are the same resolution applied to an
+  // expression this function used to ignore, and neither needs a line written in the spec.
+  if (depth === 0 || !source) return [...found];
+  for (const [name, expression] of constantsOf(source)) {
+    if (!new RegExp(`(^|[^\\w$.])${escapeRe(name)}([^\\w$]|$)`).test(argument)) continue;
+    for (const target of targetsOf(specAbs, expression, source, depth - 1)) found.add(target);
+  }
   return [...found];
+};
+
+const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Every `const NAME = <expression>` in a file, cut at the first semicolon outside a bracket. */
+const constantsOf = (source) => {
+  const found = new Map();
+  for (const match of source.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*/g)) {
+    const rest = source.slice(match.index + match[0].length, match.index + match[0].length + 400);
+    let depth = 0;
+    let end = rest.length;
+    for (let i = 0; i < rest.length; i++) {
+      const char = rest[i];
+      if ("([{".includes(char)) depth++;
+      else if (")]}".includes(char)) depth--;
+      else if (char === ";" && depth <= 0) { end = i; break; }
+    }
+    found.set(match[1], rest.slice(0, end));
+  }
+  return found;
+};
+
+/**
+ * The local read helpers: `const read = (p) => readFileSync(join(__dirname, "..", "..", p), "utf8")`.
+ * A call site that passes a literal is resolved by putting that literal where the parameter was.
+ */
+const readHelpersOf = (source) => {
+  const helpers = [];
+  const definitions = /(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*\(([^)]*)\)\s*=>|function\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)\s*\{/g;
+  for (const match of source.matchAll(definitions)) {
+    const name = match[1] ?? match[3];
+    const parameters = (match[2] ?? match[4] ?? "")
+      .split(",")
+      .map((entry) => entry.split(":")[0].trim())
+      .filter(Boolean);
+    if (!name || parameters.length === 0) continue;
+    const bodyStart = match.index + match[0].length;
+    const body = source.slice(bodyStart, bodyStart + 600);
+    const read = /readFileSync\(\s*([\s\S]{0,200}?)\)\s*[,)]/.exec(body);
+    if (!read) continue;
+    const used = parameters.find((parameter) => new RegExp(`(^|[^\\w$.])${escapeRe(parameter)}([^\\w$]|$)`).test(read[1]));
+    if (!used) continue;
+    helpers.push({ name, parameter: used, argument: read[1] });
+  }
+  return helpers;
+};
+
+const callTargetsOf = (specAbs, source, helper) => {
+  const found = new Set();
+  for (const call of source.matchAll(new RegExp(`(^|[^\\w$.])${escapeRe(helper.name)}\\(\\s*(["'\`])([^"'\`$\\n]+)\\2`, "g"))) {
+    const substituted = helper.argument.replace(new RegExp(`(^|[^\\w$.])${escapeRe(helper.parameter)}([^\\w$]|$)`, "g"), `$1"${call[3]}"$2`);
+    for (const target of targetsOf(specAbs, substituted, source, 2)) found.add(target);
+  }
+  return found;
 };
 
 /** Every spec -> file read in the tree, as { file: [specs...] }. */
@@ -94,8 +158,16 @@ const scan = (root = ROOT) => {
   for (const specAbs of files) {
     const source = fs.readFileSync(specAbs, "utf8");
     const spec = rel(specAbs);
-    for (const m of source.matchAll(/readFileSync\(\s*([\s\S]{0,200}?)\)\s*[,)]/g)) {
-      for (const target of targetsOf(specAbs, m[1])) {
+    // `[,;)]`, not `[,)]`: a read that is a whole statement ends `readFileSync(P);`, and the
+    // narrower class never matched it - so a spec whose only read is that shape was invisible to the
+    // scanner rather than unresolved, which is the worse of the two.
+    for (const m of source.matchAll(/readFileSync\(\s*([\s\S]{0,200}?)\)\s*[,;)]/g)) {
+      for (const target of targetsOf(specAbs, m[1], source)) {
+        (map[target] = map[target] || new Set()).add(spec);
+      }
+    }
+    for (const helper of readHelpersOf(source)) {
+      for (const target of callTargetsOf(specAbs, source, helper)) {
         (map[target] = map[target] || new Set()).add(spec);
       }
     }
