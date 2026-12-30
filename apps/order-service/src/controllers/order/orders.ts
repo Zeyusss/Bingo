@@ -7264,11 +7264,14 @@ export const disputeDelivery = async (
     if (disputeDelivery !== "Delivered") {
       return next(new ValidationError("This order has not been delivered yet."));
     }
-    // Row 2561: the predicate the package owns, not a string compare. The page offers cash
-    // by the flag and the column stores whatever the checkout wrote, so "COD" or "cash on
-    // delivery" was refused here while the page accepted it - the buyer's own confirmation
-    // refused a cash order it should have accepted.
-    if (order.status !== "Pending" || !isCashOnDeliveryOrder(order.paymentMethod)) {
+    // The gate is the order's state, and the payment method is irrelevant to it. It used to
+    // refuse anything that was not cash (row 2561, which fixed the spelling of "cash" and left
+    // the method itself in the condition), and that closed the buyer's one route to stopping the
+    // auto-confirm on a card order for a reason the buyer cannot act on. Whether a card or cash
+    // buyer can report a delivery problem does not depend on how they paid: what differs is who
+    // sends the money back, and that is the resolution's question, not this one
+    // (`resolveDeliveryDispute`, where the provider arm and the manual arm are one `if` apart).
+    if (order.status !== "Pending") {
       return next(new ValidationError("This order cannot be reported as a delivery problem."));
     }
     if (order.deliveryDisputedAt) {

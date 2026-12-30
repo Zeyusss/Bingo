@@ -83,7 +83,7 @@ beforeEach(() => {
   jest.clearAllMocks();
 });
 
-describe("the delivery-problem gate accepts every spelling of cash the page offers it for", () => {
+describe("the delivery-problem gate accepts any paid order that has been delivered and is still pending", () => {
   it("accepts a row stored as COD", async () => {
     // The row this cut exists for: the page offers the control, the column says COD.
     const { res, next } = await report(delivered({ paymentMethod: "COD" }));
@@ -111,13 +111,17 @@ describe("the delivery-problem gate accepts every spelling of cash the page offe
 });
 
 describe("the gate still refuses what it is for", () => {
-  it("refuses a card order, because a card dispute is the bank's route and not this one", async () => {
+  it("accepts a card order, because the buyer's route does not depend on how they paid", async () => {
+    // This case used to assert the refusal. The report and the refund are different questions:
+    // this one is "may the buyer stop the auto-confirm", and the answer does not depend on the
+    // method. What the method decides is which arm sends the money back, and that is the
+    // resolution's, asserted in resolve-dispute.spec.ts.
     const { res, next } = await report(delivered({ paymentMethod: "Credit Card" }));
 
-    expect(res.status).not.toHaveBeenCalled();
-    expect(next).toHaveBeenCalledTimes(1);
-    expect(String(next.mock.calls[0][0]?.message)).toMatch(/cannot be reported as a delivery problem/i);
-    expect(storedOrder().deliveryDisputedAt).toBeUndefined();
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(storedOrder().deliveryDisputedAt).toBeInstanceOf(Date);
+    expect(storedOrder().deliveryDisputeNote).toBe("the box was empty");
   });
 
   it("refuses a row that has not been delivered, whatever it was paid with", async () => {

@@ -525,10 +525,11 @@ const page = () => {
         caseUnlockedAt: ask?.caseUnlockedAt ?? null,
       } });
       setHelpForm(null);
-      // The stamp's route refuses anything that is not a pending cash-on-delivery
-      // order (orders.ts:3285), and auto-receive only exists for those, so on a
-      // card order there is no stamp to write and nothing to claim about one.
-      const stampApplies = order?.status === "Pending" && isCashOnDelivery(order?.paymentMethod);
+      // The stamp's route accepts any pending order that has been delivered, whatever the
+      // buyer paid with, so the method is not part of this condition: a card order's help
+      // request writes the same stamp a cash order's does. The ask is on record either way,
+      // and a stamp that fails leaves the screen reading the server's answer below.
+      const stampApplies = order?.status === "Pending";
       let stamped = false;
       try {
         if (!stampApplies) throw new Error("no stamp on this order");

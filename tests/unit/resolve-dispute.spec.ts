@@ -186,6 +186,57 @@ describe("resolveDeliveryDispute", () => {
     expect(String(data.refundNote)).toMatch(/cash on delivery/i);
   });
 
+  it("sends a card order's refund through the provider, and never through the manual arm as well", async () => {
+    // The resolution routes by method, and the two arms are one `if` apart rather than two calls:
+    // a card order takes `processRefund` and the manual arm is not reached at all. That exclusivity
+    // is the no-double-refund guarantee. A rewrite that split the `if` into two statements would
+    // refund a card order once by the provider and once by hand, and the second write is what this
+    // case reads for.
+    mockProcessRefund.mockResolvedValue({ refunded: true, pending: false, message: "issued" });
+    await run("cancel-refund", {
+      ...disputed,
+      status: "Paid",
+      total: 250,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_1",
+    });
+
+    expect(mockProcessRefund).toHaveBeenCalledTimes(1);
+    const writes = refundRecordWrites();
+    expect(writes).toHaveLength(1);
+    expect(writes[0][0].data.refundStatus).toBe("refunded");
+    // Nothing on this row says a person is settling it, because no hand refund was ever asked for.
+    expect(writes.some((call: any[]) => call[0]?.data?.refundStatus === "manual")).toBe(false);
+    expect(
+      db.notifications.create.mock.calls.some((call: any[]) =>
+        /manual settling/i.test(String(call[0]?.data?.title)),
+      ),
+    ).toBe(false);
+  });
+
+  it("puts a row with no payment method recorded on the manual arm, with a person told", async () => {
+    // The report gate accepts any pending delivered order, so a row whose method the checkout never
+    // wrote can open a dispute. Its method is not cash, so the provider arm is the one that runs -
+    // and a refund with no method to send is what the manual arm is for: the provider answers that
+    // it cannot send it, the row records `manual`, and an admin is told to settle it by hand.
+    mockProcessRefund.mockResolvedValue({
+      refunded: false,
+      pending: false,
+      manualReason: "no-provider",
+      message: "No payment to refund.",
+    });
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    await run("cancel-refund", { ...disputed, status: "Paid", total: 250, paymentMethod: undefined });
+
+    expect(mockProcessRefund).toHaveBeenCalledTimes(1);
+    expect(refundRecordData().refundStatus).toBe("manual");
+    expect(
+      db.notifications.create.mock.calls.some((call: any[]) =>
+        /manual settling/i.test(String(call[0]?.data?.title)),
+      ),
+    ).toBe(true);
+  });
+
   it("does not tell the person sending the refund that the cash is with the seller", async () => {
     // The note used to read "Cash on delivery: the cash is with the seller, so the refund has to be
     // sent by hand." The three facts behind it are the method, the shop's own mark that the parcel
