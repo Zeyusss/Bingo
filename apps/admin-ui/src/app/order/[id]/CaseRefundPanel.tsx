@@ -302,6 +302,14 @@ const readMinor = (value: unknown): number | null | undefined => {
 // state that says the figure is not in yet when the bound runs out.
 const SETTLE_POLL = { attempts: 5, delayMs: 300 };
 
+// What the screen says on a row the automatic pass still owns. The figure is settled by that pass
+// within a day, or handed to a person if it cannot be, so the sentence promises the pass and the
+// hand-over rather than a reload (row 4261). The words are chosen from the order's refund status,
+// because that field is what every writer's guard reads: `pending` is the sweep's, `manual` and
+// `manual_pending` are a person's, `refunded` is nobody's.
+const SETTLE_PENDING_SENTENCE =
+  "The payment provider has not confirmed the figure this refund settled at yet. The automatic pass settles it within a day, or hands it to a person if it cannot, and the figure appears here after that.";
+
 // A close this build has no words for. Two writers close a case as settled today - the provider's
 // own refund and a hand payout recorded here - and each has a sentence below. A third writer
 // would have printed its `reason_code` token in the middle of the case log, which is a machine's
@@ -1397,16 +1405,21 @@ export default function CaseRefundPanel({
                       // the status. Say what the order reads and what the exit does, the
                       // same shape closeExit uses.
                       ? "This order does not record what has already been returned on this case, so this screen cannot name a figure and cannot say how much is still owed. The order reads as refunded, so this case can be closed from here without a hand payout: recording it closes the case as settled, and it pays nobody."
-                      : "This order does not record what has already been returned on this case. Check the provider before paying anything by hand. " +
-                        (reopen === null
-                          ? "This screen could not read whether the case can be reopened."
-                          : reopen.available
-                            ? "The way out is to reopen the case with the button below, then decide it again."
-                            // No arm for a case that cannot be reopened: the refusal is stated
-                            // once, in the decided block below, in the route's own words. A
-                            // pointer to it here made the same refusal the third time on one
-                            // screen, in a paragraph that is about the missing figure.
-                            : "")
+                      // Who acts next decides the sentence, and the order's refund status is the
+                      // field every writer's guard reads (row 4261). `manual` and `manual_pending`
+                      // are a person's: a provider refund may still be in flight behind a hand
+                      // payout, so the row says the order does not record what was returned and
+                      // sends the reader to the provider before they pay. `pending` is the sweep's,
+                      // so the row says what the pass does instead of claiming the order recorded
+                      // nothing.
+                      : orderRefundStatus === "manual" || orderRefundStatus === "manual_pending"
+                        ? "This order does not record what has already been returned on this case. Check the provider before paying anything by hand. " +
+                          (reopen === null
+                            ? "This screen could not read whether the case can be reopened."
+                            : reopen.available
+                              ? "The way out is to reopen the case with the button below, then decide it again."
+                              : "")
+                        : SETTLE_PENDING_SENTENCE
                     : partlySettled
                       // Both facts are real on this row, so the sentence says both rather than picking
                       // one: this much of the decision has come back and this much is still owed. Each
@@ -1980,15 +1993,6 @@ export default function CaseRefundPanel({
         {refundNote && (
           <p className="text-sm text-emerald-300 mt-3" role="status">
             {refundNote}
-          </p>
-        )}
-        {/* The re-ask ran out. The refund is recorded and the figure it settled at is not
-            on this read, so the cell above says "Not in yet" rather than "Unprovable":
-            one means ask again, the other means this row can never be priced. */}
-        {figureExpired && (
-          <p className="text-sm text-amber-300 mt-3" role="status">
-            The payment provider has not confirmed the figure this refund settled at yet,
-            so the amount above is not in: reload the page in a moment to see it.
           </p>
         )}
         {partNote && (

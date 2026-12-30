@@ -53,14 +53,24 @@ const openCase = () => ({
 });
 
 // The order as the panel sees it between the decision's response and the provider's
-// confirmation: the case is decided and the order reads pending, with a settle stamp
-// newer than the decision and no settled figure behind it. That is the shape
-// caseHandRefundPrice refuses to price.
-const decidedNotSettled = () => ({
+// confirmation: the case is decided and the order reads pending, with a settle stamp newer
+// than the decision and no base behind it. caseHandRefundPrice refuses to price it, and that
+// refusal is TRANSIENT - a base-less row leaves it by either of two writes:
+//
+//   - the provider's outcome landing as `refunded`, which prices a base-less row outright
+//     (`order-status.ts:992-995`) while the same write nulls the base (`orders.ts:7010`);
+//   - the settle sweep handing the cap to a person, which writes the base beside it
+//     (`settle-pending-refund.ts:1052`).
+//
+// Both are exercised below. Row 4261: this is why the bounded re-ask exists, and why the
+// absence sentence must not print in this state.
+const legacyBaseLessCap = () => ({
   case: {
     id: "case-1",
     status: "decided",
-    refundStatus: "pending",
+    // A hand payout waiting to be recorded: the state that offers the payout and prints the
+    // sentence, and the one a support person actually reads.
+    refundStatus: "manual_pending",
     decisionAmountMinor: 8000,
     decidedAt: DECIDED_AT,
   },
@@ -73,7 +83,7 @@ const decidedNotSettled = () => ({
 // After the provider's confirmation: the decision's cap was written with no settled figure
 // behind it, so the base is zero and the whole decision has moved since it was made.
 const decidedAndSettled = () => ({
-  ...decidedNotSettled(),
+  ...legacyBaseLessCap(),
   refundSettledMinor: 8000,
   refundSettledBaseMinor: 0,
 });
@@ -108,7 +118,7 @@ it("shows the figure once the provider writes it, instead of resting on Unprovab
     // Mount, then the read the panel makes straight after the decision, then the one
     // that arrives after the marker lands.
     if (reads === 1) return Promise.resolve({ data: { case: openCase(), refundSettledMinor: null, refundSettledBaseMinor: null } });
-    if (reads === 2) return Promise.resolve({ data: decidedNotSettled() });
+    if (reads === 2) return Promise.resolve({ data: legacyBaseLessCap() });
     return Promise.resolve({ data: decidedAndSettled() });
   });
   postMock.mockResolvedValue({ data: { ok: true } });
@@ -128,7 +138,7 @@ it("says the figure is not in yet when the bound runs out, not Unprovable", asyn
   getMock.mockImplementation(() => {
     reads += 1;
     if (reads === 1) return Promise.resolve({ data: { case: openCase(), refundSettledMinor: null, refundSettledBaseMinor: null } });
-    return Promise.resolve({ data: decidedNotSettled() });
+    return Promise.resolve({ data: legacyBaseLessCap() });
   });
   postMock.mockResolvedValue({ data: { ok: true } });
 
@@ -136,6 +146,11 @@ it("says the figure is not in yet when the bound runs out, not Unprovable", asyn
 
   await waitFor(() => expect(moneyCell()?.textContent).toBe("Not in yet"), { timeout: 4000 });
   expect(moneyCell()?.textContent).not.toBe("Not on record");
+  // Row 4261: the row is `pending`, so the sweep still owns it and the sentence says what the pass
+  // does. The absence sentence belongs to the statuses where a person acts next (`manual`,
+  // `manual_pending`) and is cased in the panel spec.
+  expect(screen.getByText(/The automatic pass settles it within a day, or hands it to a person if it cannot/)).toBeTruthy();
+  expect(screen.queryByText(/This order does not record what has already been returned on this case\./)).toBeNull();
   // Bounded: one read on mount, then the panel's fixed number of attempts, and it stops.
   expect(reads).toBe(6);
 });
@@ -147,7 +162,9 @@ const decidedRefundedNoMarker = () => ({
   case: {
     id: "case-1",
     status: "decided",
-    refundStatus: "refunded",
+    // Waiting on a hand payout as well, so it reaches the same sentence arm as the transient row:
+    // the difference the case has to show is the classification, not the layout.
+    refundStatus: "manual_pending",
     decisionAmountMinor: 8000,
     decidedAt: DECIDED_AT,
   },
@@ -173,6 +190,33 @@ it("keeps the no-record cell for a row no later read can price, and stops asking
   // cannot change this row, and the sentence about a provider confirmation would be false.
   expect(reads).toBe(2);
   expect(screen.queryByText(/has not confirmed the figure/)).toBeNull();
+  // The refunded row takes the closeOnly sentence - the state that names what the exit does. The
+  // absence sentence the panel used to print above it has no reachable state and is gone (row 4261;
+  // 1847 closes by that deletion).
+  expect(screen.getByText(/so this screen cannot name a figure and cannot say how much is still owed/)).toBeTruthy();
+  expect(screen.queryByText(/Check the provider before paying anything by hand/)).toBeNull();
+});
+
+it("prices a base-less cap once the settle sweep writes the base beside it", async () => {
+  // The second route out of the transient state, and the one a case that only watched the
+  // provider's status would miss: `settle-pending-refund.ts:1052` writes
+  // `refundSettledBaseMinor: capRecorded ? marker : null` beside a hand-over cap, so the same
+  // base-less row prices on a later read without the order ever reading `refunded`.
+  let reads = 0;
+  getMock.mockImplementation(() => {
+    reads += 1;
+    if (reads === 1) return Promise.resolve({ data: { case: openCase(), refundSettledMinor: null, refundSettledBaseMinor: null } });
+    if (reads === 2) return Promise.resolve({ data: legacyBaseLessCap() });
+    return Promise.resolve({ data: { ...legacyBaseLessCap(), refundSettledMinor: 2000, refundSettledBaseMinor: 2000 } });
+  });
+  postMock.mockResolvedValue({ data: { ok: true } });
+
+  await recordFullRefund();
+
+  // The priced figure, not merely "not Not in yet": "Checking" satisfies that at once, and a count
+  // taken there is a count taken while the panel is still asking.
+  await waitFor(() => expect(moneyCell()?.textContent).toBe("80.00 EGP"), { timeout: 4000 });
+  expect(reads).toBe(3);
 });
 
 // The hand-payout shape of the same question, and the one this panel got wrong in a way no

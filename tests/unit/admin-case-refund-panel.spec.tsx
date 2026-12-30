@@ -392,8 +392,27 @@ describe("the amount this screen tells a person to hand over", () => {
     expect(screen.queryByText("300.00 EGP")).toBeNull();
     expect(screen.queryByText("50.00 EGP")).toBeNull();
     expect(screen.queryByText("I paid this by hand")).toBeNull();
-    expect(screen.getByText(/does not record what has already been returned on this case/)).toBeTruthy();
+    // Row 4261: with no refund status on the order the sweep still owns the row, so the screen
+    // says what the automatic pass does and does not claim the order recorded nothing.
+    expect(screen.getByText(/The automatic pass settles it within a day, or hands it to a person if it cannot/)).toBeTruthy();
+    expect(screen.queryByText(/does not record what has already been returned on this case/)).toBeNull();
     expect(screen.getByText("cannot be priced")).toBeTruthy();
+  });
+
+  it("says what the automatic pass does on an unprovable row the sweep still owns", async () => {
+    // Row 4261. `pending` is the sweep's: it settles the figure within a day or hands the cap to a
+    // person, so the row promises that pass rather than a reload, and does not tell a support person
+    // the order recorded nothing - which would be a claim about a row that is still moving.
+    for (const status of ["pending", null]) {
+      getMock.mockResolvedValue(unprovableBody({ orderRefundStatus: status }));
+      render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
+      await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+      expect(screen.getByText(/The automatic pass settles it within a day, or hands it to a person if it cannot/)).toBeTruthy();
+      expect(screen.queryByText(/does not record what has already been returned on this case/)).toBeNull();
+      expect(screen.queryByText(/reload the page in a moment/)).toBeNull();
+      expect(screen.queryByText("I paid this by hand")).toBeNull();
+      cleanup();
+    }
   });
 
   const unprovableBody = (extra: any = {}) =>
@@ -509,7 +528,10 @@ describe("the amount this screen tells a person to hand over", () => {
       ],
       [null, /could not read whether the case can be reopened/, [/with the button below/, /cannot be reopened either/]],
     ];
-    for (const status of [null, "manual_pending", "partially_refunded"]) {
+    // Row 4261: the absence sentence belongs to the statuses where a PERSON acts next - `manual`
+    // and `manual_pending`. The sweep's `pending` and the unset status take their own sentence,
+    // cased below, and `refunded` takes closeOnly.
+    for (const status of ["manual", "manual_pending"]) {
       for (const [reopen, shown, absent] of cases) {
         getMock.mockResolvedValue(unprovableBody({ orderRefundStatus: status, reopen }));
         render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
