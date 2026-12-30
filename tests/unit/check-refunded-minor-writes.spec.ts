@@ -311,6 +311,12 @@ describe("the refunded-minor census", () => {
     // inside the gate is not read at all.
     const outside = scan({ rootDir: REPO_ROOT, realTree: false, allow: [declared] });
     expect(outside.unstatedAppends).toEqual([]);
+    // The set as this case found it. The delete below is what restores the one name this case adds,
+    // and a re-scan proves the gate reads the restored set - but a re-scan cannot see a second name
+    // some later edit adds and forgets, so the set is compared whole after the `finally` as well.
+    // Snapshot rather than a literal list: a legitimate second primitive keeps this green, a residue
+    // does not.
+    const before = [...MONEY_PRIMITIVES];
     // (b) the set alone: the same entry, unchanged, is now paired - and its pair names a line no call
     // to the primitive occupies, which is a finding inside the gate.
     MONEY_PRIMITIVES.add("refundRecord");
@@ -322,7 +328,9 @@ describe("the refunded-minor census", () => {
     } finally {
       MONEY_PRIMITIVES.delete("refundRecord");
     }
-    // The set is back as it was found, so the rest of the suite scans the real gate.
+    // Two different halves: the re-scan proves the gate reads the restored set, and the snapshot
+    // proves the set is whole - a name this case never added would leave the re-scan green.
+    expect([...MONEY_PRIMITIVES]).toEqual(before);
     expect(scan({ rootDir: REPO_ROOT, realTree: false, allow: [declared] }).unstatedAppends).toEqual([]);
   });
 
