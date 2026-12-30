@@ -1,0 +1,32 @@
+import { recordRefundMovementIn } from "./movement";
+
+// A primitive, one caller that passes its own parameter, and a claim the status guard exists to
+// refuse: the call's kind follows `moneyMoved`, so both arms have to be appended, and this function
+// appends only `refund_settled`. A pair declaring `moves: "status"` here claims a decision the log
+// cannot support, and it carries a valid `other` so the reason is not what refuses it.
+export async function recordRefundedMinor(input: { tx: any; orderId: string; amountMinor: number }) {
+  await input.tx.orders.updateMany({
+    where: { id: input.orderId },
+    data: { refundedMinor: { increment: input.amountMinor } },
+  });
+}
+
+export async function statusWithoutBothArms(input: {
+  tx: any;
+  orderId: string;
+  amountMinor: number;
+  moneyMoved?: boolean;
+}) {
+  const written = await recordRefundedMinor({
+    tx: input.tx,
+    orderId: input.orderId,
+    amountMinor: input.amountMinor,
+    moneyMoved: input.moneyMoved,
+  });
+  await recordRefundMovementIn(input.tx, {
+    orderId: input.orderId,
+    kind: "refund_settled",
+    amountMinor: input.amountMinor,
+  });
+  return written;
+}

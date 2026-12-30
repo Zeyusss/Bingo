@@ -1,0 +1,32 @@
+import { recordRefundMovementIn } from "./movement";
+
+// A primitive, one caller that passes its own parameter, and a claim the passthrough's kind guard
+// exists to refuse: the kinds are the append sites', and this function writes only `refund_settled`,
+// so a pair declaring both kinds at its callers names a kind nobody writes. The pair carries a valid
+// `other`, so the reason is not the arm doing the refusing.
+export async function recordRefundedMinor(input: { tx: any; orderId: string; amountMinor: number }) {
+  await input.tx.orders.updateMany({
+    where: { id: input.orderId },
+    data: { refundedMinor: { increment: input.amountMinor } },
+  });
+}
+
+export async function passthroughOneArm(input: {
+  tx: any;
+  orderId: string;
+  amountMinor: number;
+  moneyMoved?: boolean;
+}) {
+  const written = await recordRefundedMinor({
+    tx: input.tx,
+    orderId: input.orderId,
+    amountMinor: input.amountMinor,
+    moneyMoved: input.moneyMoved,
+  });
+  await recordRefundMovementIn(input.tx, {
+    orderId: input.orderId,
+    kind: "refund_settled",
+    amountMinor: input.amountMinor,
+  });
+  return written;
+}

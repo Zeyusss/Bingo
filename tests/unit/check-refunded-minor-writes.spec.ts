@@ -460,6 +460,137 @@ describe("the refunded-minor census", () => {
     expect(result.unstatedAppends[0]).toContain("The key is the call site");
   });
 
+  it("refuses a pair that says money moved at a site that appends no settlement, whatever the reason says", () => {
+    // The settled guard: `moves: true` claims money moved, and the one kind that says so is
+    // `refund_settled`. A valid `other` must not excuse it - prose cannot put a kind in a log.
+    const first = run("other-moved-no-settlement");
+    const write = first.findings[0];
+    const call = first.descriptorCalls.find((candidate: any) => candidate.callee === write.fn);
+    expect(call).toBeTruthy();
+    expect(call.movesArg).toBe(true);
+    const site = `${call.file}:${call.fn}:${call.line}`;
+    const entry = {
+      file: write.file,
+      fn: write.fn,
+      stmt: write.stmt,
+      reason: REASON,
+      callers: [`${write.file}:movedWithNoSettlement`],
+      appendsAt: [`${write.file}:movedWithNoSettlement`],
+      money: [
+        {
+          at: site,
+          moves: true,
+          kinds: ["refund_committed"],
+          other:
+            "The refund_committed entry this pair excuses is the movement the same function logs for the buyer's notice, not the settlement this pair claims.",
+        },
+      ],
+    };
+    const result = run("other-moved-no-settlement", { allow: [entry] });
+    expect(result.unstatedAppends).toHaveLength(1);
+    expect(result.unstatedAppends[0]).toContain(site);
+    expect(result.unstatedAppends[0]).toContain("moves money and that function appends no refund_settled");
+  });
+
+  it("refuses a status-driven pair at a function with one arm, whatever the reason says", () => {
+    // The status guard: a pair whose kind follows `moneyMoved` has two arms, so a function that
+    // appends one of them has lost the other. A valid `other` must not excuse that either.
+    const first = run("other-status-one-arm");
+    const write = first.findings[0];
+    const call = first.descriptorCalls.find((candidate: any) => candidate.callee === write.fn);
+    expect(call).toBeTruthy();
+    expect(call.movesArg).toBe("status");
+    const site = `${call.file}:${call.fn}:${call.line}`;
+    const entry = {
+      file: write.file,
+      fn: write.fn,
+      stmt: write.stmt,
+      reason: REASON,
+      callers: [`${write.file}:statusWithoutBothArms`],
+      appendsAt: [`${write.file}:statusWithoutBothArms`],
+      money: [
+        {
+          at: site,
+          moves: "status",
+          kinds: ["refund_settled"],
+          other:
+            "The settlement this pair excuses is the refund_settled entry the same function writes for the buyer's notice, not the second arm of the decision this pair claims.",
+        },
+      ],
+    };
+    const result = run("other-status-one-arm", { allow: [entry] });
+    expect(result.unstatedAppends).toHaveLength(1);
+    expect(result.unstatedAppends[0]).toContain(site);
+    expect(result.unstatedAppends[0]).toContain("One arm of the decision has lost its append");
+  });
+
+  it("refuses a passthrough whose call has answered the movement, whatever the reason says", () => {
+    // The passthrough arm's first guard, with a valid `other` on the pair: the call passes a literal
+    // `moneyMoved: true`, so the decision is at this site and not at the function's callers, and the
+    // reason cannot move it below.
+    const first = run("caller-literal");
+    const write = first.findings[0];
+    const call = first.descriptorCalls.find((candidate: any) => candidate.callee === write.fn);
+    expect(call).toBeTruthy();
+    expect(call.movesArg).toBe(true);
+    const site = `${call.file}:${call.fn}:${call.line}`;
+    const entry = {
+      file: write.file,
+      fn: write.fn,
+      stmt: write.stmt,
+      reason: REASON,
+      callers: [`${write.file}:withRefundedMinorLike`],
+      appendsAt: [`${write.file}:logTheMovement`],
+      money: [
+        {
+          at: site,
+          moves: "caller",
+          kinds: ["refund_committed"],
+          other:
+            "The settlement this pair excuses is the refund_settled entry the callers log for the buyer's notice, not the decision this pair places below.",
+        },
+      ],
+    };
+    const result = run("caller-literal", { allow: [entry] });
+    expect(result.unstatedAppends).toHaveLength(1);
+    expect(result.unstatedAppends[0]).toContain(site);
+    expect(result.unstatedAppends[0]).toContain("decides its movement at its callers");
+  });
+
+  it("refuses a passthrough kind its callers do not all write, whatever the reason says", () => {
+    // The passthrough arm's second guard: the kinds are the append sites', so a declared kind no
+    // append site writes has to red - with a valid `other` on the pair, so the reason is not the arm
+    // doing the refusing. The call passes its own parameter, so the first caller guard does not fire
+    // and this one is the one being read.
+    const first = run("other-caller-one-arm");
+    const write = first.findings[0];
+    const call = first.descriptorCalls.find((candidate: any) => candidate.callee === write.fn);
+    expect(call).toBeTruthy();
+    expect(call.movesArg).toBe("status");
+    const site = `${call.file}:${call.fn}:${call.line}`;
+    const entry = {
+      file: write.file,
+      fn: write.fn,
+      stmt: write.stmt,
+      reason: REASON,
+      callers: [`${write.file}:passthroughOneArm`],
+      appendsAt: [`${write.file}:passthroughOneArm`],
+      money: [
+        {
+          at: site,
+          moves: "caller",
+          kinds: ["refund_settled", "refund_committed"],
+          other:
+            "The settlement this pair excuses is the refund_settled entry the callers log for the buyer's notice, not the kind this pair claims they write.",
+        },
+      ],
+    };
+    const result = run("other-caller-one-arm", { allow: [entry] });
+    expect(result.unstatedAppends).toHaveLength(1);
+    expect(result.unstatedAppends[0]).toContain(site);
+    expect(result.unstatedAppends[0]).toContain("not every append site writes");
+  });
+
   it("reports a primitive that decides whether money moved and declares no movement for a site", () => {
     const entry = entryForFile("apps/order-service/src/utils/order-refund-record.ts", "recordRefundedMinor");
     const money = entry.money.filter((pair: any) => !pair.at.endsWith("withRefundedMinor:2058"));

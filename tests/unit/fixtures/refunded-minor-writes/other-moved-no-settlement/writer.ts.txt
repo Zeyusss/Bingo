@@ -1,0 +1,27 @@
+import { recordRefundMovementIn } from "./movement";
+
+// A primitive, one caller, and a claim the settled guard exists to refuse: the call passes a literal
+// `moneyMoved: true` and the function appends only `refund_committed`, so a pair declaring `moves:
+// true` here says money moved while nothing in the log says it settled. The pair carries a valid
+// `other`, because the reason must not be the arm doing the refusing.
+export async function recordRefundedMinor(input: { tx: any; orderId: string; amountMinor: number }) {
+  await input.tx.orders.updateMany({
+    where: { id: input.orderId },
+    data: { refundedMinor: { increment: input.amountMinor } },
+  });
+}
+
+export async function movedWithNoSettlement(input: { tx: any; orderId: string; amountMinor: number }) {
+  const written = await recordRefundedMinor({
+    tx: input.tx,
+    orderId: input.orderId,
+    amountMinor: input.amountMinor,
+    moneyMoved: true,
+  });
+  await recordRefundMovementIn(input.tx, {
+    orderId: input.orderId,
+    kind: "refund_committed",
+    amountMinor: input.amountMinor,
+  });
+  return written;
+}
