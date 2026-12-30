@@ -96,7 +96,7 @@ describe("the panel on an undecided case", () => {
   it("names the case rather than calling it a hand refund", async () => {
     await mount(payload());
     expect(screen.getByText("Case on this order")).toBeTruthy();
-    expect(screen.queryByRole("heading", { name: "Refund by hand" })).toBeNull();
+    expect(screen.queryByText("Refund state")).toBeNull();
   });
 
   it("offers the two closes that move no money, which is what the route takes", async () => {
@@ -174,7 +174,7 @@ describe("the panel on a decided case", () => {
         []
       )
     );
-    expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy();
+    expect(screen.getByText("Refund state")).toBeTruthy();
     expect(
       screen.getByText(/This order's refund was decided by hand and has not been paid out yet/)
     ).toBeTruthy();

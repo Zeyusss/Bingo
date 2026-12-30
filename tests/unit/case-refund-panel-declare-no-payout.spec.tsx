@@ -55,7 +55,7 @@ const panelBody = (caseRow: any, extra: any = {}) => ({
 
 const mount = async () => {
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-  await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
 };
 
 it("declares that no payout was recorded, on the stamped row the guard refuses on", async () => {

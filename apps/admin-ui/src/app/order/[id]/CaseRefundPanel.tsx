@@ -1363,13 +1363,34 @@ export default function CaseRefundPanel({
     <section className="mb-10" aria-labelledby="case-refund-heading">
       <div className="bg-gray-800/80 rounded-xl shadow-lg p-6 border border-amber-700/40">
         <h2 id="case-refund-heading" className="text-lg font-bold text-gray-100 mb-1">
+          {/* The heading is the first sentence on the panel, and it was the one sentence here that
+              did not read the figure. On a row the payment provider had already covered it said
+              "Refund by hand" directly over "the payment provider has already returned the whole of
+              this decision ... so there is nothing to pay by hand", with the cell below it reading
+              "returned by the payment provider" - two sentences on one screen disagreeing about
+              whether the money had moved, and the one an operator reads first was the wrong one, on
+              a row where acting on it pays the buyer twice. So it takes its own heading on both arms
+              where it was contradicting a figure: the covered arm reads the cell's word, and a case
+              decided with no money reads the sentence's. The two arms that keep "Refund by hand" are
+              the ones whose sentence names a payout due and a figure missing - cannot be priced, and
+              a payload that never carried the field - and the recorded and taken arms keep it as a
+              payout in the past tense, with nothing left to invite. */}
           {blocked && !recorded && !taken
             ? "Refund, not payable by hand"
             : unconfirmed
               ? "Refund, not payable by hand"
-              : waiting || recorded || taken
-                ? "Refund by hand"
-                : "Case on this order"}
+              : waiting && noFigure === "covered"
+                ? "Refund, returned by the payment provider"
+                : waiting && noFigure === "no_decision"
+                  ? // A case decided with no money. The cell says "no refund agreed" and the sentence
+                    // says nothing is to be paid by hand, so a heading inviting a hand payout is the
+                    // covered row's shape with the money risk removed - and there is no action on the
+                    // row to invite anyone to. The word takes the sentence's own phrase rather than
+                    // the cell's: "Refund, no refund agreed" would say the word twice.
+                    "Refund, no amount agreed"
+                  : waiting || recorded || taken
+                    ? "Refund by hand"
+                    : "Case on this order"}
         </h2>
         {paymentCaveat ? (
           <p

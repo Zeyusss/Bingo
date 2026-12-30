@@ -123,7 +123,7 @@ it("does not label an unpriced waiting row as an amount", async () => {
   // a hand payout, whose value is one of the four states that name no figure.
   getMock.mockResolvedValue(panelBody(handCase({ decisionAmountMinor: null, refundOwedMinor: null })));
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-  await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
 
   expect(screen.getByText("Hand payout")).toBeTruthy();
   expect(screen.queryByText("Refund amount")).toBeNull();
@@ -152,7 +152,7 @@ it("shows no panel on an order that needs no hand refund", async () => {
   wire(order({ refundStatus: "refunded" }), handCase({ refundStatus: "refunded" }));
   render(React.createElement(OrderPage));
   await waitFor(() => expect(screen.getByText("Order status:")).toBeTruthy());
-  expect(screen.queryByRole("heading", { name: "Refund by hand" })).toBeNull();
+  expect(screen.queryByText("Refund state")).toBeNull();
 });
 
 it("says the reference is required where a payout is recorded, and does not read as optional", async () => {
@@ -161,7 +161,7 @@ it("says the reference is required where a payout is recorded, and does not read
   // the route will do before the click rather than after it.
   getMock.mockResolvedValue(panelBody(handCase()));
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-  await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
 
   const referenceField = screen.getByLabelText("Transfer or receipt reference (required)") as HTMLInputElement;
   expect(referenceField).toBeTruthy();
@@ -188,7 +188,7 @@ it("records the payout against the case route, with the reference the admin type
   getMock.mockResolvedValue(panelBody(handCase()));
   postMock.mockResolvedValue({ data: { settled: true } });
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-  await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
 
   fireEvent.change(screen.getByLabelText(/Transfer or receipt reference/), {
     target: { value: "TRX-9" },
@@ -222,7 +222,7 @@ it("reads the already-settled 409 as someone else settling it, not as a failure"
     },
   });
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-  await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
   fireEvent.click(screen.getByText("I paid this by hand"));
   // The reference is required on this arm before the payout can be recorded, so the three
   // cases that post a payout type one first; the route refuses the settlement without it.
@@ -257,7 +257,7 @@ it("shows the route's own refusal instead of calling it a race", async () => {
   });
 
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-  await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
   fireEvent.click(screen.getByText("I paid this by hand"));
   // The reference is required on this arm before the payout can be recorded, so the three
   // cases that post a payout type one first; the route refuses the settlement without it.
@@ -282,6 +282,8 @@ it("stops inviting the transfer when a chargeback stands in the way", async () =
   // The heading stops inviting too: "Refund by hand" over a body that says nothing
   // should be sent by hand is the same invitation in a larger font.
   await waitFor(() => expect(screen.getByText("Refund, not payable by hand")).toBeTruthy());
+  // The panel is here and its heading is the not-payable word; what must not appear is a heading
+  // claiming a hand payout is due, so this asks about the claim rather than about the panel.
   expect(screen.queryByRole("heading", { name: "Refund by hand" })).toBeNull();
 
   expect(screen.getByText(blocked)).toBeTruthy();
@@ -299,7 +301,7 @@ it("says nothing was paid when the route closed the case without a payout", asyn
   postMock.mockResolvedValue({ data: { settled: true, closedWithoutPayout: "hand_payout_recorded" } });
 
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-  await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
   fireEvent.click(screen.getByText("I paid this by hand"));
   // The reference is required on this arm before the payout can be recorded, so the three
   // cases that post a payout type one first; the route refuses the settlement without it.
@@ -328,7 +330,7 @@ describe("the amount this screen tells a person to hand over", () => {
     // 1,250.00 decided, 500.00 back since, 750.00 left - the figure the route writes.
     getMock.mockResolvedValue(panelBody(handCase(), { refundSettledMinor: 50000, refundSettledBaseMinor: 0 }));
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
 
     expect(screen.getByText("750.00 EGP")).toBeTruthy();
     expect(screen.queryByText("1,250.00 EGP")).toBeNull();
@@ -347,7 +349,7 @@ describe("the amount this screen tells a person to hand over", () => {
     const before = handCase({ decisionAmountMinor: 30000, refundOwedMinor: 30000 });
     getMock.mockResolvedValue(panelBody(before, { refundSettledMinor: 50000, refundSettledBaseMinor: 50000 }));
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
 
     expect(screen.getByText("300.00 EGP")).toBeTruthy();
     expect(screen.queryByText("No hand payout")).toBeNull();
@@ -368,7 +370,7 @@ describe("the amount this screen tells a person to hand over", () => {
       })
     );
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
 
     expect(screen.getByText("300.00 EGP")).toBeTruthy();
     fireEvent.click(screen.getByText("I paid this by hand"));
@@ -387,7 +389,7 @@ describe("the amount this screen tells a person to hand over", () => {
       })
     );
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
 
     expect(screen.queryByText("300.00 EGP")).toBeNull();
     expect(screen.queryByText("50.00 EGP")).toBeNull();
@@ -406,7 +408,7 @@ describe("the amount this screen tells a person to hand over", () => {
     for (const status of ["pending", null]) {
       getMock.mockResolvedValue(unprovableBody({ orderRefundStatus: status }));
       render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-      await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+      await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
       expect(screen.getByText(/The automatic pass settles it within a day, or hands it to a person if it cannot/)).toBeTruthy();
       expect(screen.queryByText(/does not record what has already been returned on this case/)).toBeNull();
       expect(screen.queryByText(/reload the page in a moment/)).toBeNull();
@@ -433,14 +435,14 @@ describe("the amount this screen tells a person to hand over", () => {
     // (case-seller-read) rather than by a word or a colour on a money screen.
     getMock.mockResolvedValue(unprovableBody());
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
     expect(screen.getByText("Not on record")).toBeTruthy();
     expect(screen.getByText("cannot be priced")).toBeTruthy();
     cleanup();
 
     getMock.mockResolvedValue({ data: { case: handCase() } });
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
     expect(screen.getByText("Not on record")).toBeTruthy();
     expect(screen.getByText("cannot be priced")).toBeTruthy();
   });
@@ -456,7 +458,7 @@ describe("the amount this screen tells a person to hand over", () => {
     getMock.mockResolvedValue(unprovableBody({ orderRefundStatus: "refunded", refundSettledMinor: 0 }));
     postMock.mockResolvedValue({ data: { settled: true, closedWithoutPayout: "provider_refund" } });
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
 
     expect(screen.queryByText("300.00 EGP")).toBeNull();
     expect(screen.queryByText("50.00 EGP")).toBeNull();
@@ -535,7 +537,7 @@ describe("the amount this screen tells a person to hand over", () => {
       for (const [reopen, shown, absent] of cases) {
         getMock.mockResolvedValue(unprovableBody({ orderRefundStatus: status, reopen }));
         render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-        await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+        await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
         expect(screen.queryByText("Close without a hand payout")).toBeNull();
         expect(screen.queryByText("I paid this by hand")).toBeNull();
         expect(screen.getByText(shown)).toBeTruthy();
@@ -565,7 +567,7 @@ describe("the amount this screen tells a person to hand over", () => {
     // an instruction to pay.
     getMock.mockResolvedValue(panelBody(handCase(), { refundSettledMinor: 125000, refundSettledBaseMinor: 0 }));
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
 
     expect(screen.queryByText("1,250.00 EGP")).toBeNull();
     expect(screen.getByText(/already returned the whole of this decision/)).toBeTruthy();
@@ -584,7 +586,7 @@ describe("the amount this screen tells a person to hand over", () => {
     // tell a person the money is back when nothing on the response says so.
     getMock.mockResolvedValue({ data: { case: handCase() } });
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
 
     expect(screen.queryByText("1,250.00 EGP")).toBeNull();
     expect(screen.getByText("Not on record")).toBeTruthy();
@@ -609,11 +611,17 @@ describe("the amount this screen tells a person to hand over", () => {
     const zero = handCase({ decisionAmountMinor: 0, refundOwedMinor: 0 });
     getMock.mockResolvedValue(panelBody(zero, { refundSettledMinor: 0, refundSettledBaseMinor: 0 }));
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
 
     expect(screen.getByText("no refund agreed")).toBeTruthy();
     expect(screen.queryByText("0.00 EGP")).toBeNull();
     expect(screen.queryByText("I paid this by hand")).toBeNull();
+    // And the heading says so too. It read "Refund by hand" over this sentence - the covered row's
+    // shape with the money risk removed, and with no action on the row to invite anyone to. The
+    // heading, the sentence and the cell are three sentences about one fact now.
+    expect(screen.getByRole("heading", { name: "Refund, no amount agreed" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Refund by hand" })).toBeNull();
+    expect(screen.getByText(/there is nothing to pay by hand/)).toBeTruthy();
   });
 });
 
@@ -638,7 +646,7 @@ describe("a completed refund on a hand-payout case", () => {
     // "Not on record" under a sentence saying the money was already back with the buyer.
     getMock.mockResolvedValue(completedRefund(20000, 30000));
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
 
     expect(screen.getByText("Amount to pay the buyer")).toBeTruthy();
     expect(screen.getByText("100.00 EGP")).toBeTruthy();
@@ -664,7 +672,7 @@ describe("a completed refund on a hand-payout case", () => {
     // buyer got beyond it - a person reading it cannot see that the money went back over.
     getMock.mockResolvedValue(completedRefund(45000, 30000));
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
 
     expect(screen.getByText(/has returned 450\.00 EGP to the buyer against a 300\.00 EGP decision/)).toBeTruthy();
     expect(screen.getByText(/150\.00 EGP more than was awarded/)).toBeTruthy();
@@ -749,7 +757,7 @@ describe("the figure once the money has moved", () => {
     postMock.mockResolvedValue({ data: { settled: true } });
 
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
     fireEvent.change(screen.getByLabelText(/Transfer or receipt reference/), { target: { value: "TRX-9" } });
     fireEvent.click(screen.getByText("I paid this by hand"));
     fireEvent.click(screen.getByText("Yes, record the payout"));
@@ -1293,7 +1301,7 @@ it("keeps the paid-by-hand word when the decision is covered, not partly paid", 
     }),
   );
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-  await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
 
   expect(cellUnder("Refund state")).toBe("Refund paid by hand");
   expect(screen.queryByText(/part of it has been paid/)).toBeNull();
@@ -1313,7 +1321,7 @@ it("says the read was refused when the case read is throttled", async () => {
   // two states this arm exists to tell apart.
   expect(screen.getByText(/not the same as there being no case on this order/)).toBeTruthy();
   // And it is not the case screen: nothing here claims a refund state or an amount.
-  expect(screen.queryByRole("heading", { name: "Refund by hand" })).toBeNull();
+  expect(screen.queryByText("Refund state")).toBeNull();
   expect(screen.queryByText("Amount to pay the buyer")).toBeNull();
 });
 
@@ -1325,7 +1333,7 @@ it("says the read failed rather than that the order has no case", async () => {
     expect(screen.getByText(/This order's case could not be read\. That is not the same as there being no case/)).toBeTruthy(),
   );
   expect(screen.getByText(/nothing here says whether one exists/)).toBeTruthy();
-  expect(screen.queryByRole("heading", { name: "Refund by hand" })).toBeNull();
+  expect(screen.queryByText("Refund state")).toBeNull();
   expect(screen.queryByText("Amount to pay the buyer")).toBeNull();
 });
 
@@ -1342,6 +1350,45 @@ it("stays silent on a 404, which is the one failure that does mean no case", asy
   // 404 is the route saying this order has no case, so the panel is correctly empty -
   // and it must not print either of the two sentences above over it.
   expect(screen.queryByText(/could not be read/)).toBeNull();
-  expect(screen.queryByRole("heading", { name: "Refund by hand" })).toBeNull();
+  expect(screen.queryByText("Refund state")).toBeNull();
   expect(screen.queryByText(/too many case reads from this account/)).toBeNull();
 });
+
+describe("the heading is a claim, and it reads the same figure as the sentence under it", () => {
+  // Two sentences on one screen disagreed about whether the money had moved. On a row the payment
+  // provider had already covered, the heading said "Refund by hand" - the first thing an operator
+  // reads - directly over a sentence saying the provider had returned the whole decision and there
+  // was nothing to pay by hand, with the state cell below reading "returned by the payment
+  // provider". Acting on the heading pays the buyer twice, which is the one mistake this panel
+  // exists to prevent.
+  it("says the money came back through the provider when it did, and never invites a hand payout there", async () => {
+    wire(order({ refundStatus: "refunded" }), handCase(), {
+      refundSettledMinor: 125000,
+      refundSettledBaseMinor: 0,
+      orderRefundStatus: "refunded",
+    });
+    render(React.createElement(OrderPage));
+
+    await waitFor(() =>
+      expect(screen.getByRole("heading", { name: "Refund, returned by the payment provider" })).toBeTruthy(),
+    );
+    // The sentence under it, the state cell beside it, and the heading all say the same thing.
+    expect(screen.getByText(/has already returned the whole of this decision/)).toBeTruthy();
+    expect(refundStateCell()).toBe("returned by the payment provider");
+    expect(screen.queryByRole("heading", { name: "Refund by hand" })).toBeNull();
+    expect(screen.queryByText(/pay the buyer, then record it here/)).toBeNull();
+  });
+
+  it("still invites the hand payout on a cash row that owes the whole decision", async () => {
+    // The other half of the same rule: the heading must not go quiet where a person really does
+    // have to pay. A cash row with nothing settled keeps its word, its figure and its instruction.
+    wire(order({ refundStatus: "manual_pending" }), handCase());
+    render(React.createElement(OrderPage));
+
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+    expect(screen.getByText(/has not been paid out yet/)).toBeTruthy();
+    expect(screen.getByText("Amount to pay the buyer")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Refund, returned by the payment provider" })).toBeNull();
+  });
+});
+

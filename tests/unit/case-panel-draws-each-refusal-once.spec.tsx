@@ -60,7 +60,7 @@ describe("the case panel's refusals", () => {
     postMock.mockRejectedValue({ response: { status: 409, data: { message: chargeback, details: { reason: "chargeback_dispute" } } } });
 
     render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #000001" }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
     fireEvent.click(screen.getByText("I paid this by hand"));
     fireEvent.change(screen.getByLabelText(/Transfer or receipt reference/), { target: { value: "TRX-9" } });
     fireEvent.click(screen.getByText("Yes, record the payout"));

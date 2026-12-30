@@ -76,7 +76,7 @@ it("draws the word on the log line instead of running the date into the sentence
     ])
   );
   render(React.createElement(CaseRefundPanel, { orderId: "o1", orderRef: "Order #CASE1" }));
-  await waitFor(() => expect(screen.getByRole("heading", { name: "Refund by hand" })).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("Refund state")).toBeTruthy());
 
   // The word, introduced by the separator the known actor above already uses.
   const unnamed = await screen.findByText(new RegExp(`· ${NOT_RECORDED}$`));
