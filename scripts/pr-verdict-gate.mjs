@@ -541,21 +541,36 @@ const parseReviewLine = (line) => {
   // whitespace between fields - left in, the line would read as unreadable.
   let forField = "";
   let badFor = "";
-  const forMatch = /\bfor\s*:\s*([A-Za-z-]+)/i.exec(tail);
+  //
+  // The value is read to the end of the line rather than as one word. `for:` invites a sentence - every
+  // lane writes `for: the money path is not covered` - and reading one word of it left the rest in the
+  // tail, where the field walk then refused the whole line as unreadable. A value that is exactly
+  // `diff` or `subject` is the field, and it keeps whatever follows it (`for: diff, patch-id <id>` is
+  // still a line with fields); anything else is prose, and takes the rest of the line with it.
+  const forMatch = /\bfor\s*:\s*(.*)$/i.exec(tail);
   if (forMatch) {
-    const spelled = forMatch[1].toLowerCase();
-    if (spelled === "diff" || spelled === "subject") forField = spelled;
-    else badFor = forMatch[1];
-    tail = `${tail.slice(0, forMatch.index)} ${tail.slice(forMatch.index + forMatch[0].length)}`;
+    const rest = forMatch[1].trim();
+    const word = /^([A-Za-z-]+)\s*(?:,([\s\S]*))?$/.exec(rest);
+    const spelled = word ? word[1].toLowerCase() : "";
+    if (word && (spelled === "diff" || spelled === "subject")) {
+      forField = spelled;
+      tail = `${tail.slice(0, forMatch.index)} ${word[2] || ""}`;
+    } else {
+      badFor = rest;
+      tail = tail.slice(0, forMatch.index);
+    }
   }
-  // An unreadable value is the line's answer, whatever else on it parses: reading it as absent would
-  // make a refusal about a subject a refusal about content that has since moved.
-  if (badFor) return { kind, bad: true, raw: line, badFor };
+  // An unreadable value no longer ends the walk. It used to: the line was refused whole, before any
+  // supersession logic ran, so a `for:` that said something else made a pull unlandable - #3051 sat at
+  // 9c02d88b with three valid signatures on it because two earlier refusals carried a prose `for:`,
+  // and both of those named patch-ids that cut does not carry. The walk continues so the identifier
+  // can be named in the log, and the line is returned as itself with the value recorded: what the
+  // value disqualifies depends on the kind, which the caller decides.
   VERDICT_FIELDS.lastIndex = 0;
   const first = VERDICT_FIELDS.exec(tail);
-  if (!first) return { kind, bad: true, raw: line };
+  if (!first) return { kind, bad: true, raw: line, badFor };
   const reviewer = tail.slice(0, first.index).replace(/[,\s]+$/, "").trim();
-  if (!reviewer) return { kind, bad: true, raw: line };
+  if (!reviewer) return { kind, bad: true, raw: line, badFor };
   const fields = [];
   // The first field's preceding text is the reviewer's name, which is why the walk starts at it
   // rather than at zero: everything between two fields must be a comma or whitespace, and everything
@@ -566,7 +581,7 @@ const parseReviewLine = (line) => {
     const between = tail.slice(cursor, match.index).replace(/[,\s]+/g, "");
     // Anything between two field pairs that is not a comma or whitespace makes this a line this
     // gate cannot read, and an unreadable line is not a signature.
-    if (between !== "") return { kind, bad: true, raw: line };
+    if (between !== "") return { kind, bad: true, raw: line, badFor };
     const spelled = match[1].toLowerCase();
     const field = /^patch/.test(spelled) ? "patch-id" : /^merge/.test(spelled) ? "merge-base" : spelled;
     fields.push({ field, sha: match[2].toLowerCase() });
@@ -574,6 +589,11 @@ const parseReviewLine = (line) => {
     match = VERDICT_FIELDS.exec(tail);
   }
   if (tail.slice(cursor).replace(/[,\s]+/g, "") !== "") return { kind, bad: true, raw: line, badFor };
+  // A readable line whose `for:` is prose is still a readable line, returned as itself with the value
+  // recorded. What the value disqualifies depends on the kind: a signature makes a coverage claim and
+  // this one says nothing about what it covers, while a refusal makes no such claim at all, so its
+  // `for:` value is irrelevant to whether it blocks.
+  if (badFor) return { kind, reviewer, fields, reason, forField: "", proseFor: badFor };
   return { kind, reviewer, fields, reason, forField };
 };
 
@@ -625,7 +645,7 @@ const superseded = [];
 const unreadableRefusals = [];
 const indented = [];
 const unreadable = [];
-const badForLines = [];
+const proseForLines = [];
 const rangeOnly = [];
 let mentions = 0;
 // A fence left open is per source, not per run: a comment that ends mid-quotation says nothing about
@@ -668,7 +688,10 @@ const readReviewLines = (text, source = "the body") => {
       continue;
     }
     if (parsed.bad) {
-      if (parsed.badFor) badForLines.push({ value: parsed.badFor, raw: line.trim() });
+      // A line that did not parse at all and also carries a prose `for:`: named here, and still an
+      // unreadable line, so the branches below decide it - a refusal that names nothing is refused by
+      // name rather than quietly dropped.
+      if (parsed.badFor) proseForLines.push({ ...parsed, proseFor: parsed.badFor, raw: line.trim(), source });
       // A refusal that parses to nothing is the same drop as a refusal about a head nobody carries, and
       // it is the easiest one to write by accident: the label and a name, and no field. It cannot be
       // cleared, because a clearing names the thing the refusal named and this one names nothing, so it
@@ -676,6 +699,14 @@ const readReviewLines = (text, source = "the body") => {
       if (/^\s*refused-by\s*:/i.test(line)) unreadableRefusals.push(line.trim());
       unreadable.push(line.trim());
       continue;
+    }
+    // A readable line whose `for:` is prose. A signature is disqualified from counting, because it makes
+    // a coverage claim and says nothing about what it covers; a refusal is not disqualified, because a
+    // refusal does not claim coverage in the first place and its `for:` value is irrelevant to whether
+    // it blocks. The log below names the two facts differently for that reason.
+    if (parsed.proseFor) {
+      proseForLines.push({ ...parsed, raw: line.trim(), source });
+      if (parsed.kind === "verdict") continue;
     }
     if (!parsed.fields.some((field) => IDENTIFYING.has(field.field))) {
       // A line that names only a base, a merge-base or a range identifies a comparison, not the thing
@@ -787,14 +818,42 @@ if (unresolvedBases.length > 0) {
   );
 }
 
-// A `for:` this cannot read is not the same as no `for:`: the absent field means `for: diff`, and
-// reading an unknown word as that default is how a refusal about a subject becomes a refusal about
-// content that has since moved. The two it accepts are named, and the line is refused by name.
-if (badForLines.length > 0) {
-  fail(
-    "a review line names a `for:` this gate cannot read",
-    badForLines.map((entry) => `Line: ${entry.raw} (for: ${entry.value})`).join("\n") +
-      "\nA refusal may say what it is about with `for: diff` or `for: subject`, and nothing else. `for: diff` names the content the reviewer examined and blocks while the cut's patch-id is unchanged; `for: subject` names the commit message and blocks while that message is unchanged, so an amend that fixes the subject clears it. Omit the field and it reads as `for: diff`, which is what this gate did before the field existed."
+// A `for:` this cannot read is still not the same as no `for:` - the absent field means `for: diff`,
+// and reading an unknown word as that default is how a refusal about a subject becomes a refusal
+// about content that has since moved. What the value does is narrower than it used to be, and it
+// depends on the kind of line, which is why each is named with its kind here.
+//
+// It used to fail the pull outright, and this list is collected before any supersession logic runs -
+// so a line about a patch-id the cut does not carry could stop a pull whose own signatures were all
+// valid. #3051 sat at 9c02d88b with three valid signatures on it for exactly that.
+//
+// It runs here, after the comments payload has been validated, and that order is deliberate: a
+// payload that is not a list stops the run before any line is named, because a body this gate could
+// not read is not a body whose lines mean anything. Naming lines from a payload it then refuses would
+// send a reader to text the gate never accepted.
+if (proseForLines.length > 0) {
+  console.error(`pr verdict: ${proseForLines.length} line(s) carry a \`for:\` this gate cannot read:`);
+  for (const entry of proseForLines) {
+    const named = entry.fields || [];
+    const firstOf = (...kinds) => {
+      const hit = named.find((field) => kinds.includes(field.field));
+      return hit ? `${hit.field} ${hit.sha}` : "";
+    };
+    const who = entry.reviewer || "(no reviewer read)";
+    const where = entry.source && entry.source !== "the body" ? ` [${entry.source}]` : "";
+    // A patch-id is what a refusal usually carries; a signature names a head or a range, so the
+    // fallback is the identifier the line does have rather than an empty column. The empty string is
+    // the miss value on purpose - a placeholder would short-circuit the chain and print it for a line
+    // that names a head.
+    const about = firstOf("patch-id") || firstOf("head") || firstOf("tree") || "(no field read)";
+    if (entry.kind === "verdict") {
+      console.error(`  signature not counted${where}: Reviewed-by: ${who}, ${about}, for: ${entry.proseFor}`);
+    } else {
+      console.error(`  refusal recorded, and it still blocks until superseded${where}: Refused-by: ${who}, ${about}, for: ${entry.proseFor}`);
+    }
+  }
+  console.error(
+    "A signature makes a coverage claim, so one whose `for:` names nothing this gate reads is not counted. A refusal makes no such claim: it blocks while the thing it names is the thing being merged, and a `Superseded:` line for that thing is what clears it."
   );
 }
 

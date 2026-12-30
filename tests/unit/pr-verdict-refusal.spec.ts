@@ -435,13 +435,66 @@ describe("the verdict gate and a refusal", () => {
     expect(result.stdout).toContain("pr verdict: OK");
   });
 
-  it("refuses a `for:` it cannot read rather than reading it as the default", () => {
+  // A `for:` this gate cannot read used to fail the pull outright, and that list is collected before
+  // any supersession logic runs - which is how #3051 sat unlandable at 9c02d88b with three valid
+  // signatures on it, over two refusals carrying a prose `for:` and naming patch-ids that cut does
+  // not carry.
+  //
+  // What the value does is narrower, and it depends on the kind of line, which is the distinction the
+  // cases below pin. A signature makes a coverage claim, so one whose `for:` says nothing this gate
+  // reads is not counted. A refusal makes no coverage claim at all, so its `for:` value is irrelevant
+  // and the line blocks exactly as it did - and is cleared by the same `Superseded:` line as any other
+  // refusal about something that is not this cut.
+  it("still blocks on a refusal carrying a prose `for:`, at the patch-id it names", () => {
     const { dir, patchId } = repo();
-    const result = runGate(dir, `${rangeLine(dir)}\n` + `Refused-by: independent-reviewer, patch-id ${patchId}, for: vibes (a reason)\n`);
+    const result = runGate(
+      dir,
+      `${rangeLine(dir)}\n` + `Refused-by: independent-reviewer, patch-id ${patchId}, for: the money path is not covered\n`,
+      ["--require-signatures", "1"],
+    );
 
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("names a `for:` this gate cannot read");
-    expect(result.stderr).toContain("for: vibes");
+    expect(result.stderr).toContain("a reviewer refused this cut's patch-id");
+    // Named as a refusal that stands, which is a different fact from a signature that did not count.
+    expect(result.stderr).toContain("refusal recorded, and it still blocks until superseded");
+    expect(result.stderr).toContain("for: the money path is not covered");
+  });
+
+  it("clears the same refusal by supersession when the patch-id it names is not this cut's", () => {
+    // The whole point of the fix: the refusal keeps blocking, and the supersession logic it used to be
+    // denied now runs and clears it.
+    const { dir, patchId } = repo();
+    const other = patchId.replace(/.$/, (last) => (last === "0" ? "1" : "0"));
+    const result = runGate(
+      dir,
+      `${rangeLine(dir)}\n` +
+        `Refused-by: independent-reviewer, patch-id ${other}, for: the money path is not covered\n` +
+        `Superseded: patch-id ${other}\n`,
+      ["--require-signatures", "1"],
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("pr verdict: OK");
+    expect(result.stderr).toContain("refusal recorded, and it still blocks until superseded");
+  });
+
+  it("does not count a signature whose `for:` is prose, and names it as a signature", () => {
+    // The mistake this has to survive: a `Reviewed-by:` that carries a `for:` sentence. Counting it
+    // would let a line assert coverage without saying what it covers - and the mutation that reads the
+    // prose as an absent field makes this body pass, which is why the case is here.
+    const { dir } = repo();
+    const head = git(dir, ["rev-parse", "HEAD"]);
+    const base = git(dir, ["rev-parse", "HEAD~1"]);
+    const result = runGate(
+      dir,
+      `${rangeLine(dir)}\n` +
+        `Reviewed-by: second reviewer, head ${head}, range ${base}..${head}, for: see the note above\n`,
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("fewer signatures than this cut requires");
+    expect(result.stderr).toContain("signature not counted: Reviewed-by: second reviewer");
+    expect(result.stderr).toContain("for: see the note above");
   });
 
   it("refuses a verdict line that carries `for:`, which is a refusal's field", () => {
