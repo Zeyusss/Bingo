@@ -1022,14 +1022,30 @@ export const applyOrderEvent = (
           : {}),
       });
     }
-    case "refund_settled":
+    case "refund_settled": {
+      const settledMinor = Math.max(0, Math.round(Number(data.amountMinor ?? 0)));
+      const refundedAfter = state.refundedMinor + settledMinor;
       return next({
-        refundedMinor: state.refundedMinor + Math.max(0, Math.round(Number(data.amountMinor ?? 0))),
+        refundedMinor: refundedAfter,
         // The log has spoken about the figure, so it is the log a reader is being given - whatever
         // the column says, and whether or not this arm moved it by zero.
         refundedMinorSource: "events",
-        moneyState: data.full === true ? "refunded" : "partly_refunded",
+        // Row 3371. `full` is the writer's answer to "does this cover the order", and it is false
+        // whenever the order's total is zero or unreadable - the writers test
+        // `totalMinor > 0 && markerAfter >= totalMinor`, so a zero-total order can never be full.
+        // Reading that flag alone classified a zero-total order with nothing refunded as
+        // `partly_refunded`, and the buyer's card then said part of their payment had come back
+        // when none of it had. The figure decides the word: nothing settled is not a part refund,
+        // and a settlement of nothing leaves the state it found - the arm has no total to compare
+        // against, so it must not claim a share of one.
+        moneyState:
+          refundedAfter <= 0
+            ? state.moneyState
+            : data.full === true
+              ? "refunded"
+              : "partly_refunded",
       });
+    }
     case "refund_unsettled": {
       // The mirror of the arm above, and its own kind rather than a negative `refund_settled` for the
       // reason the two refusal kinds above give: a replay comparing two values against two facts

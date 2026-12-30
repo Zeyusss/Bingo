@@ -351,6 +351,34 @@ describe("Part B - where the money axis and the problem axis disagree", () => {
     expect(wonAfterPartial.refundedMinor).toBe(150000);
   });
 
+  // Row 3371. The writers answer `full` with `totalMinor > 0 && markerAfter >= totalMinor`, so a
+  // zero-total order can never be full: the flag is false on an order whose refund settled nothing
+  // because there was nothing to settle. The arm read that flag alone and classified the row
+  // `partly_refunded`, and the buyer's card said part of their payment had come back when none of
+  // it had. A settlement of zero is not a share of anything, so the state it found stands.
+  it("B5c a settlement of nothing leaves the state it found, on an order with nothing to refund", () => {
+    const zeroTotal = fold([
+      ev(1, "order_placed", { data: { totalMinor: 0 } }),
+      ev(2, "payment_settled"),
+      // What a zero-total order's refund writes: the movement is zero and `full` is false, because
+      // the writer's test is `totalMinor > 0 && markerAfter >= totalMinor` and a zero total can
+      // never pass it.
+      ev(3, "refund_settled", { data: { amountMinor: 0, full: false } }),
+    ]);
+    expect(zeroTotal.refundedMinor).toBe(0);
+    expect(zeroTotal.moneyState).not.toBe("partly_refunded");
+    expect(zeroTotal.moneyState).toBe("paid");
+
+    // The arm either side of it still moves: a settlement with money in it is a part refund.
+    const partPaid = fold([
+      ev(1, "order_placed"),
+      ev(2, "payment_settled"),
+      ev(3, "refund_committed", { data: { amountMinor: 150000 } }),
+      ev(4, "refund_settled", { data: { amountMinor: 150000, full: false } }),
+    ]);
+    expect(partPaid.moneyState).toBe("partly_refunded");
+  });
+
   it("B6 a partial refund keeps the step as the status and carries both numbers", () => {
     const state = fold([
       ev(1, "order_placed"),
