@@ -18,6 +18,18 @@ flag - and executes those lines exactly as written, because the arguments and th
 of the check. 37 of the job's 47 steps are selected at the head this was cut against; the other ten
 start jest, nx or tsc directly and are not this tool's.
 
+`--workflow <path>` reads a different workflow, resolved against the working directory, and runs its
+steps from there. It exists for the case beside the tool, which has to hand it a step that passes and
+a step that fails - a case cannot make this repo's own `ci.yml` fail on demand, so `FAIL`, `ALLOW` and
+`RUNTIME` would stay unproven. A run that uses it says so on its first line, naming the file it read
+and the tree it ran from, because a real run quietly pointed at another workflow would report on
+gates nobody meant to gate.
+
+The caller owns the tree: the steps run from the working directory, so whoever supplies a workflow has
+to run from the directory holding the scripts that workflow names. Point the tool at a fixture's
+workflow and forget the `cwd`, and every step quietly exercises this repo's scripts against someone
+else's step list - a green that judged the wrong files, with nothing in the output to say so.
+
 Read the output by its labels:
 
 - `PASS` - it ran and exited 0.

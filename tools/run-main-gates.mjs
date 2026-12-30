@@ -54,22 +54,31 @@
 //   node tools/run-main-gates.mjs --list     print the selected steps and their commands
 //   node tools/run-main-gates.mjs --only <substring>   narrow to steps whose name matches
 //   node tools/run-main-gates.mjs --allow <substring>  name a failure that is the environment
+//   node tools/run-main-gates.mjs --workflow <path>    read another workflow, resolved against the
+//                                            working directory, and run its steps from there
+//
+// `--workflow` exists so a case can give this tool a step that passes and a step that fails, which is
+// the only way to check the labels a reader acts on: every workflow in this tree is the tool's own
+// choice, so without it a case can only read what this repository happens to run today.
 //
 // Exit 2 when it selected nothing: a scan that read no step is a failure, not a pass. `--allow`
 // needs at least four characters, because a one-letter needle would exempt most of the job and still
 // print as deliberate.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import yaml from "js-yaml";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const argv = process.argv.slice(2);
 const flag = (name) => {
   const at = argv.indexOf(`--${name}`);
   return at === -1 ? null : argv[at + 1];
 };
+// The workflow decides the population and the steps run from the tree it belongs to, so a workflow
+// named on the command line is read against the working directory rather than this file's own repo.
+const workflowAt = flag("workflow");
+const root = workflowAt ? process.cwd() : join(dirname(fileURLToPath(import.meta.url)), "..");
 const only = flag("only");
 const allow = (flag("allow") ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
 const short = allow.find((entry) => entry.length < 4);
@@ -78,7 +87,16 @@ if (short) {
   process.exit(2);
 }
 
-const workflow = yaml.load(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"));
+const workflowFile = workflowAt ? resolve(workflowAt) : join(root, ".github/workflows/ci.yml");
+const workflow = yaml.load(readFileSync(workflowFile, "utf8"));
+if (workflowAt) {
+  // A real run pointed at another workflow must not read as a run of this repo's gates, so the file
+  // it read and the tree it ran from are named before any label is printed.
+  console.log(
+    `run-main-gates: reading ${workflowFile} instead of this repo's .github/workflows/ci.yml, ` +
+      `and running its steps from ${root}`,
+  );
+}
 const main = workflow?.jobs?.main;
 if (!main?.steps) {
   console.error("run-main-gates: the workflow has no `main` job with steps");
