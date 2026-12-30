@@ -1,5 +1,6 @@
 // Keeps discount_codes.usedCount in step with the redemption rows.
 import type { PrismaClient } from "@prisma/client";
+import { fieldIsAbsent } from "./raw-cursor";
 //
 // The two can drift. The undo of a cancellation has three paths where it cannot
 // give a use back to the counter but must still restore the redemption row: the
@@ -78,20 +79,10 @@ export const MAX_FIXES_PER_RUN = 50;
 // alone rather than written into usedCount.
 export const MAX_PLAUSIBLE_ROWS = 100000;
 
-// The one raw read left, and only on a missed write: Prisma cannot filter on an
-// absent field, so this is how coupon-data.ts asks the same question. A failed
-// lookup answers false, and the caller logs the ordinary miss.
-const counterIsAbsent = async (prisma: PrismaClient, couponId: string): Promise<boolean> => {
-  try {
-    const res = await prisma.$runCommandRaw({
-      count: 'discount_codes',
-      query: { _id: { $oid: couponId }, usedCount: null },
-    });
-    return Number(res?.n ?? 0) > 0;
-  } catch {
-    return false;
-  }
-};
+// The raw read this needs lives in one place now: `fieldIsAbsent` in raw-cursor.ts, which the
+// stock path uses for the same question about its own field. Prisma cannot filter on an absent
+// field, so both ask the collection directly, and both used to carry a copy of the ask - the
+// second one taking its client as `any`, which the census for untyped clients could not see.
 
 /**
  * Write a counter the row does not have, from the redemption rows it already carries.
@@ -276,7 +267,7 @@ export const reconcileCouponUsage = async ({
   // hour. It counts against the same ceiling: the write is a write.
   const fixable: typeof differing = [];
   for (const item of differing) {
-    if (item.stored === 0 && (await counterIsAbsent(prisma, item.id))) {
+    if (item.stored === 0 && (await fieldIsAbsent(prisma, "discount_codes", item.id, "usedCount"))) {
       item.absent = true;
     }
     fixable.push(item);
@@ -338,7 +329,7 @@ export const reconcileCouponUsage = async ({
       logger.warning(
         `Coupon usage reconcile: coupon ${item.id} (${item.code}) stored usedCount ${item.stored}, rows said ${item.rows}. Set to ${item.rows}.`,
       );
-    } else if (item.stored === 0 && (await counterIsAbsent(prisma, item.id))) {
+    } else if (item.stored === 0 && (await fieldIsAbsent(prisma, "discount_codes", item.id, "usedCount"))) {
       // The row lost its usedCount between the check above and this write; the
       // next run counts it as unwritable.
       logger.error(

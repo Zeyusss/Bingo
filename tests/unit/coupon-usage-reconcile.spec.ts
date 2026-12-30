@@ -43,15 +43,19 @@ const makePrisma = (
     // aggregation with { n }, and the seed's own document write with { nModified }. The
     // declared return type is the union, so a case can stub either one; narrowing it to
     // { n } is what made every seed case a type error rather than a behaviour.
-    $runCommandRaw: jest.fn(async (command: any): Promise<{ n?: number; nModified?: number }> => {
-      if (command?.count === "discount_codes") {
+    $runCommandRaw: jest.fn(async (command: any): Promise<{ n?: number; nModified?: number; cursor?: unknown }> => {
+      // The absent read is a `find` with one batch, shared with the stock path: the two copies of
+      // this question became one function, and the one that survives asks the collection for the
+      // document rather than for a count of it. A row that is there is a row whose field is absent,
+      // which is the same answer the count gave.
+      if (command?.find === "discount_codes") {
         // Per-coupon when given a list, so a test can put unwritable coupons in
         // front of fixable ones.
-        const id = command?.query?._id?.$oid;
+        const id = command?.filter?._id?.$oid;
         const absent = Array.isArray(counterAbsent)
           ? counterAbsent.includes(id)
           : Boolean(counterAbsent);
-        return { n: absent ? 1 : 0 };
+        return { cursor: { firstBatch: absent ? [{ _id: id }] : [] } };
       }
       throw new Error(`raw command not expected: ${JSON.stringify(command).slice(0, 120)}`);
     }),
@@ -94,7 +98,7 @@ describe("reconcileCouponUsage", () => {
     ];
     const { prisma, writes } = makePrisma(coupons, { "code-1": 2, "code-2": 1 }, { counterAbsent: true });
     prisma.$runCommandRaw.mockImplementation(async (command: any) => {
-      if (command?.count === "discount_codes") return { n: 1 };
+      if (command?.find === "discount_codes") return { cursor: { firstBatch: [{ _id: "found" }] } };
       if (command?.update === "discount_codes") return { nModified: 1 };
       throw new Error(`raw command not expected: ${JSON.stringify(command).slice(0, 120)}`);
     });
@@ -167,7 +171,7 @@ describe("reconcileCouponUsage", () => {
     const rows = Object.fromEntries(coupons.map((coupon) => [coupon.id, 1]));
     const { prisma } = makePrisma(coupons, rows, { counterAbsent: ["code-0"] });
     prisma.$runCommandRaw.mockImplementation(async (command: any) => {
-      if (command?.count === "discount_codes") return { n: 1 };
+      if (command?.find === "discount_codes") return { cursor: { firstBatch: [{ _id: "found" }] } };
       // The seed for the absent row loses its filter: the row changed under the run.
       if (command?.update === "discount_codes") return { nModified: 0 };
       throw new Error(`raw command not expected: ${JSON.stringify(command).slice(0, 120)}`);
@@ -346,7 +350,7 @@ describe("reconcileCouponUsage", () => {
     const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: null }];
     const { prisma, writes } = makePrisma(coupons, { "code-1": 2 }, { counterAbsent: true });
     prisma.$runCommandRaw.mockImplementation(async (command: any) => {
-      if (command?.count === "discount_codes") return { n: 1 };
+      if (command?.find === "discount_codes") return { cursor: { firstBatch: [{ _id: "found" }] } };
       if (command?.update === "discount_codes") return { nModified: 1 };
       throw new Error(`raw command not expected: ${JSON.stringify(command).slice(0, 120)}`);
     });
@@ -380,9 +384,11 @@ describe("reconcileCouponUsage", () => {
     // The seed writes through to the same store the compare-and-set does, so the
     // coupon stops differing after it.
     prisma.$runCommandRaw.mockImplementation(async (command: any) => {
-      if (command?.count === "discount_codes") {
-        const id = command.query._id.$oid;
-        return { n: ["absent-1", "absent-2"].includes(id) ? 1 : 0 };
+      if (command?.find === "discount_codes") {
+        const id = command.filter._id.$oid;
+        return {
+          cursor: { firstBatch: ["absent-1", "absent-2"].includes(id) ? [{ _id: id }] : [] },
+        };
       }
       if (command?.update === "discount_codes") {
         const filter = command.updates[0].q;
@@ -441,7 +447,7 @@ describe("a counter that was never written", () => {
     const { prisma } = makePrisma(coupons, { "code-1": 3 }, { counterAbsent: true });
     // The seed's answer: one document modified.
     prisma.$runCommandRaw.mockImplementation(async (command: any) => {
-      if (command?.count === "discount_codes") return { n: 1 };
+      if (command?.find === "discount_codes") return { cursor: { firstBatch: [{ _id: "found" }] } };
       if (command?.update === "discount_codes") return { nModified: 1 };
       throw new Error(`raw command not expected: ${JSON.stringify(command).slice(0, 120)}`);
     });
@@ -480,7 +486,7 @@ describe("a counter that was never written", () => {
     const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: null }];
     const { prisma } = makePrisma(coupons, { "code-1": 3 }, { counterAbsent: true });
     prisma.$runCommandRaw.mockImplementation(async (command: any) => {
-      if (command?.count === "discount_codes") return { n: 1 };
+      if (command?.find === "discount_codes") return { cursor: { firstBatch: [{ _id: "found" }] } };
       if (command?.update === "discount_codes") return { nModified: 0 };
       throw new Error(`raw command not expected: ${JSON.stringify(command).slice(0, 120)}`);
     });
@@ -499,7 +505,7 @@ describe("a counter that was never written", () => {
     const coupons: Coupon[] = [{ id: "code-1", discountCode: "SAVE10", usedCount: null }];
     const { prisma } = makePrisma(coupons, { "code-1": 2 }, { counterAbsent: true });
     prisma.$runCommandRaw.mockImplementation(async (command: any) => {
-      if (command?.count === "discount_codes") return { n: 1 };
+      if (command?.find === "discount_codes") return { cursor: { firstBatch: [{ _id: "found" }] } };
       if (command?.update === "discount_codes") return { nModified: 1 };
       throw new Error(`raw command not expected: ${JSON.stringify(command).slice(0, 120)}`);
     });

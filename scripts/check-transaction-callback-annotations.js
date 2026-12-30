@@ -66,9 +66,11 @@
 // outside any transaction and typecheck clean. The annotation says "a client that cannot open its own
 // transaction", not "you are inside one", and only a review of the call sites can say which.
 // And the walk reads the name `tx`: the same defect under another name is invisible to it, which is
-// not hypothetical - `apps/order-service/src/utils/coupon-usage-reconcile.ts:83` holds
-// `counterIsAbsent(prisma: any, couponId)` while this census reports no other `tx: any` sites in the
-// tree, and 36 more sites across 13 files name the handle `prisma`. Reading every parameter name instead is a different rule with a different false-positive
+// not hypothetical - `apps/order-service/src/utils/coupon-usage-reconcile.ts` held
+// `counterIsAbsent(prisma: any, couponId)` while this census reported no other `tx: any` sites in the
+// tree, and 36 more sites across 13 files name the handle `prisma`. That copy is gone (row 3354: one
+// read, in raw-cursor.ts), and the example stays because the blind spot is still there - the next
+// untyped client that is not called `tx` is invisible to this walk the same way. Reading every parameter name instead is a different rule with a different false-positive
 // rate, and it is a decision rather than a tidy.
 //
 //   node scripts/check-transaction-callback-annotations.js [--root DIR] [--deferrals FILE] [--json]

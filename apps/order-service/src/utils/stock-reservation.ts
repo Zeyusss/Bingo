@@ -4,7 +4,7 @@ import { createLogger } from "@packages/libs/logs/structured-logger";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import type { Prisma } from "@prisma/client";
-import { rawCursorBatch } from "./raw-cursor";
+import { fieldIsAbsent } from "./raw-cursor";
 
 const logger = createLogger("order-service");
 
@@ -563,21 +563,6 @@ const giveBackStock = async (
   return res.n;
 };
 
-const counterIsAbsent = async (tx: Prisma.TransactionClient, productId: string): Promise<boolean> => {
-  try {
-    const res = await tx.$runCommandRaw({
-      find: "products",
-      filter: { _id: { $oid: productId }, reservedStock: null },
-      projection: { _id: 1 },
-      batchSize: 1,
-    });
-    const batch = rawCursorBatch(res);
-    return batch.length > 0;
-  } catch {
-    return false;
-  }
-};
-
 /**
  * Release part of one held row and keep the rest of its hold.
  *
@@ -627,7 +612,7 @@ const releasePartOfRow = async (
           // stands.
           return "released-dangling" as const;
         }
-        return (await counterIsAbsent(tx, row.productId))
+        return (await fieldIsAbsent(tx, "products", row.productId, "reservedStock"))
           ? ("released-absent-counter" as const)
           : ("released" as const);
       };
@@ -704,7 +689,7 @@ const releaseHeldRow = async (row: {
 
         // The write moved. Which of the two states it was in only shapes the log
         // line, and the answer cannot come back from the update itself.
-        return (await counterIsAbsent(tx, row.productId))
+        return (await fieldIsAbsent(tx, "products", row.productId, "reservedStock"))
           ? ("released-absent-counter" as const)
           : ("released" as const);
       };

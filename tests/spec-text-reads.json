@@ -286,6 +286,9 @@
   "apps/order-service/src/utils/product-line-totals.ts": [
     "tests/unit/product-line-totals.spec.ts"
   ],
+  "apps/order-service/src/utils/raw-cursor.ts": [
+    "tests/unit/absent-field-read-is-one-read.spec.ts"
+  ],
   "apps/order-service/src/utils/seller-ledger-write.ts": [
     "tests/unit/seller-ledger-arm-precondition.spec.ts",
     "tests/unit/seller-ledger-direction.spec.ts"
