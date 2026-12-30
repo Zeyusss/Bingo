@@ -66,8 +66,28 @@ const ROOT = path.join(__dirname, "..");
 // does not index has no importers, so every spec that imports it is invisible. A helper is
 // imported by specs, never the other way round, so the closure it produces is one hop wide.
 const SOURCE_DIRS = ["apps", "packages", "tests/helpers"];
-const SPEC_ROOTS = ["tests/unit", "tests/integration"];
-const IS_SPEC = (file) => /^tests\/(?:unit|integration)\/.+\.spec\.tsx?$/.test(file);
+// The spec population is what the two jest configs collect, not what a filename looks like.
+//
+// `jest.unit.config.js` declares `roots: ["<rootDir>/tests/unit"]` and no `testMatch`, so jest's
+// default applies there: `**/?(*.)+(spec|test).[jt]s?(x)`, and everything under a `__tests__/`
+// directory. `jest.integration.config.js` declares its own `testMatch: ["**/*.spec.ts"]`.
+//
+// The rule this replaces was `.spec.tsx?` for both roots. That is right for integration and wrong
+// for unit: `tests/unit/e2e-wait-until.spec.js` is collected and run, and the selector could not
+// see it at all - not unselected, uncounted - so a change to the job file it reads selected 347
+// specs and not that one.
+//
+// Held to the configs by `tests/unit/affected-specs-selector.spec.ts`, which reads both files, runs
+// jest's own `--listTests` for each, and fails when the population here stops being the population
+// that runs. A rule derived once and then remembered is exactly how this one went wrong.
+const SPEC_ROOTS = [
+  {
+    dir: "tests/unit",
+    accepts: (file) => file.includes("/__tests__/") || /(?:^|\/)(?:[^/]+\.)?(?:spec|test)\.[jt]sx?$/.test(file),
+  },
+  { dir: "tests/integration", accepts: (file) => /\.spec\.ts$/.test(file) },
+];
+const IS_SPEC = (file) => SPEC_ROOTS.some((root) => file.startsWith(`${root.dir}/`) && root.accepts(file));
 // The filename-area selector, unchanged from the one the lanes ran by hand. It is a
 // guess about a name, which is why it is a union with the closure and not the rule.
 const FILENAME_AREA = /refund|settle|dispute|chargeback|cancel|money|notification|buyer/i;
@@ -76,7 +96,12 @@ const RESOLUTIONS = ["", ".ts", ".tsx", "/index.ts", "/index.tsx", ".js", ".jsx"
 
 class CannotRun extends Error {}
 
-const walk = (root, dir, out = []) => {
+const TYPESCRIPT = (name) => /\.tsx?$/.test(name) && !name.endsWith(".d.ts");
+// A spec root is walked for what jest collects there, which is not only TypeScript: the unit config
+// runs `tests/unit/e2e-wait-until.spec.js` today.
+const JAVASCRIPT_OR_TYPESCRIPT = (name) => /\.(?:ts|tsx|js|jsx)$/.test(name) && !name.endsWith(".d.ts");
+
+const walk = (root, dir, out = [], accept = TYPESCRIPT) => {
   let entries;
   try {
     entries = fs.readdirSync(path.join(root, dir), { withFileTypes: true });
@@ -86,8 +111,8 @@ const walk = (root, dir, out = []) => {
   for (const entry of entries) {
     const rel = path.posix.join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (!SKIP_DIRS.has(entry.name)) walk(root, rel, out);
-    } else if (/\.tsx?$/.test(entry.name) && !entry.name.endsWith(".d.ts")) {
+      if (!SKIP_DIRS.has(entry.name)) walk(root, rel, out, accept);
+    } else if (accept(entry.name)) {
       out.push(rel);
     }
   }
@@ -190,7 +215,7 @@ const selectAffectedSpecs = ({ root = ROOT, changed, maxHops = Infinity }) => {
   // Which specs reach the closure, and at what distance. Each spec's targets are
   // resolved once here and reused by the fan-in below, which is the only reason this is
   // not a single loop.
-  const specFiles = SPEC_ROOTS.flatMap((dir) => walk(root, dir)).filter(IS_SPEC);
+  const specFiles = SPEC_ROOTS.flatMap((root_) => walk(root, root_.dir, [], JAVASCRIPT_OR_TYPESCRIPT)).filter(IS_SPEC);
   const specTargets = new Map();
   // The text edge for `scripts/`. A spec that spawns a script imports nothing from it, so the
   // graph can never carry this edge and the spec that describes a script is invisible to a change
@@ -277,7 +302,17 @@ const selectAffectedSpecs = ({ root = ROOT, changed, maxHops = Infinity }) => {
     })
     .sort((a, b) => b.specs - a.specs);
 
-  return { sources, closure, specs: specs.sort((a, b) => a.file.localeCompare(b.file)), fanIn, truncated, specCount: specFiles.length };
+  // `specFiles` is returned so a caller can hold the population against jest's own list rather than
+  // against a count: a swap of one file for another keeps the count and changes the set.
+  return {
+    sources,
+    closure,
+    specs: specs.sort((a, b) => a.file.localeCompare(b.file)),
+    fanIn,
+    truncated,
+    specCount: specFiles.length,
+    specFiles,
+  };
 };
 
 const git = (args) => {

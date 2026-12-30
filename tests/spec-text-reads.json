@@ -249,6 +249,12 @@
   "docs/WORKFLOW.md": [
     "tests/unit/workflow-doc-triggers.spec.ts"
   ],
+  "jest.integration.config.js": [
+    "tests/unit/affected-specs-selector.spec.ts"
+  ],
+  "jest.unit.config.js": [
+    "tests/unit/affected-specs-selector.spec.ts"
+  ],
   "packages/mail/templates/abandoned-cart.ejs": [
     "tests/unit/recovery-email-buyable-lines.spec.ts"
   ],

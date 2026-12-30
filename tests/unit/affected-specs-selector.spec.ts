@@ -14,7 +14,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { spawnSync } from "child_process";
+import { execFileSync, spawnSync } from "child_process";
 // The script is plain JavaScript and tests/tsconfig.specs.json keeps allowJs off on purpose - its
 // header records that turning it on makes imported .js helpers `any` and hides 44 real implicit-any
 // errors. So the module is required and given the shape this spec uses, rather than imported as an
@@ -27,6 +27,7 @@ type Selection = {
   fanIn: { file: string; specs: number }[];
   truncated: { limit: number; waiting: number } | null;
   specCount: number;
+  specFiles: string[];
   sources: string[];
 };
 const { selectAffectedSpecs, report } = require("../../scripts/select-affected-specs") as {
@@ -222,6 +223,49 @@ describe("the edges the import graph cannot carry", () => {
     // a text match, and not a filename guess.
     expect(importing?.reasons).toEqual(["closure(1)"]);
   });
+});
+
+
+// The population is what the two jest configs collect, not what a filename looks like. The rule this
+// replaced was `.spec.tsx?` for both roots: right for integration, which declares
+// `testMatch: ["**/*.spec.ts"]`, and wrong for unit, which declares no testMatch and so runs jest's
+// default. `tests/unit/e2e-wait-until.spec.js` is collected and run there, and the selector could
+// not see it at all - not unselected, uncounted - so a change to the job file it reads selected 347
+// specs and not that one.
+describe("the spec population is what the configs collect", () => {
+  it("selects the .js spec the unit config runs", () => {
+    const selection = selectAffectedSpecs({ changed: ["apps/order-service/src/jobs/order-notifications.job.ts"] });
+    const js = selection.specs.find((spec) => spec.file === "tests/unit/e2e-wait-until.spec.js");
+    expect(js).toBeTruthy();
+    expect(js!.reasons).toContain("text(apps/order-service/src/jobs/order-notifications.job.ts)");
+  });
+
+  it("is exactly the set jest lists, in both directions", () => {
+    const root = path.join(__dirname, "../..");
+    // The two rules this population is derived from, read as text so the derivation is checked
+    // against the config rather than remembered, and so a change to either config selects this spec
+    // through the text map the way every other spec that pins a file does.
+    const unitConfig = fs.readFileSync(path.join(root, "jest.unit.config.js"), "utf8");
+    const integrationConfig = fs.readFileSync(path.join(root, "jest.integration.config.js"), "utf8");
+    expect(unitConfig).toContain('roots: ["<rootDir>/tests/unit"]');
+    expect(unitConfig).not.toMatch(/^\s*test(?:Match|Regex)/m);
+    expect(integrationConfig).toContain('roots: ["<rootDir>/tests/integration"]');
+    expect(integrationConfig).toContain('testMatch: ["**/*.spec.ts"]');
+    const listed = (config: string) =>
+      execFileSync(process.execPath, [path.join(root, "node_modules/jest/bin/jest.js"), "-c", config, "--listTests"], {
+        cwd: root,
+        encoding: "utf8",
+        maxBuffer: 32 * 1024 * 1024,
+      })
+        .split("\n")
+        .filter(Boolean)
+        .map((file) => path.relative(root, file).split(path.sep).join("/"));
+    const running = [...listed("jest.unit.config.js"), ...listed("jest.integration.config.js")].sort();
+    // A count alone would pass a swap of one file for another, which is the shape of the bug this
+    // pins: the pattern named a different set from the one that runs and nothing compared them.
+    const { specFiles } = selectAffectedSpecs({ changed: [] });
+    expect([...specFiles].sort()).toEqual(running);
+  }, 60000);
 });
 
 // The text edge for files that are not scripts. #2810 renamed a counter in
