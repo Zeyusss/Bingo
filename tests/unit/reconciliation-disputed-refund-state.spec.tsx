@@ -28,7 +28,7 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
 }));
 
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
-import { DEFAULT_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
+import { DEFAULT_RECONCILIATION_REASON, DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
 import ReconciliationQueuePage from "../../apps/admin-ui/src/app/dashboard/reconciliation/page";
 import { recordRefusalForQueue } from "../../apps/order-service/src/utils/reconciliation-money";
@@ -131,5 +131,73 @@ describe("the list the screen decides with", () => {
     expect(page).toContain("REFUND_DECIDED_STATES");
     // A second copy of the list is a second answer to the same question.
     expect(page).not.toMatch(/REFUND_STATES\s*=\s*\[/);
+  });
+});
+
+describe("a cancelled order under a chargeback, with a refund committed and no case", () => {
+  const cancelled = () =>
+    row({
+      status: "cancelled",
+      refundStatus: null,
+      refundedMinor: 320000,
+      refundSettledMinor: 0,
+      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+      reconciliationKind: "dispute",
+      openCaseId: null,
+    });
+
+  it("does not name a case the order does not have, and says the queue cannot close it", async () => {
+    // The row was filed on a circle: this sentence named "the case on the order page" and the order
+    // had none, so the only thing it told a person to open did not exist. The clear action was named
+    // in its place, and that was the second circle: the clear completes a stamped order through a
+    // claim that matches the writer's statuses and nothing else, and a cancelled order is in neither
+    // of them, so the route refuses that control instead of closing the row. What is left is true -
+    // nothing here closes the row, and a person has to decide it.
+    respondWith([cancelled()]);
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() => expect(screen.getByText("Refund committed, not paid out")).toBeTruthy());
+    expect(screen.queryByText(/The case on the order page/)).toBeNull();
+    expect(screen.queryByText(/clear action here closes the row/)).toBeNull();
+    expect(screen.getByText(/clear action does not take it either/)).toBeTruthy();
+    expect(screen.getByText(/The queue cannot close this row, so it needs a person/)).toBeTruthy();
+    // No control, because the only one this screen has presses the route that refuses this row.
+    expect(screen.queryByText("Clear the stamp")).toBeNull();
+  });
+
+  it("still names the case where the order has one, and offers no clear control", async () => {
+    // The button belongs to the branch that says there is no case to ask on. On a row that has a
+    // case the sentence sends a person there, and a clear control beside it would take the row off
+    // the queue with no loss recorded - answering by button the question this cut does not decide.
+    respondWith([{ ...cancelled(), openCaseId: "case_01HZX9" }]);
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() => expect(screen.getByText("Refund committed, not paid out")).toBeTruthy());
+    expect(screen.getByText(/The case on the order page/)).toBeTruthy();
+    expect(screen.queryByText("Clear the stamp")).toBeNull();
+  });
+});
+
+describe("an abandoned order under a chargeback, with a refund committed and no case", () => {
+  it("names the clear action as what closes the row, and offers it", async () => {
+    // The one shape this control is for, and the condition the sentence now shares with it: a
+    // status the claim takes, no case to ask on, and a chargeback close that refuses because the
+    // order is not Paid. Move the status to Cancelled and the control goes with the sentence.
+    respondWith([
+      row({
+        status: "abandoned",
+        refundStatus: null,
+        refundedMinor: 320000,
+        refundSettledMinor: 0,
+        reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+        reconciliationKind: "dispute",
+        openCaseId: null,
+      }),
+    ]);
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() => expect(screen.getByText("Refund committed, not paid out")).toBeTruthy());
+    expect(screen.getByText(/clear action here closes the row/)).toBeTruthy();
+    expect(screen.getByText("Clear the stamp")).toBeTruthy();
   });
 });

@@ -197,6 +197,10 @@ describe("the reconciliation queue", () => {
       "createdAt",
       "id",
       "needsReconciliationAt",
+      // Whether the order has a case a refund would be decided on. The committed sentence named
+      // "the case on the order page" on every row and a cancelled order under a dispute has none,
+      // so the screen needs the column to say that only where it is true.
+      "openCaseId",
       // The label the buyer reads on their own page, and the one support searches by. The row is
       // decided by a person who then names it to somebody, so the screen needs the number as well
       // as the id - and the id stays, because it is the URL and the provider's reference.

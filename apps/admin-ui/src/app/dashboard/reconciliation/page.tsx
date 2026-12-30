@@ -26,6 +26,7 @@ import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import {
   COMPLETION_REFUSED_RECONCILIATION_REASON,
+  isDisputeReconciliation,
   isCompletionRefusedReconciliation,
   isLostClaimReconciliation,
   isPaymentUnconfirmedAtExpiry,
@@ -35,6 +36,7 @@ import {
 import {
   chargebackCloseLabel,
   chargebackCloseNote,
+  clearActionCompletes,
   lostChargebackCloseable,
 } from "@packages/utils/reconciliation-chargeback";
 import { AlertTriangle, ChevronLeft, ChevronRight, Copy, RefreshCw } from "lucide-react";
@@ -111,6 +113,10 @@ export type ReconciliationQueueRow = {
   // before it existed, and the sentence below is then what decides - the predicates take the
   // row so both are read in one place.
   reconciliationKind?: string | null;
+  // The order's case that a refund would be decided on, or absent when it has none. The sentence
+  // below named a case on every row until this column was read: a cancelled order under a dispute
+  // has no case, so the sentence sent a person to a panel that is not there for that order.
+  openCaseId?: string | null;
   createdAt: string;
   user?: { id: string; name: string } | null;
   shop?: { id: string; name: string } | null;
@@ -330,7 +336,22 @@ const committedRefusal = (row: ReconciliationQueueRow) => {
   // (a provider refund that raised the commitment and never wrote the settled marker) and on
   // that shape the panel correctly says nothing is owed - a sentence promising a payout there
   // would be the same lie one layer down.
-  return `A refund of ${money(committed / 100)} is committed on this order and none of it has settled. Closing from this screen would record money as returned that has not moved, so the control is not offered here. The case on the order page is where a refund is decided and recorded.`;
+  // Where the money is recorded depends on what this order has. A case is a refund's home when
+  // there is one; a cancelled order under a chargeback has none, and on that shape the case sentence
+  // sent a person to a panel that does not exist for the order - the circle the row was filed on.
+  //
+  // Having no case is only half of it. The clear action completes a stamped order through a claim
+  // that matches the statuses the writer stamps in and nothing else, and a cancelled order is in
+  // neither: the action this sentence used to name refuses that row rather than closing it - the
+  // row's own complaint, one layer down. So the sentence says what is true of it: the queue cannot
+  // close it, and a person has to decide it.
+  const status = String(row.status ?? "").trim();
+  const where = row.openCaseId
+    ? "The case on the order page is where a refund is decided and recorded."
+    : clearActionCompletes(row)
+      ? "This order has no case, so there is nothing on the order page to decide it: the clear action here closes the row and records what the payment provider shows."
+      : `This order has no case, so there is nothing on the order page to decide it, and the clear action does not take it either: that action completes a stamped order only while it is still waiting to be paid or abandoned before payment, and this one is ${status || "in no status"}. The queue cannot close this row, so it needs a person.`;
+  return `A refund of ${money(committed / 100)} is committed on this order and none of it has settled. Closing from this screen would record money as returned that has not moved, so the control is not offered here. ${where}`;
 };
 // The refusal line under a record-level row is the clear route's own sentence, carried on the row
 // (`recordRefusal`). It used to be four arms composed here from the row's columns, and the second
@@ -1083,6 +1104,38 @@ const ReconciliationQueuePage = () => {
                               className="max-w-[18rem] max-[1439px]:max-w-none text-[11px] leading-snug text-gray-500">
                               {committedRefusal(row)}
                             </p>
+                            {/* A dispute-stamped committed row with no case is the one shape here
+                                that has an action: the chargeback close refuses it (the order is not
+                                Paid) and the clear action takes it, closing the row and recording
+                                what the provider shows. Without this the sentence named a path and
+                                the row offered nothing to press.
+
+                                Gated on the same condition the sentence's no-case branch uses, and
+                                that is the money half of it: a row that has a case reads "The case on
+                                the order page is where a refund is decided and recorded", and a
+                                clear control beside that sentence would take the row off the queue
+                                with no loss recorded and nothing having asked whether the bank took
+                                the money. The button belongs to the branch that says there is no
+                                case to ask on.
+
+                                And on the status the claim takes, because the rest of that condition
+                                is not copy: the clear action completes a stamped order through a
+                                claim that matches the writer's statuses and nothing else, and a
+                                cancelled order under a dispute is in neither of them, so the route
+                                refuses this control instead of closing the row. A control that
+                                cannot do what the sentence beside it says is worse than the sentence
+                                alone. Where the claim refuses, the sentence says the queue cannot
+                                close the row and this renders nothing. */}
+                            {isDisputeReconciliation(row) && !row.openCaseId && clearActionCompletes(row) && (
+                              <button
+                                onClick={() => void clear(row)}
+                                disabled={clearing === row.id}
+                                aria-describedby={`action-why-${row.id}`}
+                                className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-gray-900 hover:bg-gray-900 hover:text-white focus:border-gray-900 focus:bg-gray-900 focus:text-white disabled:opacity-50"
+                              >
+                                {clearing === row.id ? "Clearing..." : "Clear the stamp"}
+                              </button>
+                            )}
                           </div>
                         ) : rowMoney(row) === "onRecord" ? (
                           <div className="flex flex-col items-start gap-1">

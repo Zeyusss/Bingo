@@ -169,8 +169,8 @@
       "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
     },
     "packages/utils/reconciliation-chargeback.ts::lostChargebackCloseable::phrase": {
-      "count": 3,
-      "reason": "shared builder for the admin chargeback close; the reader is an operator"
+      "count": 4,
+      "reason": "shared builder for the admin chargeback close; the reader is an operator, and the non-Paid reason now branches on clearActionCompletes, so a row the clear action's claim does not take gets the person shape instead of the clear-action sentence (one phrase more, not a new reader)"
     },
     "packages/utils/seller-withdrawal-decision.ts::decideWithdrawal::phrase": {
       "count": 11,

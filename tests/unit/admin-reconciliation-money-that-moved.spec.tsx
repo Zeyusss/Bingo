@@ -66,7 +66,11 @@ afterEach(() => {
 
 it("refuses the close on a commitment that covers the whole order and has settled nothing", async () => {
   // The money shape: the promise is the whole total, so the cap alone called this "full".
-  await renderRows([row({ total: 200, refundedMinor: 20000, refundSettledMinor: 0 })]);
+  // The commitment came from a case decision, so the row carries the case: the sentence names it,
+  // and a fixture without one is a shape the server does not send for this money.
+  await renderRows([
+    row({ total: 200, refundedMinor: 20000, refundSettledMinor: 0, openCaseId: "case_01HZX9" }),
+  ]);
   expect(screen.queryByText("Close as refunded")).toBeNull();
   expect(screen.queryByText("Complete order")).toBeNull();
   expect(screen.getByText("Refund committed, not paid out")).toBeTruthy();

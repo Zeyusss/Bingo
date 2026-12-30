@@ -4,6 +4,7 @@
 // one definition shared by the two routes that record a hand payout.
 import {
   handPayoutBlockedByDispute,
+  lostChargebackCloseable,
 } from "@packages/utils/reconciliation-chargeback";
 import {
   DISPUTE_RECONCILIATION_REASON,
@@ -34,6 +35,77 @@ describe("handPayoutBlockedByDispute", () => {
     expect(block.message).toMatch(/owed again/);
     expect(block.message).toMatch(/clears this row itself/);
     expect(block.message).toMatch(/nothing has to be recorded/);
+  });
+
+  it("does not tell a cancelled order it is waiting for its payment", () => {
+    // The refusal's own reason said a non-Paid stamped order was "still waiting for its payment" and
+    // was completed by the clear action. A cancelled order is not waiting for anything: the action
+    // was right and the reason was wrong, on the screen a person reads to decide what to do.
+    const check = lostChargebackCloseable({
+      status: "Cancelled",
+      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+      reconciliationKind: "dispute",
+    });
+    expect(check.ok).toBe(false);
+    if (check.ok) throw new Error("unreachable");
+    expect(check.reason).not.toMatch(/waiting for its payment/);
+    // And it does not name the clear action either: that action's claim completes a stamped order
+    // from the writer's statuses, and a cancelled order is in neither of them, so naming it here is
+    // the same circle one layer down - the sentence would send a person to a refusal.
+    expect(check.reason).toMatch(/clear action does not take it either/);
+    expect(check.reason).toMatch(/needs a person/);
+    expect(check.reason).not.toMatch(/the clear action completes it/);
+  });
+
+  it("still names the clear action where the claim takes the status", () => {
+    // The other side of that branch: the sentence is not withdrawn from the rows the action works
+    // on. A pending_payment order is one the claim completes, so the clear action stays the answer.
+    const check = lostChargebackCloseable({
+      status: "pending_payment",
+      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+      reconciliationKind: "dispute",
+    });
+    expect(check.ok).toBe(false);
+    if (check.ok) throw new Error("unreachable");
+    expect(check.reason).toMatch(/the clear action completes it/);
+    expect(check.reason).toMatch(/what the payment provider shows/);
+    expect(check.reason).not.toMatch(/needs a person/);
+  });
+
+  it("does not send a cancelled order to the clear action that refuses it", () => {
+    // The close refuses anything that is not Paid, and a cancelled order under a dispute is the
+    // shape this was found on: the sentence named the reconciliation queue's close, that screen
+    // withheld the control, and the person was sent in a circle. The clear action was named in its
+    // place and that was the second circle: its claim completes a stamped order from the writer's
+    // statuses, and a cancelled order is in neither, so it refuses this row too. What is true of it
+    // is that nothing here closes it and a person has to decide it.
+    const block = handPayoutBlockedByDispute({
+      needsReconciliationAt: new Date(),
+      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+      status: "Cancelled",
+    });
+    expect(block.blocked).toBe(true);
+    if (!block.blocked) throw new Error("unreachable");
+    expect(block.message).toMatch(/does not record a loss/);
+    expect(block.message).toMatch(/clear action does not take it either/);
+    expect(block.message).toMatch(/needs a person/);
+    expect(block.message).not.toMatch(/the clear action there closes the row/);
+    expect(block.message).not.toMatch(/Record what the bank took/);
+  });
+
+  it("still sends a pending_payment order to the clear action, which is what takes it", () => {
+    // The other arm of the same branch, pinned so the flip above cannot become a withdrawal: a
+    // stamped status the claim completes keeps the clear-action sentence.
+    const block = handPayoutBlockedByDispute({
+      needsReconciliationAt: new Date(),
+      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+      status: "pending_payment",
+    });
+    expect(block.blocked).toBe(true);
+    if (!block.blocked) throw new Error("unreachable");
+    expect(block.message).toMatch(/the clear action there closes the row/);
+    expect(block.message).toMatch(/does not record a loss/);
+    expect(block.message).not.toMatch(/needs a person/);
   });
 
   it("blocks a row whose chargeback loss is already recorded, because the buyer has the money", () => {

@@ -8,10 +8,10 @@
 // both call sites use it rather than a fresh literal.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  STAMPED_ORDER_STATUSES,
-  stampedOrderStatuses,
-} from "../../apps/order-service/src/utils/reconciliation-statuses";
+import * as serviceStatuses from "../../apps/order-service/src/utils/reconciliation-statuses";
+import * as sharedStatuses from "@packages/utils/reconciliation-statuses";
+
+const { STAMPED_ORDER_STATUSES, stampedOrderStatuses } = serviceStatuses;
 
 const root = join(__dirname, "..", "..");
 const source = (file: string) => readFileSync(join(root, file), "utf8");
@@ -21,6 +21,15 @@ describe("the statuses a stamped order can be in", () => {
   it("is the pair the webhook keeps when it stamps an order it could not complete", () => {
     expect(stampedOrderStatuses().sort()).toEqual(["abandoned", "pending_payment"]);
     expect([...STAMPED_ORDER_STATUSES].sort()).toEqual(["abandoned", "pending_payment"]);
+  });
+
+  it("is the one list the queue screen reads, not a second copy of it", () => {
+    // The screen asks whether the clear action will take a row before it offers a control that
+    // presses it, and it cannot import order-service. A copy here would be the drift this constant
+    // exists to prevent, so the service re-exports the shared list and this pins the identity: the
+    // same array, not an equal one.
+    expect(serviceStatuses.STAMPED_ORDER_STATUSES).toBe(sharedStatuses.STAMPED_ORDER_STATUSES);
+    expect(serviceStatuses.stampedOrderStatuses()).toEqual(sharedStatuses.stampedOrderStatuses());
   });
 
   it("is a fresh array each time, so a caller cannot mutate the list for everyone", () => {

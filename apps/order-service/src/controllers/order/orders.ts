@@ -7943,6 +7943,12 @@ export const getReconciliationQueue = async (
         select: {
           id: true,
           status: true,
+          // Whether the order has a case for a refund to be decided on. The screen's sentence for a
+          // committed-but-unsettled refund named "the case on the order page" on every row, and a
+          // cancelled order under a dispute has none: the sentence sent a person to a panel that
+          // does not exist for that order. The column is what lets the sentence name a case only
+          // where there is one.
+          openCaseId: true,
           // The label the buyer reads out and support searches by. The row is decided by a person
           // who then has to name it to somebody, and until this column was here the only name the
           // screen had was six characters of the id - the same order the buyer sees as ORD-1042.

@@ -12,6 +12,7 @@
 // money already went back in full - and this must never be the way around either.
 import { unset } from "../libs/mongo/unset";
 import { disputeStampWhere, isDisputeReconciliation } from "./reconciliation-reason";
+import { STAMPED_ORDER_STATUSES } from "./reconciliation-statuses";
 
 export type LostChargebackCheck =
   | { ok: true }
@@ -47,9 +48,15 @@ export const lostChargebackCloseable = (order: {
   // to leave.
   const status = String(order.status ?? "").trim();
   if (status.toLowerCase() !== "paid") {
+    // Not Paid is not one shape. Where the clear action's claim takes the status, the clear is what
+    // takes the row; where it does not - a cancelled order under a dispute is the row this was found
+    // on - naming the clear sends a person to an action that refuses them, which is the circle the
+    // sentence was rewritten to break. So the question the claim answers is asked here too.
     return {
       ok: false,
-      reason: `This order is ${status || "in no status"}, not Paid, so a lost chargeback is not what it is waiting for: a stamped order still waiting for its payment is completed by the clear action. Nothing was changed.`,
+      reason: clearActionCompletes(order)
+        ? `This order is ${status || "in no status"}, not Paid, so a lost chargeback is not what it is waiting for: the clear action completes it, and it records what the payment provider shows rather than a loss. Nothing was changed.`
+        : `This order is ${status || "in no status"}, not Paid, so a lost chargeback is not what it is waiting for, and the clear action does not take it either: that action completes a stamped order only while it is still waiting to be paid or abandoned before payment. The queue cannot close this row, so it needs a person. Nothing was changed.`,
     };
   }
   // A recorded refund is only money that moved when the status says so. A case
@@ -278,6 +285,11 @@ export const CHARGEBACK_LOSS_NO_REFUND_NOTE =
 
 export const handPayoutBlockedByDispute = (order: {
   needsReconciliationAt?: Date | string | null;
+  // Read so the sentence can name the control that will actually take the row. The close below
+  // refuses anything that is not Paid, and a cancelled order is the shape this was found on: the
+  // sentence sent a person to a screen whose control is withheld. Absent on callers that pass a
+  // partial row, and then the sentence keeps the shape it had - the guard does not guess a status.
+  status?: string | null;
   reconciliationReason?: string | null;
   reconciliationKind?: string | null;
   chargebackLostAt?: Date | string | null;
@@ -320,8 +332,21 @@ export const handPayoutBlockedByDispute = (order: {
       // The win half says the row clears itself, because a person who reads only that the refund can
       // be settled "then" goes looking for a place to record the win and there is none:
       // `chargebackWinClearData` clears the stamp on the provider's own event.
+      // Two sentences, because the close this row would name refuses a row that is not Paid, and the
+      // screen says so: a cancelled order under a dispute printed "record what the bank took on the
+      // reconciliation queue" and that queue withheld the control, sending a person in a circle. What
+      // takes a non-Paid row is the clear action, which closes it and records what the provider shows
+      // rather than a loss - so that is what the sentence names when the status says so.
+      // And on the same question again: the clear action is only what takes a non-Paid row where its
+      // claim accepts the status. A cancelled order is the row that filed this, and naming the clear
+      // there is the circle one layer down - so where the claim refuses, the sentence says the queue
+      // cannot close the row and that a person has to.
       message:
-        "This order's payment is in a chargeback dispute: the bank may have taken the money back, so nothing was written. Record what the bank took on the reconciliation queue: that closes this row and cancels the refund, because the bank has already returned the buyer's money. If the dispute is won the refund is owed again, and this can be settled then. A win clears this row itself, so nothing has to be recorded for it.",
+        String(order.status ?? "").trim() !== "" && String(order.status ?? "").trim().toLowerCase() !== "paid"
+          ? clearActionCompletes(order)
+            ? `This order's payment is in a chargeback dispute: the bank may have taken the money back, so nothing was written. This order is ${String(order.status ?? "").trim()}, not Paid, so the reconciliation queue does not record a loss on it: the clear action there closes the row and records what the payment provider shows. If the dispute is won the refund is owed again, and this can be settled then.`
+            : `This order's payment is in a chargeback dispute: the bank may have taken the money back, so nothing was written. This order is ${String(order.status ?? "").trim()}, not Paid, so the reconciliation queue does not record a loss on it, and the clear action does not take it either: that action completes a stamped order only while it is still waiting to be paid or abandoned before payment. The queue cannot close this row, so it needs a person. If the dispute is won the refund is owed again, and this can be settled then.`
+          : "This order's payment is in a chargeback dispute: the bank may have taken the money back, so nothing was written. Record what the bank took on the reconciliation queue: that closes this row and cancels the refund, because the bank has already returned the buyer's money. If the dispute is won the refund is owed again, and this can be settled then. A win clears this row itself, so nothing has to be recorded for it.",
     };
   }
   return { blocked: false };
@@ -510,3 +535,19 @@ export const chargebackCloseReceipt = (input: {
   input.cancelledRefund
     ? `The chargeback loss is recorded on the order: the bank took ${input.lost} of the ${input.total} it charged. The queued refund of ${input.cancelledRefund} was cancelled and will not be sent, so the buyer's money came back through the bank instead. The order keeps its status and its stock, and it is no longer in the reconciliation queue.`
     : `The chargeback loss is recorded on the order: the bank took ${input.lost} of the ${input.total} it charged. The order keeps its status, its stock and its refunded amount, nothing was moved, and it is no longer in the reconciliation queue.`;
+
+/**
+ * Whether the clear action's completion claim takes this order at all.
+ *
+ * The clear completes a stamped order through `completeOrders(..., stampedOrderStatuses())`, and
+ * that claim matches the status it is handed and nothing else (`where: { status: { in: statuses } }`).
+ * A row in any other status - a cancelled order under a dispute is the one that filed this - falls
+ * past the claim and the route answers 409 "no longer waiting to be completed".
+ *
+ * The queue screen asks this before it offers a control that presses that action, so the sentence
+ * and the control answer the same question the route answers. It reads the writer's own list rather
+ * than a second copy, for the reason that list exists: two literals is how a screen and a route stop
+ * agreeing.
+ */
+export const clearActionCompletes = (order: { status?: string | null }): boolean =>
+  (STAMPED_ORDER_STATUSES as readonly string[]).includes(String(order.status ?? ""));
