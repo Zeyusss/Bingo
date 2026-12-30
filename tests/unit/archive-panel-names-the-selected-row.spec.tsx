@@ -2,9 +2,15 @@
  * @jest-environment jsdom
  */
 // Archiving a payout destination is irreversible, and the panel's question is the only thing that
-// says which row it is about. Two rows on the same rail with the same mask are the case a seller
-// cannot tell apart by the mask, so the question has to name the row that was selected - its rail
-// and its own identity - and not the row beside it.
+// says which row it is about. So the question has to name the row that was selected - its rail and
+// its own identity - and not the row beside it.
+//
+// Two fixture shapes, because they catch different mistakes. Two rows on **different** rails catch a
+// question that names the wrong rail. Two rows on the **same** rail catch the one the different-rail
+// pair cannot see: if the page resolved the selection by rail rather than by row id, a different-rail
+// pair still resolves to itself and stays green, while a same-rail pair answers with whichever row
+// comes first. That is the "a rail that happens to match" failure the row is about, and it is only
+// visible when the rail cannot tell the rows apart.
 //
 // The containment case in the re-cut cannot cover this: it asserts the commit button's words appear
 // inside the question, which is a property of one panel and says nothing about which row the panel
@@ -35,7 +41,8 @@ const http = axiosInstance as any;
 
 // The same mask on two different rails: a rail that masks whole, and a row saved before the last
 // four digits were kept. The label is the seller's own words, so it does not begin with the rail -
-// which is exactly why a question built from the label alone cannot name the rail.
+// which is exactly why a question built from the label alone cannot name the rail. The same-rail case
+// below builds its own pair from the same helper, so the two shapes differ only in the rail.
 const MASK = "••••••••••••";
 const row = (id: string, type: string, label: string) => ({
   id,
@@ -117,6 +124,22 @@ describe("the archive panel's question names the row the seller selected", () =>
     // The identity too, and not the other row's: same mask, so the words are what tell them apart.
     expect(said).toContain("Ahmed");
     expect(said).not.toContain("Other acct");
+  });
+
+  it("names the selected row when both rows share a rail, where resolving by rail goes wrong", async () => {
+    // The shape the different-rail pair cannot test. Both rows are `instant_bank`, so the rail
+    // cannot tell them apart: a page that resolved the selection by rail would answer with the first
+    // row whatever was picked, and every different-rail case would stay green while doing it.
+    serve([row("first", "instant_bank", "Ahmed"), row("second", "instant_bank", "Other acct")]);
+    await renderPage();
+
+    const question = await openArchiveFor("second");
+    const said = String(question.textContent ?? "");
+
+    expect(said).toContain("Other acct");
+    expect(said).not.toContain("Ahmed");
+    // And the rail is still named, so this is not passing by dropping it.
+    expect(said).toContain(destinationNameOf("instant_bank"));
   });
 
   it("names the other row's rail when the other row is the one selected", async () => {
