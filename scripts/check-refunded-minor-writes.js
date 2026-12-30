@@ -57,12 +57,22 @@
 //        sentence that says which append is which, and a bare flag would let a settlement hide
 //        behind it.
 //
-//        The callers half runs for any entry that declares `callers`, the pairing below included.
+//        The pairing runs for the entries whose function is in `MONEY_PRIMITIVES`, and for no others:
+//        the gate is `MONEY_PRIMITIVES.has(entry.fn)`, and the set holds `recordRefundedMinor` alone.
+//        So `refundRecord`, `providerRefundWrite` and `writeRefundedMinor` declare `callers` and are
+//        not paired - a `money` array on any of them would be read by nothing. That is deliberate
+//        rather than an oversight: pairing them would need a kind claim from a function that has
+//        none to compare, because `releaseRefundedMinor` appends through `recordRefundMovementIn`
+//        with the kind inside the helper, so the pairing would have to accept an empty list - the
+//        shape that lets a real mismatch through. One entry paired honestly beats four paired by
+//        weakening what the pairing means. Widening the gate is a decision for whoever adds the
+//        second primitive, and it is the reason the set is a list rather than a condition.
+//
 //        `DESCRIPTOR_WRITERS` - `providerRefundWrite`, `recordRefundedMinor` and the writer itself -
-//        gates the two directions that read it: the dead-entry check, and the undeclared call-site
-//        direction, because the walk collects a call site only for a callee in the set. So an entry
-//        outside that set is paired and is exempt from both, which means an unnamed call site at
-//        its function is not a finding either. That is a gap in this rule rather than a licence to
+//        gates two other directions: the dead-entry check, and the undeclared call-site direction,
+//        because the walk collects a call site only for a callee in the set. An entry whose function
+//        is outside that set is therefore exempt from both, which means an unnamed call site at its
+//        function is not a finding either. That is a gap in this rule rather than a licence to
 //        declare anything, and it is filed as its own row.
 //
 // What it cannot see, stated rather than left to be discovered:
@@ -191,15 +201,14 @@ const DESCRIPTOR_WRITERS = new Set(["providerRefundWrite", "recordRefundedMinor"
 // per append site, which way the write went and which kind the caller logs. One name today; a list
 // rather than a condition on the function name, so adding the second is a visible edit.
 //
-// Any entry that declares `callers` enters the branch that runs the pairing, so a primitive added
-// here is paired as soon as its entry names its callers. It is not inert: adding it alone reds the
-// census when it declares no movement and its callers append, which is the check working rather than
-// a trap. `DESCRIPTOR_WRITERS` is not the door to the pairing: it gates the two directions that read
-// it - the dead-entry check, and the undeclared call-site direction, because the walk collects a call
-// site only for a callee in the set. So a name outside the set is still paired and is exempt from
-// both, which means an unnamed call site at its function is not a finding either. A second primitive
-// is added in both places because the set is what those two directions read, not because the pairing
-// needs it.
+// The callers half runs for any entry that declares `callers`. The pairing inside it runs only for a
+// function named in `MONEY_PRIMITIVES`, so a second primitive is added to that list for the pairing
+// and to `DESCRIPTOR_WRITERS` for the two directions that read it - the dead-entry check, and the
+// undeclared call-site direction, because the walk collects a call site only for a callee in the set.
+// A name in neither list is unpaired and exempt from both, which means an unnamed call site at its
+// function is not a finding either. The two lists are not one list by accident: a name in
+// `DESCRIPTOR_WRITERS` alone would be silently unpaired, and a `money` array on its entry would be
+// read by nothing.
 //
 // The comparison is against the union of kinds the function appends, not against each arm: a site
 // that loses a kind reds, and a function whose two arms are swapped - the settlement arm logging
