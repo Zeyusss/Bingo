@@ -446,6 +446,12 @@ describe("the amount this screen tells a person to hand over", () => {
     // where the money is: a zero marker cannot prove the buyer has it.
     expect(screen.getByText(/The order reads as refunded, so this case can be closed from here without a hand payout/)).toBeTruthy();
     expect(screen.queryByText(/the money is already back with the buyer/)).toBeNull();
+    // The half that tells this arm from its sibling, asserted rather than left to the clause both
+    // arms now share. Both open with "does not record what has already been returned", so a swap of
+    // the two sentences would keep every shared clause green: what separates them is that this arm
+    // cannot price the case at all, and that its exit pays nobody.
+    expect(screen.getByText(/so this screen cannot name a figure and cannot say how much is still owed/)).toBeTruthy();
+    expect(screen.queryByText(/Check the provider before paying anything by hand/)).toBeNull();
     // The label over that cell must not name a payout the paragraph rules out: the only
     // exit here is the close that pays nobody, so the label names the exit.
     expect(screen.getByText("Settlement")).toBeTruthy();
@@ -503,6 +509,11 @@ describe("the amount this screen tells a person to hand over", () => {
         expect(screen.queryByText("Close without a hand payout")).toBeNull();
         expect(screen.queryByText("I paid this by hand")).toBeNull();
         expect(screen.getByText(shown)).toBeTruthy();
+        // This arm's own continuation, and the absence of the sibling's: no click is offered here,
+        // so the sentence sends the reader to the provider and to the reopen, and never to a close
+        // that pays nobody.
+        expect(screen.getByText(/Check the provider before paying anything by hand/)).toBeTruthy();
+        expect(screen.queryByText(/cannot say how much is still owed/)).toBeNull();
         // The route's words appear once, in the reopen block, and never in the paragraph; the
         // block is dropped when the server sent no answer, so no heading stands over nothing.
         const refusalText = reopen?.refusal?.message;
