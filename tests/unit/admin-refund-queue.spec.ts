@@ -2961,16 +2961,17 @@ describe("the refund queue page", () => {
 
   it("tells a hand payout apart from a provider that was asked and did not answer", () => {
     // The one place `refundProviderState` changes what a person does. On the hand-payout row the
-    // person is deciding whether to send the money themselves: a provider that was never asked
-    // cannot have sent the refund, so paying here cannot pay twice; a provider that was asked and
-    // did not answer may already be sending it, and paying again is the double payment the queue
-    // exists to prevent. Two states, two instructions, and they are not interchangeable.
-    const neverAsked = settleConfirmText("manual", "pay_by_hand", null, "none");
+    // person is deciding whether to send the money themselves: a provider that answered it holds no
+    // refund has nothing live, so paying here cannot pay twice; a provider that was asked and did
+    // not answer may already be sending it, and paying again is the double payment the queue exists
+    // to prevent. Two readings, two instructions, and they are not interchangeable - and a null
+    // reading is a third thing, nobody asked, which keeps the sentence the row always had.
+    const nothingLive = settleConfirmText("manual", "pay_by_hand", null, "none");
     const noAnswer = settleConfirmText("manual", "pay_by_hand", null, "unknown");
     const unknownRow = settleConfirmText("manual", "pay_by_hand", null, null);
 
-    expect(neverAsked).toMatch(/was never sent this refund/i);
-    expect(neverAsked).not.toMatch(/did not answer/i);
+    expect(nothingLive).toMatch(/was never sent this refund/i);
+    expect(nothingLive).not.toMatch(/did not answer/i);
     expect(noAnswer).toMatch(/was asked about this refund and did not answer/i);
     expect(noAnswer).toMatch(/Check it at the provider before you pay the buyer again/i);
     expect(noAnswer).not.toMatch(/never sent this refund/i);
