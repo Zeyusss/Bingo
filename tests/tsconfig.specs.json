@@ -29,6 +29,28 @@
     "jsx": "react-jsx",
     "lib": ["es2022", "dom", "dom.iterable"],
     "types": ["jest", "node"],
+    // Every file in this project is a module, whatever its syntax.
+    //
+    // For this project the line states intent: `nodenext` already forces detection, so nothing in
+    // this project changes today. It is load-bearing for the two instruments that actually gate a
+    // cut - scripts/typecheck-changed-specs.js and scripts/typecheck-changed-tests.js - which write a
+    // temporary config extending this file and then override `module` to `esnext` with
+    // `moduleResolution: bundler`. Under `esnext` the detection default is `auto`, so a spec with no
+    // top-level import or export is a script again: two changed specs that each declare a top-level
+    // helper of the same name redeclare it into one shared global scope, and both instruments red on
+    // a diff that broke nothing.
+    //
+    // Measured 2026-12-30 on the two files already in the tree that do it -
+    // reopen-refusal-chargeback-lost.spec.ts and reopen-refusal-settled-figure.spec.ts, both with a
+    // top-level `refusalFor` and `caseRow`: at base a2921658 typecheck-changed-tests exits 2 with
+    // TS6200 in both and 9 errors, and typecheck-changed-specs exits 1 with the same 9; with this
+    // line both exit 0 and are clean. 104 such top-level names exist across the 89 script-scope
+    // files today, so any diff touching two of them would have hit it.
+    //
+    // A case in tests/unit/typecheck-changed-specs.spec.ts holds this line in place: removing it is
+    // otherwise a silent change, because the false red only appears when a diff touches two files
+    // that collide.
+    "moduleDetection": "force",
     "rootDir": "..",
     "allowJs": false,
     // The three UI apps map `@/*` onto their own `src/`, and the specs program compiles the app

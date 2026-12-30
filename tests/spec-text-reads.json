@@ -342,6 +342,9 @@
   "tests/spec-text-reads.json": [
     "tests/unit/spec-text-reads.spec.ts"
   ],
+  "tests/tsconfig.specs.json": [
+    "tests/unit/typecheck-changed-specs.spec.ts"
+  ],
   "tests/typecheck/spec-errors.baseline.json": [
     "tests/unit/typecheck-changed-specs.spec.ts"
   ],
