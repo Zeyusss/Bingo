@@ -124,6 +124,7 @@ jobs:
             --base "$(git merge-base origin/pr-head origin/pr-base)" \
             --master origin/pr-base
 
+
       - name: Every commit carries the user's identity and its PR number
         id: identity
         env:
@@ -1055,6 +1056,13 @@ jobs:
 
       - name: Every check script is wired or declared
         run: node scripts/check-guard-manifest.js
+
+      # The re-run rule assumes a step's own command is a read. That is a property of the workflows,
+      # not of the rule: one line carrying `--write`, `--fix` or `--update` turns the instruction into
+      # "change the tree you are judging, then read the exit code". Row 4276. It parses the workflows,
+      # so it sits in a job that has installed dependencies rather than in `identity`, which has none.
+      - name: A workflow script line does not write to the tree
+        run: node scripts/check-workflow-script-lines-read-only.mjs
 
       - uses: nrwl/nx-set-shas@v4
 
