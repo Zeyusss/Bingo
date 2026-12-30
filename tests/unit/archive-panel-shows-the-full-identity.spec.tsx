@@ -46,11 +46,13 @@ const row = (id: string, type: string, label: string) => ({
   type,
   masked: MASK,
   label,
-  // The account holder's name, which is its own column. Setting it to `label` makes the page's twin
-  // rescue fire (two rows whose fitted names collide), and that arm returns the full name with the
-  // mask first - so the fitted string never reaches the panel and a case built on it cannot see the
-  // cut. Two real rows carry two different holders; these carry the same one on purpose, because
-  // the collision has to survive for the case to mean anything.
+  // The account holder's name, which is its own column, and a real one rather than the label.
+  //
+  // The first version of this fixture set it to `label`, which made the page's twin rescue fire on
+  // every pair of rows and return a string built from the holder - so the fitted name never reached
+  // the panel and the cases passed with the page reverted. That is the shape to avoid, not to
+  // reproduce: the fixture now carries a name of its own, and the cases that need the rescue to fire
+  // say so by serving two rows with the same label and the same mask.
   holderName: "Ahmed Hassan",
   verifiedStatus: "verified",
   payableAfter: null,
@@ -152,6 +154,18 @@ describe("the archive question carries the whole identity, not the picker's fitt
     expect(said).toContain(`${SAVINGS} · ${MASK}`);
     // And no holder name after it, because nothing had to be told apart.
     expect(said).not.toContain("Ahmed Hassan");
+  });
+
+  it("appends the holder name when two rows carry the same label and the same account", async () => {
+    // The twin arm, which no other case can reach: the other pairs differ in their labels, so
+    // `twins.length > 1` is false for every one of them and the arm could be deleted with the file
+    // still green. Two rows with the same words and the same mask are two rows a seller cannot tell
+    // apart by identity at all, so the account name is the fact that separates them.
+    serve([row("savings", "instant_bank", SAVINGS), row("twin", "manual_bank_transfer", SAVINGS)]);
+
+    const said = await openArchiveFor("savings");
+
+    expect(said).toContain(`${SAVINGS} · ${MASK} · Ahmed Hassan`);
   });
 
   it("names the whole identity on a retired row too, which the picker never lists", async () => {

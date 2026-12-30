@@ -1654,9 +1654,12 @@ const WithdrawalsPage = () => {
                     first rather than discover the stale flag as a bug. */}
                 <PayoutDestinationArchive
                   destinationId={row.id}
-                  // The same string the picker shows for this row, so the two controls on this
-                  // card cannot name one destination two ways. The rail is not lost: the
-                  // confirmation names it beside this string.
+                  // Deliberately NOT the string the picker shows for this row. The picker fits the
+                  // identity to a width budget because a native select clips the end of the line,
+                  // and the confirmation is a paragraph that wraps - so the two differ exactly
+                  // where the difference matters: on a long identity the fitted line hides the tail
+                  // that tells two rows apart. The rail is not lost: the confirmation names it
+                  // beside this string.
                   label={destinationIdentityFullOf(row)}
                   railName={destinationNameOf(row.type)}
                   // A retired row can receive nothing, so archiving it leaves the seller with no
@@ -2170,8 +2173,9 @@ const WithdrawalsPage = () => {
               <PayoutDestinationArchive
                 key={selectedDestination.id}
                 destinationId={selectedDestination.id}
-                // Same string as the picker's option for this row - see the other archive
-                // control above for where the rail goes.
+                // Not the picker's fitted string, for the reason the other archive control above
+                // gives: this is the step that cannot be undone, and the cut the select needs is a
+                // cost with no benefit in a paragraph that wraps.
                 label={destinationIdentityFullOf(selectedDestination)}
                 railName={destinationNameOf(selectedDestination.type)}
                 // The last one that can receive money: no other live row is left in the server's
