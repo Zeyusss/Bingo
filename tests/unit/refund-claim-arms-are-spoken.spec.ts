@@ -67,7 +67,7 @@ const install = (initial: Record<string, any>) => {
   const double = prismaDouble(SCHEMA, { orders: [{ ...initial }], order_events: [] });
   for (const key of Object.keys(prismaMock as any)) delete (prismaMock as any)[key];
   Object.assign(prismaMock as any, double.client);
-  return { tx: double.client };
+  return { tx: double.client, double };
 };
 
 const said = (level: string) => logged.filter((entry) => entry.level === level).map((entry) => entry.message);
@@ -257,5 +257,32 @@ describe("every arm of the movement claim is written at the site that asked", ()
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toMatch(/raiseRefundedMinorToTotal/);
     expect(warnings[0]).toMatch(/cannot judge \(marker_below_entry\)/);
+  });
+
+  it("on a row whose column is already past the total, records what the marker can account for and leaves the column alone", async () => {
+    // The boundary the raise used to assume away, decided rather than asserted in prose. The column
+    // stands at 6000 on an order worth 5000 - a state an upstream write can produce - and the marker
+    // is at nothing. The raise prices its movement from the MARKER and the total, never from the
+    // column: it appends the 5000 the marker can account for, writes the marker to the total, and
+    // does not touch the column, because there is nothing to add to a column that is already over.
+    //
+    // What that leaves is stated rather than papered over: the log reaches the total while the column
+    // stays above it, so the two still disagree by the overshoot. The raise cannot close that - the
+    // excess has no movement behind it, and inventing one would record money that never moved - which
+    // is why the overshoot is the upstream writer's to prevent. This case pins what this function
+    // does at the edge instead of claiming the edge cannot be reached.
+    const { tx, double } = install(row({ refundedMinor: 6000, refundSettledMinor: 0 }));
+
+    const outcome = await raiseRefundedMinorToTotal({ tx, orderId: "order-arms-1", totalMinor: 5000 });
+
+    expect(outcome).toEqual({ ok: true, refundedTotal: 6000 });
+    const orders = (double.rows as any).orders;
+    expect(orders[0].refundedMinor).toBe(6000);
+    expect(orders[0].refundSettledMinor).toBe(5000);
+    const events = (double.rows as any).order_events;
+    expect(events).toHaveLength(1);
+    // The marker's movement, not the column's shortfall: a raise that priced from the column would
+    // append 0 here and leave the money it settled unrecorded in the log.
+    expect(events[0].data.amountMinor).toBe(5000);
   });
 });

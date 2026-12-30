@@ -342,7 +342,7 @@ const ALLOW = [
       {
         // A passthrough: the call passes `input.moneyMoved`, so the decision is at this function's
         // own callers and the kinds are the ones their append sites write.
-        at: "apps/order-service/src/utils/order-refund-record.ts:withRefundedMinor:2058",
+        at: "apps/order-service/src/utils/order-refund-record.ts:withRefundedMinor:2073",
         moves: "caller",
         kinds: ["refund_committed"],
       },

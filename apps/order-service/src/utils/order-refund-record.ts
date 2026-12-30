@@ -1649,6 +1649,21 @@ const BENIGN_RAISE_MISSES: Record<RefundRaiseMiss, boolean> = {
 
 export const isBenignRaiseMiss = (reason: RefundRaiseMiss): boolean => BENIGN_RAISE_MISSES[reason];
 
+/**
+ * What the column's ceiling means here, stated because this function leaned on it without saying so.
+ *
+ * The movement is priced from the MARKER and the order's total, never from the column's shortfall, so
+ * a row whose column is already past the total still records the money its marker can account for
+ * rather than appending a negative or nothing. Its column is left where it is: there is nothing to add
+ * to a column that is already over, and the column is pinned to the value this read saw.
+ *
+ * That leaves the overshoot in place - the log reaches the total and the column stays above it, so the
+ * two still disagree by the excess, which has no movement behind it. This function cannot close that
+ * without recording money that never moved, so preventing it belongs to the writer that put the column
+ * over. Refusing the raise instead was measured and rejected: the settle path reaches this function on
+ * exactly that row and answers a person with the money that went back, and a refusal there turns a
+ * recorded payout into an error.
+ */
 export const raiseRefundedMinorToTotal = async (input: {
   tx: Prisma.TransactionClient;
   orderId: string;

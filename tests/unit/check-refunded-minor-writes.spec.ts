@@ -243,11 +243,11 @@ describe("the refunded-minor census", () => {
   it("reports a pair whose declaration disagrees with the call it names, because the key is the call site", () => {
     const entry = entryForFile("apps/order-service/src/utils/order-refund-record.ts", "recordRefundedMinor");
     const money = entry.money.map((pair: any) =>
-      pair.at.endsWith("withRefundedMinor:2058") ? { ...pair, moves: true } : pair,
+      pair.at.endsWith("withRefundedMinor:2073") ? { ...pair, moves: true } : pair,
     );
     const result = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money }] });
     expect(result.unstatedAppends).toHaveLength(1);
-    expect(result.unstatedAppends[0]).toContain("withRefundedMinor:2058");
+    expect(result.unstatedAppends[0]).toContain("withRefundedMinor:2073");
     expect(result.unstatedAppends[0]).toContain("that call passes");
     expect(result.unstatedAppends[0]).toContain("The key is the call site");
   });
@@ -341,11 +341,11 @@ describe("the refunded-minor census", () => {
     // Deleting the branch that does this comparison leaves the suite green without this case.
     const entry = entryForFile("apps/order-service/src/utils/order-refund-record.ts", "recordRefundedMinor");
     const money = entry.money.map((pair: any) =>
-      pair.at.endsWith("withRefundedMinor:2058") ? { ...pair, kinds: [...pair.kinds, "refund_settled"] } : pair,
+      pair.at.endsWith("withRefundedMinor:2073") ? { ...pair, kinds: [...pair.kinds, "refund_settled"] } : pair,
     );
     const result = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money }] });
     expect(result.unstatedAppends).toHaveLength(1);
-    expect(result.unstatedAppends[0]).toContain("withRefundedMinor:2058");
+    expect(result.unstatedAppends[0]).toContain("withRefundedMinor:2073");
     expect(result.unstatedAppends[0]).toContain("refund_settled");
   });
 
@@ -593,10 +593,10 @@ describe("the refunded-minor census", () => {
 
   it("reports a primitive that decides whether money moved and declares no movement for a site", () => {
     const entry = entryForFile("apps/order-service/src/utils/order-refund-record.ts", "recordRefundedMinor");
-    const money = entry.money.filter((pair: any) => !pair.at.endsWith("withRefundedMinor:2058"));
+    const money = entry.money.filter((pair: any) => !pair.at.endsWith("withRefundedMinor:2073"));
     const result = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money }] });
     expect(result.unstatedAppends).toHaveLength(1);
-    expect(result.unstatedAppends[0]).toContain("withRefundedMinor:2058");
+    expect(result.unstatedAppends[0]).toContain("withRefundedMinor:2073");
     expect(result.unstatedAppends[0]).toContain("declares no movement");
   });
 
