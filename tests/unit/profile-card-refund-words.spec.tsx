@@ -66,6 +66,7 @@ jest.mock("apps/user-ui/src/shared/components/cards/quick-action.card", () => ({
 }));
 
 import { CHARGEBACK_LOST_LINE } from "@packages/utils/refund-copy";
+import { MISSING_FIGURE, UNREADABLE_FIGURE } from "@packages/utils/readable-amount";
 import ProfilePage from "../../apps/user-ui/src/app/(routes)/profile/page";
 
 afterEach(cleanup);
@@ -108,6 +109,44 @@ const delivered = {
 // the card reads rather than hand-typed.
 const headline = (label: string, sentence = "") => ({ label, sentence, buyerUpdate: false });
 const openOrdersTable = () => fireEvent.click(screen.getByRole("button", { name: /My Orders/i }));
+
+it("prints a total the card cannot price as the sentence, not as 309 digits", async () => {
+  // The figure, not a missing one: `1e308` is a readable double that formats into 309 characters,
+  // and the card used to hand `order.total.toFixed(2)` straight to the formatter.
+  serve([{ ...delivered, total: 1e308, orderHeadline: headline("Refund issued") }]);
+
+  renderPage();
+
+  expect(await screen.findByText(UNREADABLE_FIGURE)).toBeTruthy();
+  // Separators stripped first: the formatter groups its digits, so a bare \d{30,} never
+  // matches a printed figure and would pass on the broken tree.
+  expect((document.body.textContent || "").replace(/[,\s]/g, "")).not.toMatch(/\d{30,}/);
+});
+
+it("still prints a large total the card can price, because the guard is on the figure not its size", async () => {
+  serve([{ ...delivered, total: 1_000_000, orderHeadline: headline("Refund issued") }]);
+
+  renderPage();
+
+  expect(await screen.findByText("1,000,000.00 EGP")).toBeTruthy();
+  expect(screen.queryByText(UNREADABLE_FIGURE)).toBeNull();
+});
+
+it("still prints a genuine zero as a figure, because zero is not an absent total", async () => {
+  // The boundary this cut moved. A row whose total is really 0 is a priced order that cost nothing,
+  // and it must print 0.00 EGP; a reader that answers the dash here has replaced a wrong number with
+  // a wrong absence, and every other case in this file would stay green.
+  serve([{ ...delivered, total: 0, orderHeadline: headline("Refund issued") }]);
+
+  renderPage();
+
+  await screen.findByText("0.00 EGP");
+  // The card's own money cell, not any 0.00 on the screen: the amount and the status chip share
+  // one parent, so this reads the figure the row prints for its total.
+  const moneyCell = screen.getByTestId("recent-order-status").parentElement!;
+  expect(moneyCell.textContent).toContain("0.00 EGP");
+  expect(moneyCell.textContent).not.toContain(MISSING_FIGURE);
+});
 
 it("tells the card and the table the same thing about a delivered order that was refunded", async () => {
   serve([{ ...delivered, refundStatus: "refunded", orderHeadline: headline("Refund issued") }]);

@@ -46,7 +46,7 @@ import { useForm } from 'react-hook-form';
 import { useMutation } from '@tanstack/react-query';
 import axiosInstance from 'apps/user-ui/src/utils/axiosInstance';
 import FollowingSection from 'apps/user-ui/src/shared/components/profile/FollowingSection';
-import { formatEgp } from "@packages/utils/currency";
+import { readableEgp } from "@packages/utils/readable-amount";
 import {
   deliveryClassOf,
   deliveryLabelOf,
@@ -611,7 +611,7 @@ function ProfileContent() {
         </div>
       </div>
       <div className="text-right">
-        <p className="font-semibold text-gray-900 mb-1">{formatEgp(order.total?.toFixed(2) || '0.00')}</p>
+        <p className="font-semibold text-gray-900 mb-1">{readableEgp(order.total)}</p>
         {/* One word for the order, the headline's. The delivery colour still comes from the
             shared map, so a Packed order says Packed in its own colour and a row with no
             status says Ordered rather than a state the server never set (row 893). */}

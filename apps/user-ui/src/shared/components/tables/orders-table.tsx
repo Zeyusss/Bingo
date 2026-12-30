@@ -4,7 +4,7 @@ import {ColumnDef,useReactTable
 import useUserOrders from 'apps/user-ui/src/hooks/useUserOrders';
 import {ArrowUpRight} from "lucide-react";
 import {useRouter} from "next/navigation";
-import { formatEgp } from "@packages/utils/currency";
+import { readableEgp } from "@packages/utils/readable-amount";
 import { ORDER_HEADLINE_UNAVAILABLE, type OrderHeadlineView } from "@packages/utils/order-headline";
 import { formatDay } from "@packages/utils/date";
 import { orderReferenceOf } from "@packages/utils/order-number";
@@ -106,7 +106,10 @@ const OrdersTable = ({ enabled }: { enabled: boolean }) => {
             // amount wraps inside its own cell. It used to be nowrap: under a fixed layout a
             // nowrap cell cannot grow and cannot break, so at 1024 the amount left its cell and
             // printed against the date with no gap at all - "1,250.50 EGP2 Dec 2026".
-            cell : (info:any) => <span className="break-words">{formatEgp(info.getValue())}</span>,
+            // The desktop cell reads the same rule as the phone card below it: this column is
+            // where a buyer reads the total on a wide screen, and it handed `1e308` straight to
+            // the formatter - 414 characters of digits in a cell declared at 25% of the table.
+            cell : (info:any) => <span className="break-words">{readableEgp(info.getValue())}</span>,
 
         },
         {
@@ -162,7 +165,7 @@ const OrdersTable = ({ enabled }: { enabled: boolean }) => {
                     </div>
                     <div className='flex items-center justify-between'>
                         <span>{headline.label}</span>
-                        <span className='font-medium'>{formatEgp(order.total)}</span>
+                        <span className='font-medium'>{readableEgp(order.total)}</span>
                     </div>
                     {headline.sentence && (
                         <span className='text-xs text-gray-600'>{headline.sentence}</span>
