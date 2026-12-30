@@ -1222,6 +1222,36 @@ const WithdrawalsPage = () => {
     }
     return `${bare} · ${mask}`;
   };
+  // The identity as the seller wrote it, for the confirmation rather than for the list.
+  //
+  // The picker's option is fitted to a width budget because a native select cannot wrap and clips
+  // the END of the line, which is where the mask lives. The confirmation is a paragraph that wraps,
+  // so the same cut costs the words that tell two rows apart and buys nothing - and it is the step
+  // that cannot be undone. Two names sharing a long prefix render identically once fitted, which is
+  // exactly the case where a person cannot tell from the mask which row they are removing.
+  const destinationIdentityFullOf = (row: Destination): string => {
+    const mask = row.masked ?? row.identifierMasked ?? "";
+    const named = String(row.label ?? "").trim();
+    const holder = String(row.holderName ?? "").trim();
+    if (!named) {
+      const base = `${destinationNameOf(row.type)} · ${mask}`;
+      const railTwins = liveDestinations.filter(
+        (other) =>
+          !String(other.label ?? "").trim() &&
+          (other.masked ?? other.identifierMasked ?? "") === mask &&
+          destinationNameOf(other.type) === destinationNameOf(row.type),
+      );
+      return railTwins.length > 1 && holder ? `${base} · ${holder}` : base;
+    }
+    // The twin rescue, compared on the words rather than on the fitted line: two rows carrying the
+    // same identity are still two rows, and the account name is the fact that separates them.
+    const twins = liveDestinations.filter(
+      (other) =>
+        String(other.label ?? "").trim() === named &&
+        (other.masked ?? other.identifierMasked ?? "") === mask,
+    );
+    return twins.length > 1 && holder ? `${named} · ${mask} · ${holder}` : `${named} · ${mask}`;
+  };
   // What the picker's option says for a row: the same string the archive control beside it shows,
   // so one row is never named two ways on one card.
   const optionLabelOf = (row: Destination): string => destinationIdentityOf(row);
@@ -1627,7 +1657,7 @@ const WithdrawalsPage = () => {
                   // The same string the picker shows for this row, so the two controls on this
                   // card cannot name one destination two ways. The rail is not lost: the
                   // confirmation names it beside this string.
-                  label={destinationIdentityOf(row)}
+                  label={destinationIdentityFullOf(row)}
                   railName={destinationNameOf(row.type)}
                   // A retired row can receive nothing, so archiving it leaves the seller with no
                   // destination at all only when there is no live one left - and with none that can
@@ -2142,7 +2172,7 @@ const WithdrawalsPage = () => {
                 destinationId={selectedDestination.id}
                 // Same string as the picker's option for this row - see the other archive
                 // control above for where the rail goes.
-                label={destinationIdentityOf(selectedDestination)}
+                label={destinationIdentityFullOf(selectedDestination)}
                 railName={destinationNameOf(selectedDestination.type)}
                 // The last one that can receive money: no other live row is left in the server's
                 // own list. Every other row on this page is either the one being archived or one
