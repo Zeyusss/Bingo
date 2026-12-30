@@ -70,6 +70,28 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import yaml from "js-yaml";
 
+// The instrument the workflows already use to name failing cases, so this runner reports the same
+// names from the same parser rather than a second one that can drift. The formatter is in
+// scripts/lib/failing-case-lines.js so it can be tested without running this file's main job.
+import failingCaseLines from "../scripts/lib/failing-case-lines.js";
+
+const { caseLines } = failingCaseLines;
+
+/**
+ * Which parser reads this step's output.
+ *
+ * `annotationsFor` knows three flavours: jest (`FAIL <spec>` plus `● <case>` blocks), the flows
+ * runner, and the commit-identity gate. A step outside those three has no parser, and the tail is
+ * the only view of it.
+ */
+const flavourOf = (run) => {
+  if (/jest|test:unit|test:integration/.test(run)) return "jest";
+  if (/flows/.test(run)) return "flows";
+  if (/check-commit-identity/.test(run)) return "identity";
+  return null;
+};
+
+
 const argv = process.argv.slice(2);
 const flag = (name) => {
   const at = argv.indexOf(`--${name}`);
@@ -293,7 +315,25 @@ for (const step of selected) {
   }
   failed += 1;
   console.log(`FAIL  ${step.name}  (${ms}ms)\n    ${step.run.split("\n").map((line) => line.trim()).join("\n    ")}`);
-  for (const line of output.trim().split("\n").slice(-12)) console.log(`    ${line}`);
+  // The case names come first, from the same parser the workflows use. Until this line existed the
+  // only view of a failure was the last twelve lines of output, and jest prints its
+  // "Summary of all failing tests" ABOVE the closing counts - so those twelve lines were the counts,
+  // and the case name survived only when the output happened to be short. That is how a sweep came
+  // back "1 failed of 101" with nobody able to name the case.
+  const flavour = flavourOf(step.run);
+  const { lines: caseOutput, named } = caseLines(output, flavour);
+  if (named) {
+    for (const line of caseOutput) console.log(`    ${line}`);
+  } else {
+    // A cap that hides a summary is the defect one level up, so the tail stays only where there is
+    // nothing better to show, and it says so rather than reading as the whole story.
+    console.log(
+      flavour
+        ? `    (the ${flavour} parser named no failing case in this output; last 12 lines follow)`
+        : "    (this step has no case parser - it is not jest, the flows runner or the identity gate - so the last 12 lines follow)",
+    );
+    for (const line of output.trim().split("\n").slice(-12)) console.log(`    ${line}`);
+  }
 }
 
 console.log(
