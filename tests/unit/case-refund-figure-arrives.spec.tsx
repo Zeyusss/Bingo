@@ -52,15 +52,19 @@ const openCase = () => ({
   decidedAt: null,
 });
 
-// The order as the panel sees it between the decision's response and the provider's
-// confirmation: the case is decided and the order reads pending, with a settle stamp
-// newer than the decision and no settled figure behind it. That is the shape
-// caseHandRefundPrice refuses to price.
-const decidedNotSettled = () => ({
+// A LEGACY ROW, not a fixture artefact: a cap written before `refundSettledBaseMinor`
+// existed, with a settle stamped after the decision and no base behind it
+// (`order-refund-record.ts:1112`). `caseHandRefundPrice` refuses to price it, and nothing
+// ever writes the base it is missing - the decision writes the owed figure and the base in
+// the same block, the reinstated path writes a base only while writing a new cap, and the
+// lost-chargeback close clears one - so no later read prices it either (row 4261).
+const legacyBaseLessCap = () => ({
   case: {
     id: "case-1",
     status: "decided",
-    refundStatus: "pending",
+    // A hand payout the screen is waiting to record, which is the state that offers the payout
+    // and prints the sentence about the figure: the row a support person actually reads.
+    refundStatus: "manual_pending",
     decisionAmountMinor: 8000,
     decidedAt: DECIDED_AT,
   },
@@ -68,14 +72,6 @@ const decidedNotSettled = () => ({
   refundSettledBaseMinor: null,
   refundSettledAt: SETTLED_AT,
   orderRefundStatus: "pending",
-});
-
-// After the provider's confirmation: the decision's cap was written with no settled figure
-// behind it, so the base is zero and the whole decision has moved since it was made.
-const decidedAndSettled = () => ({
-  ...decidedNotSettled(),
-  refundSettledMinor: 8000,
-  refundSettledBaseMinor: 0,
 });
 
 const panel = () =>
@@ -101,43 +97,33 @@ const recordFullRefund = async () => {
 
 const moneyCell = () => document.querySelectorAll("dd")[0];
 
-it("shows the figure once the provider writes it, instead of resting on Unprovable", async () => {
+it("says a legacy row will never price, and does not promise a reload", async () => {
+  // Row 4261. The panel used to ask again five times and then print "Not in yet" under a note
+  // saying to reload in a moment. Neither can be true of this row: its cap has no base, no
+  // writer puts one on after the decision, and the predicate refuses it for that reason rather
+  // than for being early. The case asserts the STATE, the LABEL and the SENTENCE together, so a
+  // later edit cannot put them back out of step.
   let reads = 0;
   getMock.mockImplementation(() => {
     reads += 1;
-    // Mount, then the read the panel makes straight after the decision, then the one
-    // that arrives after the marker lands.
     if (reads === 1) return Promise.resolve({ data: { case: openCase(), refundSettledMinor: null, refundSettledBaseMinor: null } });
-    if (reads === 2) return Promise.resolve({ data: decidedNotSettled() });
-    return Promise.resolve({ data: decidedAndSettled() });
+    return Promise.resolve({ data: legacyBaseLessCap() });
   });
   postMock.mockResolvedValue({ data: { ok: true } });
 
   await recordFullRefund();
 
-  // Priced, not refused: the provider has returned the whole decision, which is the
-  // state this panel already knows how to render. Before the fix the cell read
-  // "Unprovable" here and stayed there.
-  await waitFor(() => expect(moneyCell()?.textContent).toBe("No hand payout"), { timeout: 4000 });
-  expect(moneyCell()?.textContent).not.toBe("Not on record");
-  expect(reads).toBe(3);
-});
-
-it("says the figure is not in yet when the bound runs out, not Unprovable", async () => {
-  let reads = 0;
-  getMock.mockImplementation(() => {
-    reads += 1;
-    if (reads === 1) return Promise.resolve({ data: { case: openCase(), refundSettledMinor: null, refundSettledBaseMinor: null } });
-    return Promise.resolve({ data: decidedNotSettled() });
-  });
-  postMock.mockResolvedValue({ data: { ok: true } });
-
-  await recordFullRefund();
-
-  await waitFor(() => expect(moneyCell()?.textContent).toBe("Not in yet"), { timeout: 4000 });
-  expect(moneyCell()?.textContent).not.toBe("Not on record");
-  // Bounded: one read on mount, then the panel's fixed number of attempts, and it stops.
-  expect(reads).toBe(6);
+  // The label: the row's own word, not a promise that the figure is on its way.
+  await waitFor(() => expect(moneyCell()?.textContent).toBe("Not on record"), { timeout: 4000 });
+  expect(moneyCell()?.textContent).not.toBe("Not in yet");
+  // The sentence: the order does not record what has already been returned, and the way out is
+  // the reopen - the same arm the permanent shape has always printed.
+  expect(screen.getByText(/This order does not record what has already been returned on this case\./)).toBeTruthy();
+  expect(screen.queryByText(/reload the page in a moment/)).toBeNull();
+  expect(screen.queryByText(/has not confirmed the figure/)).toBeNull();
+  // The state: one read on mount and one after the decision, and no polling - the row is not
+  // early, it is permanent.
+  expect(reads).toBe(2);
 });
 
 // The other unprovable shape, and the one this fix must not absorb: the order reads

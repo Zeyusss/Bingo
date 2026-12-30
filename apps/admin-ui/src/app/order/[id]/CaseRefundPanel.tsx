@@ -293,14 +293,14 @@ const readMinor = (value: unknown): number | null | undefined => {
   return Number.isFinite(number) ? Math.max(0, Math.round(number)) : undefined;
 };
 
-// The settled figure lands a few milliseconds after the decision's own response: the route
-// commits the decision, and the provider's confirmation is what writes the marker the panel
-// prices from. A single re-read on the response therefore caught the order just before that
-// write, priced the refund as unprovable, and never asked again - so the screen said the
-// refund was recorded and, one line above, that it could not price it. This is the re-ask:
-// a bounded handful of attempts, because the write is milliseconds away, and a resting
-// state that says the figure is not in yet when the bound runs out.
-const SETTLE_POLL = { attempts: 5, delayMs: 300 };
+// The panel re-reads the case once after a refund decision, and that is all it does. It used to
+// ask five times, on the belief that a read landing between the decision and the provider's
+// marker was `unprovable` and would price on the next attempt. It cannot: `caseHandRefundPrice`
+// returns `unprovable` only for a refunded row with a zero marker, or a row with NO BASE whose
+// settle is stamped after the decision - and a row with no base never gets one, so that state is
+// permanent rather than early (row 4261). If the predicate ever gains a third unprovable shape,
+// one a later read can price, the bounded re-ask has to come back with it; `unprovableReasonOf`
+// is where that split would go, and the history of row 4261 has the machinery it replaced.
 
 // A close this build has no words for. Two writers close a case as settled today - the provider's
 // own refund and a hand payout recorded here - and each has a sentence below. A third writer
@@ -561,11 +561,9 @@ export default function CaseRefundPanel({
   const [refunding, setRefunding] = useState(false);
   const [refundReason, setRefundReason] = useState<string | null>(null);
   const [refundNote, setRefundNote] = useState<string | null>(null);
-  // The re-ask after a refund decision: asking, and the bound having run out with no
-  // figure. They are two different words on the money cell, and neither is "Not on record",
-  // which is a row this screen cannot ever price rather than one it has not priced yet.
+  // The single read after a refund decision, while it is in flight. There is no second word for
+  // a bound that ran out: an unprovable row is permanent, and the cell says "Not on record".
   const [figurePending, setFigurePending] = useState(false);
-  const [figureExpired, setFigureExpired] = useState(false);
   // The lines a refund gives back, and the amount for them. Two inputs, because the route
   // takes both: `partial_refund` refuses a decision that names no line (`lines_required`)
   // and one with no positive amount (`amount_not_positive`), so the form refuses those two
@@ -1118,79 +1116,56 @@ export default function CaseRefundPanel({
     });
   };
 
-  // Which of the two unprovable shapes this payload is, for a caller that has to decide
-  // whether asking again can help. caseHandRefundPrice refuses both with one word, and
-  // widening a predicate the settle route also refuses on, to carry a sentence only this
-  // screen reads, would change a money contract to serve a label. So the caller tests the
-  // same two facts the predicate tests:
+  // Whether a row this screen cannot price will ever price. `caseHandRefundPrice` refuses both
+  // unprovable shapes with one word, and widening a predicate the settle route also refuses on,
+  // to carry a sentence only this screen reads, would change a money contract to serve a label.
+  // So the caller tests the same facts the predicate tests, and both of them are permanent:
   //
-  //   "permanent" - the order reads refunded with nothing settled behind it. No current
-  //   writer produces that shape: every write of the status pairs it with the marker now
-  //   (orders.ts:1282, 1333 and 1445 and shared.ts:462 spread `refunded ?
-  //   settledRefundRecord(order) : refundRecord(...)`, and the promotion at orders.ts:2783
-  //   writes the marker through settledMarkerFor in the same write as the status). It
-  //   survives only on rows written before the two were paired, and a case can still be
-  //   open on one, so this screen has to answer for it. Nothing is being written, the
-  //   figure does not exist, and a reload will not produce it.
-  //   "transient" - no base recorded and a settle stamp newer than the decision. The figure
-  //   this screen prices from is being written, so another read can price it.
-  const unprovableReasonOf = (caseRow: any, data: any): "permanent" | "transient" | null => {
+  //   A cap with no base is a LEGACY ROW, not an artefact of a fixture. It was written before
+  //   `refundSettledBaseMinor` existed, and the obligation it covers cannot be reconstructed
+  //   from the row (`order-refund-record.ts:1112`). Nothing writes a base onto one after the
+  //   decision: the decision writes the owed figure and the base in the same block
+  //   (`case-decision.ts:3191` and `:3196`), the reinstated path writes a base only while
+  //   writing a NEW cap (`case-refund-reinstated.ts:574-582`), and the lost-chargeback close
+  //   clears one (`case-decision.ts:1008-1024`). Another read can never price it, so the screen
+  //   must not tell a person that waiting helps.
+  //   A refunded order with a zero marker records the outcome and not the money
+  //   (`order-status.ts:968`), and no read supplies the figure either.
+  const unprovableReasonOf = (caseRow: any, data: any): "permanent" | null => {
     if (priceOfPayload(caseRow, data)?.kind !== "unprovable") return null;
-    const settled = readMinor(data?.refundSettledMinor);
-    // The order's status, because that is the one the price above was given. Classifying on
-    // the case's word sent the permanent shape (a refunded order with no marker behind it)
-    // down the transient path, where it asked again and then said the figure was not in yet.
-    if (data?.orderRefundStatus === "refunded" && settled === 0) return "permanent";
-    return "transient";
+    return "permanent";
   };
 
-  // After a refund decision: re-read, and if the figure has not landed yet, ask again a
-  // bounded number of times. The marker is written milliseconds after the decision, so
-  // this closes the gap without a spinner that can never end, and the bound is what keeps
-  // a row that will never price from spinning: it stops and says so. A row that can never
-  // be priced at all stops at the first read and keeps its own word.
+  // One read after the decision, and what it says about the price. The bounded re-ask this
+  // replaced existed for a row that would price on a later attempt, and there is no such row:
+  // an unprovable payload is a legacy base-less cap or a refunded row with no marker, and
+  // neither prices on a re-read (row 4261).
   const reReadUntilPriced = async (): Promise<{ caseRow: any; priced: boolean }> => {
     setFigurePending(true);
-    setFigureExpired(false);
     let caseRow: any = row;
     let priced = false;
-    let permanent = false;
     try {
-      for (let attempt = 0; attempt < SETTLE_POLL.attempts; attempt += 1) {
-        const res = await axiosInstance.get(`/order/api/cases/${orderId}`);
-        const data = res?.data ?? {};
-        caseRow = caseRowOf(data.case) ?? caseRow;
-        setRow(caseRow);
-        setOrderStamp(data.orderStamp ?? null);
-        setOrderRefundStatus(data.orderRefundStatus ?? null);
-        setHandPayoutRecorded(handPayoutAnswerIn(data));
-        setHandPayoutRecordedMinor(handPayoutMinorIn(data));
-        setHandPayoutReference(handPayoutReferenceIn(data));
-        setHandPayoutMemo(handPayoutMemoIn(data));
-        setSettledMinor(readMinor(data.refundSettledMinor));
-        // The committed figure rides every re-read, this one included: a decision writes it and
-        // this is the read the decision path waits on, so leaving it out here left the header
-        // reporting the settled half alone - "50.00 EGP (settled)" over a row that committed 50.00.
-        setCommittedMinor(readMinor(data.orderRefundedMinor));
-        setBaseMinor(readMinor(data.refundSettledBaseMinor));
-        setSettledAt(data.refundSettledAt ?? null);
-        const reason = unprovableReasonOf(caseRow, data);
-        if (reason === null) {
-          priced = true;
-          return { caseRow, priced };
-        }
-        if (reason === "permanent") {
-          permanent = true;
-          return { caseRow, priced };
-        }
-        if (attempt < SETTLE_POLL.attempts - 1) {
-          await new Promise((resolve) => setTimeout(resolve, SETTLE_POLL.delayMs));
-        }
-      }
+      const res = await axiosInstance.get(`/order/api/cases/${orderId}`);
+      const data = res?.data ?? {};
+      caseRow = caseRowOf(data.case) ?? caseRow;
+      setRow(caseRow);
+      setOrderStamp(data.orderStamp ?? null);
+      setOrderRefundStatus(data.orderRefundStatus ?? null);
+      setHandPayoutRecorded(handPayoutAnswerIn(data));
+      setHandPayoutRecordedMinor(handPayoutMinorIn(data));
+      setHandPayoutReference(handPayoutReferenceIn(data));
+      setHandPayoutMemo(handPayoutMemoIn(data));
+      setSettledMinor(readMinor(data.refundSettledMinor));
+      // The committed figure rides this read: a decision writes it and this is the read the
+      // decision path waits on, so leaving it out here left the header reporting the settled
+      // half alone - "50.00 EGP (settled)" over a row that committed 50.00.
+      setCommittedMinor(readMinor(data.orderRefundedMinor));
+      setBaseMinor(readMinor(data.refundSettledBaseMinor));
+      setSettledAt(data.refundSettledAt ?? null);
+      priced = unprovableReasonOf(caseRow, data) === null;
       return { caseRow, priced };
     } finally {
       setFigurePending(false);
-      if (!priced && !permanent) setFigureExpired(true);
     }
   };
 
@@ -1554,9 +1529,7 @@ export default function CaseRefundPanel({
                       : noFigure === "unprovable"
                         ? figurePending
                           ? "Checking"
-                          : figureExpired
-                            ? "Not in yet"
-                            : "Not on record"
+                          : "Not on record"
                         : "Not on record")}
             </dd>
           </div>
@@ -1980,15 +1953,6 @@ export default function CaseRefundPanel({
         {refundNote && (
           <p className="text-sm text-emerald-300 mt-3" role="status">
             {refundNote}
-          </p>
-        )}
-        {/* The re-ask ran out. The refund is recorded and the figure it settled at is not
-            on this read, so the cell above says "Not in yet" rather than "Unprovable":
-            one means ask again, the other means this row can never be priced. */}
-        {figureExpired && (
-          <p className="text-sm text-amber-300 mt-3" role="status">
-            The payment provider has not confirmed the figure this refund settled at yet,
-            so the amount above is not in: reload the page in a moment to see it.
           </p>
         )}
         {partNote && (
