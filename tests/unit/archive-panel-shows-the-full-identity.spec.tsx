@@ -37,6 +37,9 @@ const MASK = "••••••••••••";
 // identical lines: the fitted form of each is the same words up to the ellipsis.
 const SAVINGS = "Ahmed's savings account for the flat";
 const TAX = "Ahmed's savings account for the tax bill";
+// A second destination that collides with neither of the two above: different words, different
+// account. It is what makes the rescue's `twins.length > 1` test false rather than merely unproven.
+const CURRENT = "Ahmed's current account, the one the salary lands in";
 
 const row = (id: string, type: string, label: string) => ({
   id,
@@ -132,6 +135,23 @@ describe("the archive question carries the whole identity, not the picker's fitt
     expect(said).toContain(TAX);
     expect(said).not.toContain("…");
     expect(said).not.toContain(SAVINGS);
+  });
+
+  it("leaves the holder name off a row whose identity collides with nothing", async () => {
+    // The other half of the rescue, and the half that decides whether a rescue happens at all. Two
+    // rows with different names and different accounts are plainly two rows; appending the holder
+    // name to them adds a word to the step that cannot be undone and tells the reader nothing. The
+    // three cases above are all pairs the rescue was written for, so every one of them stays green
+    // when the holder name is appended unconditionally - measured, which is why this case exists:
+    // it is the one that asserts the plain form.
+    serve([row("savings", "instant_bank", SAVINGS), row("current", "manual_bank_transfer", CURRENT)]);
+
+    const said = await openArchiveFor("savings");
+
+    // The identity as the page builds it for the panel: the name the seller wrote, then the mask.
+    expect(said).toContain(`${SAVINGS} · ${MASK}`);
+    // And no holder name after it, because nothing had to be told apart.
+    expect(said).not.toContain("Ahmed Hassan");
   });
 
   it("names the whole identity on a retired row too, which the picker never lists", async () => {
