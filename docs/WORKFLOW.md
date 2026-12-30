@@ -78,13 +78,26 @@ A second opinion from an outside review service is welcome and is never a gate: 
 ### What a verdict line carries
 
 A verdict line names what was measured, not an adjective. The review half is the line itself -
-`Reviewed-by: <name>, head <sha>` - and it may be posted as a comment on the pull request rather
-than written into the body: `pr-verdict` reads both, and a line means the same thing in either
-place. A comment counts only from an author GitHub reports as `OWNER`, `MEMBER` or `COLLABORATOR` -
-the write set, the same people who could have edited the body the check already reads - so nobody
-copies signature lines into a body by hand any more, and a comment from an account that merely
-commented is not a signature. The check reads the current comments at run time, the same way it
-re-reads the body, so an edited comment is seen and a comment deleted before the check ran is not.
+`Reviewed-by: <name>, patch-id <id>` - and it may be posted as a comment on the pull request rather
+than written into the body: `pr-verdict` reads both, and a line means the same thing in either place.
+
+**Name the diff's patch-id and nothing else when the head may still move.** The id is the one fact
+that survives a re-parent, a merge-base move and a commit added on top for a reason the diff does not
+share - #2998 was one file of test added to a signed cut, which moved the head and the tree and left
+the change the reviewers read exactly as it was, and a `range` line failed there because the range's
+own diff had moved with the head. A line carrying only the patch-id is compared whole to the id the
+check computes from the merge base, and that comparison is the admission: no head, no tree and no
+base are required. `head` and `tree` still work where the head is settled, and a `range` still works
+where the base moved without touching the cut.
+
+A comment counts only from an author GitHub reports as `OWNER`, `MEMBER` or `COLLABORATOR` - the
+write set, the same people who could have edited the body the check already reads - so nobody copies
+signature lines into a body by hand any more, and a comment from an account that merely commented is
+not a signature. That filter is coarse and it is meant to be: every lane here acts through one
+identity, so it says the author could have written the body, not which lane wrote the line. The check
+reads the current comments at run time, the same way it re-reads the body, so an edited comment is
+seen and a comment deleted before the check ran is not.
+
 A CI claim beside the line has to carry the run id and the state
 word as the run page prints it: `queued`, `in_progress`, `completed`, and for a completed run
 `success`, `failure`, `cancelled` or `skipped`. A line that says "checks green" without a run id

@@ -47,11 +47,23 @@
 // line names what it reviewed: a signature cannot be moved from one diff to another by editing or
 // deleting a comment, since the diff it names cannot change without becoming a different diff.
 //
-// A COMMENT COUNTS ONLY FROM THE WRITE SET. A body line can only come from someone who can write the
-// body; anyone who can comment can comment. So a comment is read only when its author's
-// `author_association` is OWNER, MEMBER or COLLABORATOR - the same people who could have edited the
-// body this gate already trusts, which is the same trust level and not a wider one. Every lane here
-// acts through one identity, so this needs no list and no configuration.
+// A COMMENT COUNTS ONLY FROM THE WRITE SET, AND THAT IS A COARSE FILTER. A body line can only come
+// from someone who can write the body; anyone who can comment can comment. So a comment is read only
+// when its author's `author_association` is OWNER, MEMBER or COLLABORATOR. On a public repository that
+// is doing real work: it keeps an outsider from commenting a signature line and having it counted.
+//
+// WHAT IT DOES NOT DO, because a reader will otherwise take it for the lane check it is not: every
+// lane here acts through the owner's identity, so OWNER admits a cutter commenting on its own pull
+// exactly as readily as a reviewer. The association says the author could have written the body; it
+// says nothing about which lane wrote the line, and nothing here can, since the lines all arrive from
+// one account.
+//
+// THE LINE MAY NAME THE PATCH-ID AND NOTHING ELSE, and that is the shape that survives a test-only
+// commit on top. #2998 was one file of test added to a signed cut: the head moved, the tree moved,
+// and the change the reviewers read did not - and the range form failed there too, because the
+// range's own diff had changed with the head. A line naming only the patch-id of the diff reviewed
+// is admitted by comparing that id, whole, to the id this gate computes from the merge base; no
+// head, no tree and no base are required, because the id is the claim.
 //
 // A comment is read at check time, so an edit or a deletion before the run is seen: the same trust
 // level as the body, which the workflow also re-reads at check time rather than taking from the event
@@ -1080,14 +1092,24 @@ for (const review of verdicts) {
   const shaOk = (field) => Boolean(field && (namesHead(field.sha) || namesHeadTree(field.sha)));
   const headOk = shaOk(headField);
   const treeOk = shaOk(treeField);
-  if (!contentOk && !headOk && !treeOk) continue;
+  // The patch-id-only line, admitted above by comparing the id it names to the id this gate computed.
+  // It has no head, no tree and no base by design: the id is the whole claim.
+  const patchIdOnly =
+    Boolean(patchField) &&
+    !headField &&
+    !treeField &&
+    !range &&
+    Boolean(cutPatchId()) &&
+    patchField.sha === cutPatchId();
+  if (!contentOk && !headOk && !treeOk && !patchIdOnly) continue;
   if (matching.some((seen) => seen.reviewer.toLowerCase() === review.reviewer.toLowerCase())) continue;
   matching.push({
     reviewer: review.reviewer,
-    field: contentOk ? "content" : treeOk ? "tree" : "head",
-    sha: contentOk ? range.head : treeOk ? treeField.sha : headField.sha,
-    // Recorded, never compared: the id the line carried, if it carried one.
-    recordedPatchId: contentOk && patchField ? patchField.sha : "",
+    field: patchIdOnly ? "patch-id" : contentOk ? "content" : treeOk ? "tree" : "head",
+    sha: patchIdOnly ? patchField.sha : contentOk ? range.head : treeOk ? treeField.sha : headField.sha,
+    // The id the line carried. Compared, not merely recorded, on the patch-id-only shape; recorded
+    // beside a diff the gate compared itself on the range shape.
+    recordedPatchId: patchIdOnly ? patchField.sha : contentOk && patchField ? patchField.sha : "",
     signedBase: contentOk ? range.base : "",
   });
 }
@@ -1138,9 +1160,11 @@ if (matching.length >= requiredSignatures) {
         ? ` (patch-id ${first.recordedPatchId} recorded, not compared; the diff's own patch-id is ${cutPatchId()})`
         : "") +
       `, which the gate compared to the diff being merged: same files, same changed lines in order`
-    : first.field === "tree"
-      ? `tree ${first.sha}, which is the tree of the head being merged`
-      : `head commit ${first.sha}, which is the head being merged`;
+    : first.field === "patch-id"
+      ? `the diff whose patch-id is ${first.sha}, which the gate computed from the merge base itself and compared whole`
+      : first.field === "tree"
+        ? `tree ${first.sha}, which is the tree of the head being merged`
+        : `head commit ${first.sha}, which is the head being merged`;
   // The distinct names, not the matched lines. A gate that says "two signatures" and lists one name
   // twice is a gate reporting its own bug, and the doubled name is how the last hole was found.
   const names = matching.map((v) => v.reviewer);
@@ -1245,11 +1269,29 @@ const patchOnly = verdicts.filter((review) => {
   return !namesABase && identifying.length > 0 && identifying.every((field) => field.field === "patch-id");
 });
 if (patchOnly.length > 0) {
-  stop(
-    "a verdict line carries a patch-id and no base, so the signed diff cannot be reconstructed",
-    patchOnly.map((review) => `Verdict: ${review.reviewer}: ${review.fields.map((field) => `${field.field} ${field.sha}`).join(", ")}`).join("\n") +
-      "\nA patch-id is a hash of the change, not a pair of trees: the gate records it and cannot compare it, because it drops where in a file the change landed. Re-sign with the head and the base named: `Reviewed-by: <name>, head <sha>, base <sha>` or `range <base>..<head>`."
-  );
+  // THE LINE THAT SURVIVES A TEST-ONLY COMMIT ON TOP. A reviewer who names the patch-id of the diff
+  // they read and nothing else has named the one thing that does not move when the head moves for a
+  // reason the diff does not: #2998 was a one-file test fix on top of a signed cut, which changed the
+  // head, changed the tree, and left the change the reviewers read exactly as it was - and the range
+  // form failed there too, because the range's own diff had changed with the head. The id is the
+  // claim, so the gate compares the id it computes to the id the line names, whole, and that
+  // comparison is the admission: no head, no tree and no base are required.
+  const computed = cutPatchId();
+  if (!computed) {
+    stop(
+      "a verdict line carries a patch-id and no base, so the signed diff cannot be reconstructed",
+      patchOnly.map((review) => `Verdict: ${review.reviewer}: ${review.fields.map((field) => `${field.field} ${field.sha}`).join(", ")}`).join("\n") +
+        "\nA line naming only a patch-id is admitted by comparing that id to the one this gate computes for the diff being merged, and this run has nothing to compute it from: pass `--base`, the base the pull request was based on."
+    );
+  }
+  const wrong = patchOnly.filter((review) => (fieldOf(review, "patch-id") ?? {}).sha !== computed);
+  if (wrong.length > 0) {
+    fail(
+      "a verdict line names a patch-id that is not the diff being merged",
+      wrong.map((review) => `Verdict: ${review.reviewer}: patch-id ${fieldOf(review, "patch-id").sha}`).join("\n") +
+        `\nThe diff being merged has patch-id ${computed}. A patch-id names the change itself, so this line is about a different change - the one it signed has moved, or it was written for another cut.`
+    );
+  }
 }
 
 // A line whose diff the gate could reconstruct has an answer, and that answer is worth more than

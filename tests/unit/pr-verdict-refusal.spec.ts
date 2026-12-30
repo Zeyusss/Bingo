@@ -181,27 +181,26 @@ describe("the verdict gate and a refusal", () => {
     expect(result.stdout).toContain("money and security reviewer 2");
   });
 
-  it("refuses a verdict that names only a patch-id, and does not offer one as an identity", () => {
-    // The patch-id is compared on the refusal side and recorded on the verdict side, and an earlier
-    // header said the opposite - so a lane wrote `tree ..., patch-id ...` lines, the gate computed
-    // that exact id, printed it, and refused anyway. Four reissues on 2026-12-24 came from the
-    // sentence rather than from the code.
+  it("admits a verdict that names only the diff's patch-id, and refuses one that names another", () => {
+    // The patch-id is the claim that survives a commit added on top whose diff nobody read: #2998 was
+    // one file of test on a signed cut, which moved the head and the tree and left the change the
+    // reviewers read exactly as it was. A line naming only that id is therefore admitted - the gate
+    // compares it, whole, to the id it computes - and a line naming a different id is refused by name
+    // with the id it computed, rather than stopped as uncheckable.
     //
-    // The case pins the property rather than the wording: a patch-id-only line is refused, and the
-    // refusal does not claim a patch-id would have been accepted. A future tidy-up may reword the
-    // message freely; it cannot re-add the false claim without reding here.
+    // This replaces a case that pinned the opposite, and the reason it existed is kept: a message that
+    // offers a patch-id as something a verdict may name is only safe once the gate really compares it,
+    // so the case holds both halves - the admission and the refusal.
     const { dir, patchId } = repo();
-    const result = runGate(dir, `Reviewed-by: independent-reviewer, patch-id ${patchId}\n`);
+    const admitted = runGate(dir, `Reviewed-by: independent-reviewer, patch-id ${patchId}\n`, ["--require-signatures", "1"]);
+    expect(admitted.status).toBe(0);
+    expect(admitted.stdout).toContain("reviewed the diff whose patch-id is");
 
-    // Stopped rather than signed: the gate refuses a patch-id-only line before it reaches the
-    // identity check, and says the id cannot be compared. That is the true statement, and the case
-    // holds the gate to it - a message that offers a patch-id as something a verdict may name is
-    // what sent four reissues after a lane that believed it.
-    expect(result.status).toBe(2);
-    expect(result.stderr).toContain("cannot compare it");
-    expect(result.stderr).toContain("range <base>..<head>");
-    expect(result.stderr).not.toContain("nor the cut's patch-id");
-    expect(result.stderr).not.toMatch(/patch-id could not be checked either/);
+    const other = patchId.replace(/.$/, (last) => (last === "0" ? "1" : "0"));
+    const refused = runGate(dir, `Reviewed-by: independent-reviewer, patch-id ${other}\n`, ["--require-signatures", "1"]);
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("not the diff being merged");
+    expect(refused.stderr).toContain(patchId);
   });
 
   it("still refuses that same two-signature body when it carries a refusal", () => {
