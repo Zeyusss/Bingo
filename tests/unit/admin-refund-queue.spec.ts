@@ -1838,12 +1838,12 @@ describe("which queue rows a person can settle", () => {
   });
 
   it("sends a drift row with no open case to the provider, instead of naming a screen it does not have", async () => {
-    // `openCaseId` is null in two states, not one: on a row whose mark predates a case, and on an
-    // order whose case is already decided (`case-decision.ts:459` writes it null there). The
-    // sentence is reached only under `driftUnattributed && !order.openCaseId`, so both states print
-    // it, and the row carries nothing that separates them. The shared sentence's exit - "clear the
-    // unattributed refund on the order's case" - names a screen neither state has, and the provider
-    // half is the only way out. So the row says that and no more.
+    // The row reaches this sentence when the payment carries no case at all, not when this order
+    // alone has none: it hands over a case from another order on the payment when there is exactly
+    // one, and names the several-cases state when there is more than one. What is left here is the
+    // payment with no case anywhere, and the shared sentence's exit - "clear the unattributed refund
+    // on the order's case" - names a door it does not have. The provider half is the only way out,
+    // so the row says that and no more.
     db.orders.findMany.mockResolvedValue([
       queueRow({
         refundStatus: "manual",

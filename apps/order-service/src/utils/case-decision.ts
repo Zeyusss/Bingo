@@ -558,12 +558,24 @@ export const ORDER_REFUND_UNATTRIBUTED_MESSAGE =
   "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Clear the unattributed refund on the order's case, which is what ends this state, or settle it at the payment provider.";
 
 /**
- * The same state on an order with no case behind it.
+ * The same state where there is no open case to clear the mark on - which is more than one state, and
+ * the sentence has to be true of all of them.
  *
- * `openCaseId` is null on a row whose mark predates a case, so the sentence above sends a person to
- * a screen that does not exist for that row. The provider half is the only way out there, and it is
- * the half that still stands: nothing on the order says how much of the refund belongs to it, and a
- * person reading the provider's dashboard is what ends that.
+ * `openCaseId` is null on an order whose mark predates a case, and on an order whose case is already
+ * decided: the release clears the column. "No open case to clear the mark on" is true of both, and
+ * "no case" was not - it read as a claim about a case that exists on the decided order, which is the
+ * row this wording was corrected for (#2906).
+ *
+ * Which of those states a caller means depends on the caller, so this does not claim one. The routes
+ * pass the order they act on, and for them this is that order's mark. The queue row asks a wider
+ * question: it hands over a case from another order on the payment when this order has none, and
+ * names the several-cases state when there is more than one, so on the row this sentence is reached
+ * only when the payment carries no case at all. Both readings are "no open case to clear the mark
+ * on", which is why the wording says that rather than counting the cases.
+ *
+ * The provider half is the only way out in every one of those states, and it is the half that still
+ * stands: nothing on the order says how much of the refund belongs to it, and a person reading the
+ * provider's dashboard is what ends that.
  */
 export const ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE =
   "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Settle it at the payment provider: this order has no open case to clear the mark on.";

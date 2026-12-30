@@ -8784,9 +8784,12 @@ export const getRefundsNeedingAttention = async (
         providerCheckNote: [
           // The fact that governs the controls first. On a drift-marked row the queue offers no
           // settle control at all, so its sentence cannot sit under one that tells a person what to
-          // do before paying by hand. And the instruction to clear the mark "on the order's case"
-          // is only true where there is a case: `openCaseId` is null on a row whose mark predates
-          // one, and that screen does not exist for the person reading the row.
+          // do before paying by hand. Then the sentence follows the case the row hands over, because
+          // the instruction to clear the mark "on the order's case" is only true where there is one:
+          // the row takes its own order's open case, or the payment's when that is the only one, and
+          // names the several-cases state when the payment carries more than one - those are
+          // different doors with different arithmetic, and a row that picked one would be guessing
+          // about money.
           driftUnattributed
             ? paymentCasesAreSeveral
               ? ORDER_REFUND_UNATTRIBUTED_MESSAGE_SEVERAL_CASES
