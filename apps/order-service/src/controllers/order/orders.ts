@@ -21,10 +21,7 @@ import {
 import { cancelledAfterPaymentStampWhere } from "../../utils/cancelled-after-payment";
 import { refundOnRecordRefusal } from "../../utils/order-cancel-refund-on-record";
 import { refundPromiseKey } from "@packages/utils/refund-promise-key";
-import {
-  ORDER_REFUND_UNATTRIBUTED_MESSAGE,
-  ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE,
-} from "../../utils/case-decision";
+import { orderRefundUnattributedMessage } from "../../utils/case-decision";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { appendCloseRefundUnverifiedIn, hasProviderRefundRefusal, refundUnverifiedTransition } from "../../utils/order-refund-record";
 import { refundableFrom } from "../../utils/settle-pending-refund";
@@ -8732,11 +8729,7 @@ export const getRefundsNeedingAttention = async (
           // do before paying by hand. And the instruction to clear the mark "on the order's case"
           // is only true where there is a case: `openCaseId` is null on a row whose mark predates
           // one, and that screen does not exist for the person reading the row.
-          driftUnattributed
-            ? order.openCaseId
-              ? ORDER_REFUND_UNATTRIBUTED_MESSAGE
-              : ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE
-            : null,
+          driftUnattributed ? orderRefundUnattributedMessage(order) : null,
           // Then the provider. One sentence for both refusals, and the row now says which one it
           // was: `refundRefusalKind` carries `refused_check` or `refused_send`, written by the two
           // arms of the cancel door. The sentence is deliberately the same for both - it names the
@@ -9027,6 +9020,10 @@ export const settleManualOrderRefund = async (
         // What the provider question needs: which rail, and which payment.
         paymentMethod: true,
         paymentIntentId: true,
+        // The case the drift refusal is chosen by: it names "the order's case" only where this
+        // order carries an open one. Read here rather than derived, because the sentence is the
+        // only place a person learns which door the refusal leaves them.
+        openCaseId: true,
         // Whether a chargeback stands between this order and a hand payout.
         needsReconciliationAt: true,
         reconciliationReason: true,
@@ -9177,7 +9174,7 @@ export const settleManualOrderRefund = async (
       (order as { refundUnattributedAt?: unknown }).refundUnattributedAt ||
       (await driftStampFor(prisma, (order as { paymentIntentId?: string | null }).paymentIntentId))
     ) {
-      return sendApiError(res, 409, ORDER_REFUND_UNATTRIBUTED_MESSAGE);
+      return sendApiError(res, 409, orderRefundUnattributedMessage(order));
     }
 
     // What the provider said, for the log line that records the hand payout: a
@@ -9203,7 +9200,7 @@ export const settleManualOrderRefund = async (
       // the two would be paid over on the one route whose whole purpose is to stop a second payout.
       // The case route reads tx.payment_drifts inside its own transaction; this is that shape.
       if (await driftStampFor(tx, (order as { paymentIntentId?: string | null }).paymentIntentId)) {
-        disputeInside = ORDER_REFUND_UNATTRIBUTED_MESSAGE;
+        disputeInside = orderRefundUnattributedMessage(order);
         return true;
       }
       const blocked = handPayoutBlockedByDispute(fresh ?? {});

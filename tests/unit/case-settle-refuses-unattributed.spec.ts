@@ -186,8 +186,26 @@ describe("a hand payout on a payment with an unattributed refund", () => {
     expect(result.ok).toBe(false);
     expect((result as any).code).toBe(409);
     expect((result as any).reason).toBe("order_refund_unattributed");
-    // The sentence is the one the decision path speaks, word for word: one situation,
-    // one sentence, whichever route the person arrived on.
+    // The sentence is the one the decision path speaks, word for word: one situation, one
+    // sentence, whichever route the person arrived on. Which of the two it is comes from the
+    // order's own mark, and this row has no open case - the decision closed it, which writes
+    // `openCaseId` null - so the sentence names the provider and not a case that is not there.
+    expect((result as any).message).toBe(
+      "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Settle it at the payment provider: this order has no open case to clear the mark on."
+    );
+  });
+
+  it("names the order's case when the order still carries one", async () => {
+    // The other half of the same rule, and the arm a fixture without a case cannot reach: an
+    // order whose case is still open hears the sentence that names it. Without this, a change
+    // that picked the provider sentence everywhere would pass every case in this file.
+    db.orders.findUnique.mockResolvedValue({ ...clearedButUnmarked, openCaseId: "case-1" });
+    readAs({ ...clearedButUnmarked, openCaseId: "case-1" });
+
+    const result = await settle();
+
+    expect(result.ok).toBe(false);
+    expect((result as any).code).toBe(409);
     expect((result as any).message).toBe(
       "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Clear the unattributed refund on the order's case, which is what ends this state, or settle it at the payment provider."
     );

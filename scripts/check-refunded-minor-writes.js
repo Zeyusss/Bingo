@@ -330,12 +330,12 @@ const ALLOW = [
     // on it. The line in the key is the call's own.
     money: [
       {
-        at: "apps/order-service/src/utils/case-decision.ts:decideCase:2946",
+        at: "apps/order-service/src/utils/case-decision.ts:decideCase:2976",
         moves: "status",
         kinds: ["refund_committed", "refund_settled"],
       },
       {
-        at: "apps/order-service/src/utils/case-decision.ts:decideCase:3507",
+        at: "apps/order-service/src/utils/case-decision.ts:decideCase:3537",
         moves: true,
         kinds: ["refund_settled"],
       },

@@ -2066,11 +2066,37 @@ describe("settleManualOrderRefund", () => {
 
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(body(res).message).toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE);
+    // This row has no open case, so the refusal may not send the person to one: the sentence
+    // names the provider, which is the exit the row actually has.
+    expect(body(res).message).toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE);
     // The select, not just the row: the fake answers with whatever it is told, so without this the
     // guard could read a column the route never asks for and the case would still pass.
     expect(db.orders.findUnique.mock.calls[0][0].select.refundUnattributedAt).toBe(true);
+    // The same argument for the column the sentence is chosen by: without it in the projection the
+    // route reads undefined and picks the provider sentence on an order that does carry a case.
+    expect(db.orders.findUnique.mock.calls[0][0].select.openCaseId).toBe(true);
     expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+  });
+
+  it("names the order's case in the same refusal when the order still carries one", async () => {
+    // The other half of the rule, on the same route: a row whose case is still open hears the
+    // sentence that names it. Two cases rather than one because the sentence is chosen, and a
+    // choice proved on one arm is a constant with a condition next to it.
+    db.orders.findUnique.mockResolvedValue({
+      id: "o1",
+      refundStatus: "manual",
+      refundOwedMinor: 40000,
+      total: 400,
+      refundedMinor: 40000,
+      refundUnattributedAt: new Date("2026-12-13T09:00:00Z"),
+      openCaseId: "case-1",
+    });
+
+    const { res } = await settle("o1");
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(body(res).message).toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE);
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
   });
 

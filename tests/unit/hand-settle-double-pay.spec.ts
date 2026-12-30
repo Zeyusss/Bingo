@@ -178,7 +178,7 @@ import { caseHandRefundPrice, refundStillOwedMinor } from "@packages/utils/order
 import { refundRecord } from "../../apps/order-service/src/utils/order-refund-record";
 import { handPayoutRecordedCopy } from "../../apps/order-service/src/utils/buyer-refund-copy";
 import { cancelOrder, settleManualOrderRefund } from "../../apps/order-service/src/controllers/order";
-import { ORDER_REFUND_UNATTRIBUTED_MESSAGE } from "../../apps/order-service/src/utils/case-decision";
+import { ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE } from "../../apps/order-service/src/utils/case-decision";
 import { PENDING_REFUND_SELECT, settlePendingRefund } from "../../apps/order-service/src/utils/settle-pending-refund";
 
 // The sweep's hand-off now writes the row and appends its `refund_committed` event in one
@@ -1095,7 +1095,7 @@ describe("a drift on the payment, asked outside the transaction and again inside
     const res = await settle();
 
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(res.json.mock.calls[0][0]).toMatchObject({ message: ORDER_REFUND_UNATTRIBUTED_MESSAGE });
+    expect(res.json.mock.calls[0][0]).toMatchObject({ message: ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE });
     // Nothing moved: no debit, and nothing told the buyer.
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
     expect(db.notifications.create).not.toHaveBeenCalled();
@@ -1115,7 +1115,7 @@ describe("a drift on the payment, asked outside the transaction and again inside
     const res = await settle();
 
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(res.json.mock.calls[0][0]).toMatchObject({ message: ORDER_REFUND_UNATTRIBUTED_MESSAGE });
+    expect(res.json.mock.calls[0][0]).toMatchObject({ message: ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE });
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
   });
 
@@ -1131,7 +1131,7 @@ describe("a drift on the payment, asked outside the transaction and again inside
     const res = await settle();
 
     expect(res.status).toHaveBeenCalledWith(409);
-    expect(res.json.mock.calls[0][0]).toMatchObject({ message: ORDER_REFUND_UNATTRIBUTED_MESSAGE });
+    expect(res.json.mock.calls[0][0]).toMatchObject({ message: ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE });
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
     expect(db.notifications.create).not.toHaveBeenCalled();
   });

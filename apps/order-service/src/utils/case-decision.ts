@@ -568,6 +568,28 @@ export const ORDER_REFUND_UNATTRIBUTED_MESSAGE =
 export const ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE =
   "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Settle it at the payment provider: this order has no open case to clear the mark on.";
 
+/**
+ * Which of the two sentences a refusal speaks, chosen by the one fact that separates them: whether the
+ * order the person is acting on carries an open case.
+ *
+ * Every route that refuses this mark reads this, and so does the queue row that lists it, so a person
+ * meets one vocabulary at both surfaces instead of a screen and a route that disagree. The choice is
+ * not cosmetic: the longer sentence's exit is "clear the unattributed refund on the order's case", and
+ * on an order with no open case that door does not exist - which is what a live row proved, a card
+ * telling a person to clear a mark on a case the payment did not have.
+ *
+ * It keys on the order and not on the payment on purpose. The order is what a route acts on and what a
+ * row displays, and a case on a sibling order of the same payment is not this route's door: telling a
+ * person to clear the mark "on the order's case" when this order has none is the instruction being
+ * removed, whichever other order on the payment carries one. The payment-wide question - which orders a
+ * drifted payment's row is built from, and whether any of them can carry the clear - belongs to the
+ * queue row that asks it, and is answered there.
+ */
+export const orderRefundUnattributedMessage = (
+  order: { openCaseId?: string | null } | null | undefined,
+): string =>
+  order?.openCaseId ? ORDER_REFUND_UNATTRIBUTED_MESSAGE : ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE;
+
 
 /**
  * The event id a hand-settled refund's shop-side reversal is written under.
@@ -874,6 +896,12 @@ export const settleManualRefund = async (input: {
         // base existed: a settle stamped after the case was decided means some of it
         // landed after the decision, and that row cannot be priced at all.
         refundSettledAt: true,
+        // The case the sentence is chosen by: the refusal above names "the order's case" only
+        // where this order carries an open one, and the other sentence where it does not. A
+        // guard against a column this read does not select reads undefined and picks the
+        // provider sentence on a row that does have a case, which is the same defect pointing
+        // the other way.
+        openCaseId: true,
         // The mark the webhook leaves when a refund on this payment could not be placed
         // on any order. Read inside the transaction for the same reason the dispute
         // stamps below are: the webhook sets it at any moment, so a check made before
@@ -1198,15 +1226,17 @@ export const settleManualRefund = async (input: {
       // there is no figure on the row that answers "how much is still owed".
       //
       // The decision path refuses this same situation at its refund guard, and from this
-      // change it says this sentence too: both routes read ORDER_REFUND_UNATTRIBUTED_MESSAGE
-      // above, and the test in case-decision.spec.ts asserts the two routes return the same
-      // string rather than each returning its own. The reason codes stay different on
+      // change it says this sentence too: both routes read the one chooser above and pick by
+      // the same fact, so they answer the same string for the same row rather than each
+      // returning its own. What the chooser adds is the other half of the same rule: on an
+      // order with no open case the sentence names the provider instead of a case the person
+      // cannot open from here. The reason codes stay different on
       // purpose - the decision path's refusal is one return shared with four other
       // situations and a spec branches on its code - so what is aligned here is the copy,
       // which is the part a person reads.
       refusal = {
         reason: "order_refund_unattributed",
-        message: ORDER_REFUND_UNATTRIBUTED_MESSAGE,
+        message: orderRefundUnattributedMessage(fresh),
       };
       return;
     }
@@ -2303,7 +2333,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
         ok: false,
         code: 409,
         reason: "order_refund_blocked",
-        message: ORDER_REFUND_UNATTRIBUTED_MESSAGE,
+        message: orderRefundUnattributedMessage(order),
       };
     }
     const blocked =

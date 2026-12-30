@@ -217,8 +217,12 @@ describe("a payment whose refund could not be attributed", () => {
     expect(result.ok).toBe(false);
     expect((result as any).code).toBe(409);
     expect((result as any).reason).toBe("order_refund_unattributed");
+    // This order carries no open case, so the sentence may not name one: the route refuses on a
+    // payment-level drift, and the exit it names is the provider. The other half of the rule - the
+    // sentence that does name the case - is pinned in case-settle-refuses-unattributed, on the same
+    // route, from an order that has one.
     expect((result as any).message).toBe(
-      "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Clear the unattributed refund on the order's case, which is what ends this state, or settle it at the payment provider."
+      "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. Settle it at the payment provider: this order has no open case to clear the mark on."
     );
     expect(settlementDebits()).toHaveLength(0);
     expect(db.__tx.order_cases.update).not.toHaveBeenCalled();
