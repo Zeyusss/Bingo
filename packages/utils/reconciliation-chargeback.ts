@@ -304,8 +304,15 @@ export const handPayoutBlockedByDispute = (order: {
     return {
       blocked: true,
       lost: false,
+      // The sentence used to send a person to "the reconciliation queue" to record what the bank
+      // decided, and that queue carries no dispute item and no route records one - the only handler
+      // that closes a dispute is the provider's signed `charge.dispute.closed` event. A refusal that
+      // names a door the app does not have is worse than one that only refuses: the person reading
+      // it is holding money that is owed and is told to go somewhere that cannot take it. So it
+      // says what happens instead, and keeps the half that is true - a won dispute owes the refund
+      // again.
       message:
-        "This order's payment is in a chargeback dispute: the bank may have taken the money back, so nothing was written. Record what the bank decided on the reconciliation queue first. If the dispute is won the refund is owed again, and this can be settled then.",
+        "This order's payment is in a chargeback dispute: the bank may have taken the money back, so nothing was written. The dispute's outcome arrives from the payment provider as a signed event, and nothing here can record it before that does. If the dispute is won the refund is owed again, and it can be settled then.",
     };
   }
   return { blocked: false };

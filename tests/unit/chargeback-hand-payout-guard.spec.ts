@@ -20,8 +20,14 @@ describe("handPayoutBlockedByDispute", () => {
     if (!block.blocked) throw new Error("unreachable");
     expect(block.lost).toBe(false);
     expect(block.message).toMatch(/chargeback dispute/);
-    // The refusal says what to do next rather than only that it refused.
-    expect(block.message).toMatch(/reconciliation queue/);
+    // The refusal says what happens next rather than only that it refused - and it must not name a
+    // door the app does not have. It used to say "record what the bank decided on the reconciliation
+    // queue first", and that queue carries no dispute item and no route records one: the only
+    // handler that closes a dispute is the provider's signed event. So the sentence names the
+    // provider and the event, and a revert to the queue is caught here.
+    expect(block.message).not.toMatch(/reconciliation queue/i);
+    expect(block.message).toMatch(/signed event/);
+    expect(block.message).toMatch(/payment provider/);
     expect(block.message).toMatch(/won/);
   });
 
