@@ -60,8 +60,9 @@ const RefundsTable = ({
     canConfirmProvider?: boolean | null,
     /**
      * The provider's last reading for this row. The panel's hand-payout sentence is chosen from it,
-     * because "never asked" and "asked and did not answer" are different instructions for the person
-     * deciding whether to send the money themselves.
+     * because a provider that answered it holds no refund and a provider that was asked and could
+     * not be read are different instructions for the person deciding whether to send the money
+     * themselves. A null reading is neither: nobody asked, and the panel keeps the plain question.
      */
     refundProviderState?: RefundQueueRow["refundProviderState"],
   ) => void;
