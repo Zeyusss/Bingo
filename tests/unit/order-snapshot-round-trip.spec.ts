@@ -23,6 +23,7 @@ import {
   deriveOrderState,
   orderStateForScreen,
   readOrderStateProjection,
+  withColumnRefundedMinor,
   type StoredOrderEvent,
 } from "@packages/utils/order-state";
 
@@ -113,6 +114,40 @@ describe("a stored snapshot and the three keys whose absence sends the reader to
     const recorded = snapshot({ wasCancelled: false });
     expect("wasCancelled" in recorded).toBe(true);
     expect(orderStateForScreen(recorded, VERSION, CANCELLED, null)?.wasCancelled).toBe(false);
+  });
+
+  it("a snapshot the field predates keeps an event-moved figure, and the column cannot take it", () => {
+    // The overwrite this default exists to prevent. A row whose figure a `refund_settled` moved
+    // before the field existed carries no provenance and a non-zero figure; `withColumnRefundedMinor`
+    // fires only on `none`, and the append path applies it after the event arms, so answering `none`
+    // here would let the column replace the event's number on the next append that says nothing about
+    // the figure - a `packed`, a `delivered`. The drift is then in the snapshot, written by the fix
+    // meant to make the field honest.
+    const stored = snapshot({ refundedMinor: 10000 }, "refundedMinorSource");
+    expect("refundedMinorSource" in stored).toBe(false);
+
+    const parsed = readOrderStateProjection(stored);
+    expect(parsed?.refundedMinorSource).toBe("events");
+    // The mechanism, run: a column of 0 does not take it.
+    expect(withColumnRefundedMinor(parsed!, 0)).toMatchObject({
+      refundedMinor: 10000,
+      refundedMinorSource: "events",
+    });
+  });
+
+  it("a snapshot the field predates at 0 answers none, and the column fills it", () => {
+    // The row the todo was filed about: the commonest old row is a figure of 0 that no arm moved, so
+    // `none` is the truth about it - and `none` is exactly what puts it back inside the column
+    // fallback, which is the mechanism it sat outside while absent answered `events`.
+    const stored = snapshot({ refundedMinor: 0 }, "refundedMinorSource");
+    expect("refundedMinorSource" in stored).toBe(false);
+
+    const parsed = readOrderStateProjection(stored);
+    expect(parsed?.refundedMinorSource).toBe("none");
+    expect(withColumnRefundedMinor(parsed!, 12000)).toMatchObject({
+      refundedMinor: 12000,
+      refundedMinorSource: "column",
+    });
   });
 
   it("a snapshot whose version is behind the row falls back too, and the keys are not the reason", () => {

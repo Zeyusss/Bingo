@@ -1262,12 +1262,32 @@ export const readOrderStateProjection = (
   if (!stringOrNull(raw.status) || !stringOrNull(raw.deliveryStatus)) return null;
   if (!stringOrNull(raw.paymentTerms)) return null;
   if (typeof raw.refundedMinor !== "number" || !Number.isFinite(raw.refundedMinor)) return null;
-  // Where the figure came from. A snapshot written before this field existed was written from a fold
-  // that could only move the figure from events, so `events` is the truth about it rather than a
-  // default that flatters the row - which is the opposite of the rule `unattributedAt` follows below,
-  // and for a reason: answering `column` there would claim the snapshot had read a column it never
-  // read, while answering `events` here claims only what was true of every snapshot that could exist.
-  const refundedMinorSource = "refundedMinorSource" in raw ? raw.refundedMinorSource : "events";
+  // Where the figure came from. A snapshot written before this field existed cannot say what moved
+  // its figure, and the two answers are not interchangeable:
+  //
+  //   - a non-zero figure was moved by an event, because before the field existed the only mover was
+  //     one - `refund_settled` sums movements and nothing else could raise the number. `events` is
+  //     true of it, and answering `none` would let `withColumnRefundedMinor` take the column over the
+  //     event's own number on the next append that does not speak about the figure (a `packed`, a
+  //     `delivered`), which is the drift the refunded-minor report exists to find written into the
+  //     snapshot by the fix meant to make the field honest;
+  //   - a figure of 0 is the commonest row this field predates, and `none` is the truth about it: no
+  //     arm moved it. That is the answer the column fallback was built for, so a row the field
+  //     predates goes back inside the mechanism rather than sitting outside it for ever.
+  //
+  // The edge, stated so the next reader does not rediscover it as a bug: a row settled and then
+  // unsettled before the field existed nets 0, answers `none`, and the fallback takes the column's 0
+  // - the same number, so nothing is lost.
+  //
+  // This is not the rule `unattributedAt` follows below, and the difference is the mechanism:
+  // answering `column` there would claim the snapshot had read a column it never read, while here the
+  // answer decides whether a column is read at all.
+  const refundedMinorSource =
+    "refundedMinorSource" in raw
+      ? raw.refundedMinorSource
+      : raw.refundedMinor === 0
+        ? "none"
+        : "events";
   if (refundedMinorSource !== "events" && refundedMinorSource !== "column" && refundedMinorSource !== "none") {
     return null;
   }
