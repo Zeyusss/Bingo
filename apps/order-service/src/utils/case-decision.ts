@@ -1243,7 +1243,7 @@ export const settleManualRefund = async (input: {
       // to a route that answers with a different refusal.
       refusal = {
         reason: "settled_after_decision_unpriced",
-        message: `This case was decided before this build recorded what the order had already returned, and the payment provider has settled money on the order since the decision, so this row cannot say how much of the ${(amountMinor / 100).toFixed(2)} EGP it decided is still owed by hand. Nothing was written. Reopening will not clear this: a reopen is refused while anything has settled on the order, so the case stays decided and the row stays here for a person to settle at the payment provider.`,
+        message: `This order does not record what has already been returned on this case, and the payment provider has settled money on the order since the decision, so this row cannot say how much of the ${(amountMinor / 100).toFixed(2)} EGP it decided is still owed by hand. Nothing was written. Reopening will not clear this: a reopen is refused while anything has settled on the order, so the case stays decided and the row stays here for a person to settle at the payment provider.`,
       };
       return;
     }

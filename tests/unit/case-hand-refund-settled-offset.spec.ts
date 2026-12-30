@@ -395,6 +395,13 @@ describe("a hand payout after money already went back", () => {
     expect(result.message).toContain(
       "Reopening will not clear this: a reopen is refused while anything has settled on the order",
     );
+    // Row 1847: the sentence used to open by claiming the case was decided before this build
+    // recorded the base figure. The arm is selected by an absent figure, which says nothing about
+    // when the row was decided or which build wrote it, so that opening was a provenance claim the
+    // screen cannot make. Asserted as words rather than as a reason code: the refusal answers the
+    // same with the old sentence, which is why it survived.
+    expect(result.message).toContain("This order does not record what has already been returned on this case");
+    expect(result.message).not.toMatch(/decided before this build|before this build recorded|was decided before/);
     expect(settlementDebits()).toHaveLength(0);
     expect(db.__tx.order_cases.update).not.toHaveBeenCalled();
     expect(db.__tx.orders.updateMany).not.toHaveBeenCalled();

@@ -1396,7 +1396,7 @@ export default function CaseRefundPanel({
                       // cannot prove that, and this screen does not get to infer it from
                       // the status. Say what the order reads and what the exit does, the
                       // same shape closeExit uses.
-                      ? "This case was decided before this build recorded what the order had already returned, so this screen cannot name a figure. The order reads as refunded, so this case can be closed from here without a hand payout: recording it closes the case as settled, and it pays nobody."
+                      ? "This order does not record what has already been returned on this case, so this screen cannot name a figure and cannot say how much is still owed. The order reads as refunded, so this case can be closed from here without a hand payout: recording it closes the case as settled, and it pays nobody."
                       : "This order does not record what has already been returned on this case. Check the provider before paying anything by hand. " +
                         (reopen === null
                           ? "This screen could not read whether the case can be reopened."
