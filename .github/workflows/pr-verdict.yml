@@ -1,4 +1,5 @@
-# Fails a pull request whose body carries no verdict naming the head being merged.
+# Fails a pull request that carries no verdict naming the head being merged, in the body or in a
+# reviewer's comment.
 #
 # #1332 merged with no review and nothing objected: no branch protection, no required
 # check, and the PR body's own conditions were the only gate - a promise in prose. This
@@ -17,6 +18,20 @@
 # twice for naming its previous head's patch-id while the gate computed the current one. The step
 # below reads the body from the API at check time, and fails rather than falling back to the
 # snapshot, because a gate that quietly reads a stale body is the bug this fixes.
+#
+# THE COMMENTS ARE READ TOO. Reviewers post their verdict as a comment, and until this existed the
+# step below took the body alone, so a fully signed pull read as a missing review and the workaround
+# was a person copying signature lines into the body by hand - two of five landings on 25 Dec, again
+# on #2997, repeatedly on 30 Dec. Every copy is a chance to paste the wrong coordinates into the
+# artefact the gate trusts. A line now means the same thing in the body and in a comment, and each
+# source is parsed on its own so a fence opened in one cannot swallow the next.
+#
+# A COMMENT COUNTS ONLY FROM THE WRITE SET: OWNER, MEMBER or COLLABORATOR, the same people who could
+# have edited the body the gate already trusts. Anyone who can comment can comment, so the
+# association is what keeps reading a comment at the trust level of the body rather than above it.
+# Every lane here acts through one identity, which is why this needs no list of logins. Comments are
+# read at check time, like the body, so an edit is seen; a signature deleted before the run is not,
+# and that is the same trust the body has had since it stopped being read from the event payload.
 #
 # What it compares is the PRE-MERGE head. It cannot see the tree that lands: a rebase-merge
 # rewrites the objects, and a conflict resolved at merge time changes the tree with no
@@ -96,6 +111,14 @@ jobs:
           # read breaks for a reason nobody has thought of:
           #   printf '%s' "$PR_BODY" > /tmp/pr-body.txt   # needs PR_BODY back in the env above
           gh pr view "$PR_NUMBER" --json body --jq .body > /tmp/pr-body.txt
+          # The comments, read the same way and at the same time. An empty list is a real answer -
+          # a pull with no comments - so only a failed read fails here; a file the gate cannot parse
+          # is refused by the gate itself rather than read as "no comments".
+          gh pr view "$PR_NUMBER" --json comments --jq '[.comments[] | {author: .author, authorAssociation: .authorAssociation, body: .body}]' > /tmp/pr-comments.json
+          if [ ! -s /tmp/pr-comments.json ]; then
+            echo "the pull request comments came back empty as a file, so the gate would read no comments at all"
+            exit 1
+          fi
           if [ ! -s /tmp/pr-body.txt ]; then
             echo "the pull request body came back empty, so the gate would refuse a body nobody wrote"
             exit 1
@@ -133,4 +156,5 @@ jobs:
             --head-tree "$(cat /tmp/pr-head-tree.txt)" \
             --base "$(cat /tmp/pr-base.txt)" \
             --commits-file /tmp/pr-commits.txt \
+            --comments-file /tmp/pr-comments.json \
             --require-signatures 2

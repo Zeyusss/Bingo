@@ -99,13 +99,20 @@ const HEAD = "3333333333333333333333333333333333333333";
 // what a reviewer quoting a tree is naming.
 const HEAD_TREE = "5555555555555555555555555555555555555555";
 
-const run = ({ body, head = HEAD, commits = [BASE, MIDDLE, HEAD], headTree = HEAD_TREE, base, requireSignatures, extra = [], cwd = work }) => {
+const run = ({ body, head = HEAD, commits = [BASE, MIDDLE, HEAD], headTree = HEAD_TREE, base, requireSignatures, extra = [], cwd = work, comments }) => {
   const bodyFile = join(work, "body.txt");
   const commitsFile = join(work, "commits.txt");
   writeFileSync(bodyFile, body);
   writeFileSync(commitsFile, commits.join("\n"));
   const argv = [gate, "--body-file", bodyFile, "--head", head, "--commits-file", commitsFile, "--head-tree", headTree];
   if (base) argv.push("--base", base);
+  // The comments as the API answers them, or the raw text when a case is testing a file the gate
+  // cannot parse. Absent means the gate was handed no comments at all, which is its own case.
+  if (comments !== undefined) {
+    const commentsFile = join(work, "comments.json");
+    writeFileSync(commentsFile, typeof comments === "string" ? comments : JSON.stringify(comments));
+    argv.push("--comments-file", commentsFile);
+  }
   if (requireSignatures) argv.push("--require-signatures", String(requireSignatures));
   // Raw trailing arguments, so a case can hand the gate a count it cannot read and a flag with
   // nothing after it - the two shapes a typed number never produces.
@@ -853,6 +860,89 @@ try {
     "a refusal carrying the landing head in its tree field blocks, and a clearing cannot answer it",
     treeCarriesHead.status === 1 && /refused this head/.test(treeCarriesHead.output),
     `exit ${treeCarriesHead.status}: ${treeCarriesHead.output.trim().slice(0, 500)}`,
+  );
+
+  // THE COMMENTS. A reviewer posts the verdict as a comment and the gate reads it, because the
+  // alternative was a person copying lines into the body by hand - which is a chance to paste the
+  // wrong coordinates into the artefact the gate trusts, and it happened repeatedly.
+  const commentOnly = run({
+    body: "## What\nA change whose review line is in a comment.\n",
+    requireSignatures: 1,
+    comments: [{ author: { login: "zeyusss" }, authorAssociation: "OWNER", body: `Reviewed-by: reviewer-a, head ${HEAD}\n` }],
+  });
+  check(
+    "a verdict posted as a comment passes",
+    commentOnly.status === 0 && /reviewer-a reviewed head commit/.test(commentOnly.output),
+    `exit ${commentOnly.status}: ${commentOnly.output.trim().slice(0, 500)}`,
+  );
+
+  // The same pull with the same comments handed over, minus the line: the refusal has to name both
+  // places, or a reader who signed in a comment is told to look at a body that was never the problem.
+  const nowhere = run({
+    body: "## What\nA change with no verdict anywhere.\n",
+    comments: [{ author: { login: "zeyusss" }, authorAssociation: "OWNER", body: "Looks good to me.\n" }],
+  });
+  check(
+    "a verdict in neither the body nor a comment is refused, naming both",
+    nowhere.status === 1 && /body or in a comment from the write set/.test(nowhere.output),
+    `exit ${nowhere.status}: ${nowhere.output.trim().slice(0, 500)}`,
+  );
+
+  // The line means the same thing in a comment as in the body, so a comment naming an older commit
+  // is refused for the same reason a body line naming one is: the content it signed has moved.
+  // The line means the same thing in a comment as in the body, so a comment naming a patch-id that
+  // is not the diff being merged is refused exactly as a body line naming one is.
+  const staleComment = run({
+    body: "## What\nA change whose review line names a different diff.\n",
+    head: REPLAY_HEAD,
+    headTree: REPLAY_TREE,
+    commits: [MOVED_BASE, REPLAY_HEAD],
+    base: MOVED_BASE,
+    requireSignatures: 1,
+    cwd: repo,
+    comments: [{ author: { login: "zeyusss" }, authorAssociation: "OWNER", body: `Reviewed-by: reviewer-a, head ${CUT_HEAD}\n` }],
+  });
+  check(
+    "a comment naming a head that is not the one being merged is refused like a body line naming one",
+    staleComment.status === 1,
+    `exit ${staleComment.status}: ${staleComment.output.trim().slice(0, 500)}`,
+  );
+
+  // The predicate, not the plumbing: anyone who can comment can comment, so a comment counts only
+  // from the write set - the same people who could have edited the body the gate already trusts.
+  const outsiderComment = run({
+    body: "## What\nA change signed only by a commenter outside the write set.\n",
+    comments: [{ author: { login: "a-drive-by" }, authorAssociation: "CONTRIBUTOR", body: `Reviewed-by: reviewer-a, head ${HEAD}\n` }],
+  });
+  check(
+    "a comment from outside the write set does not count as a signature",
+    outsiderComment.status === 1 && /skipped as outside it/.test(outsiderComment.output),
+    `exit ${outsiderComment.status}: ${outsiderComment.output.trim().slice(0, 500)}`,
+  );
+
+  // One source at a time: a fence left open in one comment must not swallow the comment after it,
+  // which is the bug a concatenated read would have.
+  const fencedThenReal = run({
+    body: "## What\nA change whose first comment quotes a line and whose second signs it.\n",
+    requireSignatures: 1,
+    comments: [
+      { author: { login: "zeyusss" }, authorAssociation: "OWNER", body: "For example:\n```\n" },
+      { author: { login: "zeyusss" }, authorAssociation: "OWNER", body: `Reviewed-by: reviewer-b, head ${HEAD}\n` },
+    ],
+  });
+  check(
+    "a fence left open in one comment does not swallow the next comment",
+    fencedThenReal.status === 0 && /reviewer-b reviewed head commit/.test(fencedThenReal.output),
+    `exit ${fencedThenReal.status}: ${fencedThenReal.output.trim().slice(0, 500)}`,
+  );
+
+  // Handed a comments file it cannot read, the gate refuses rather than reading it as "no comments":
+  // a silent empty list is the same defect this input exists to remove, one layer down.
+  const brokenComments = run({ body: "## What\nAnything.\n", comments: "{not json" });
+  check(
+    "a comments file the gate cannot read is a refusal, not an empty list",
+    brokenComments.status === 1 && /the comments could not be read/.test(brokenComments.output),
+    `exit ${brokenComments.status}: ${brokenComments.output.trim().slice(0, 500)}`,
   );
 
 } finally {
