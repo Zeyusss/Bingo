@@ -245,3 +245,37 @@ it("reports a landed block that carries a blank line between its own lines", () 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("does not report a run whose lines are at master in different places rather than adjacently", () => {
+  // Row 4262. The other half of the adjacency rule: master carries the two lines, but in two different
+  // steps, so the cut that adds them together is not repeating a block - it is a set match that says
+  // otherwise. The spec pinned the out-of-order shape and not this one, which is the gap the row names.
+  //
+  // Neither line is in the base: they land at master afterwards, in two separate commits, the `if:`
+  // line under One and the `run: |` block under Two. A pair the base already carried would be left
+  // alone by the base comparison, and this case would then pass whatever the adjacency check did.
+  const dir = repo();
+  try {
+    const head = ["name: ci", "jobs:", "  main:", "    steps:", "      - name: One", ""].join("\n");
+    write(dir, "ci.yml", head);
+    const base = commit(dir, "base");
+    git(["checkout", "-q", "-b", "cut"], dir);
+    // The two lines together, which is how master never holds them.
+    write(dir, "ci.yml", `${head}        if: github.event_name == 'pull_request'\n        run: |\n`);
+    commit(dir, "the cut");
+    git(["checkout", "-q", "master"], dir);
+    // The `if:` line lands under One, in a commit of its own.
+    write(dir, "ci.yml", `${head}        if: github.event_name == 'pull_request'\n`);
+    commit(dir, "the if line lands under One");
+    // The `run: |` block lands under a second step, in another commit: both lines at master, never
+    // adjacent there.
+    write(dir, "ci.yml", `${head}        if: github.event_name == 'pull_request'\n      - name: Two\n        run: |\n          echo two\n`);
+    commit(dir, "the run block lands under Two");
+    git(["checkout", "-q", "cut"], dir);
+
+    const out = run(["--base", base, "--master", "master"], dir);
+    expect(out).toContain("no hunk this branch adds already appears at master");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
