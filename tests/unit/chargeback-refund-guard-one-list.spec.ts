@@ -43,6 +43,7 @@ jest.mock("@packages/libs/prisma", () => {
 });
 
 import { applyClosedDisputeWrites, DISPUTE_SETTLED_OR_OWED_STATES } from "../../apps/order-service/src/utils/chargeback-order-writes";
+import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 
 const NOW = new Date("2026-12-13T12:00:00Z");
 
@@ -120,6 +121,29 @@ describe("the refund states a dispute must not overwrite", () => {
     // And the clause still accepts an absent column, which is the other half of the guard:
     // Prisma on Mongo does not match `not` against a field that was never written.
     expect(guard?.OR[1]).toEqual({ refundStatus: { isSet: false } });
+  });
+
+  it("stamps the open arm, which is what puts the row in the queue and gives the refusal a door", async () => {
+    // The refusal on a disputed order tells a person to record the bank's decision on the
+    // reconciliation queue. That sentence is only true while this write stamps the row: the queue is
+    // built from `needsReconciliationAt: { not: null }`, and the close route refuses an order that is
+    // not waiting for reconciliation. Nothing held that invariant, so a change that stopped stamping
+    // the open arm would leave the sentence pointing at a row that no longer exists, with every case
+    // still green - this one is the case that would go red.
+    const { tx, calls } = recordingTx();
+    await applyClosedDisputeWrites(
+      { intentId: "pi_1", dispute: { id: "dp_1" }, decision: "open", now: NOW, disputedOrders: [] },
+      tx
+    );
+    const stamp = calls.find((call: any) => call?.data?.reconciliationKind === "dispute");
+    expect(stamp).toBeDefined();
+    // The stamp itself, not only its kind: the queue reads the timestamp, and the refusal reads the
+    // kind. One without the other is a row that is half in the queue.
+    expect(stamp?.data?.needsReconciliationAt).toBe(NOW);
+    expect(stamp?.data?.reconciliationReason).toBe(DISPUTE_RECONCILIATION_REASON);
+    // And it lands on the payment's orders, which is what makes every order of the payment show the
+    // row rather than only the one the dispute named.
+    expect(stamp?.where?.paymentIntentId).toBe("pi_1");
   });
 
   it("carries the same list on a decision's claim", async () => {

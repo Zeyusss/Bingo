@@ -304,8 +304,24 @@ export const handPayoutBlockedByDispute = (order: {
     return {
       blocked: true,
       lost: false,
+      // Every row this close accepts loses its queued refund, and the gate is what makes that flat:
+      // `closeLostChargeback` refuses an inflight, a succeeded and an unreadable refund before any write
+      // (reconciliation.ts:907-925) and refuses anything `lostChargebackCloseable` will not take (:938),
+      // so on the rows it does accept there is either no refund left to cancel or the write clears the
+      // status that carried it. A manual or unverified row gets its own refusal rather than being closed
+      // over a live refund.
+      // The loss half names what that control takes and what it does. `closeLostChargeback` records the
+      // amount the bank took - its dialog asks for exactly that - and refuses both before the bank has
+      // decided and on a won dispute. The recording is not a step before the refund: it ends it, writing
+      // `refundStatus` and `refundOwedMinor` to null and releasing the reservation the hand refund held,
+      // because the buyer already has the money back from the bank. A sentence that said "first" would
+      // send a person looking for a second step, on the one screen where the second step is paying the
+      // buyer twice.
+      // The win half says the row clears itself, because a person who reads only that the refund can
+      // be settled "then" goes looking for a place to record the win and there is none:
+      // `chargebackWinClearData` clears the stamp on the provider's own event.
       message:
-        "This order's payment is in a chargeback dispute: the bank may have taken the money back, so nothing was written. Record what the bank decided on the reconciliation queue first. If the dispute is won the refund is owed again, and this can be settled then.",
+        "This order's payment is in a chargeback dispute: the bank may have taken the money back, so nothing was written. Record what the bank took on the reconciliation queue: that closes this row and cancels the refund, because the bank has already returned the buyer's money. If the dispute is won the refund is owed again, and this can be settled then. A win clears this row itself, so nothing has to be recorded for it.",
     };
   }
   return { blocked: false };

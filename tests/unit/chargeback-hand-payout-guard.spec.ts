@@ -21,8 +21,19 @@ describe("handPayoutBlockedByDispute", () => {
     expect(block.lost).toBe(false);
     expect(block.message).toMatch(/chargeback dispute/);
     // The refusal says what to do next rather than only that it refused.
+    // Asserted as the facts a person needs rather than as the sentence. The loss is recorded on the
+    // reconciliation queue, and the figure that control asks for is what the bank took; a win still
+    // says the refund is owed again and can be settled then, and says the row is cleared by the win
+    // itself, so nobody goes looking for a place to record one. A `toBe` on the whole sentence would
+    // make the next improvement a literal to update without reading what it says.
     expect(block.message).toMatch(/reconciliation queue/);
-    expect(block.message).toMatch(/won/);
+    expect(block.message).toMatch(/what the bank took/);
+    // And what that recording does, because a person who reads it as a step before the refund goes
+    // looking for the refund afterwards, on the screen where paying it again is the risk.
+    expect(block.message).toMatch(/closes this row and cancels the refund/);
+    expect(block.message).toMatch(/owed again/);
+    expect(block.message).toMatch(/clears this row itself/);
+    expect(block.message).toMatch(/nothing has to be recorded/);
   });
 
   it("blocks a row whose chargeback loss is already recorded, because the buyer has the money", () => {
