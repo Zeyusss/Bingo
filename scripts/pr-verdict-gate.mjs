@@ -81,13 +81,34 @@
 //     empty diff, a git that prints nothing readable: the id is empty and the message says which of
 //     those it hit.
 //
-// Where it is used, stated exactly, because the asymmetry cost four reissues on 2026-12-24: the
-// patch-id is COMPARED on the refusal side - `Refused-by: ..., patch-id <id>` blocks the cut when
-// the id is the one the gate computed (`namesPatchId`) - and RECORDED but never compared on the
-// verdict side. A `Reviewed-by:` line carrying only a patch-id is read, counted as a line, and then
-// refused, because the fields that admit a verdict are `head`, `tree`, and a `range` whose content
-// matches. A lane read an earlier version of this header, wrote tree+patch-id lines, and the gate
-// computed that exact patch-id and refused anyway; the header says what the code does now.
+// Where it is used, stated exactly, because this paragraph has now cost lanes work twice: the
+// asymmetry that cost four reissues on 2026-12-24, and then a header that still described it after
+// the code had changed, which is what the 2026-12-30 report was about. The patch-id is COMPARED on
+// BOTH sides. On the refusal side, `Refused-by: ..., patch-id <id>` blocks the cut when the id is
+// the one the gate computed (`namesPatchId`). On the verdict side, a `Reviewed-by:` line carrying
+// only a patch-id is admitted when that id is the id the gate computed - `patchOnly`, and the
+// comparison is the admission - with no head, no tree and no base ON THE LINE required, because the
+// id is the claim. A run with no `--base` still stops (exit 2): the gate has nothing to compute the
+// id from, and that is a fact about the run rather than about the line. A line naming a head, a tree or a range is admitted by its own comparison instead: a range
+// whose diff is the one being merged, or a head or a tree naming the head being merged.
+//
+// Which of the four to write, because they do not age alike:
+//   - `patch-id <id>` alone, where the head may be force-pushed or deleted. It is the only field
+//     that survives a new head over the same change, and the only one that still means something
+//     after the old head is unreachable.
+//   - `head <sha>, base <sha>` (or `range <base>..<head>`), where the head will only gain commits or
+//     the old head stays reachable. A head naming the head being merged is admitted with or without a
+//     base. A head-only line naming an older commit OF THIS PULL, with no base, stops the run (exit
+//     2, "a verdict line names a head and no base"): the gate can see the commit and cannot
+//     reconstruct the diff the line signed. A head-only line naming a sha that is not in this cut at
+//     all fails (exit 1, "names neither the head nor its tree"). Both cases are measured, and the two
+//     codes are different instructions: exit 2 is a run that could not establish something, exit 1 is
+//     a line that does not name this cut.
+//   - A tree on its own is admitted when it names the head's tree, and it is the weakest of the
+//     four: it says which content was read and not which base it was read against, and it stops
+//     meaning anything the moment the content changes. Do not write it alone on a cut that may move.
+// The id is always this gate's own arithmetic - `git diff <merge-base> <head>` and `git patch-id
+// --stable`, whole and never by prefix - and never a number the body supplies.
 //
 // A refusal is the other half of a review:
 //
