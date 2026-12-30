@@ -225,7 +225,9 @@ it("takes the settled stamp from the re-read too, on a row that has no base figu
   // here. It cannot any more, and the reason is the point: once the payout is recorded the
   // cell names the refund the case settled rather than a figure to pay, so the stamp no
   // longer decides what it says. The stamp still decides the pre-write price, which is the
-  // state the click is offered in, and `case-refund-figure-arrives` pins the re-read there.
+  // state the click is offered in. `case-refund-figure-arrives` pins that single read there; the
+  // bounded re-read it used to pin went with row 4261, because an unprovable payload is permanent
+  // rather than early, so a later read never prices it.
   getMock
     .mockResolvedValueOnce(body(handCase(), { refundSettledMinor: 0, reopen: { available: false, refusal: null } }))
     .mockResolvedValueOnce(
