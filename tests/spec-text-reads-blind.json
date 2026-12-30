@@ -1,0 +1,461 @@
+{
+  "tests/helpers/route-table.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/support/optional-equality-scan.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/abandoned-cart-email-image.spec.ts": {
+    "name-followed-to-nothing": 2
+  },
+  "tests/unit/abandonment-revenue-labels-name-their-window.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/about-founder-surface.spec.tsx": {
+    "name-followed-to-nothing": 2
+  },
+  "tests/unit/access-cookie-names-guard.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/admin-cancel-order-control.spec.tsx": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/admin-orders-page-clamp.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/admin-reconciliation-chargeback-confirm.spec.tsx": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/admin-refund-queue.spec.ts": {
+    "built-at-runtime": 2
+  },
+  "tests/unit/admin-step-up-covers-gated-routes.spec.ts": {
+    "built-at-runtime": 2
+  },
+  "tests/unit/admin-ui-csrf-writes.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/admin-ui-no-unused-react-default.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/aggregate-reply-is-not-empty.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/attribution-name-gate.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/body-scroll-lock.spec.tsx": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/brand-filter-escape.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/cart-owner-this-tab.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/case-decision-line-read-source-pin.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/case-panel-divider-token.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/case-photo-sweep-executor.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/case-refund-status-movers-write-the-order.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/cleanup-abandoned-callers.spec.ts": {
+    "name-followed-to-nothing": 3
+  },
+  "tests/unit/closed-account-order-reads.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/complete-orders-projection.spec.ts": {
+    "name-followed-to-nothing": 3
+  },
+  "tests/unit/count-guard-check.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/create-withdrawal-reference-index-refusal.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/cron-schedule-label.spec.ts": {
+    "built-at-runtime": 2,
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/csrf-callers.spec.ts": {
+    "name-followed-to-nothing": 2
+  },
+  "tests/unit/date-inputs-use-the-marketplace-day.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/delivery-progress-audience-explicit.spec.tsx": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/delivery-promise-day.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/deploy-precheck-exit-codes.spec.ts": {
+    "built-at-runtime": 4
+  },
+  "tests/unit/e2e-orders-carry-an-objectid-address-id.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/e2e-service-logs-step.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/email-normalisation.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/entrypoint-wiring.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/error-envelope.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/express4-compat-wiring.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/flows-scope.spec.ts": {
+    "name-followed-to-nothing": 10
+  },
+  "tests/unit/homepage-video-claim.spec.tsx": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/index-create-scripts-check-the-index-not-its-name.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/internal-token-is-not-identity.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/is-deleted-writer-guard.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/job-run-record-health.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/job-run-staleness.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/layer-ladder.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/limiter-group-ceilings.spec.ts": {
+    "name-followed-to-nothing": 2
+  },
+  "tests/unit/listing-category-headline.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/listing-hero-copy.spec.tsx": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/logger-mock-surface.spec.ts": {
+    "built-at-runtime": 2
+  },
+  "tests/unit/manual-refund-arm.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/marketplace-zone-one-literal.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/master-flows-alert.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/message-read-single-door.spec.ts": {
+    "built-at-runtime": 2
+  },
+  "tests/unit/mongo-unset.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/name-failing-cases.spec.ts": {
+    "name-followed-to-nothing": 3
+  },
+  "tests/unit/no-shipping-claims-in-templates.spec.ts": {
+    "name-followed-to-nothing": 2
+  },
+  "tests/unit/notification-date-format.spec.ts": {
+    "name-followed-to-nothing": 2
+  },
+  "tests/unit/notification-order-refs.spec.ts": {
+    "built-at-runtime": 1,
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/objectid-gate.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/objectid-guard-and-repair-agree.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/optional-column-registry.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/optional-field-equality-scan.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/order-event-key-position.spec.ts": {
+    "name-followed-to-nothing": 2
+  },
+  "tests/unit/order-events-replay-drift.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/order-number-create-site.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/order-number-script-constants.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/order-page-step-up-dialog.spec.tsx": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/order-session-id-create-site.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/order-state-version-create-site.spec.ts": {
+    "built-at-runtime": 2
+  },
+  "tests/unit/order-state-writer-only.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/order-total-minor-agrees-on-absence.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/orders-today-label.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/out-of-stock-refund.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/password-hash-cost.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/pluralise.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/policy-page-headings.spec.tsx": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/policy-pages-match-code.spec.ts": {
+    "name-followed-to-nothing": 2
+  },
+  "tests/unit/policy-pages-no-hard-line-breaks.spec.ts": {
+    "name-followed-to-nothing": 5
+  },
+  "tests/unit/policy-pages-no-leading-hyphen.spec.ts": {
+    "name-followed-to-nothing": 2
+  },
+  "tests/unit/policy-promises-absent.spec.tsx": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/process-refund-key-callers.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/product-deleted-filter.spec.ts": {
+    "built-at-runtime": 3
+  },
+  "tests/unit/provider-checked-census.spec.ts": {
+    "built-at-runtime": 1,
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/provider-refund-yields-to-a-case-owned-row.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/provider-refused-refund-reader.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/query-devtools-off-in-the-e2e-stack.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/query-retry-429.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/raise-early-return-scan.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/raw-command-double-population.spec.ts": {
+    "name-followed-to-nothing": 2
+  },
+  "tests/unit/reconciliation-statuses.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/redis-install-retry.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/refund-obligation-before-send.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/refund-owed-source-writes.spec.ts": {
+    "built-at-runtime": 2
+  },
+  "tests/unit/refund-pending-copy.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/refund-provider-state-write-site.spec.ts": {
+    "name-followed-to-nothing": 3
+  },
+  "tests/unit/refund-status-list-wiring.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/refund-waiting-time-single-source.spec.ts": {
+    "built-at-runtime": 1,
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/refunded-minor-repair.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/refunded-sentence-single-source.spec.ts": {
+    "built-at-runtime": 2
+  },
+  "tests/unit/rehash-on-login-wiring.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/reset-admin-2fa-script.spec.ts": {
+    "built-at-runtime": 2
+  },
+  "tests/unit/retry-policy.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/review-refusal-one-copy.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/route-guards.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/route-order.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/sale-order-figures.spec.ts": {
+    "built-at-runtime": 1,
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/schedule-job-timezone-throw.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/seller-breakdown-visits-label.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/seller-ledger-direction.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/seller-ledger-repair-wiring.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/seller-load-reads-stay-quiet.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/seller-not-deleted-absent.spec.ts": {
+    "name-followed-to-nothing": 3
+  },
+  "tests/unit/seller-pages-one-toast-guard.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/seller-products-price-column.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/seller-quiet-request.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/seller-retry-behaviour.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/seller-shop-deletion-copy.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/seller-shop-hours-not-invented.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/seller-sort-options-match-endpoint.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/seller-toast-generic-server-messages.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/session-recovery-notice.spec.tsx": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/shops-filter-category-list.spec.tsx": {
+    "built-at-runtime": 2,
+    "name-followed-to-nothing": 2
+  },
+  "tests/unit/socket-url-from-env-guard.spec.ts": {
+    "built-at-runtime": 1,
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/spec-text-reads.spec.ts": {
+    "assigned-more-than-once": 1
+  },
+  "tests/unit/star-picker-focus-visible.spec.tsx": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/stripe-client-options.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/stubs/prisma-client-stub.mjs": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/team-members-one-person.spec.tsx": {
+    "built-at-runtime": 1,
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/test-database-workflow-urls.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/token-version-bump-paired.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/transaction-callback-annotations.spec.ts": {
+    "name-followed-to-nothing": 2
+  },
+  "tests/unit/transaction-double.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/transaction-miss-rollback-shape.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/trust-proxy-wiring.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/typecheck-changed-apps.spec.ts": {
+    "name-followed-to-nothing": 4
+  },
+  "tests/unit/typecheck-changed-specs.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/typecheck-narrowed-resolution.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/ui-e2e-mongo-readiness.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/ui-flows-scope.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/ui-geo-stub.spec.ts": {
+    "name-followed-to-nothing": 2
+  },
+  "tests/unit/ui-marker-and-header-images.spec.ts": {
+    "built-at-runtime": 1,
+    "name-followed-to-nothing": 2
+  },
+  "tests/unit/ui-noise-masks.spec.ts": {
+    "literal-names-no-file": 1
+  },
+  "tests/unit/unit-suite-summary.spec.ts": {
+    "name-followed-to-nothing": 2
+  },
+  "tests/unit/unread-input-fields.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/unsubscribe-link-url.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/where-or-beside-a-spread.spec.ts": {
+    "built-at-runtime": 1
+  },
+  "tests/unit/workflow-doc-triggers.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
+  "tests/unit/write-conflict.spec.ts": {
+    "built-at-runtime": 1
+  }
+}

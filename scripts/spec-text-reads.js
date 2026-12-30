@@ -16,10 +16,18 @@
  * map fails, and an entry nothing reads any more fails too - otherwise the map becomes the stale
  * thing it replaced.
  *
+ * A map of entries cannot say "this read resolved to nothing": a site that produced no entry and a
+ * site that was never matched look the same, and that difference is the whole instrument. So the scan
+ * also records the sites it could not resolve - by file and by reason - in
+ * `tests/spec-text-reads-blind.json`, and `--check` fails when that record and the tree disagree in
+ * either direction. A file with three runtime-built paths says so; a file that starts holding one is
+ * a diff someone has to accept.
+ *
  * Usage:
  *   node scripts/spec-text-reads.js            print the map the tree currently produces
  *   node scripts/spec-text-reads.js --write    rewrite tests/spec-text-reads.json from the tree
  *   node scripts/spec-text-reads.js --check    exit 1 if the map and the tree disagree
+ *   node scripts/spec-text-reads.js --blind    print the read sites nothing can resolve, by file and reason
  *   node scripts/spec-text-reads.js --changed <path> [<path>...]
  *                                              print the specs to run for those changed files
  */
@@ -28,9 +36,15 @@ const path = require("path");
 
 const ROOT = path.resolve(__dirname, "..");
 const MAP_PATH = path.join(ROOT, "tests", "spec-text-reads.json");
+const BLIND_PATH = path.join(ROOT, "tests", "spec-text-reads-blind.json");
 const SCAN_DIRS = ["tests"];
 const SKIP_DIRS = new Set(["node_modules", ".next", "dist", "coverage", ".git"]);
 const SPEC_FILE = /\.(ts|tsx|mjs|js)$/;
+const contextCache = new Map();
+// How many names deep a path is followed. Named so a case can lower it and show what it costs: the
+// tree holds a read reached through seven names, which is why this is not the four the first version
+// of this scan assumed a chain could be.
+const DEPTH = 8;
 
 const walk = (dir, out = []) => {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -53,49 +67,25 @@ const isFile = (p) => {
   }
 };
 
-/** Repo-relative posix path, or null when the candidate is outside the repo. */
-const rel = (p) => {
-  const r = path.relative(ROOT, p);
+/** Root-relative posix path, or null when the candidate is outside the root. */
+const rel = (p, root = ROOT) => {
+  const r = path.relative(root, p);
   if (!r || r.startsWith("..") || path.isAbsolute(r)) return null;
   return r.split(path.sep).join("/");
 };
 
-/**
- * The files one read site names.
- *
- * Only string literals are read, and a literal counts only when it resolves to a file that exists -
- * which is what separates a path from `"utf8"`, `"en"`, or a fragment of a message. Two bases are
- * tried because both spellings are in the tree: relative to the spec (`../../scripts/x.mjs`) and
- * relative to the repo root (`scripts/x.mjs`).
- */
-const targetsOf = (specAbs, argument, source = "", depth = 3) => {
-  const found = new Set();
-  const literals = [...argument.matchAll(/["'`]([^"'`$\n]+)["'`]/g)].map((m) => m[1]);
-  for (const literal of literals) {
-    if (!literal.trim() || literal.includes("\n")) continue;
-    for (const base of [path.dirname(specAbs), ROOT]) {
-      const resolved = path.resolve(base, literal);
-      if (!isFile(resolved)) continue;
-      const r = rel(resolved);
-      if (r) found.add(r);
-    }
-  }
-  // A path written down once and used by name is still a path somebody wrote down. Half the reads
-  // this scanner could not resolve are of the shape `const PAGE = path.join(__dirname, "..", "..",
-  // "apps/x/page.tsx")` then `readFileSync(PAGE)`, and a quarter more build it in a local helper
-  // called with a literal (`read("apps/x/page.tsx")`). Both are the same resolution applied to an
-  // expression this function used to ignore, and neither needs a line written in the spec.
-  if (depth === 0 || !source) return [...found];
-  for (const [name, expression] of constantsOf(source)) {
-    if (!new RegExp(`(^|[^\\w$.])${escapeRe(name)}([^\\w$]|$)`).test(argument)) continue;
-    for (const target of targetsOf(specAbs, expression, source, depth - 1)) found.add(target);
-  }
-  return [...found];
-};
-
 const escapeRe = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Every `const NAME = <expression>` in a file, cut at the first semicolon outside a bracket. */
+/** The line a character index falls on, so a blind site can be pointed at. */
+const lineAt = (source, index) => source.slice(0, index).split("\n").length;
+
+/**
+ * Every `const|let|var NAME = <expression>` in a file, cut at the first semicolon outside a bracket.
+ *
+ * A name can be declared more than once in one file without being reassigned - two `const file = ...`
+ * in two `it()` bodies are two bindings - so a name keeps every declaration it has and a read that
+ * uses it resolves to all of them. Keeping only the last was dropping the earlier block's path.
+ */
 const constantsOf = (source) => {
   const found = new Map();
   for (const match of source.matchAll(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=;]+)?=\s*/g)) {
@@ -108,9 +98,82 @@ const constantsOf = (source) => {
       else if (")]}".includes(char)) depth--;
       else if (char === ";" && depth <= 0) { end = i; break; }
     }
-    found.set(match[1], rest.slice(0, end));
+    const expression = rest.slice(0, end);
+    found.set(match[1], [...(found.get(match[1]) ?? []), expression]);
   }
   return found;
+};
+
+/**
+ * Names whose binding is reassigned after its declaration.
+ *
+ * `let Q = "a.txt"; Q = "b.txt"; readFileSync(Q)` used to resolve to `a.txt` - the declaration's
+ * value, recorded with the confidence of a resolved read and dropping the one the file is actually
+ * read through. A wrong entry is quieter than a missing one: it selects a spec that does not read the
+ * changed file and leaves the spec that does unselectable. So a name that is reassigned is not
+ * followed at all, and the site is recorded as blind instead.
+ *
+ * Only a bare `NAME = ...` counts. A second `const NAME = ...` is a second binding in another scope
+ * (one file cannot declare the same const twice in one scope), and counting declarations refused six
+ * real paths in this tree - five of them two `const file = "<literal>"` in two `it()` bodies. A
+ * refusal that throws away a correct answer is its own defect, so the refusal is narrowed to the
+ * shape it is for.
+ */
+const assignedTwice = (source) => {
+  const names = new Set();
+  for (const match of source.matchAll(/(?:^|[^.\w$])([A-Za-z_$][\w$]*)\s*=(?![=>])/g)) {
+    const name = match[1];
+    const nameAt = match.index + match[0].lastIndexOf(name);
+    if (/(?:const|let|var)\s*$/.test(source.slice(0, nameAt))) continue;
+    names.add(name);
+  }
+  return names;
+};
+
+/**
+ * Every `readFileSync(...)` site, with its argument taken to the matching parenthesis.
+ *
+ * The argument used to be a lazy `[\s\S]{0,200}?` followed by a class of terminators, and both halves
+ * were wrong. `[,;)]` decides where a call ends by looking at what comes after it, so every fix is
+ * another guess about the next character: a read followed by `.toString()`, a read in a ternary, a
+ * read inside `${}` inside a template. And the guess fails in both directions - a read whose
+ * terminator was `}` or `]` was never matched, and when the class matched the wrong place the
+ * argument ran forward into the next statement. Walking the argument asks the question the grammar
+ * actually answers: where does this call's argument end.
+ *
+ * Quoted text is skipped before anything is counted, so a `)` inside a string literal cannot end the
+ * call: `readFileSync(join("a)b", p), "utf8")` is one argument, and a counter that closes at the
+ * first `)` records `join("a` as the path - the same confidently-wrong shape as the reassignment,
+ * only in the other direction. A backtick is skipped whole, which covers its `${...}` with it.
+ */
+const readSites = (source) => {
+  const sites = [];
+  for (const match of source.matchAll(/\breadFileSync\s*\(/g)) {
+    const open = match.index + match[0].length - 1;
+    let depth = 0;
+    let quote = null;
+    let close = -1;
+    for (let i = open; i < source.length; i += 1) {
+      const char = source[i];
+      if (quote) {
+        if (char === "\\") i += 1;
+        else if (char === quote) quote = null;
+        continue;
+      }
+      if (char === '"' || char === "'" || char === "`") { quote = char; continue; }
+      if (char === "(" || char === "[" || char === "{") { depth += 1; continue; }
+      if (char === ")" || char === "]" || char === "}") {
+        depth -= 1;
+        if (depth === 0) { if (char === ")") close = i; break; }
+      }
+    }
+    sites.push({
+      argument: close === -1 ? source.slice(open + 1, open + 200) : source.slice(open + 1, close),
+      line: lineAt(source, match.index),
+      closed: close !== -1,
+    });
+  }
+  return sites;
 };
 
 /**
@@ -129,27 +192,111 @@ const readHelpersOf = (source) => {
     if (!name || parameters.length === 0) continue;
     const bodyStart = match.index + match[0].length;
     const body = source.slice(bodyStart, bodyStart + 600);
-    const read = /readFileSync\(\s*([\s\S]{0,200}?)\)\s*[,)]/.exec(body);
+    const read = readSites(body)[0];
     if (!read) continue;
-    const used = parameters.find((parameter) => new RegExp(`(^|[^\\w$.])${escapeRe(parameter)}([^\\w$]|$)`).test(read[1]));
+    const used = parameters.find((parameter) => new RegExp(`(^|[^\\w$.])${escapeRe(parameter)}([^\\w$]|$)`).test(read.argument));
     if (!used) continue;
-    helpers.push({ name, parameter: used, argument: read[1] });
+    helpers.push({ name, parameter: used, argument: read.argument });
   }
   return helpers;
 };
 
-const callTargetsOf = (specAbs, source, helper) => {
+const callTargetsOf = (specAbs, source, helper, root = ROOT) => {
   const found = new Set();
   for (const call of source.matchAll(new RegExp(`(^|[^\\w$.])${escapeRe(helper.name)}\\(\\s*(["'\`])([^"'\`$\\n]+)\\2`, "g"))) {
     const substituted = helper.argument.replace(new RegExp(`(^|[^\\w$.])${escapeRe(helper.parameter)}([^\\w$]|$)`, "g"), `$1"${call[3]}"$2`);
-    for (const target of targetsOf(specAbs, substituted, source, 2)) found.add(target);
+    for (const target of targetsOf(specAbs, substituted, source, 2, root)) found.add(target);
   }
   return found;
 };
 
-/** Every spec -> file read in the tree, as { file: [specs...] }. */
-const scan = (root = ROOT) => {
+/**
+ * The files one read site names.
+ *
+ * Only string literals are read, and a literal counts only when it resolves to a file that exists -
+ * which is what separates a path from `"utf8"`, `"en"`, or a fragment of a message. Two bases are
+ * tried because both spellings are in the tree: relative to the spec (`../../scripts/x.mjs`) and
+ * relative to the root (`scripts/x.mjs`).
+ *
+ * A path written down once and used by name is still a path somebody wrote down. Half the reads this
+ * scanner could not resolve are of the shape `const PAGE = path.join(__dirname, "..", "..",
+ * "apps/x/page.tsx")` then `readFileSync(PAGE)`, and a quarter more build it in a local helper
+ * called with a literal (`read("apps/x/page.tsx")`). Both are the same resolution applied to an
+ * expression this function used to ignore, and neither needs a line written in the spec.
+ *
+ * The declarations and the reassigned names are computed once per file and shared down the
+ * recursion: recomputing them per name per level is what made a first version of this take minutes,
+ * and a name declared five times (five `const out = ...` in five `it()` bodies) turns that into a
+ * fan-out rather than a chain.
+ */
+const contextOf = (source, root) => {
+  const key = `${root}\u0000${source}`;
+  const cached = contextCache.get(key);
+  if (cached) return cached;
+  const context = { source, root, constants: constantsOf(source), reassigned: assignedTwice(source) };
+  if (contextCache.size > 64) contextCache.clear();
+  contextCache.set(key, context);
+  return context;
+};
+
+const resolveTargets = (specAbs, argument, context, depth, seen) => {
+  const found = new Set();
+  for (const m of argument.matchAll(/["'`]([^"'`$\n]+)["'`]/g)) {
+    const literal = m[1];
+    if (!literal.trim() || literal.includes("\n")) continue;
+    for (const base of [path.dirname(specAbs), context.root]) {
+      const resolved = path.resolve(base, literal);
+      if (!isFile(resolved)) continue;
+      const r = rel(resolved, context.root);
+      // A path into `node_modules` is not a file of this tree: nothing in a diff moves it, and a map
+      // entry for it would be noise the day a dependency's layout changes.
+      if (r && !r.split("/").includes("node_modules")) found.add(r);
+    }
+  }
+  if (depth === 0) return [...found];
+  for (const [name, expressions] of context.constants) {
+    // A name whose binding is reassigned is not followed: its declaration holds one of two values,
+    // and recording that one would be a confident wrong answer rather than a missing one.
+    if (context.reassigned.has(name)) continue;
+    if (!new RegExp(`(^|[^\\w$.])${escapeRe(name)}([^\\w$]|$)`).test(argument)) continue;
+    for (const expression of expressions) {
+      if (seen.has(expression)) continue;
+      seen.add(expression);
+      for (const target of resolveTargets(specAbs, expression, context, depth - 1, seen)) found.add(target);
+    }
+  }
+  return [...found];
+};
+
+const targetsOf = (specAbs, argument, source = "", depth = DEPTH, root = ROOT) =>
+  source
+    ? resolveTargets(specAbs, argument, contextOf(source, root), depth, new Set([argument]))
+    : resolveTargets(specAbs, argument, { source: "", root, constants: new Map(), reassigned: new Set() }, depth, new Set([argument]));
+
+/**
+ * What one read site resolves to, and why it resolved to nothing.
+ *
+ * The reason matters more than the count: a site that is `built-at-runtime` is a shape no static
+ * resolver can read, while one that is `assigned-more-than-once` or `name-followed-to-nothing` is a
+ * shape this pass claims to handle and did not. Recording the first as blind would be noise; not
+ * recording the second is the silence the reviewer refused.
+ */
+const resolveRead = (specAbs, argument, source, root = ROOT) => {
+  const targets = targetsOf(specAbs, argument, source, DEPTH, root);
+  if (targets.length > 0) return { targets, why: null };
+  const names = [...constantsOf(source).keys()].filter((name) =>
+    new RegExp(`(^|[^\\w$.])${escapeRe(name)}([^\\w$]|$)`).test(argument),
+  );
+  if (names.some((name) => assignedTwice(source).has(name))) return { targets, why: "assigned-more-than-once" };
+  if (names.length > 0) return { targets, why: "name-followed-to-nothing" };
+  if (/["'`][^"'`$\n]*\.[A-Za-z0-9]+["'`]/.test(argument)) return { targets, why: "literal-names-no-file" };
+  return { targets, why: "built-at-runtime" };
+};
+
+/** The read sites this pass cannot resolve, and the map it can. */
+const scanWithBlind = (root = ROOT) => {
   const map = {};
+  const blind = [];
   const files = [];
   for (const dir of SCAN_DIRS) {
     const abs = path.join(root, dir);
@@ -157,25 +304,33 @@ const scan = (root = ROOT) => {
   }
   for (const specAbs of files) {
     const source = fs.readFileSync(specAbs, "utf8");
-    const spec = rel(specAbs);
-    // `[,;)]`, not `[,)]`: a read that is a whole statement ends `readFileSync(P);`, and the
-    // narrower class never matched it - so a spec whose only read is that shape was invisible to the
-    // scanner rather than unresolved, which is the worse of the two.
-    for (const m of source.matchAll(/readFileSync\(\s*([\s\S]{0,200}?)\)\s*[,;)]/g)) {
-      for (const target of targetsOf(specAbs, m[1], source)) {
-        (map[target] = map[target] || new Set()).add(spec);
+    const spec = rel(specAbs, root);
+    for (const site of readSites(source)) {
+      const { targets, why } = resolveRead(specAbs, site.argument, source, root);
+      if (why) {
+        blind.push({
+          file: spec,
+          line: site.line,
+          why,
+          closed: site.closed,
+          argument: site.argument.replace(/\s+/g, " ").trim().slice(0, 120),
+        });
       }
+      for (const target of targets) (map[target] = map[target] || new Set()).add(spec);
     }
     for (const helper of readHelpersOf(source)) {
-      for (const target of callTargetsOf(specAbs, source, helper)) {
+      for (const target of callTargetsOf(specAbs, source, helper, root)) {
         (map[target] = map[target] || new Set()).add(spec);
       }
     }
   }
   const out = {};
   for (const key of Object.keys(map).sort()) out[key] = [...map[key]].sort();
-  return out;
+  return { map: out, blind };
 };
+
+/** Every spec -> file read in the tree, as { file: [specs...] }. */
+const scan = (root = ROOT) => scanWithBlind(root).map;
 
 /** What the map and the tree disagree about, in both directions. */
 const compare = (recorded, found) => {
@@ -188,6 +343,51 @@ const compare = (recorded, found) => {
 };
 
 const readMap = () => JSON.parse(fs.readFileSync(MAP_PATH, "utf8"));
+
+/**
+ * The read sites no static pass can resolve, as `{ file: { why: count } }`.
+ *
+ * This is the half the map could not express and the reviewer refused it for. The map only has
+ * entries, so a read site that resolved to nothing was indistinguishable from a site that was never
+ * there: `readFileSync(PAGE)` where `PAGE` is a chain of four constants produced no entry and no
+ * PROBLEM line, and a read whose argument the old terminator class missed was not "unresolved", it
+ * was invisible. Counting them by file and reason makes the two states different - a file with three
+ * runtime-built paths says so, and a file that starts holding one reds until someone records it.
+ *
+ * Counts by file rather than lines: a line number moves whenever anything above it is edited, and a
+ * record that churns on every unrelated edit is a record people stop reading. What the count keeps is
+ * the thing that matters - this file, this reason, this many sites.
+ */
+const blindRecord = (blind) => {
+  const counted = {};
+  for (const entry of blind) {
+    counted[entry.file] = counted[entry.file] || {};
+    counted[entry.file][entry.why] = (counted[entry.file][entry.why] ?? 0) + 1;
+  }
+  const out = {};
+  for (const file of Object.keys(counted).sort()) {
+    out[file] = {};
+    for (const why of Object.keys(counted[file]).sort()) out[file][why] = counted[file][why];
+  }
+  return out;
+};
+
+/** Where the recorded blind sites and the tree's differ, in both directions. */
+const compareBlind = (recorded, found) => {
+  const problems = [];
+  const files = new Set([...Object.keys(recorded || {}), ...Object.keys(found || {})]);
+  for (const file of [...files].sort()) {
+    const whys = new Set([...Object.keys(recorded?.[file] ?? {}), ...Object.keys(found?.[file] ?? {})]);
+    for (const why of [...whys].sort()) {
+      const was = recorded?.[file]?.[why] ?? 0;
+      const now = found?.[file]?.[why] ?? 0;
+      if (was !== now) problems.push({ file, why, recorded: was, found: now });
+    }
+  }
+  return problems;
+};
+
+const readBlind = () => (fs.existsSync(BLIND_PATH) ? JSON.parse(fs.readFileSync(BLIND_PATH, "utf8")) : {});
 
 const specsFor = (map, changed) =>
   [...new Set(changed.flatMap((file) => map[file] || []))].sort();
@@ -218,9 +418,14 @@ const main = (argv) => {
       console.error(refusal);
       return 2;
     }
-    const found = scan();
+    const { map: found, blind } = scanWithBlind();
+    const blindNow = blindRecord(blind);
     fs.writeFileSync(MAP_PATH, JSON.stringify(found, null, 2) + "\n");
-    console.log(`spec-text-reads: wrote ${Object.keys(found).length} file(s) to ${path.relative(ROOT, MAP_PATH)}`);
+    fs.writeFileSync(BLIND_PATH, JSON.stringify(blindNow, null, 2) + "\n");
+    console.log(
+      `spec-text-reads: wrote ${Object.keys(found).length} file(s) to ${path.relative(ROOT, MAP_PATH)} and ` +
+        `${blind.length} unresolved site(s) in ${Object.keys(blindNow).length} file(s) to ${path.relative(ROOT, BLIND_PATH)}`,
+    );
     return 0;
   }
   const changedAt = argv.indexOf("--changed");
@@ -240,17 +445,30 @@ const main = (argv) => {
     return 0;
   }
   const recorded = fs.existsSync(MAP_PATH) ? readMap() : {};
-  const found = scan();
+  const { map: found, blind } = scanWithBlind();
   const { missing, stale, changedReaders } = compare(recorded, found);
+  const blindNow = blindRecord(blind);
+  const blindDiff = compareBlind(readBlind(), blindNow);
+  if (argv.includes("--blind")) {
+    console.log(JSON.stringify(blindNow, null, 2));
+    return 0;
+  }
   if (argv.includes("--check")) {
-    if (missing.length === 0 && stale.length === 0 && changedReaders.length === 0) {
-      console.log(`spec-text-reads: ${Object.keys(found).length} file(s) read as text, the map agrees`);
+    if (missing.length === 0 && stale.length === 0 && changedReaders.length === 0 && blindDiff.length === 0) {
+      console.log(
+        `spec-text-reads: ${Object.keys(found).length} file(s) read as text, the map agrees; ` +
+          `${blind.length} read site(s) in ${Object.keys(blindNow).length} file(s) resolve to nothing, all recorded`,
+      );
       return 0;
     }
     for (const file of missing) console.log(`PROBLEM not in the map: ${file} - read by ${found[file].join(", ")}`);
     for (const file of stale) console.log(`PROBLEM stale entry: ${file} - no spec reads it any more`);
     for (const file of changedReaders)
       console.log(`PROBLEM readers changed: ${file} - map says ${recorded[file].join(", ")}, tree says ${found[file].join(", ")}`);
+    for (const problem of blindDiff)
+      console.log(
+        `PROBLEM blind sites changed: ${problem.file} (${problem.why}) - record says ${problem.recorded}, tree says ${problem.found}`,
+      );
     console.log("spec-text-reads: run `node scripts/spec-text-reads.js --write` after checking the diff");
     return 1;
   }
@@ -260,4 +478,17 @@ const main = (argv) => {
 
 if (require.main === module) process.exit(main(process.argv.slice(2)));
 
-module.exports = { scan, compare, specsFor, targetsOf, writeRefusal, MAP_PATH };
+module.exports = {
+  scan,
+  scanWithBlind,
+  blindRecord,
+  compareBlind,
+  resolveRead,
+  readSites,
+  compare,
+  specsFor,
+  targetsOf,
+  writeRefusal,
+  MAP_PATH,
+  BLIND_PATH,
+};

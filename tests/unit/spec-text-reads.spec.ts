@@ -4,13 +4,17 @@
 // (#2810). This spec keeps the static map that closes the gap honest in both directions - a file
 // read as text that is not in the map fails, and an entry nothing reads any more fails too.
 import fs from "fs";
+import os from "os";
 import path from "path";
 
-const { scan, compare, specsFor, writeRefusal } = require("../../scripts/spec-text-reads");
+const { scan, scanWithBlind, blindRecord, compareBlind, compare, specsFor, writeRefusal } = require(
+  "../../scripts/spec-text-reads",
+);
 const { spawnSync } = require("child_process");
 
 const ROOT = path.resolve(__dirname, "../..");
 const MAP = JSON.parse(fs.readFileSync(path.join(ROOT, "tests/spec-text-reads.json"), "utf8"));
+const BLIND = JSON.parse(fs.readFileSync(path.join(ROOT, "tests/spec-text-reads-blind.json"), "utf8"));
 
 describe("the map of files specs read as text", () => {
   it("agrees with the tree it was written from", () => {
@@ -19,6 +23,16 @@ describe("the map of files specs read as text", () => {
     // main four heads later.
     const found = scan();
     expect(compare(MAP, found)).toEqual({ missing: [], stale: [], changedReaders: [] });
+  });
+
+  it("holds every read site it could not resolve, with the reason", () => {
+    // The map only has entries, so a read that resolved to nothing was indistinguishable from a read
+    // that was never there: a chain of four constants produced no entry and no PROBLEM line, and a
+    // read the old terminator class missed was not "unresolved", it was invisible. The blind record
+    // is the other half of the answer - a file with three runtime-built paths says so, and a file
+    // that starts holding one reds here until someone accepts it in the record.
+    const found = blindRecord(scanWithBlind().blind);
+    expect(compareBlind(BLIND, found)).toEqual([]);
   });
 
   it("holds the two landings that cost a cycle each, with the reader that pinned them", () => {
@@ -125,6 +139,126 @@ describe("the map of files specs read as text", () => {
     expect(run.status).toBe(2);
     expect(run.stderr).toContain("refused under CI, GITHUB_ACTIONS.");
     expect(run.unchanged).toBe(true);
+  });
+
+  // The shapes the resolver used to answer wrongly or not at all. Each one is a tree of its own, so
+  // the case measures the resolver and not whatever the real tests happen to contain - the tree has
+  // no reassigned read today, and a case that needed one in the tree would be a case that cannot run.
+  const fixture = (files: Record<string, string>) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "spec-text-reads-"));
+    for (const [name, body] of Object.entries(files)) {
+      const abs = path.join(root, name);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.writeFileSync(abs, body);
+    }
+    return root;
+  };
+  const SPEC = "tests/unit/probe.spec.ts";
+  // The fixture bodies are strings, and a `readFileSync(` spelled out in one would be a read site of
+  // this spec like any other - the scanner cannot tell a call inside a string from a call. So the
+  // name is built in two pieces, and this file holds no read site the tree does not have.
+  const READ = "read" + "FileSync";
+
+  it("follows a path named through six constants, which is where the old limit of three stopped", () => {
+    // `depth = 3` returned at `depth === 0` without recording that it had stopped, so the read was
+    // neither resolved nor counted. Measured, not assumed: a chain of four resolves even at depth
+    // three, because a level's literals are read before the limit is checked - the silence starts one
+    // hop later, at the fifth name. This case is six, so dropping the limit back to three reds it.
+    const root = fixture({
+      "scripts/probe.txt": "x",
+      [SPEC]: [
+        `const A = path.join(__dirname, "..", "..", "scripts/probe.txt");`,
+        "const B = A;",
+        "const C = B;",
+        "const D = C;",
+        "const E = D;",
+        "const F = E;",
+        "const G = F;",
+        `const text = fs.${READ}(G, "utf8");`,
+      ].join("\n"),
+    });
+    const { map, blind } = scanWithBlind(root);
+    expect(map["scripts/probe.txt"]).toEqual([SPEC]);
+    expect(blind).toEqual([]);
+  });
+
+  it("refuses a name assigned twice, because the declaration's value is a confident wrong answer", () => {
+    // `let Q = "probe1.txt"; Q = "probe9.txt"; readFileSync(Q)` recorded probe1 and dropped probe9.
+    // The base produced nothing for this shape; the first version of this cut produced a wrong entry
+    // with the confidence of a resolved one, which is the worse of the two.
+    const root = fixture({
+      "scripts/probe1.txt": "one",
+      "scripts/probe9.txt": "nine",
+      [SPEC]: [
+        `let Q = path.join(__dirname, "..", "..", "scripts/probe1.txt");`,
+        `Q = path.join(__dirname, "..", "..", "scripts/probe9.txt");`,
+        `const text = fs.${READ}(Q, "utf8");`,
+      ].join("\n"),
+    });
+    const { map, blind } = scanWithBlind(root);
+    expect(map["scripts/probe1.txt"]).toBeUndefined();
+    expect(map["scripts/probe9.txt"]).toBeUndefined();
+    expect(blind.map((entry: { why: string }) => entry.why)).toEqual(["assigned-more-than-once"]);
+  });
+
+  it("does not end a call at a parenthesis inside a string literal", () => {
+    // A counter that closes at the first `)` records `"scripts/paren` as the path - the
+    // reassignment's shape in the other direction. The literal is the whole argument on purpose: one
+    // `)` inside a call nested two deep is absorbed by the inner call's own depth, so a fixture like
+    // `join("a)b", p)` does not discriminate between a walker that skips strings and one that does
+    // not, and a case that cannot tell them apart is worse than no case.
+    const root = fixture({
+      "scripts/paren)copy.txt": "x",
+      [SPEC]: `const text = fs.${READ}("scripts/paren)copy.txt", "utf8");`,
+    });
+    const { map, blind } = scanWithBlind(root);
+    expect(map["scripts/paren)copy.txt"]).toEqual([SPEC]);
+    expect(blind).toEqual([]);
+  });
+
+  it("holds a read whose next character is }, ] or ;, which the terminator class did not all match", () => {
+    // `[,)]` decided where a call ended by looking at what came after it, so a read in an array, in a
+    // template substitution, or as a whole statement ended somewhere the class did not accept and the
+    // read was never seen at all - not unresolved, absent.
+    const root = fixture({
+      "scripts/brace.txt": "x",
+      "scripts/bracket.txt": "x",
+      "scripts/semicolon.txt": "x",
+      [SPEC]: [
+        `const inArray = [fs.${READ}(path.join(__dirname, "..", "..", "scripts/bracket.txt"), "utf8")];`,
+        `const inTemplate = \`\${fs.${READ}(path.join(__dirname, "..", "..", "scripts/brace.txt"), "utf8")}\`;`,
+        `fs.${READ}(path.join(__dirname, "..", "..", "scripts/semicolon.txt"), "utf8");`,
+      ].join("\n"),
+    });
+    const { map } = scanWithBlind(root);
+    expect(map["scripts/bracket.txt"]).toEqual([SPEC]);
+    expect(map["scripts/brace.txt"]).toEqual([SPEC]);
+    expect(map["scripts/semicolon.txt"]).toEqual([SPEC]);
+  });
+
+  it("holds a read whose literal sits past the two-hundred-character window", () => {
+    const long = `deep/${"a".repeat(220)}.txt`;
+    const root = fixture({
+      [`scripts/${long}`]: "x",
+      [SPEC]: `const text = fs.${READ}(path.join(__dirname, "..", "..", "scripts/${long}"), "utf8");`,
+    });
+    expect(scanWithBlind(root).map[`scripts/${long}`]).toEqual([SPEC]);
+  });
+
+  it("reports a blind site the record does not hold, and one the record holds that is gone", () => {
+    // Both directions, because a record that only ever grows is a record nobody prunes, and a count
+    // that can only be added to is not a count of anything.
+    const recorded = { "tests/unit/known.spec.ts": { "built-at-runtime": 2 } };
+    expect(compareBlind(recorded, recorded)).toEqual([]);
+    expect(compareBlind(recorded, { ...recorded, "tests/unit/new.spec.ts": { "built-at-runtime": 1 } })).toEqual([
+      { file: "tests/unit/new.spec.ts", why: "built-at-runtime", recorded: 0, found: 1 },
+    ]);
+    expect(compareBlind(recorded, { "tests/unit/known.spec.ts": { "built-at-runtime": 1 } })).toEqual([
+      { file: "tests/unit/known.spec.ts", why: "built-at-runtime", recorded: 2, found: 1 },
+    ]);
+    expect(compareBlind(recorded, {})).toEqual([
+      { file: "tests/unit/known.spec.ts", why: "built-at-runtime", recorded: 2, found: 0 },
+    ]);
   });
 
   it("names the specs to run for a changed file", () => {

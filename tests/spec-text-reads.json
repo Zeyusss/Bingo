@@ -80,6 +80,9 @@
     "tests/unit/case-panel-clear-refund-owed.spec.tsx",
     "tests/unit/case-refund-panel-refresh-after-settle.spec.tsx"
   ],
+  "apps/admin-ui/src/app/order/[id]/page.tsx": [
+    "tests/unit/delivery-progress-audience-explicit.spec.tsx"
+  ],
   "apps/admin-ui/src/app/shared/components/providers/QueryProvider.tsx": [
     "tests/unit/query-retry-429.spec.ts"
   ],
@@ -154,16 +157,21 @@
   "apps/order-service/src/controllers/order/analytics.ts": [
     "tests/unit/product-line-totals.spec.ts"
   ],
+  "apps/order-service/src/controllers/order/index.ts": [
+    "tests/unit/route-guards.spec.ts"
+  ],
   "apps/order-service/src/controllers/order/orders.ts": [
     "tests/helpers/stripe-order-payment-method.ts",
     "tests/unit/admin-cancel-order-control.spec.tsx",
     "tests/unit/delivery-promise-day.spec.ts",
+    "tests/unit/provider-refund-yields-to-a-case-owned-row.spec.ts",
     "tests/unit/provider-refused-refund-reader.spec.ts",
     "tests/unit/reconciliation-statuses.spec.ts",
     "tests/unit/refund-copy-cash-state.spec.ts",
     "tests/unit/refund-obligation-before-send.spec.ts",
     "tests/unit/refund-provider-state-write-site.spec.ts",
     "tests/unit/refund-status-list-wiring.spec.ts",
+    "tests/unit/route-guards.spec.ts",
     "tests/unit/seller-sort-options-match-endpoint.spec.ts",
     "tests/unit/stripe-client-options.spec.ts"
   ],
@@ -180,6 +188,7 @@
     "tests/unit/seller-sort-options-match-endpoint.spec.ts"
   ],
   "apps/order-service/src/controllers/order/shared.ts": [
+    "tests/unit/provider-refund-yields-to-a-case-owned-row.spec.ts",
     "tests/unit/refund-obligation-before-send.spec.ts"
   ],
   "apps/order-service/src/controllers/order/withdrawals.ts": [
@@ -211,6 +220,7 @@
     "tests/unit/create-order-limiter.spec.ts",
     "tests/unit/entrypoint-wiring.spec.ts",
     "tests/unit/prisma-client-schema-stamp.spec.ts",
+    "tests/unit/route-guards.spec.ts",
     "tests/unit/seller-ledger-repair-wiring.spec.ts"
   ],
   "apps/order-service/src/middleware/rateLimiter.ts": [
@@ -280,6 +290,9 @@
     "tests/unit/seller-ledger-arm-precondition.spec.ts",
     "tests/unit/seller-ledger-direction.spec.ts"
   ],
+  "apps/product-service/src/controllers/abandoned-cart.ts": [
+    "tests/unit/route-guards.spec.ts"
+  ],
   "apps/product-service/src/controllers/product/products.ts": [
     "tests/unit/brand-filter-escape.spec.ts",
     "tests/unit/is-deleted-writer-guard.spec.ts",
@@ -294,6 +307,12 @@
   ],
   "apps/product-service/src/main.ts": [
     "tests/unit/prisma-client-schema-stamp.spec.ts"
+  ],
+  "apps/product-service/src/routes/abandoned-cart.routes.ts": [
+    "tests/unit/route-guards.spec.ts"
+  ],
+  "apps/product-service/src/routes/cart.routes.ts": [
+    "tests/unit/route-guards.spec.ts"
   ],
   "apps/product-service/src/routes/product.routes.ts": [
     "tests/unit/route-guards.spec.ts"
@@ -350,6 +369,7 @@
   ],
   "apps/seller-ui/src/app/(routes)/order/[id]/page.tsx": [
     "tests/unit/date-inputs-use-the-marketplace-day.spec.ts",
+    "tests/unit/delivery-progress-audience-explicit.spec.tsx",
     "tests/unit/delivery-promise-day.spec.ts"
   ],
   "apps/seller-ui/src/hooks/useSeller.tsx": [
@@ -501,6 +521,9 @@
     "tests/unit/order-total-minor-agrees-on-absence.spec.ts",
     "tests/unit/refund-status-list-wiring.spec.ts"
   ],
+  "packages/utils/unsubscribe-token.ts": [
+    "tests/unit/route-guards.spec.ts"
+  ],
   "prisma/schema.prisma": [
     "tests/helpers/prisma-double.ts",
     "tests/unit/case-sweep-index-shape.spec.ts",
@@ -529,7 +552,8 @@
   ],
   "scripts/check-objectid-columns.mjs": [
     "tests/unit/objectid-guard-and-repair-agree.spec.ts",
-    "tests/unit/objectid-id-column-acceptance.spec.ts"
+    "tests/unit/objectid-id-column-acceptance.spec.ts",
+    "tests/unit/spec-text-reads.spec.ts"
   ],
   "scripts/check-open-cases-per-order.mjs": [
     "tests/unit/deploy-precheck-exit-codes.spec.ts"
@@ -539,6 +563,9 @@
   ],
   "scripts/check-shared-payout-references.mjs": [
     "tests/unit/deploy-precheck-exit-codes.spec.ts"
+  ],
+  "scripts/check-unread-input-fields.js": [
+    "tests/unit/unread-input-fields.spec.ts"
   ],
   "scripts/count-guard-check.js": [
     "tests/unit/count-guard-check.spec.ts"
@@ -570,6 +597,9 @@
   "scripts/objectid-gate.mjs": [
     "tests/unit/objectid-gate.spec.ts"
   ],
+  "scripts/objectid-unaddressable-baseline.mjs": [
+    "tests/unit/objectid-id-column-acceptance.spec.ts"
+  ],
   "scripts/objectid-unaddressable.baseline.json": [
     "tests/unit/objectid-id-column-acceptance.spec.ts"
   ],
@@ -587,6 +617,7 @@
     "tests/unit/typecheck-changed-apps.spec.ts"
   ],
   "scripts/typecheck-changed-specs.js": [
+    "tests/unit/typecheck-changed-specs.spec.ts",
     "tests/unit/typecheck-narrowed-resolution.spec.ts"
   ],
   "scripts/typecheck.js": [
@@ -594,6 +625,9 @@
   ],
   "scripts/unread-input-fields.allow.json": [
     "tests/unit/unread-input-fields.spec.ts"
+  ],
+  "tests/spec-text-reads-blind.json": [
+    "tests/unit/spec-text-reads.spec.ts"
   ],
   "tests/spec-text-reads.json": [
     "tests/unit/spec-text-reads.spec.ts"
@@ -624,5 +658,8 @@
   ],
   "tests/unit/optional-column-filters.spec.ts": [
     "tests/unit/optional-column-registry.spec.ts"
+  ],
+  "tests/unit/typecheck-gate.spec.ts": [
+    "tests/unit/typecheck-gate.spec.ts"
   ]
 }
