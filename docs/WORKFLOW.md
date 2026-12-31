@@ -36,13 +36,24 @@ id from the merge base and admits the line only when it equals it, whole and nev
 line naming a different diff fails the run rather than being quietly dropped, so what a re-cut
 costs is the old line's withdrawal: it cannot stay in the body beside the new one, because a
 superseded verdict is a red check on a pull that is otherwise ready, and a `Superseded:` line
-clears a refusal and not a verdict. The id also drops where in a file the change landed, which is
-the limit the comparison inherits: two insertions in different functions of one file carry the
-same id. A replay changes that head even when the patch-id survives: #2635 was replayed from
-5051f2b9 onto ea4c3f3f on 2026-12-23 with patch-id 7c1ce51c unchanged, both lines carried it, and
-`pr-verdict` failed because the lines named the head that was no longer being merged. So a replay is
-a new landing in every way that costs time - new head, new tree, new verdict - and the patch-id buys
-only the re-review of the content.
+clears a refusal and not a verdict.
+
+**And that withdrawal is a manual step, not a button.** No lane can edit or delete a comment: the
+surface a lane has is post, list and read, so a stale verdict line posted as a comment comes off a
+pull only when whoever holds the token calls `DELETE /repos/<owner>/<repo>/issues/comments/<id>`.
+That had to be done by hand more than once on 2026-12-31, and the cost of getting it wrong is a red
+check on a pull that is otherwise ready. So a cut is settled before a signature is asked for, and a
+change after one is a new cut with its own id rather than an edit to the one that was signed. A
+patch-id-only line is the one that survives rework, but it stops when the run has nothing to
+recompute from - the gate needs `--base`, which `pr-verdict.yml` passes it - so the id and the base
+travel together or the line is not checked at all.
+
+The id also drops where in a file the change landed, which is the limit the comparison inherits:
+two insertions in different functions of one file carry the same id. A replay changes that head even
+when the patch-id survives: #2635 was replayed from 5051f2b9 onto ea4c3f3f on 2026-12-23 with
+patch-id 7c1ce51c unchanged, both lines carried it, and `pr-verdict` failed because the lines named
+the head that was no longer being merged. So a replay is a new landing in every way that costs time
+- new head, new tree, new verdict - and the patch-id buys only the re-review of the content.
 
 A replay preserves the patch-id - the number a reviewer's verdict names - only while nothing else has
 touched the same file. The replayed commit gets a new sha and a new tree, and the patch-id is hashed
