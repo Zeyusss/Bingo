@@ -896,6 +896,16 @@ export const refundStillOwedMinor = (order: {
   refundOwedMinor?: number | null;
   refundSettledMinor?: number | null;
   refundSettledBaseMinor?: number | null;
+  /**
+   * When a person closed this row on its recorded chargeback loss, and the loss that close recorded.
+   * A caller holding the row passes both; one that does not keeps the arithmetic below, which is
+   * what every caller answered before the close could carry a remainder.
+   *
+   * Both, not either, for the reason `outstandingRefundMinor` gives: the win arm clears the figure
+   * and leaves the stamp, and on that row the buyer is owed the remainder again.
+   */
+  chargebackLossClosedAt?: Date | string | null;
+  chargebackLostMinor?: number | null;
 }): number => {
   // A refunded or disputed order owes nothing: the refund is done, or the bank is
   // holding that money and a seller cannot send a refund into a chargeback. The
@@ -903,6 +913,11 @@ export const refundStillOwedMinor = (order: {
   // not a debt to put in front of the seller as one to send. This is the policy; the
   // arithmetic over a recorded cap is `owedAgainstRecordedCapMinor` above.
   if (order.refundStatus === "refunded" || order.refundStatus === "disputed") return 0;
+  // A row a person closed on its recorded loss owes nothing: the close sends no money and says so on
+  // the row. The loss must still stand - see the parameter's note.
+  if (order.chargebackLossClosedAt && Math.max(0, Math.round(Number(order.chargebackLostMinor ?? 0))) > 0) {
+    return 0;
+  }
   const recordedMinor = Math.max(0, Math.round(Number(order.refundOwedMinor ?? 0)));
   if (recordedMinor > 0) return owedAgainstRecordedCapMinor(order);
   // No cap recorded: no obligation at all on a statusless row, and the order itself is

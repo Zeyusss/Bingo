@@ -434,6 +434,46 @@ describe("getRefundsNeedingAttention", () => {
     expect(row.chargebackLossMinor).toBe(30000);
   });
 
+  it("prices the close's three figures onto the row, so the sentence comes from the server's numbers", async () => {
+    // The row's sentence is the point of the close arm: it says what the order promised, what the
+    // bank returned and what will not be sent, before anybody presses. The sentence case in the
+    // hand-settle family is handed its figures as a literal, so nothing there pins the server half -
+    // this listing computing them onto the row - and the screen's own fallback turns a missing field
+    // into a blank row rather than a wrong one, which ships silently and green. This case drives the
+    // listing payload and then the sentence built from it.
+    db.orders.findMany.mockResolvedValue([
+      {
+        id: "order-part",
+        status: "Cancelled",
+        paymentMethod: "Credit Card",
+        total: 300,
+        refundStatus: "pending",
+        refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS,
+        refundOwedMinor: 30000,
+        refundSettledMinor: 10000,
+        chargebackLostAt: new Date(),
+        chargebackLostMinor: 10000,
+      },
+    ]);
+
+    const res = await call();
+
+    const row = body(res).orders[0];
+    // Priced from the price, not from the commitment: 300 committed less 100 settled is the 200 the
+    // row still promised, and the bank returned 100 of it.
+    expect(row.chargebackCloseFigures).toEqual({
+      promisedMinor: 20000,
+      lossMinor: 10000,
+      notSentMinor: 10000,
+    });
+
+    const { refundReason } = require("../../apps/admin-ui/src/utils/refund-queue");
+    const sentence = refundReason(row);
+    expect(sentence).toContain("200.00 EGP");
+    expect(sentence).toContain("100.00 EGP");
+    expect(sentence).toContain("will not be sent");
+  });
+
   // Row 1298's other half. The close existed for a `pending` row with its retries spent, and a loss
   // recorded on a `manual` or `manual_pending` refund was excluded by the first arm and listed by no
   // other one - so the row had an exit and nothing could reach it. This is the shape that was filed
