@@ -49,7 +49,10 @@ import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 import { MARKETPLACE_TIME_ZONE, businessDayWindow } from "@packages/utils/day-window";
 import { IMAGE_FALLBACK, onImageError } from "@packages/utils/image-fallback";
 import { formatDay } from "@packages/utils/date";
-import { SCROLL_TO_TOP_BAND_PX } from "../../../../shared/components/homepage/ScrollToTopButton";
+import {
+  SCROLL_TO_TOP_BAND_REM,
+  SCROLL_TO_TOP_CLEARANCE_REM,
+} from "../../../../shared/components/homepage/ScrollToTopButton";
 
 // Every date this page names is a day in the buyer's life, not a day in UTC.
 //
@@ -1197,14 +1200,19 @@ const page = () => {
     <div
       data-testid="order-page"
       className="max-w-5xl mx-auto px-4 pt-10"
-      // The fixed scroll-to-top control covers the band from 96 to 144 above the bottom edge of the
-      // viewport, 48 wide, and this page's last row can come to rest under it: at 390 the price
-      // "1,550.00 EGP" sat at x238-x353, y687-y743 while the control sat at x318-x366, y700-y748,
-      // over the currency. The page reserves the band - the control's height plus its offset, and
-      // sixteen more so the row is not merely touching it - rather than moving, hiding or fading a
-      // control people use. It is reserved at every height, because the condition is removed rather
-      // than adjusted for one phone.
-      style={{ paddingBottom: SCROLL_TO_TOP_BAND_PX + 16 }}
+      // The fixed scroll-to-top control covers the band from 6rem to 9rem above the bottom edge of
+      // the viewport, 3rem wide, and this page's last row can come to rest under it: at 390 the
+      // price "1,550.00 EGP" sat at x238-x353, y687-y743 while the control sat at x318-x366,
+      // y700-y748, over the currency. The page reserves the band - the control's height plus its
+      // offset, and a rem more so the row is not merely touching it - rather than moving, hiding or
+      // fading a control people use. It is reserved at every height, because the condition is
+      // removed rather than adjusted for one phone.
+      //
+      // Reserved in rem, and as a rem string, because the control's own classes are rem: the two
+      // scale together at whatever root the reader has. A constant number of pixels is right only at
+      // the 16px default - 160 there, and the same 160 against a control that has grown to 180 at a
+      // 20px root - which is the overlap this reservation exists to prevent.
+      style={{ paddingBottom: `${SCROLL_TO_TOP_BAND_REM + SCROLL_TO_TOP_CLEARANCE_REM}rem` }}
     >
       <OrderIdLine order={order} />
       {/* One status line, then the sentences the fold's state produces. The five

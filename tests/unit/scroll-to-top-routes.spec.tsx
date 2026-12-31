@@ -17,9 +17,9 @@ jest.mock("next/navigation", () => ({ usePathname: () => mockPathname }));
 import ScrollToTopButton, {
   hidesScrollToTop,
   SCROLL_TO_TOP_HIDDEN_ROUTES,
-  SCROLL_TO_TOP_BAND_PX,
-  SCROLL_TO_TOP_BOTTOM_PX,
-  SCROLL_TO_TOP_SIZE_PX,
+  SCROLL_TO_TOP_BAND_REM,
+  SCROLL_TO_TOP_BOTTOM_REM,
+  SCROLL_TO_TOP_SIZE_REM,
 } from "../../apps/user-ui/src/shared/components/homepage/ScrollToTopButton";
 
 afterEach(cleanup);
@@ -67,19 +67,26 @@ describe("where the scroll-to-top button is mounted", () => {
 // beside the classes, so a page can reserve the band without repeating them - and they are pinned
 // here against the classes they describe, because a constant that drifts from its class is worse
 // than no constant: a page would reserve a band the control no longer occupies.
+//
+// They are in rem, the unit the classes are written in. Nothing in this app sets a root font size
+// on `html`, so the root is the reader's own and `bottom-24` is 6rem and `w-12`/`h-12` are 3rem at
+// every one of them; a px pair would be right only at the 16px default, and a page reserving its
+// numbers would keep reserving 160 while the control grew to 180 at a 20px root.
 describe("the band the control occupies", () => {
-  it("is declared in numbers that match the classes on the button", () => {
+  it("is declared in the unit its classes are written in, and matches them", () => {
     mockPathname = "/";
     Object.defineProperty(window, "scrollY", { value: 500, configurable: true });
     render(<ScrollToTopButton />);
     const classes = String(screen.getByLabelText("Scroll to top").className).split(/\s+/);
 
-    // bottom-24 is 6rem and w-12/h-12 are 3rem, at the 16px root this app sets.
+    // bottom-24 is 6rem and w-12/h-12 are 3rem, at whatever root the reader has.
     expect(classes).toContain("bottom-24");
     expect(classes).toContain("w-12");
     expect(classes).toContain("h-12");
-    expect(SCROLL_TO_TOP_BOTTOM_PX).toBe(96);
-    expect(SCROLL_TO_TOP_SIZE_PX).toBe(48);
-    expect(SCROLL_TO_TOP_BAND_PX).toBe(SCROLL_TO_TOP_SIZE_PX + SCROLL_TO_TOP_BOTTOM_PX);
+    expect(SCROLL_TO_TOP_BOTTOM_REM).toBe(6);
+    expect(SCROLL_TO_TOP_SIZE_REM).toBe(3);
+    expect(SCROLL_TO_TOP_BAND_REM).toBe(SCROLL_TO_TOP_SIZE_REM + SCROLL_TO_TOP_BOTTOM_REM);
+    // The total as well as the sum: a band that lost its offset would satisfy the line above.
+    expect(SCROLL_TO_TOP_BAND_REM).toBe(9);
   });
 });

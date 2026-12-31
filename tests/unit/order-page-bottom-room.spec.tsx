@@ -44,7 +44,10 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 }));
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
-import { SCROLL_TO_TOP_BAND_PX } from "../../apps/user-ui/src/shared/components/homepage/ScrollToTopButton";
+import {
+  SCROLL_TO_TOP_BAND_REM,
+  SCROLL_TO_TOP_CLEARANCE_REM,
+} from "../../apps/user-ui/src/shared/components/homepage/ScrollToTopButton";
 
 const order = {
   id: "64b7f0f0f0f0f0f0f0f0f0f0",
@@ -58,14 +61,29 @@ const order = {
 
 afterEach(cleanup);
 
-it("reserves the band the fixed scroll-to-top control occupies, so no row can come to rest under it", async () => {
+it("reserves the band the fixed scroll-to-top control occupies, in rem, so no row can come to rest under it", async () => {
   getMock.mockResolvedValue({ data: { order } });
 
   render(<OrderPage />);
   await waitFor(() => expect(getMock).toHaveBeenCalled());
 
   const root = await screen.findByTestId("order-page");
-  const reserved = Number.parseFloat(String(root.style.paddingBottom || "0"));
+  const reserved = String(root.style.paddingBottom || "");
 
-  expect(reserved).toBeGreaterThanOrEqual(SCROLL_TO_TOP_BAND_PX);
+  // The unit first, because it is the defect and not a detail of it: the control is sized in rem by
+  // its classes, and this page reserved a constant number of pixels, which is right only at the 16px
+  // root a browser gives by default. jsdom keeps what the page set, so a `160` here reads "160px" -
+  // and a bare `parseFloat` would accept it against a band that is now also a number.
+  const rem = reserved.match(/^(\d+(?:\.\d+)?)rem$/);
+  expect(rem).not.toBeNull();
+
+  // Then the amount: the band the control occupies, plus the clearance the page adds so its last row
+  // is not merely touching it.
+  const amount = Number(rem![1]);
+  expect(amount).toBeGreaterThanOrEqual(SCROLL_TO_TOP_BAND_REM + SCROLL_TO_TOP_CLEARANCE_REM);
+
+  // And the literal, because both sides above move together: a band that lost its offset (3 instead
+  // of 9) or a clearance that fell to zero would keep that assertion green. 10rem is the control's
+  // 6rem offset plus its 3rem height plus 1rem of clearance, at any root font size.
+  expect(amount).toBe(10);
 });
