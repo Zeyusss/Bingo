@@ -316,6 +316,44 @@ try {
     `exit ${shortHead.status}: ${shortHead.output.trim().slice(0, 300)}`,
   );
 
+  // The boundary BELOW the length rule (row 4357): under seven characters a sha is not a field, so the
+  // refusal is the parse one and not the length one. A document that says "shorter than forty" without
+  // this sends a lane looking for a length problem in a line the gate could not read at all.
+  const sixCharacterHead = run({ body: `Reviewed-by: reviewer-a, head ${HEAD.slice(0, 6)}\n`, requireSignatures: 1 });
+  check(
+    "a six-character head does not parse as a field, and the refusal says so",
+    sixCharacterHead.status === 1 &&
+      /carries nothing this gate can read/.test(sixCharacterHead.output) &&
+      !/not forty characters/.test(sixCharacterHead.output),
+    `exit ${sixCharacterHead.status}: ${sixCharacterHead.output.trim().slice(0, 300)}`,
+  );
+
+  // The middle shape, which is the one a second lane actually meets: a short sha BESIDE a line that
+  // parsed answers the count refusal and lists the line under "did not become fields", and the parse
+  // sentence the document quotes is absent. The negative assertion is the load-bearing one - without it
+  // this check passes on either shape and is not about the middle at all.
+  const shortHeadBesideAParsedLine = run({
+    body: `Reviewed-by: reviewer-b, head ${HEAD}\nReviewed-by: reviewer-a, head ${HEAD.slice(0, 6)}\n`,
+    requireSignatures: 2,
+  });
+  check(
+    "a short sha beside a line that parsed is named in the count refusal, not by the parse sentence",
+    shortHeadBesideAParsedLine.status === 1 &&
+      /fewer signatures than this cut requires/.test(shortHeadBesideAParsedLine.output) &&
+      /did not become fields/.test(shortHeadBesideAParsedLine.output) &&
+      !/carries nothing this gate can read/.test(shortHeadBesideAParsedLine.output),
+    `exit ${shortHeadBesideAParsedLine.status}: ${shortHeadBesideAParsedLine.output.trim().slice(0, 300)}`,
+  );
+
+  // Seven is the other side of that boundary, and the pair is what makes it a boundary rather than a
+  // sentence: the same line one character longer is refused for its length.
+  const sevenCharacterHead = run({ body: `Reviewed-by: reviewer-a, head ${HEAD.slice(0, 7)}\n`, requireSignatures: 1 });
+  check(
+    "a seven-character head is refused for its length, not for its parse",
+    sevenCharacterHead.status === 1 && /not forty characters/.test(sevenCharacterHead.output),
+    `exit ${sevenCharacterHead.status}: ${sevenCharacterHead.output.trim().slice(0, 300)}`,
+  );
+
   // The same line with a base beside it: the base does not make a short head whole, because the head
   // is what the gate matches against the commit being merged.
   const shortHeadWithBase = run({ body: `Reviewed-by: reviewer-a, head ${HEAD.slice(0, 9)}, base ${BASE}\n`, requireSignatures: 1 });
