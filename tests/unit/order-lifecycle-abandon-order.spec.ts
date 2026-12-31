@@ -534,7 +534,7 @@ describe("sweepAbandonedOrders", () => {
   // orphaned session to expiry and says what happens to the order and the
   // reservation, so this one starts from the expiry the sweep selects on - an
   // order with no payment intent, which is the shape an orphaned 201 leaves.
-  it("releases an orphaned session's order and reservation, on the session's own expiry", async () => {
+  it("selects an order on the session's own expiry, and releases it without asking the provider", async () => {
     const items = [{ productId: "product-1", quantity: 1 }];
     orders.findMany.mockResolvedValueOnce([
       {
