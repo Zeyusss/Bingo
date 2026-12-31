@@ -112,7 +112,9 @@ export const refundOnRecordRefusal = async (
 ): Promise<RefundOnRecordAnswer> => {
   const moneyState = await logMoneyState(client, order);
   const figures = {
-    refundSettledMinor: order.refundSettledMinor,
+    // Normalised here rather than defaulted inside `outstandingRefundMinor` (row 4390): the function
+    // takes a settled figure it can name, and this caller's own input is optional.
+    refundSettledMinor: order.refundSettledMinor ?? null,
     moneyState,
     // The two figures the claim prices its remainder from (order-cancel.ts:294), read off the
     // same row the claim will read: the question is whether that remainder is zero, not whether

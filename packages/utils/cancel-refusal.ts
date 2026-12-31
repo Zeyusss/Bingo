@@ -136,6 +136,12 @@ export type RefundSettledForThePage = {
 
 export type CancelRefundRecord = RefundSettledForThePage & {
   /**
+   * Required for the reason `totalMinor` is: this record is handed to `outstandingRefundMinor`, which
+   * will not read a row it cannot get the settled figure from (row 4390). Optional here would be the
+   * trap one level up - the predicate would compile and answer the total.
+   */
+  refundSettledMinor: number | null;
+  /**
    * The order's total in minor units, and what the row has already committed to refund. The
    * claim prices its remainder as the first less the second, so these two are what say whether
    * a remainder is left to price at all.
@@ -210,10 +216,31 @@ export const refundOnRecordRefusesCancel = (order: CancelRefundRecord): boolean 
  *
  * The fold answers when the columns cannot: `moneyState` "refunded" means the whole payment came
  * back, whatever the settled column records, so nothing is owed.
+ *
+ * That short-circuit is asserted on its own in `order-state-fold.spec.ts` (row 4390), because the
+ * case that first exercised this function on a fold state passed for the wrong reason: the state
+ * carried no settled column at all, so the absent field produced 0 and the short-circuit was never
+ * what answered.
  */
 export const outstandingRefundMinor = (order: {
   totalMinor?: number | null;
-  refundSettledMinor?: number | null;
+  /**
+   * The money that actually went back, and REQUIRED (row 4390). It is the row's settled column and
+   * nothing else: on the order row, `refundedMinor` is what the row has COMMITTED, reservations
+   * included, so it is a different quantity rather than the same one spelled differently, and a
+   * fallback to it would silently answer with the committed figure. A caller holding a fold state
+   * maps it explicitly - `refundSettledMinor: state.refundedMinor` - and that one line is the visible
+   * statement that on a fold state the settled figure is the fold's `refundedMinor`.
+   *
+   * Required rather than optional because optional is what turns "I do not hold this figure" into 0
+   * and then into the whole total as outstanding - a silent answer that reads as a number. A fold
+   * state has no such property, so handing one to this function is now a type error rather than a
+   * wrong answer.
+   *
+   * `null` means nothing is recorded as settled, which is what the column means when it is null; it
+   * is not "unknown". A caller that cannot say either way does not call this.
+   */
+  refundSettledMinor: number | null;
   moneyState?: string | null;
 }): number => {
   if (order.moneyState === "refunded") return 0;

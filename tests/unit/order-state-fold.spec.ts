@@ -539,7 +539,21 @@ describe("Part B - where the money axis and the problem axis disagree", () => {
     expect(state.moneyState).toBe("paid");
     // The two surfaces that read the word, asserted from the state rather than from the label.
     expect(refundSettledRefusesCancel(state)).toBe(false);
-    expect(outstandingRefundMinor(state)).toBe(50_000);
+    // Row 4390: the settled figure is required now, so the state is mapped explicitly - and that
+    // mapping is the statement that on a fold state the settled money is the fold's `refundedMinor`.
+    expect(outstandingRefundMinor({ ...state, refundSettledMinor: state.refundedMinor })).toBe(50_000);
+
+    // The leg that was missing, and the reason this case passed for the wrong reason before: the state
+    // carries no settled column at all, so the absent field produced 0 and the short-circuit was never
+    // what answered. This one hands a settled figure of 0 with the word saying the whole payment came
+    // back, and the answer is 0 - which can only come from the short-circuit at cancel-refusal.ts:246.
+    expect(
+      outstandingRefundMinor({ totalMinor: 50_000, refundSettledMinor: 0, moneyState: "refunded" }),
+    ).toBe(0);
+    // And the same row without the word: 0 settled is 0 settled, and the whole total is outstanding.
+    expect(
+      outstandingRefundMinor({ totalMinor: 50_000, refundSettledMinor: 0, moneyState: "paid" }),
+    ).toBe(50_000);
   });
 
   // Row 4309, the guard on the clear, and the shape it must not touch: an unsettle LARGER than the
