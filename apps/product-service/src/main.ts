@@ -8,7 +8,20 @@ import { parseTrustProxy } from "@packages/utils/trust-proxy";
 // HMAC of the refresh session keyed from it - so a service without it would
 // refuse every write it guards (row 484). Missing is a boot failure, not a
 // runtime 403 nobody can explain.
-requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "REFRESH_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN", "EMAIL_UNSUBSCRIBE_SECRET");
+requireEnv(
+  "DATABASE_URL",
+  "ACCESS_TOKEN_SECRET",
+  "REFRESH_TOKEN_SECRET",
+  "INTERNAL_SERVICE_TOKEN",
+  "EMAIL_UNSUBSCRIBE_SECRET",
+  // Row 4348: the controllers in this service mount ImageKit, which builds its client at import and
+  // throws in the constructor when the key, the secret or the endpoint is missing. A boot check that
+  // passed without them was a check that died three variables later, at module load, with a stack
+  // trace instead of a named list.
+  "IMAGEKIT_PUBLIC_KEY",
+  "IMAGEKIT_SECRET_KEY",
+  "IMAGEKIT_URL_ENDPOINT",
+);
 
 import { assertPublicApiUrlConfigured } from "@packages/utils/unsubscribe-token";
 

@@ -43,7 +43,8 @@
     "tests/unit/email-normalisation.spec.ts"
   ],
   "apps/admin-service/src/main.ts": [
-    "tests/unit/prisma-client-schema-stamp.spec.ts"
+    "tests/unit/prisma-client-schema-stamp.spec.ts",
+    "tests/unit/service-boot-env-names-imagekit.spec.ts"
   ],
   "apps/admin-service/src/routes/admin.routes.ts": [
     "tests/unit/admin-write-limiter.spec.ts"
@@ -122,7 +123,8 @@
   ],
   "apps/auth-service/src/main.ts": [
     "tests/unit/email-normalised-index-boot-check.spec.ts",
-    "tests/unit/prisma-client-schema-stamp.spec.ts"
+    "tests/unit/prisma-client-schema-stamp.spec.ts",
+    "tests/unit/service-boot-env-names-imagekit.spec.ts"
   ],
   "apps/auth-service/src/middleware/loginRateLimiter.ts": [
     "tests/unit/logout-replay.spec.ts"
@@ -137,7 +139,8 @@
     "tests/unit/blog-byline-view.spec.ts"
   ],
   "apps/blog-service/src/main.ts": [
-    "tests/unit/prisma-client-schema-stamp.spec.ts"
+    "tests/unit/prisma-client-schema-stamp.spec.ts",
+    "tests/unit/service-boot-env-names-imagekit.spec.ts"
   ],
   "apps/blog-service/src/middleware/rateLimiter.ts": [
     "tests/unit/blog-rate-limit-buckets.spec.ts"
@@ -310,7 +313,8 @@
     "tests/unit/scheduled-job-timezone.spec.ts"
   ],
   "apps/product-service/src/main.ts": [
-    "tests/unit/prisma-client-schema-stamp.spec.ts"
+    "tests/unit/prisma-client-schema-stamp.spec.ts",
+    "tests/unit/service-boot-env-names-imagekit.spec.ts"
   ],
   "apps/product-service/src/routes/abandoned-cart.routes.ts": [
     "tests/unit/route-guards.spec.ts"
@@ -334,7 +338,8 @@
   ],
   "apps/seller-service/src/main.ts": [
     "tests/unit/prisma-client-schema-stamp.spec.ts",
-    "tests/unit/seller-public-read-limiter.spec.ts"
+    "tests/unit/seller-public-read-limiter.spec.ts",
+    "tests/unit/service-boot-env-names-imagekit.spec.ts"
   ],
   "apps/seller-service/src/routes/seller.routes.ts": [
     "tests/unit/seller-public-read-limiter.spec.ts",
@@ -485,7 +490,8 @@
     "tests/unit/typecheck-gate.spec.ts"
   ],
   "packages/libs/imagekit/index.ts": [
-    "tests/unit/order-service-boot-env.spec.ts"
+    "tests/unit/order-service-boot-env.spec.ts",
+    "tests/unit/service-boot-env-names-imagekit.spec.ts"
   ],
   "packages/libs/message-read.ts": [
     "tests/unit/message-read-single-door.spec.ts"

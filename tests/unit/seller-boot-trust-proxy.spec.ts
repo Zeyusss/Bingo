@@ -37,6 +37,13 @@ const boot = (trustProxy: string | undefined, timeoutMs = 20000) => {
     ACCESS_TOKEN_SECRET: "boot-test",
     REFRESH_TOKEN_SECRET: "boot-test",
     INTERNAL_SERVICE_TOKEN: "boot-test",
+    // Row 4348: the entry now asks for the ImageKit three as well, because the controllers it mounts
+    // build that client at import. They are supplied here so the boot reaches the ladder this case is
+    // about - without them the child dies on the first missing ImageKit name and the refusal asserted
+    // below would be the wrong one, which is how this case caught the cut on main.
+    IMAGEKIT_PUBLIC_KEY: "boot-test",
+    IMAGEKIT_SECRET_KEY: "boot-test",
+    IMAGEKIT_URL_ENDPOINT: "boot-test",
   };
   if (trustProxy !== undefined) env.TRUST_PROXY = trustProxy;
   return spawnSync(process.execPath, ["-r", "@swc-node/register", "-r", PRELOAD, ENTRY], {

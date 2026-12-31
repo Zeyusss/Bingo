@@ -11,6 +11,13 @@ requireEnv(
   "ACCESS_TOKEN_SECRET",
   "REFRESH_TOKEN_SECRET",
   "INTERNAL_SERVICE_TOKEN",
+  // Row 4348: the controllers in this service mount ImageKit, which builds its client at import and
+  // throws in the constructor when the key, the secret or the endpoint is missing. A boot check that
+  // passed without them was a check that died three variables later, at module load, with a stack
+  // trace instead of a named list.
+  "IMAGEKIT_PUBLIC_KEY",
+  "IMAGEKIT_SECRET_KEY",
+  "IMAGEKIT_URL_ENDPOINT",
 );
 
 import { errorMiddleware } from "@packages/error-handler/error-middleware";

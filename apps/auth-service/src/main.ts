@@ -9,7 +9,20 @@ import { assertAdminTotpKeyUsable } from "@packages/libs/auth/secret-box";
 import { adminMfaKeyRefusal, checkSealingKeyAtBoot } from "./utils/admin-mfa-key";
 import { assertEmailNormalisedIndex } from "./utils/email-normalised-index";
 import { parseTrustProxy } from "@packages/utils/trust-proxy";
-requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "REFRESH_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN", "STRIPE_SECRET_KEY");
+requireEnv(
+  "DATABASE_URL",
+  "ACCESS_TOKEN_SECRET",
+  "REFRESH_TOKEN_SECRET",
+  "INTERNAL_SERVICE_TOKEN",
+  "STRIPE_SECRET_KEY",
+  // Row 4348: the controllers in this service mount ImageKit, which builds its client at import and
+  // throws in the constructor when the key, the secret or the endpoint is missing. A boot check that
+  // passed without them was a check that died three variables later, at module load, with a stack
+  // trace instead of a named list.
+  "IMAGEKIT_PUBLIC_KEY",
+  "IMAGEKIT_SECRET_KEY",
+  "IMAGEKIT_URL_ENDPOINT",
+);
 
 import { installGracefulShutdown } from "@packages/libs/lifecycle";
 import { plainBodyFields } from "@packages/middleware/plain-body-fields";
