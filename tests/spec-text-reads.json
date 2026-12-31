@@ -573,6 +573,9 @@
   "scripts/count-guard-check.js": [
     "tests/unit/count-guard-check.spec.ts"
   ],
+  "scripts/create-order-number-index.mjs": [
+    "tests/unit/order-number-counter-raise.spec.ts"
+  ],
   "scripts/create-withdrawal-reference-index.mjs": [
     "tests/unit/create-withdrawal-reference-index-sentence.spec.ts",
     "tests/unit/withdrawal-reference-index.spec.ts"

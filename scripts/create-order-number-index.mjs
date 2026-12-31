@@ -31,6 +31,7 @@
 // create twice is safe: an identical index is reported as existing, and the counter is only
 // seeded when the row is absent.
 import { PrismaClient } from "@prisma/client";
+import { counterIsBehind, raiseOutcome, refusalOf } from "./lib/order-number-counter.js";
 
 const COLLECTION = "orders";
 const INDEX_NAME = "orders_one_number_per_order";
@@ -100,11 +101,34 @@ const verify = async () => {
   if (!counter) {
     problems.push(`${COUNTER_COLLECTION}/${COUNTER_ID} is missing, so no checkout can be given a number`);
   }
+  // A counter that exists but sits below the highest number already on an order is the same
+  // outage as a missing one: the first checkout proposes a number an order carries, the index
+  // refuses it, the increment rolls back, and every attempt after that stays stuck. The boot
+  // check repairs it, so this is not a claim that the service cannot start - it is a claim that
+  // a deploy which gets here with the counter behind refuses its first checkouts, and the
+  // condition is one a run can see rather than a line a person has to notice.
+  let highest = null;
+  if (counter) {
+    try {
+      highest = await recoverSequence({ onlyReadable: true });
+    } catch (error) {
+      problems.push(
+        `${COUNTER_COLLECTION}/${COUNTER_ID} was not compared with the orders: the highest number on an order could not be read (${String(error?.message ?? error)})`,
+      );
+    }
+    const seq = Number(counter.seq);
+    if (counterIsBehind(seq, highest)) {
+      problems.push(
+        `${COUNTER_COLLECTION}/${COUNTER_ID} reads ${Number.isSafeInteger(seq) ? seq : "a value that is not a number"} while the orders have reached ${highest}, so every checkout is refused by the index until it is raised`,
+      );
+    }
+  }
   if (problems.length) {
     for (const problem of problems) console.error(`MISSING ${problem}`);
     console.error("");
-    console.error("The order service refuses to start without both, and this is the step that");
-    console.error("creates them. Run: node scripts/create-order-number-index.mjs");
+    console.error("The order service refuses to start without both, and a counter behind the orders");
+    console.error("refuses every checkout. This is the step that puts them there. Run:");
+    console.error("node scripts/create-order-number-index.mjs");
     return 1;
   }
   console.log(
@@ -245,14 +269,35 @@ const recoverSequence = async ({ onlyReadable = false } = {}) => {
     // after that stays stuck. Raised to the high-water, never lowered.
     const highest = await recoverSequence({ onlyReadable: true });
     if (highest !== null && Number(counter.seq) < highest) {
+      // The reply is read, because a refused update does not throw: Mongo answers ok: 1 with a
+      // writeErrors entry and a count of zero, and the line below used to report a raise that
+      // never happened over exactly the state that refuses every checkout. The claim is the one
+      // the boot check makes (order-number-index.ts:304-312), where a miss is read rather than
+      // assumed - and a miss here has two causes, so the row decides between them: another run
+      // raised the counter between the read and this write, or the write did not land.
       const raised = await prisma.$runCommandRaw({
         update: COUNTER_COLLECTION,
         updates: [{ q: { _id: COUNTER_ID, seq: { $lt: highest } }, u: { $set: { seq: highest } } }],
       });
+      const refusal = refusalOf(raised);
+      if (refusal) {
+        console.error(
+          `The raise of ${COUNTER_COLLECTION}/${COUNTER_ID} to ${highest} was refused (code ${refusal.code}: ${refusal.errmsg}), so the counter is still behind the orders.`,
+        );
+        return verify();
+      }
+      const moved = Number(raised?.nModified ?? 0);
+      const after = moved === 1 ? null : await counterRow();
+      const { outcome, seq: landedAt } = raiseOutcome({ moved, highest, readBackSeq: after?.seq });
+      if (outcome === "not-landed") {
+        console.error(
+          `${COUNTER_COLLECTION}/${COUNTER_ID} is still behind the orders: the raise to ${highest} matched no row and the counter ${Number.isSafeInteger(Number(after?.seq)) ? `reads ${Number(after.seq)}` : "could not be read back"}.`,
+        );
+        return verify();
+      }
       console.log(
-        `${COUNTER_COLLECTION}/${COUNTER_ID} was behind the orders at ${Number(counter.seq)} and has been raised to ${highest}; the next order is ${ORDER_NUMBER_PREFIX}-${highest + 1}.`,
+        `${COUNTER_COLLECTION}/${COUNTER_ID} was behind the orders at ${Number(counter.seq)} and has been raised to ${landedAt}; the next order is ${ORDER_NUMBER_PREFIX}-${landedAt + 1}.`,
       );
-      void raised;
     } else {
       console.log(`${COUNTER_COLLECTION}/${COUNTER_ID} already exists at ${Number(counter.seq)}; left alone.`);
     }

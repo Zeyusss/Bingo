@@ -660,6 +660,14 @@
       "kind": "library",
       "why": "One reader for the reply `$runCommandRaw` gives an aggregate, so a read that did not happen and a read that found nothing cannot arrive as the same value. `?? []` made them the same, and check-objectid-columns.mjs ended on \"every column holds ObjectIds\" over a reply it could not parse. Imported by that check and available to the index scripts #2105 fixed by hand; a second spelling of this guard is how the two drift apart."
     },
+    "lib/order-number-counter.js": {
+      "kind": "library",
+      "why": "The decision a raise of order_number_counter has to make, so it can be driven without a database. A refused raw update does not throw - Mongo answers ok: 1 with a writeErrors entry and a count of zero - and a count of zero is not a failure on its own, because the filter carries `seq: { $lt: highest }` and a counter another run already raised matches nothing. `refusalOf` reads the refusal, `raiseOutcome` separates a raise from a miss that another run made, and `counterIsBehind` is the comparison verify() makes. Imported by scripts/create-order-number-index.mjs, which used to discard the reply and report a raise that never happened."
+    },
+    "lib/order-number-counter.d.ts": {
+      "kind": "library",
+      "why": "The types for lib/order-number-counter.js, written beside it because a spec imports the module's own decision functions and the specs' tsconfig compiles with allowJs off, so an untyped require of a CommonJS helper is a compile error rather than an `any`. Types only: no runtime code, and nothing reads it but tsc."
+    },
     "lib/aggregate-reply.d.ts": {
       "kind": "library",
       "why": "The types for lib/aggregate-reply.js, written beside it because the library is plain JavaScript imported from an .mjs check and from a .ts spec, and a declaration is what lets the spec call the reader without a cast. Types only: no runtime code, and the audit's walk sees it as a file in scripts/ that the register has to account for."
