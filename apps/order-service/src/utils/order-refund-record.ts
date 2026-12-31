@@ -1170,6 +1170,18 @@ export type RefundedMinorOutcome =
        * it the column had room for.
        */
       pastTotalMinor: number;
+      /**
+       * What this write actually added to `refundedMinor`.
+       *
+       * Not the amount the caller asked for, and the difference is the point. The column is capped
+       * at the order's total, and the part of a movement an existing commitment already covers is
+       * absorbed rather than added - `committedRefundDelta`'s `insideCommitmentMinor` - so the row
+       * can move less than the decision states. A caller that appends the money to the order's log
+       * has to carry this figure rather than its own: an event that states the decision's amount
+       * when the row moved part of it puts a movement in the log that the row never took, and the
+       * fold then counts money twice.
+       */
+      movementMinor: number;
     }
   | {
       ok: false;
@@ -1329,6 +1341,7 @@ export const recordRefundedMinor = async (input: {
       overTotal: false,
       committedRawMinor: 0,
       pastTotalMinor: 0,
+      movementMinor: 0,
     };
   }
 
@@ -1400,6 +1413,8 @@ export const recordRefundedMinor = async (input: {
     // that prints the column reports a number that no longer demonstrates the overshoot it claims;
     // this one is priced from what the commitment called for.
     pastTotalMinor: Math.max(0, alreadyRefunded + committedMinorRaw - input.orderTotalMinor),
+    // The increment, not the ask: `committedMinor` is what the guarded write adds.
+    movementMinor: committedMinor,
   };
 };
 

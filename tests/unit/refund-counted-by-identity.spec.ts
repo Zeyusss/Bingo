@@ -112,6 +112,9 @@ describe("a refund counted by the provider's own identity", () => {
       overTotal: false,
       committedRawMinor: TOTAL_MINOR,
       pastTotalMinor: 0,
+      // The increment the guarded write made, on the success shape: the whole amount here, because
+      // this row carries no commitment for it to absorb. Measured from the writer, not derived.
+      movementMinor: TOTAL_MINOR,
     });
     expect(state.row.refundSettledMinor).toBe(TOTAL_MINOR);
     // The name the failure arm matches on first. Before this cut the list was empty on every row a

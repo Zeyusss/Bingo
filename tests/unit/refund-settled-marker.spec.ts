@@ -123,6 +123,9 @@ describe("the settled marker on an order's refund", () => {
       // 500.00 order, none of it past the total.
       committedRawMinor: 15_000,
       pastTotalMinor: 0,
+      // The increment the write made, reported on the success shape: the whole amount on this row,
+      // which carries no commitment to absorb it. Measured from the writer rather than derived.
+      movementMinor: 15_000,
     });
     expect(state.row.refundedMinor).toBe(15_000);
     expect(state.row.refundSettledMinor).toBe(15_000);

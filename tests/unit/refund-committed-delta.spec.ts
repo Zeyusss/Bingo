@@ -109,6 +109,10 @@ describe("what a refund that really moved adds to the committed figure", () => {
       // fields are added because the object is compared whole; the zero is the assertion.
       committedRawMinor: 0,
       pastTotalMinor: 0,
+      // And the movement is 0 as well, on a call that asked for 200.00: the row already carried the
+      // commitment, so the guarded write made no increment. This is the case that shows the field is
+      // the movement rather than the amount - measured from the writer, not derived from the argument.
+      movementMinor: 0,
     });
     // On a row whose status is still a reservation the marker prices the revenue, so the
     // 200.00 that moved is subtracted once and the 100.00 still to be paid by hand is not.

@@ -3080,6 +3080,10 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           // the log line below: whether the money that moved is the whole order or part of it
           // is the one fact the fold cannot work out for itself.
           let refundedTotalAfterDecision = 0;
+          // What the column actually moved, which is not always the decision's amount: the column
+          // is capped at the order's total and absorbs what an existing commitment covers. The
+          // append below states this figure rather than `check.amountMinor`.
+          let refundMovementAfterDecision = 0;
           if (check.refunds && !lostChargeback) {
             const recorded = await recordRefundedMinor({
               tx,
@@ -3127,6 +3131,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               }
             }
             if (recorded.ok) refundedTotalAfterDecision = recorded.refundedTotal;
+            if (recorded.ok) refundMovementAfterDecision = recorded.movementMinor;
             if (recorded.ok && recorded.overTotal) {
               // A log line is read by whoever reads logs. The admin who decided the
               // case needs to see that this order went past its total, so it is a
@@ -3363,7 +3368,46 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           // transaction is retried: a key built from the attempt or the clock would append a
           // second commitment for one decision, and the fold would read two promises about money
           // that was promised once.
+          // The third arm, and the one this case existed without. A manual answer that needs the
+          // provider read first lands the row on `unverified` (above), and its money is reserved on
+          // the column by the same call - but neither append admits the status: `refund_committed`
+          // means money promised and not moved, which is a claim about a payment route nobody has
+          // read, and `refund_settled` means money that left. So the movement reached the column and
+          // no event in the log, and every reader that folds the log said the money had not moved.
+          //
+          // `refund_unverified` is the kind the tree already has for this fact: the sweep enters it
+          // on a provider that could not be read, and the fold answers its own money state from it
+          // rather than `refund_pending`, which would promise a watch on money nobody is watching.
+          // The amount is the column's movement, not the decision's: the reservation is
+          // `min(committedMinorRaw, remaining)`, so on a partly settled row the decision states more
+          // than the column took, and an event carrying the larger figure would count the same money
+          // twice in the fold.
           if (
+            check.refunds &&
+            !lostChargeback &&
+            released?.count === 1 &&
+            refundStatus === "unverified"
+          ) {
+            await recordOrderEventIn(
+              tx,
+              {
+                orderId: existing.orderId,
+                kind: "refund_unverified",
+                actorType,
+                actorId: input.actorId ?? null,
+                discriminator: `${caseDecisionRefundEventId(input.caseId, generation)}:unverified`,
+                at: now,
+                data: { amountMinor: refundMovementAfterDecision },
+              },
+              {
+                // The decision's own writes are above, in this transaction; the append owns none
+                // of them.
+                where: { id: existing.orderId },
+                data: {},
+              },
+            );
+          }
+                    if (
             check.refunds &&
             !lostChargeback &&
             released?.count === 1 &&
@@ -3737,7 +3781,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                     `the refund event for case ${input.caseId} could not be appended to order ${existing.orderId} on the recovery path: the row was not the one this recovery wrote, so nothing was committed`,
                   );
                 }
-              } else if (refundStatus === "pending" || refundStatus === "manual_pending") {
+                            } else if (refundStatus === "pending" || refundStatus === "manual_pending") {
                 await recordOrderEventIn(
                   tx,
                   {

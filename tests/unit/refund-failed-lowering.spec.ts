@@ -782,6 +782,10 @@ describe("a refund recorded with its id, then failed", () => {
       // 100.00 recorded on a 300.00 order, none of it past the total.
       committedRawMinor: 10_000,
       pastTotalMinor: 0,
+      // The increment the guarded write made, which the success shape reports as its own field:
+      // the whole amount here, because this row carries no commitment for it to absorb. Measured
+      // from the writer, not assumed from `amountMinor` - a partly committed row moves less.
+      movementMinor: 10_000,
     });
     expect(state.row.refundSettledMinor).toBe(10_000);
     expect(state.row.refundSettledIds).toEqual(["re_1"]);

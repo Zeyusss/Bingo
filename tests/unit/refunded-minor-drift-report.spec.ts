@@ -24,7 +24,7 @@ import {
 } from "../../scripts/report-refunded-minor-drift";
 
 const SCHEMA = {
-  orders: ["id", "refundedMinor", "refundSettledMinor", "refundOwedMinor", "total", "status"],
+  orders: ["id", "refundedMinor", "refundSettledMinor", "refundOwedMinor", "total", "status", "refundStatus"],
   order_events: ["id", "orderId", "seq", "at", "kind", "actorType", "actorId", "idempotencyKey", "data"],
 };
 
@@ -44,6 +44,69 @@ const lines: string[] = [];
 const out = (line: string) => lines.push(line);
 beforeEach(() => {
   lines.length = 0;
+});
+
+describe("a decision that reserved money nobody has read at the provider", () => {
+  // The third account. An answer that needed the provider read first lands the row on `unverified`
+  // and reserves the money on the column with no commitment and no settle: `refundOwedMinor` is
+  // written only for a hand payout, so nothing on the row states this money, and the log's
+  // `committedMinor` never counted it. Without the account every one of these rows prices as "a
+  // commitment nothing states" - the band that means a person has to decide - on rows that are right
+  // by construction.
+  const row = (over: Record<string, any> = {}) => ({
+    id: "o-unverified",
+    refundedMinor: 5_000,
+    refundSettledMinor: null,
+    refundOwedMinor: null,
+    total: 100,
+    status: "Cancelled",
+    refundStatus: "unverified",
+    ...over,
+  });
+
+  it("prices the reserved money from the log, so the row is clean rather than a person's decision", async () => {
+    const double = prismaDouble(SCHEMA, {
+      orders: [row()],
+      order_events: [event("o-unverified", 1, "refund_unverified", { amountMinor: 5_000 })],
+    });
+
+    const report = await reportRefundedMinorDrift(double.client, { out });
+
+    expect(report.readOnly).toEqual([]);
+    expect(report.clean).toBe(1);
+  });
+
+  it("still calls it a person's decision when the log carries no such amount", async () => {
+    // The same row with the event gone: the account is the log's, so a row that states nothing and
+    // carries no unverified amount stays where it was - the readOnly band, which is what this row
+    // would be if the decision had never recorded its movement.
+    const double = prismaDouble(SCHEMA, {
+      orders: [row()],
+      order_events: [event("o-unverified", 1, "order_created", {})],
+    });
+
+    const report = await reportRefundedMinorDrift(double.client, { out });
+
+    expect(report.readOnly.map((entry) => entry.orderId)).toEqual(["o-unverified"]);
+    expect(report.readOnly[0].unverifiedMovedMinor).toBe(0);
+  });
+
+  it("does not read the amount on a row that has moved off unverified", async () => {
+    // The status is selected for exactly this: a `refund_unverified` amount on a row that has since
+    // settled is history, and counting it would price money that has already been accounted for.
+    const double = prismaDouble(SCHEMA, {
+      orders: [row({ refundStatus: "refunded", refundSettledMinor: 5_000 })],
+      order_events: [
+        event("o-unverified", 1, "refund_unverified", { amountMinor: 5_000 }),
+        event("o-unverified", 2, "refund_settled", { amountMinor: 5_000, refundId: "re_9" }),
+      ],
+    });
+
+    const report = await reportRefundedMinorDrift(double.client, { out });
+
+    expect(report.readOnly).toEqual([]);
+    expect(report.clean).toBe(1);
+  });
 });
 
 describe("the population, and where a row lands", () => {
@@ -144,6 +207,10 @@ describe("the population, and where a row lands", () => {
       committedFoldedMinor: null,
       owedMinor: null,
       ceilingMinor: null,
+      // The third account the pass reads: the log's `refund_unverified` amounts, null when the log
+      // says nothing about them. Absent here, the type refuses the call - which is how this fixture
+      // was found.
+      unverifiedMovedMinor: null,
     };
     expect(provenanceOf(true, 12_000)).toBe("events");
     expect(provenanceOf(false, 7_500)).toBe("column");

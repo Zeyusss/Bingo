@@ -29,6 +29,11 @@
 //
 //   - `refundOwedMinor`, the row's own statement of what a person still has to send;
 //   - the log's `committedMinor`, the sum of `refund_committed` amounts it has not released;
+//   - the log's `refund_unverified` amounts, read only on a row that still reads `unverified`: a
+//     decision whose answer needed a provider read first reserves money on the column with no
+//     commitment and no settle, and `refundOwedMinor` is written only for a hand payout, so without
+//     this account every one of those rows prices as "a commitment nothing states" - the readOnly
+//     band, which means a person has to decide, filled with rows that are right by construction;
 //   - the order's `total`, the ceiling the column cannot pass. The writers cap the increment at the
 //     room left (`recordRefundedMinor`), so a column above the total is not a stale cache - it is the
 //     one state the cap exists to prevent.
@@ -132,6 +137,11 @@ export type DriftRow = {
   committedFoldedMinor: number | null;
   /** Money the row says is promised and has not moved: the row's own debt, or what its two columns say. */
   reservationMinor: number;
+  /**
+   * The log's `refund_unverified` amounts on a row that still reads `unverified`, or null on every
+   * other row. The third account the commitment column is priced against.
+   */
+  unverifiedMovedMinor: number | null;
   /** The order's total in minor units, when it prices one. The ceiling the column cannot pass. */
   ceilingMinor: number | null;
   source: "events" | "column" | "none";
@@ -169,6 +179,8 @@ export type DriftInput = {
   committedFoldedMinor: number | null;
   owedMinor: number | null;
   ceilingMinor: number | null;
+  /** The log's `refund_unverified` amounts, read only on a row that still reads `unverified`. */
+  unverifiedMovedMinor: number | null;
 };
 
 /**
@@ -185,9 +197,19 @@ export const driftSet = (
     return input.source === "events" ? "writable" : "readOnly";
   }
   // What is promised and has not moved. The row states it twice - as the debt a person still has to
-  // send, and as the distance between its own two columns - and the log states it once. The largest
-  // of the three, because any one of them saying so is enough for the column to carry it.
-  const statedMinor = Math.max(input.owedMinor ?? 0, input.committedFoldedMinor ?? 0);
+  // send, and as the distance between its own two columns - and the log states it twice more, once as
+  // a commitment and once as money a decision reserved that nobody has been able to read at the
+  // provider. The largest of them, because any one saying so is enough for the column to carry it.
+  //
+  // The unverified figure is the third account and the reason this pass stopped calling every
+  // unverified row a person's decision: `refundOwedMinor` is written only for a hand payout, so a
+  // decision that landed on `unverified` states nothing owed, and the money it reserved on the column
+  // had no account at all - the row read as a commitment nothing states.
+  const statedMinor = Math.max(
+    input.owedMinor ?? 0,
+    input.committedFoldedMinor ?? 0,
+    input.unverifiedMovedMinor ?? 0,
+  );
   const inferredMinor = Math.max(0, input.columnMinor - settledColumn);
   const reservationMinor = Math.max(statedMinor, inferredMinor);
   // A figure nothing states is a person's to read: the log never moved it and the row never said
@@ -261,6 +283,7 @@ export const reportRefundedMinorDrift = async (
       refundedMinor: number | null;
       refundSettledMinor: number | null;
       refundOwedMinor: number | null;
+      refundStatus: string | null;
       total: number | null;
     }[] = await db.orders.findMany({
       where: {
@@ -274,6 +297,9 @@ export const reportRefundedMinorDrift = async (
         refundedMinor: true,
         refundSettledMinor: true,
         refundOwedMinor: true,
+        // The status, because the third account is only this row's to price on one arm: a
+        // `refund_unverified` amount on a row that has since moved on is history, not a debt.
+        refundStatus: true,
         total: true,
       },
       orderBy: { id: "asc" },
@@ -299,6 +325,15 @@ export const reportRefundedMinorDrift = async (
       const committedFoldedMinor = figureOrNull(folded.fields.committedMinor);
       const settledColumnMinor = settledColumnOf(row.refundSettledMinor);
       const owedMinor = figureOrNull(row.refundOwedMinor);
+      // The third account, read off the log and only while the row still reads `unverified`.
+      const unverifiedMovedMinor =
+        String(row.refundStatus ?? "").trim().toLowerCase() === "unverified"
+          ? (events as any[]).reduce((sum, event) => {
+              if (event?.kind !== "refund_unverified") return sum;
+              const amount = Number(event?.data?.amountMinor);
+              return sum + (Number.isFinite(amount) ? Math.max(0, Math.round(amount)) : 0);
+            }, 0)
+          : null;
       // The order's own ceiling, and null when its total prices nothing: a total of zero or below, or
       // one that is not a number, is not a limit any writer applied.
       const totalMinor = orderTotalMinorOf(row.total);
@@ -314,6 +349,7 @@ export const reportRefundedMinorDrift = async (
         committedFoldedMinor,
         owedMinor,
         ceilingMinor,
+        unverifiedMovedMinor,
       });
       if (set === "clean") {
         report.clean += 1;
@@ -322,6 +358,7 @@ export const reportRefundedMinorDrift = async (
       const reservationMinor = Math.max(
         owedMinor ?? 0,
         committedFoldedMinor ?? 0,
+        unverifiedMovedMinor ?? 0,
         Math.max(0, columnMinor - (settledColumnMinor ?? 0)),
       );
       const pricedMinor = foldedMinor + reservationMinor;
@@ -332,6 +369,7 @@ export const reportRefundedMinorDrift = async (
         foldedMinor,
         committedFoldedMinor,
         reservationMinor,
+        unverifiedMovedMinor,
         ceilingMinor,
         source,
         deltaMinor: columnMinor - foldedMinor,
@@ -365,7 +403,7 @@ export const reportRefundedMinorDrift = async (
   }
   for (const row of report.readOnly) {
     out(
-      `${row.orderId}  column ${row.columnMinor}  settled column ${row.settledColumnMinor ?? "not written"}  folded ${row.foldedMinor}  reservation ${row.reservationMinor}  delta ${signed(row.deltaMinor)}  read-only (a person decides)`,
+      `${row.orderId}  column ${row.columnMinor}  settled column ${row.settledColumnMinor ?? "not written"}  folded ${row.foldedMinor}  reservation ${row.reservationMinor}${row.unverifiedMovedMinor === null ? "" : `  unverified ${row.unverifiedMovedMinor}`}  delta ${signed(row.deltaMinor)}  read-only (a person decides)`,
     );
   }
   return report;

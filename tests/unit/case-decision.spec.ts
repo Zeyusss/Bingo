@@ -2101,6 +2101,65 @@ describe("a provider answer and a provider call that threw are recorded differen
     expect(committed[0].data).toMatchObject({ amountMinor: 8000, window: "manual" });
   });
 
+  // The third arm of the same append, and the one the decision did without: a manual answer that
+  // needed the provider read first lands the row on `unverified` and reserves money on the column,
+  // and no append carried it - the commitment arm admits two statuses and the settled arm one, so
+  // every reader folding the log said the money had not moved. `refund_unverified` is the kind the
+  // sweep already enters for the same fact.
+  it("appends the money an unverified decision reserved, at what the column moved", async () => {
+    provider(async () => ({
+      provider: "stripe",
+      answer: "manual",
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "provider-unreadable-permanent",
+      message: "The payment provider refused the refund-state check.",
+    }));
+    // A partly settled row: the column carries 10000, the marker reads 10000, and the decision's base
+    // was taken at 5000 - so 5000 of the 8000 it decides is money that arrived inside this commitment
+    // and the column already counts. The column moves 3000, and that is the figure the log carries.
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 180,
+      status: "Paid",
+      refundedMinor: 10000,
+      refundSettledMinor: 10000,
+      refundSettledBaseMinor: 5000,
+      refundOwedMinor: null,
+    });
+    // And the same row on the read the writer makes INSIDE the transaction, which is the one the
+    // movement is priced from. Both reads are set before the decision runs: a case that set this one
+    // afterwards would price the reservation against the fixture's default row - no marker, no base -
+    // and the column would move the whole amount for a reason that has nothing to do with the code.
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 10000,
+      refundSettledMinor: 10000,
+      refundSettledBaseMinor: 5000,
+      refundOwedMinor: null,
+      refundStatus: "Paid",
+    });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: true, refundStatus: "unverified" });
+    // The column moved 3000, and that is what the writer was given to record.
+    const increment = prisma.__tx.orders.updateMany.mock.calls
+      .map(([arg]: any) => arg?.data?.refundedMinor)
+      .find((value: any) => value && typeof value === "object" && "increment" in value);
+    expect(increment).toMatchObject({ increment: 3000 });
+    const unverified = prisma.__tx.order_events.create.mock.calls
+      .map(([arg]: any) => arg.data)
+      .filter((data: any) => data?.kind === "refund_unverified");
+    // One event, and its own key: the decision's key with `:unverified`, so a retry of this decision
+    // dedupes against it rather than appending a second movement.
+    expect(unverified).toHaveLength(1);
+    expect(String(unverified[0].idempotencyKey ?? "")).toContain(":unverified");
+    // 3000 and not 8000. The event states the column's movement: an append that carried the decision's
+    // amount would put 5000 of money this row never took into the log, and the fold would count it.
+    expect(unverified[0].data).toMatchObject({ amountMinor: 3000 });
+  });
+
   // The failure arm, and the one this row was opened for. The writer answers `count: 0` without
   // raising when its claim matches no row, so a caller that only awaits it commits the cap and
   // drops the log entry: the order carries money the shop owes and the fold never hears of it.
