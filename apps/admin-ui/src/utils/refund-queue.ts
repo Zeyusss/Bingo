@@ -1,3 +1,4 @@
+import { chargebackCloseQueueSentence } from "@packages/utils/chargeback-close-copy";
 // The refund queue's one judgement: why this order is on it.
 //
 // The list of orders is the server's; this is only the sentence an operator
@@ -119,6 +120,8 @@ export interface RefundQueueRow {
    * the screen sends the number it was given rather than composing one.
    */
   chargebackLossMinor?: number | null;
+  /** The three figures the close will say, computed once on the server. */
+  chargebackCloseFigures?: { promisedMinor: number; lossMinor: number; notSentMinor: number } | null;
   /**
    * The order's own column for a chargeback loss, in minor units, carried onto this row with the
    * rest of the order (row 4328).
@@ -417,12 +420,41 @@ export function reasonStatesTheHandNote(order: RefundQueueRow): boolean {
  * under a sentence that says the provider has to be read first.
  */
 export function reasonStatesTheProviderNote(order: RefundQueueRow): boolean {
-  return Boolean(order.providerCheckNote);
+  const note = order.providerCheckNote;
+  if (!note) return false;
+  // Asked of the reason rather than of the field. The field's presence used to be the answer, and
+  // the close arm's reorder made that wrong in one direction and the blocked short-circuit had
+  // always made it wrong in the other: a row whose reason returned something else printed no
+  // provider sentence, and this still answered true, so the caller suppressed the order's own note
+  // for a warning that appeared nowhere. Whatever the reason prints is the only thing that can
+  // answer whether it printed this.
+  return refundReason(order).includes(note);
 }
 
 /** Why a refund needs a person, in words that say what has to happen. */
 export function refundReason(order: RefundQueueRow): string {
-  // First, before any invitation: a row a chargeback already took back must not
+  // The close arm first, and it has to be: the blocked sentence below is what a lost-chargeback row
+  // carries, and it says why nothing is sent without saying what the three figures are - so with the
+  // short-circuit ahead of this arm the row printed "nothing is owed on this row" and the sentence
+  // that names the promise, the return and the remainder never appeared on the screen at all. The
+  // case beside this one fed `handPayoutBlocked: null` and passed anyway, which is how it stayed
+  // green. A payload with no figures (a row read by an older build) falls through to that sentence
+  // rather than to a blank line, and the loss being zero means there is nothing to name.
+  if (order.settleKind === "close_chargeback_loss") {
+    // A row the provider has to be read on first, and it governs. The route refuses the close on
+    // the drift mark before it reads the loss, and the queue withholds the control on the same
+    // fact - so the figures here would name a close nobody can press while the sentence invited
+    // one. The warning is the answer until the mark is cleared, and printing it here is also what
+    // lets the helper below answer honestly about whether it printed.
+    if (order.providerCheckNote) return order.providerCheckNote;
+    const figures = order.chargebackCloseFigures;
+    if (figures && figures.lossMinor > 0) return chargebackCloseQueueSentence(figures);
+    // No figures on a row whose only action is this close: an older payload, or a row whose loss
+    // figure reads zero. Say what the blocked sentence says, or nothing - never fall through to a
+    // price arm below, which would describe a payout this row does not have.
+    return order.handPayoutBlocked ?? "";
+  }
+  // Then, before any invitation: a row a chargeback already took back must not
   // read as something to send. The server's sentence says why, and it replaces the
   // "send it by hand" line rather than sitting beside it.
   if (order.handPayoutBlocked) return order.handPayoutBlocked;
@@ -432,12 +464,6 @@ export function refundReason(order: RefundQueueRow): string {
   // the server withholds canSettle on the same stamp - so the row cannot invite the payout
   // it is warning about.
   if (order.providerCheckNote) return order.providerCheckNote;
-  // Row 1298: the row whose loss is already recorded. It is not a payout and its blocked sentence
-  // says what happened; this says what to do about it, because until this control existed the answer
-  // was nothing and the row sat in the queue for good.
-  if (order.settleKind === "close_chargeback_loss") {
-    return `The bank took ${formatEgp(Number(order.chargebackLossMinor ?? 0) / 100)} of this payment back in a chargeback, so nothing is owed on this row and no refund is sent from here. Recording the loss closes it: the order keeps the loss named.`;
-  }
   // The clock the sweep keeps. It sits after the two refusals above on purpose: on a row
   // the bank has taken back, or one whose money the record cannot place, the answer is
   // that refusal and not "pay this" - a single overdue badge would tell an admin to do the
