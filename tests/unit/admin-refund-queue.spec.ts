@@ -209,6 +209,9 @@ describe("getRefundsNeedingAttention", () => {
         // sweep has spent its attempts, and an evaluator that cannot answer the comparison reads
         // that arm as never matching - which would make the case below pass for the wrong reason.
         if ("gte" in value) return typeof cell === "number" && cell >= value.gte;
+        // The loss arm asks `gt`: a loss recorded as an amount is a positive figure, and an evaluator
+        // that cannot answer the comparison reads that arm as never matching.
+        if ("gt" in value) return typeof cell === "number" && cell > value.gt;
         if ("in" in value) return (value.in as unknown[]).includes(cell);
         if ("notIn" in value) return !(value.notIn as unknown[]).includes(cell);
       }
@@ -246,7 +249,52 @@ describe("getRefundsNeedingAttention", () => {
     expect(queued({ ...claimed, refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS })).toBe(true);
   });
 
-  it("leaves out an order whose loss is recorded as an amount with no marker", async () => {
+  it("lists a cancelled order whose chargeback loss is recorded and no person has closed", async () => {
+    // Row 4311, ORD-1015 column for column: the reconciliation clear recorded the loss and cleared
+    // its stamp, then a cancel accepted the order as a no-refund cancel. The refund queue excluded it
+    // for the loss and the reconciliation queue asks only for the stamp, so the row sat in neither
+    // queue while the loss still refused a hand payout. This arm is where a person can see it.
+    await call();
+    const where = db.orders.findMany.mock.calls[0][0].where;
+    const queued = (row: Record<string, any>) =>
+      where.isDeleted === (row.isDeleted ?? false) &&
+      where.OR.some((arm: any) => clauseMatches(arm, row));
+
+    const ord1015 = {
+      id: "ord-1015",
+      isDeleted: false,
+      status: "Cancelled",
+      refundStatus: null,
+      refundOwedMinor: null,
+      refundSettledBaseMinor: null,
+      refundedMinor: null,
+      chargebackLostMinor: 39000,
+      chargebackLossIds: ["dp_stub_1"],
+      needsReconciliationAt: null,
+      reconciliationKind: "dispute",
+    };
+    expect(queued(ord1015)).toBe(true);
+    // The stamp that says a person closed the row on its loss takes it out again - the population
+    // this arm lists is the loss nobody has closed, not every row that ever carried one.
+    expect(queued({ ...ord1015, chargebackLossClosedAt: new Date() })).toBe(false);
+    // And a cancellation with no loss is not here: this arm lists a loss, not a cancelled order.
+    expect(queued({ ...ord1015, chargebackLostMinor: null })).toBe(false);
+    // A row that still carries a refund state of its own is not this arm's, whatever its loss: the
+    // arms above own it, and listing it here would put a loss in front of a person with the control
+    // that sends money - row 1292's defect. `refunded` is outside the listed statuses, so nothing
+    // else in the filter answers for this row and this assertion is the arm's own.
+    expect(queued({ ...ord1015, refundStatus: "refunded" })).toBe(false);
+  });
+
+  it("lists a row carrying a loss figure with no close stamp, and leaves it out once a person has closed it", async () => {
+    // Moved by row 4311, and it was passing for the wrong reason until this cut. Row 1292's rule is
+    // that a row carrying a loss must not arrive with the control that sends money; #3081 then gave
+    // the first arm a second branch that lists exactly this row - a recorded loss with no close
+    // stamp - so a person can close it on the loss instead. The case kept expecting "left out" and
+    // stayed green only because this file's matcher had no `gt` branch: `chargebackLostMinor: { gt: 0 }`
+    // fell through to an equality test against the clause object, answered false, and the branch that
+    // exists to list the row read as never matching. The matcher now reads `gt`, so the case says what
+    // the filter actually does.
     await call();
 
     const where = db.orders.findMany.mock.calls[0][0].where;
@@ -254,17 +302,63 @@ describe("getRefundsNeedingAttention", () => {
       where.isDeleted === (row.isDeleted ?? false) &&
       where.OR.some((arm: any) => clauseMatches(arm, row));
 
-    // The shape that used to slip through: the amount, with the marker never written.
-    expect(queued({ refundStatus: "manual", chargebackLostMinor: 25000 })).toBe(false);
-    // The marker alone is still excluded.
-    expect(queued({ refundStatus: "manual", chargebackLostAt: new Date() })).toBe(false);
-    // Both together, which is what the close writes.
+    // Listed: a loss figure with the marker never written, which is the shape row 1292 was about.
+    expect(queued({ refundStatus: "manual", chargebackLostMinor: 25000 })).toBe(true);
+    // Out again once a person has closed the row on that loss: the close stamps this.
     expect(
-      queued({ refundStatus: "manual", chargebackLostAt: new Date(), chargebackLostMinor: 25000 }),
+      queued({ refundStatus: "manual", chargebackLostMinor: 25000, chargebackLossClosedAt: new Date() }),
     ).toBe(false);
+    // The marker alone, with no figure, is still not a listed loss.
+    expect(queued({ refundStatus: "manual", chargebackLostAt: new Date() })).toBe(false);
     // An amount of zero is not a loss, and an ordinary owed refund is still the queue's work.
     expect(queued({ refundStatus: "manual", chargebackLostMinor: 0 })).toBe(true);
     expect(queued({ refundStatus: "manual" })).toBe(true);
+  });
+
+  it("lists a row whose loss is recorded with no refund on it, and offers it no control at all", async () => {
+    // Row 4311's refusal, measured on the payload rather than on the filter. The row used to come back
+    // with `settleKind: "close_chargeback_loss"` and `canSettle: true` on the strength of the loss
+    // alone, and the screen renders that kind's button without asking anything else - so a person saw
+    // "Record the loss" on a row with no refund waiting, pressed it, and got a 409 with nothing
+    // written. What it carries now is the absence of the control and a sentence saying why.
+    db.orders.findMany.mockResolvedValue([
+      {
+        id: "ord-1015",
+        orderNumber: "ORD-1015",
+        isDeleted: false,
+        status: "Cancelled",
+        paymentMethod: "Credit Card",
+        paymentIntentId: "pi_1015",
+        total: 500,
+        refundStatus: null,
+        refundedMinor: null,
+        refundOwedMinor: null,
+        chargebackLostMinor: 39000,
+        chargebackLossIds: ["dp_stub_1"],
+        chargebackLossClosedAt: null,
+        needsReconciliationAt: null,
+        reconciliationKind: "dispute",
+        refundNote: "No refund is owed: this payment was already returned to the buyer when the chargeback was lost.",
+      },
+    ]);
+    db.orders.count.mockResolvedValue(1);
+
+    const res = await call();
+    const row = body(res).orders[0];
+
+    expect(row.id).toBe("ord-1015");
+    // Listed, which is the arm's job.
+    expect(body(res).orders).toHaveLength(1);
+    // And with nothing to press: no kind, no settle, no figure for a close that would refuse it.
+    expect(row.settleKind).toBeNull();
+    expect(row.canSettle).toBe(false);
+    expect(row.chargebackLossMinor).toBeNull();
+    // The sentence is the row, and it says the two facts a person needs: the loss is recorded, and
+    // nothing here can be pressed.
+    expect(row.noActionReason).toContain("nothing here can be pressed");
+    // The loss is still named as the bank's, so the row reads as a chargeback rather than as an
+    // ordinary cancellation.
+    expect(row.handPayoutBlockedLost).toBe(true);
   });
 
   it("lists a stuck row carrying a loss with the control that closes it", async () => {
@@ -490,16 +584,22 @@ describe("getRefundsNeedingAttention", () => {
     // (`packages/libs/mongo/unset.ts`). An absent intent is not on a drifted payment, so that row
     // belongs in this arm - and this entry is what makes the absence arm a red if it disappears.
     expect(isSetFieldsIn(where).sort()).toEqual([
-      // Two of the close stamp: the stuck-pending arm's own clause, and the loss-recorded branch
-      // this cut adds to the first arm so a row whose loss is recorded can be listed and closed.
+      // Three of the close stamp: the stuck-pending arm's own clause, the loss-recorded branch the
+      // first arm carries so a row whose loss is recorded can be listed and closed, and row 4311's
+      // display arm, which asks the stamp's absence so a loss a person has already closed leaves the
+      // population again. Each is `isSet: false` from `unset()`; `isSet: true` appears nowhere.
       "chargebackLossClosedAt",
       "chargebackLossClosedAt",
+      "chargebackLossClosedAt",
+      // And `refundStatus` a second time, from row 4311's arm: the row it lists has no refund state
+      // to send, which is what keeps a loss row off the control that pays.
       "chargebackLostAt",
       "chargebackLostAt",
       "chargebackLostAt",
       "chargebackLostMinor",
       "chargebackLostMinor",
       "paymentIntentId",
+      "refundStatus",
       "refundStatus",
     ]);
     // The owed-refund statuses, minus the orders the bank already took the money

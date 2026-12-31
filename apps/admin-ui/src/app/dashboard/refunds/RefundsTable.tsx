@@ -146,6 +146,14 @@ const RefundsTable = ({
               {row.refundNote && !row.handPayoutBlocked && !reasonStatesTheHandNote(row) && !reasonStatesTheProviderNote(row) && (
                 <p className="mt-1 text-xs text-gray-500 break-words">{row.refundNote}</p>
               )}
+              {/* Row 4311: a row whose loss is recorded and which has no refund to send. It carries no
+                  control at all, so the sentence is the row: it says the loss is on the order and that
+                  nothing here can be pressed, which is the whole reason it is listed. */}
+              {row.noActionReason && (
+                <p data-no-action-reason className="mt-1 text-xs text-gray-500 break-words">
+                  {row.noActionReason}
+                </p>
+              )}
             </div>
             {/* One column below `lg`, and this block is the right-hand column only where
                 there are two: in one column it is the full width of the card, so
@@ -189,7 +197,11 @@ const RefundsTable = ({
                 // refunded there is nothing to send, so the cell says what happened
                 // instead of naming an amount to pay.
                 <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">
-                  {row.handPayoutBlockedLost ? "Taken back by the bank" : "In a chargeback dispute"}
+                  {row.noActionReason
+                    ? "Loss recorded, nothing to refund"
+                    : row.handPayoutBlockedLost
+                      ? "Taken back by the bank"
+                      : "In a chargeback dispute"}
                 </div>
               ) : row.settleThroughCase && providerSent(row) ? (
                 // "Paid by the provider" says money left, so the gate is the money that moved and

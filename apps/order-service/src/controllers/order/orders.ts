@@ -95,7 +95,12 @@ import { caseRefundCloseReasonOf } from "@packages/utils/case-refund-close-reaso
 import { REFUND_STATES } from "@packages/utils/refund-copy";
 import { refundWordInsteadOfPaid } from "@packages/utils/refund-status";
 import { operatorRefundCaveatOf, PROVIDER_REFUSED_REFUND_OPERATOR_LINE } from "@packages/utils/operator-refund-copy";
-import { orderIdSearchClause, sellerDeliveryWhere, stampedOrderWhere } from "../../utils/order-list-filters";
+import {
+  orderIdSearchClause,
+  sellerDeliveryWhere,
+  stampedOrderWhere,
+  unclosedChargebackLossWhere,
+} from "../../utils/order-list-filters";
 import { recordRefusalForQueue } from "../../utils/reconciliation-money";
 import { stripe, logger, completeOrders, CouponCapReachedError, OutOfStockError, handlePaidOrderCannotComplete, tellBuyerAboutTheRefund, tellBuyerThePaymentIsBeingConfirmed } from "./shared";
 import { paidSessionSettled } from "../../utils/paid-session-ack";
@@ -8103,6 +8108,18 @@ export const REFUND_QUEUE_LISTED_AFTER_LOSS_NOTE =
   "The bank already took this payment back, so nothing is owed on this row and no refund is sent from here. Recording the loss closes it: the order keeps the loss named.";
 
 /**
+ * What a row says when its loss is already recorded and there is no refund on it at all.
+ *
+ * Row 4311's shape: a cancelled order whose payment the bank took back, whose loss a person recorded
+ * and whose refund state is empty. There is no work on it - the lost-chargeback close refuses anything
+ * that is not Paid, and the settle route refuses a row with no refund waiting - so the row says that
+ * rather than offering a control that answers 409. It is listed so the loss can be seen, which is the
+ * whole reason the display arm exists.
+ */
+export const REFUND_QUEUE_LOSS_RECORDED_NO_ACTION_NOTE =
+  "The bank took this payment back and the loss is recorded on the order, so there is no refund to send and nothing here can be pressed. The row is listed so the loss can be seen.";
+
+/**
  * What an order says when the provider answered the send itself and refused it.
  *
  * Both doors that send a refund write this sentence, and it is the only sentence either may use to
@@ -8499,6 +8516,23 @@ export const getRefundsNeedingAttention = async (
           // case has refused a refund.
           ...chargebackLossAbsentWhere(),
         },
+        {
+          // Row 4311: a recorded chargeback loss that no person has closed, whatever the row's refund
+          // state - and on the shape that found this, none at all. The reconciliation clear records
+          // the loss and clears its stamp, and the stamp that says a person closed the row on its loss
+          // is written by a route that refuses anything not Paid, so a cancelled order under a dispute
+          // ends here: loss recorded, no stamp, no refund, and no queue holding it. The loss is still
+          // doing work (the hand-payout guard refuses on it), so the row has to be visible somewhere,
+          // and this is the screen a person checks for money on an order.
+          //
+          // A display arm, not a payout one, and listing the row is only half of it: the row must
+          // also arrive without a control, because a button that answers 409 is the circle this row
+          // exists to break. That half is the payload's: a row with no refund state gets no
+          // `settleKind` and no `canSettle`, and carries `noActionReason` instead, which the screen
+          // prints in place of the button. Before that, `listedAfterLoss` chose the close kind on the
+          // loss alone and the row came back with "Record the loss" over a route that refused it.
+          ...unclosedChargebackLossWhere(),
+        },
       ],
     };
 
@@ -8655,11 +8689,20 @@ export const getRefundsNeedingAttention = async (
         // on a `manual` or `manual_pending` refund was listed nowhere at all, so the shape the
         // queue most needed to show was the one it could not. What decides is the row's own facts:
         // the bank took money back, the order carries the figure, and nobody has closed it yet.
-        const listedAfterLoss =
+        // A row with no refund state at all. The close this kind offers is only meaningful where a
+        // refund exists for it to end - it writes the status, the owed figure and the base - and the
+        // settle route refuses a row with no refund waiting, so a row with an empty status has to be
+        // asked about before the kind is chosen, not after a person has pressed the button.
+        const hasRefundState = String((order as { refundStatus?: string | null }).refundStatus ?? "").trim() !== "";
+        const lossRecordedOpen =
           disputeBlock.blocked &&
           disputeBlock.lost &&
           Math.max(0, Math.round(Number((order as { chargebackLostMinor?: number | null }).chargebackLostMinor ?? 0))) > 0 &&
           !(order as { chargebackLossClosedAt?: Date | null }).chargebackLossClosedAt;
+        // Row 4311: the same loss, with nothing left to close. It is not work, so it gets no kind and
+        // no control - it gets a sentence saying why it is here.
+        const listedAfterLoss = hasRefundState && lossRecordedOpen;
+        const lossRecordedWithoutRefund = !hasRefundState && lossRecordedOpen;
         // Three facts, one field, because the row has to say one thing about all of them: nobody
         // may send money on this row before the provider has been read. Money moved that the
         // record cannot place (the drift stamp); the provider answered and refused; and the
@@ -8790,6 +8833,9 @@ export const getRefundsNeedingAttention = async (
         // A new payout requires a recorded price. Recording a provider refund already sent does not.
         // The close arm is not a payout at all, so it is offered without one: the row's price is the
         // cap it no longer has, and what closes it is the loss the person names.
+        // Why this row offers no control, when it offers none for a reason a person would otherwise
+        // have to guess. Null on every row that has something to press.
+        noActionReason: lossRecordedWithoutRefund ? REFUND_QUEUE_LOSS_RECORDED_NO_ACTION_NOTE : null,
         canSettle: canSettle || listedAfterLoss,
         canConfirmProvider,
         // The figure the person has to name to close the row, and the only figure the route accepts.

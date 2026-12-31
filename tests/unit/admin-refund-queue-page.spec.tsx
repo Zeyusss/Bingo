@@ -600,3 +600,38 @@ it("keeps the hand instruction on a manual_pending row that still owes money", a
 
   expect(screen.getByText(/Record where the money went/)).toBeTruthy();
 });
+
+// Row 4311's refusal. Property: a row whose loss is recorded and which has no refund to send is
+// listed and carries no control at all, because the control it used to carry answered 409.
+// Drive: give the row `settleKind: "close_chargeback_loss"` again - the button named "Record the
+// loss" appears and this case fails on its absence, while the row itself is still listed either way.
+it("lists a row whose loss is recorded with no refund on it, and draws no control for it", async () => {
+  const noActionReason =
+    "The bank took this payment back and the loss is recorded on the order, so there is no refund to send and nothing here can be pressed. The row is listed so the loss can be seen.";
+  get.mockResolvedValue(payload([
+    row({
+      orderNumber: "ORD-1015",
+      status: "Cancelled",
+      refundStatus: null,
+      refundNote: "No refund is owed: this payment was already returned to the buyer when the chargeback was lost.",
+      refundOwedMinor: null,
+      canSettle: false,
+      settleKind: null,
+      handPayoutBlockedLost: true,
+      handPayoutBlocked: "The bank took this payment back.",
+      noActionReason,
+      chargebackLossMinor: null,
+    }),
+  ]));
+  render(React.createElement(RefundsNeedingAttentionPage));
+  await screen.findByText("ORD-1015");
+
+  // The row is here, which is the arm's job.
+  expect(screen.getByText("ORD-1015")).toBeTruthy();
+  // And there is nothing to press: not the close, and not a payout either.
+  expect(screen.queryByRole("button", { name: /Record the loss/i })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Settle|Send|Pay/i })).toBeNull();
+  // The sentence is the row.
+  expect(screen.getByText(noActionReason)).toBeTruthy();
+  expect(screen.getByText("Loss recorded, nothing to refund")).toBeTruthy();
+});

@@ -64,6 +64,34 @@ export const stampedOrderWhere = (): Record<string, any> => ({
   needsReconciliationAt: { not: null },
 });
 
+// A recorded chargeback loss that no person has closed.
+//
+// The reconciliation clear records the loss and clears its stamp, and that is the designed end of a
+// cancelled order under a dispute. The stamp that would say a person closed the row ON its loss
+// (`chargebackLossClosedAt`) is written by one route, the lost-chargeback close, and that route
+// refuses anything that is not Paid - so on a cancelled order it is absent for ever. The row then
+// sits in neither queue a person checks: the refund queue excludes a row carrying a loss on purpose
+// (a payout there would send money the bank already returned) and the reconciliation queue asks only
+// for the stamp. The loss still does work - `chargebackLossRecorded` refuses a hand payout on it - so
+// a person has to be able to see it. This clause is that listing, and it is a display, not a payout.
+//
+// The figure and the close stamp, not the kind: a row whose loss a person closed has left this
+// population, and a row the clear recorded never entered it. The kind is not asked because it
+// survives the clear, so a clause keyed on it would answer for rows no queue holds.
+export const unclosedChargebackLossWhere = (): Record<string, any> => ({
+  chargebackLostMinor: { gt: 0 },
+  AND: [
+    // `unset`, not `chargebackLossClosedAt: null`: a bare null filter matches nothing on Mongo for a
+    // row that never carried the column, which is every row this arm is for.
+    unset("chargebackLossClosedAt"),
+    // And nothing left to send. A row that still carries a refund status is a payout row and the
+    // arms above own it: listing it here would put a loss in front of a person with the control that
+    // sends money, which is the defect row 1292 fixed. This arm is for the row with no refund state
+    // at all - the cancelled order whose refund the clear ended.
+    unset("refundStatus"),
+  ],
+});
+
 // The id arm of an admin order search.
 //
 // The admin tables print the last six characters of the order id, and an

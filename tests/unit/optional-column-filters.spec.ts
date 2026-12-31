@@ -62,7 +62,11 @@ import {
   stillOwed,
 } from "../../apps/order-service/src/utils/order-notify-filters";
 import { tokenVersionGuard } from "../../apps/auth-service/src/utils/token-version-guard";
-import { sellerDeliveryWhere, stampedOrderWhere } from "../../apps/order-service/src/utils/order-list-filters";
+import {
+  sellerDeliveryWhere,
+  stampedOrderWhere,
+  unclosedChargebackLossWhere,
+} from "../../apps/order-service/src/utils/order-list-filters";
 import { claimableOrderWhere, receiptConfirmClaimWhere } from "../../apps/order-service/src/utils/order-claim-filters";
 import { cancelledAfterPaymentStampWhere } from "../../apps/order-service/src/utils/cancelled-after-payment";
 import { refundDecidedAtAll } from "../../apps/order-service/src/utils/refund-obligations";
@@ -450,6 +454,16 @@ describe("the reconciliation queue filter", () => {
     expect(stampedOrderWhere()).toEqual({
       isDeleted: false,
       needsReconciliationAt: { not: null },
+    });
+  });
+
+  it("lists an unclosed chargeback loss through the figure and the close stamp's absence", () => {
+    // Row 4311. The close stamp is written by one route that refuses anything not Paid, so a
+    // cancelled order carrying a loss never gets it: the clause asks the figure, and asks the stamp
+    // the `unset()` way, because a bare null matches nothing on Mongo for a row that never carried it.
+    expect(unclosedChargebackLossWhere()).toEqual({
+      chargebackLostMinor: { gt: 0 },
+      AND: [unset("chargebackLossClosedAt"), unset("refundStatus")],
     });
   });
 

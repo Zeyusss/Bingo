@@ -146,6 +146,13 @@ export interface RefundQueueRow {
   /** True when the loss is recorded; false when the dispute is still open. */
   handPayoutBlockedLost?: boolean | null;
   /**
+   * Why this row offers no control, when it offers none for a reason a person would otherwise have to
+   * guess. Set on the row whose loss is recorded and which has no refund left to close - the
+   * lost-chargeback close refuses anything not Paid and the settle route refuses a row with no refund
+   * waiting, so the row is listed to be seen and carries this sentence instead of a button.
+   */
+  noActionReason?: string | null;
+  /**
    * Set by the server on a row whose payment has a refund on it that could not be
    * attributed to an order, with the sentence both case routes already return for that
    * mark. The screen does not compose its own: one state, one sentence. A row carrying
