@@ -317,6 +317,13 @@ const main = async () => {
 main()
   .catch((error) => {
     console.error(error);
-    process.exitCode = 1;
+    // Alignment with the inventory script's catch, and nothing more: the crash's 1 is a fallback, not an
+    // override. No path in this file reaches this line with a 2 already set. The first 2 is at :303 and
+    // :305-314 runs after it, so it is the last statement of its arm and not of main - what keeps a 2 out
+    // of the catch is that everything after it is a print, and a failed print is delivered as an async
+    // `error` event on `process.stdout` rather than as a throw, so `main()` cannot reject from it (measured
+    // on Node 22.24: 200,000 lines into `head -1` exits 2 and the catch never runs). The change is here so
+    // the two scripts read alike; it fixes nothing in this one, and the row that asked for it says so.
+    process.exitCode = process.exitCode ?? 1;
   })
   .finally(() => prisma.$disconnect());

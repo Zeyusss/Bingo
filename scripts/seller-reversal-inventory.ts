@@ -76,7 +76,19 @@ const main = async (): Promise<void> => {
   }
 };
 
+// The catch sets the code instead of exiting. It is not a fix for a wrong exit code, and the comment here
+// used to say it was: `inventoryExitCode` returns 1 for a finding and 0 for a clean database
+// (packages/utils/seller-reversal-inventory.ts:245-246), so a run that found missing reversals already
+// ended 1 and `process.exit(1)` set the same code. Nothing has ever told a crash from a finding except the
+// text this script prints - the gate it feeds is WITHDRAWALS_OPEN, a constant a person flips after reading
+// that text, and no workflow or step runs this script.
+//
+// What the change does is keep the process alive long enough to end by itself. `process.exit` does not wait
+// for pending stdout writes: measured on Node 22.24, a script that writes 200,000 lines into a pipe and
+// calls `process.exit(1)` delivered 17,201 of them, where setting `process.exitCode` and returning
+// delivered all 200,000. This script's output is a few dozen lines, so it has not been losing them - but the
+// catch should not be the thing that decides how much of the answer the reader gets.
 main().catch((error: unknown) => {
   console.error(error instanceof Error ? error.message : String(error));
-  process.exit(1);
+  process.exitCode = process.exitCode ?? 1;
 });
