@@ -16,6 +16,14 @@
 // where the script that creates that index is named - this file adds the count and the fact that
 // the rest were checked too, and nothing else.
 //
+// A list is not a queue. Every check starts before any of them is awaited, so a database that
+// cannot be reached rather than merely unindexed costs the driver's connect timeout once instead
+// of once per probe: the attempts overlap, and the boot refuses in the time one attempt takes.
+// Measured before this: ten probes against a port with nothing listening took ten connect timeouts
+// in a row, at the moment a person is restarting a service against a database they already know is
+// down. The reporting is still in declaration order - `allSettled` settles in its own order, and
+// the numbering a person reads has to be the list's, not the network's.
+//
 // Nothing here creates an index. Creating a unique index over existing duplicates fails to build,
 // and that is the case where a person should be deciding rather than a service deciding at boot;
 // a create that skipped on failure would leave a database that starts and is missing a guard
@@ -62,14 +70,23 @@ export const requireIndexesAtBoot = async (
   probes: IndexProbe[],
   log: (line: string) => void,
 ): Promise<void> => {
+  // Started together, awaited once. `allSettled` rather than `all`: a missing index is a refusal
+  // this boot has to collect from every probe, and `all` rejects on the first one that answers and
+  // leaves the rest unread - which is the shape this file exists to remove.
+  const settled = await Promise.allSettled(probes.map((probe) => probe.check()));
+
   const failures: string[] = [];
-  for (const probe of probes) {
-    try {
-      log(await probe.check());
-    } catch (error) {
-      if (!(error instanceof IndexPrerequisiteError)) throw error;
-      failures.push(`${probe.what}: ${error.message}`);
+  for (const [index, probe] of probes.entries()) {
+    const outcome = settled[index];
+    if (outcome.status === "fulfilled") {
+      log(outcome.value);
+      continue;
     }
+    // The first probe that could not check stops the boot with its own error, in declaration
+    // order, so the message a person sees is still the one that says the database is unreachable
+    // rather than a provisioning instruction.
+    if (!(outcome.reason instanceof IndexPrerequisiteError)) throw outcome.reason;
+    failures.push(`${probe.what}: ${outcome.reason.message}`);
   }
   if (failures.length === 0) {
     for (const probe of probes) {
