@@ -955,3 +955,181 @@ describe("the verdict gate and the separator a lane writes", () => {
     expect(kept.stdout).toContain("pr verdict: OK - reviewer 2 reviewed");
   });
 });
+
+// Row 4359, the script half. `laneKey` split on `[^a-z0-9]+`, which is ASCII: an Arabic, Greek or
+// accented name split into no tokens at all, so every such name shared the empty key - two lanes read
+// as one, and a name read as no name. That fails closed rather than forging anything, but it refuses a
+// landing signed by a lane whose name is not ASCII, and the separator hole the same key closed is
+// #3113's half, not this one.
+describe("the verdict gate and a name outside ASCII", () => {
+  /** A repository whose commits carry `name` as both author and committer. */
+  const repoAuthoredBy = (name: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "verdict-unicode-"));
+    git(dir, ["init", "-q"]);
+    git(dir, ["config", "user.email", "gate@example.test"]);
+    git(dir, ["config", "user.name", name]);
+    fs.writeFileSync(path.join(dir, "f.txt"), "one\n");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-qm", "base"]);
+    fs.appendFileSync(path.join(dir, "f.txt"), "two\n");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-qm", "head"]);
+    const head = git(dir, ["rev-parse", "HEAD"]);
+    fs.writeFileSync(path.join(dir, "commits.txt"), `${head}\n`);
+    return { dir, head };
+  };
+
+  it("counts two lanes whose names are in a non-Latin script as two reviewers", () => {
+    // Under an ASCII key both names are the empty string, so the second line deduped against the first
+    // and one lane disappeared. Two people, two signatures.
+    const { dir, head } = repoAuthoredBy("gate");
+    const result = runGate(dir, `Reviewed-by: سند, head ${head}\nReviewed-by: ليلى, head ${head}\n`);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("2 distinct reviewer(s) signed");
+  });
+
+  it("counts a name in Arabic beside a name in Latin as two reviewers", () => {
+    // The mixed case, which is the one a repository with two alphabets actually has: the empty key
+    // collided with nothing here, but a rule that keeps one script and drops the other is the same
+    // defect waiting for the second lane.
+    const { dir, head } = repoAuthoredBy("gate");
+    const result = runGate(dir, `Reviewed-by: سند, head ${head}\nReviewed-by: Sanad, head ${head}\n`);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("2 distinct reviewer(s) signed");
+  });
+
+  it("still refuses the author's own Arabic name, with a separator after it", () => {
+    // The identity rule has to work in the same alphabet: a pull whose author is سند cannot be signed
+    // by سند, and the separator must not buy a second identity here either.
+    const { dir, head } = repoAuthoredBy("سند");
+    const result = runGate(dir, `Reviewed-by: سند; head ${head}\nReviewed-by: second reviewer, head ${head}\n`);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("fewer signatures than this cut requires");
+  });
+});
+
+// Row 4366, the mark fold. Making the keys exact turned the base's over-broad refusal into an
+// admission: on the old ASCII key every non-Latin name shared the empty key, so the identity rule
+// refused all of them by accident, and at the exact key an author could sign their own pull by typing
+// their own name with a diacritic added or dropped. The cells below are the ones that fail without the
+// fold; the two controls are the ones it must not eat.
+describe("the verdict gate and a mark in the signer's name", () => {
+  /** A repository whose commits carry `name` as both author and committer. */
+  const repoAuthoredBy = (name: string) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "verdict-mark-"));
+    git(dir, ["init", "-q"]);
+    git(dir, ["config", "user.email", "gate@example.test"]);
+    git(dir, ["config", "user.name", name]);
+    fs.writeFileSync(path.join(dir, "f.txt"), "one\n");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-qm", "base"]);
+    fs.appendFileSync(path.join(dir, "f.txt"), "two\n");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-qm", "head"]);
+    const head = git(dir, ["rev-parse", "HEAD"]);
+    fs.writeFileSync(path.join(dir, "commits.txt"), `${head}\n`);
+    return { dir, head };
+  };
+
+  const MARKS: [string, string][] = [
+    ["محمد", "مُحَمَّد"],
+    ["مُحَمَّد", "محمد"],
+    ["أحمد", "احمد"],
+    ["احمد", "أحمد"],
+    ["José", "Jose"],
+    ["Jose", "José"],
+    ["Zoë", "Zoe"],
+    ["שלום", "שָׁלוֹם"],
+    ["αλφα", "άλφα"],
+  ];
+
+  it.each(MARKS)("refuses an author named %s signing as %s", (author, signed) => {
+    // The author's own name with a mark added or dropped is still the author. Before the fold these
+    // were two keys, so the line counted as an independent reviewer and the pull signed itself.
+    const { dir, head } = repoAuthoredBy(author);
+    const result = runGate(dir, `Reviewed-by: ${signed}, head ${head}\nReviewed-by: second reviewer, head ${head}\n`);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("fewer signatures than this cut requires");
+  });
+
+  it.each([
+    ["\ufb01", "fi"], // the ligature ﬁ, which is one character and two letters
+    ["Ｚ", "Z"], // full width, which is a compatibility form of the same letter
+  ])("folds %j and %j to one reviewer, so the compatibility forms cannot forge a second", (form, plain) => {
+    // The other direction of the fold, and the one the reviewer named: a compatibility form of a name is
+    // that name. Two lines that are one reviewer leave the cut one signature short, which is the safe
+    // direction - a dedupe key may under-count and must never over-count.
+    const { dir, head } = repoAuthoredBy("gate");
+    const result = runGate(dir, `Reviewed-by: lane-${form}, head ${head}\nReviewed-by: lane-${plain}, head ${head}\n`);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("fewer signatures than this cut requires");
+  });
+
+  it("keeps two names that differ by a letter apart, so the fold is marks and not letters", () => {
+    // The control the reviewer named: `张伟` and `张伟娜` are two people. A fold that reached letters
+    // would merge them, and a rule that merges reviewers is worse than the hole it closes.
+    const { dir, head } = repoAuthoredBy("张伟");
+    const result = runGate(dir, `Reviewed-by: 张伟娜, head ${head}\nReviewed-by: second reviewer, head ${head}\n`);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("2 distinct reviewer(s) signed");
+  });
+
+  it.each([
+    ["soft hyphen U+00AD", "Jo\u00ADsé"],
+    ["zero-width space U+200B", "Jo\u200Bsé"],
+  ])("refuses an author named José signing with a %s inside it", (_label, signed) => {
+    // Row 4366, v4. The fold dropped combining marks and then split on everything that is not a
+    // letter or a digit - so a `Cf` character did not come out, it became a token boundary, and the
+    // author's own name with one invisible character in it keyed as a second reviewer. Two invisible
+    // characters, because a fold that handles one class of them is not a fold.
+    const { dir, head } = repoAuthoredBy("José");
+    const result = runGate(dir, `Reviewed-by: ${signed}, head ${head}\nReviewed-by: second reviewer, head ${head}\n`);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("fewer signatures than this cut requires");
+  });
+
+  it.each([
+    ["HANGUL FILLER U+3164", "Jo\u3164sé"],
+    ["HANGUL CHOSEONG FILLER U+115F", "Jo\u115Fsé"],
+    ["BRAILLE PATTERN BLANK U+2800", "Jo\u2800sé"],
+  ])("refuses an author named José signing with a %s inside it", (_label, signed) => {
+    // Row 4366, the next shape after the marks and the invisible characters: three code points that are
+    // not marks and not `Cf`, each of which renders as nothing and each of which the split turned into a
+    // token boundary instead of removing. Listed by code point because each is the only member of its
+    // category that draws nothing.
+    const { dir, head } = repoAuthoredBy("José");
+    const result = runGate(dir, `Reviewed-by: ${signed}, head ${head}\nReviewed-by: second reviewer, head ${head}\n`);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("fewer signatures than this cut requires");
+  });
+
+  it("keeps the Devanagari merge we decided to keep, so a mark-only difference is one lane", () => {
+    // The control on the other side of the fold, and the one we chose deliberately: the `i` vowel sign
+    // in किरण is a mark, so the fold reads it and करण as one key. That is the merge the reviewer and I
+    // agreed to keep - a fold that dropped marks everywhere cannot make an exception for one script
+    // without a table of exceptions, and the safe direction for a dedupe key is to under-count.
+    const { dir, head } = repoAuthoredBy("किरण");
+    const result = runGate(dir, `Reviewed-by: करण, head ${head}\nReviewed-by: second reviewer, head ${head}\n`);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("fewer signatures than this cut requires");
+  });
+
+  it("keeps a Cyrillic homoglyph apart from its Latin twin", () => {
+    // `І` (Cyrillic) against `I` (Latin) look alike and are different characters: a fold that reached
+    // them would be reading shapes rather than letters, which no normalisation can do honestly.
+    const { dir, head } = repoAuthoredBy("І");
+    const result = runGate(dir, `Reviewed-by: I, head ${head}\nReviewed-by: second reviewer, head ${head}\n`);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("2 distinct reviewer(s) signed");
+  });
+});

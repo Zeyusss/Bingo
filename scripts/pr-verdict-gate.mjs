@@ -678,13 +678,39 @@ const isFullSha = (sha) => /^[0-9a-f]{40}$/.test(sha);
  */
 const laneKey = (reviewer) =>
   reviewer
+    // A MARK IS NOT A DIFFERENT NAME (row 4366). NFKD decomposes a composed character into its base and
+    // its combining marks, the marks are dropped, and NFKC recomposes what is left - so `مُحَمَّد` and
+    // `محمد` are one key, `José` and `Jose` are one key, and an author cannot sign their own pull by
+    // typing their own name with a diacritic. Without this the exact keys made that hole wider, not
+    // narrower: on the old ASCII key every non-Latin name shared the empty key and the identity rule
+    // refused all of them by accident.
+    .normalize("NFD")
+    // MARKS AND INVISIBLE CHARACTERS BOTH COME OUT, and the second half is a hole the first left. A
+    // soft hyphen (U+00AD) or a zero-width space (U+200B) inside a name is category `Cf`, not `Mn`, so
+    // dropping only the marks left it in the string - and the split below turns it into a token
+    // boundary instead of removing it, so `Jo<U+00AD>sé` keyed as two tokens and read as a second
+    // reviewer beside the author it is. A character a fold can drop exactly as it drops a mark is a
+    // missing case, not an information limit: the string says who it is and the key has to hear it.
+    // THE FILLER CHARACTERS COME OUT TOO (row 4366). U+3164 HANGUL FILLER, U+115F HANGUL CHOSEONG
+    // FILLER and U+2800 BRAILLE PATTERN BLANK are not marks and not `Cf`, so the two classes above left
+    // them in the string and the split turned each into a token boundary - the same hole one alphabet
+    // over, and each of them lands an author's own name as a second signature. They are listed by code
+    // point rather than by class because each is the only member of its category that renders as
+    // nothing: a wider class would swallow letters that carry meaning.
+    .replace(/[\p{M}\p{Cf}\u3164\u115F\u2800]+/gu, "")
+    .normalize("NFKC")
     .toLowerCase()
     // A parenthetical is a note about the line - the gate reads one as a reservation on a signature
     // and as the reason on a refusal - and it is not part of the name. `gate fixture (second)` is the
     // author with a note beside it, and `lane-a (second line)` and `lane-a` are one lane with two
     // notes, so the note comes out of the key rather than into it.
     .replace(/\([^()]*\)/g, " ")
-    .split(/[^a-z0-9]+/)
+    // Letters and digits in any script, not `a-z0-9` (row 4359). A lane may be named in a script this
+    // file has never seen: with an ASCII class an Arabic, Greek or accented name splits into no tokens
+    // at all, so every such name shares the empty key - two lanes read as one, or a name read as no
+    // name. `\p{L}` and `\p{N}` are the same rule the ASCII class was reaching for, said in the
+    // alphabet the repository actually carries.
+    .split(/[^\p{L}\p{N}]+/u)
     .filter((token) => token && token !== "and")
     .join(" ");
 
