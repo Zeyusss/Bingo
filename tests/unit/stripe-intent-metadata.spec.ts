@@ -10,9 +10,14 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    orders: { findMany: jest.fn(), findFirst: jest.fn(), create: jest.fn() },
+    orders: { findMany: jest.fn(), findFirst: jest.fn(), create: jest.fn(), updateMany: jest.fn() },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     notifications: { create: jest.fn() },
+    // The completion path asks whether the session has reservation rows at all before it treats a
+    // short balance as short. This suite is about the guard in front of that path, so the arm below
+    // answers "no rows" - the pre-table session that completes the way it always did - and the one
+    // case that reaches completion says so rather than leaving the mock undefined.
+    stock_reservations: { count: jest.fn(), findMany: jest.fn() },
   },
 }));
 
@@ -94,6 +99,63 @@ describe("payment_intent.succeeded metadata guard", () => {
     const notice = db.notifications.create.mock.calls[0][0].data;
     expect(notice.receiverId).toBe("admin-1");
     expect(notice.message).toContain("pi_1");
+  });
+
+  // Row 4236. The guard above required the metadata and never the intent's own id, so a signed event
+  // carrying metadata and no id completed the session's orders as Paid with `paymentIntentId: null`:
+  // money recorded as received with nothing saying which payment received it. The two cases below are
+  // the pair the row asks for, and the second one is the one that matters - a case asserting only the
+  // happy path would be green on the arm this cut did not change.
+  it("refuses a paid event whose object carries no id, and moves nothing", async () => {
+    webhooks.constructEvent.mockReturnValue({
+      id: "evt_9",
+      type: "payment_intent.succeeded",
+      data: { object: { metadata: { sessionId: "session-1", userId: "user-1" } } },
+    });
+    const res = makeRes();
+    await createOrder(
+      { headers: { "stripe-signature": "sig" }, rawBody: Buffer.from("{}") } as any,
+      res,
+      jest.fn(),
+    );
+
+    // Nothing was read and nothing was completed: the money is the provider's and no order moved.
+    expect(db.orders.findMany).not.toHaveBeenCalled();
+    expect(completeOrders).not.toHaveBeenCalled();
+    // Acknowledged, so Stripe stops retrying, and flagged where a person will look.
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_9", "needs-reconciliation", "EX", 86400);
+    const notice = db.notifications.create.mock.calls[0][0].data;
+    expect(notice.title).toBe("Paid intent with no id");
+    expect(notice.message).toContain("evt_9");
+    // A payment with no id cannot name itself, so the sentence must not read "Payment undefined".
+    expect(notice.message).not.toContain("undefined");
+  });
+
+  it("still marks and stores the payment id on a body that carries one", async () => {
+    const pending = {
+      id: "o1",
+      sessionId: "session-1",
+      status: "pending_payment",
+      paymentIntentId: null,
+      refundStatus: null,
+      total: 251,
+      items: [],
+      shop: null,
+    };
+    db.orders.findMany.mockResolvedValue([pending]);
+    db.users.findUnique.mockResolvedValue({ id: "user-1", name: "Nour", email: "nour@example.com" });
+    db.stock_reservations.count.mockResolvedValue(0);
+    db.stock_reservations.findMany.mockResolvedValue([]);
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+    completeOrders.mockImplementation(async (candidates: any[]) => candidates ?? []);
+
+    const { res } = await run({ sessionId: "session-1", userId: "user-1" });
+
+    expect(completeOrders).toHaveBeenCalledTimes(1);
+    const [, , update] = completeOrders.mock.calls[0];
+    expect(update).toEqual(expect.objectContaining({ status: "Paid", paymentIntentId: "pi_1" }));
+    expect(res.status).toHaveBeenCalledWith(200);
   });
 
   it("still processes a normal intent with both values", async () => {

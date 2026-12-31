@@ -1055,20 +1055,39 @@ export const createOrder = async (
       // retrying either - a 500 would just have Stripe redeliver for days.
       // So neither is allowed to reach a query: the payment is flagged for
       // reconciliation and acknowledged.
-      if (!sessionId || !userId) {
-        const missing = [!sessionId && "sessionId", !userId && "userId"]
+      //
+      // The intent's own id is the third thing this handler cannot do without (row 4236), and it was
+      // the one that could arrive empty: it is what every later read, refund and reconciliation asks
+      // for, and the completion stamps it as `paymentIntentId`. A signed event carrying metadata and
+      // no id completed the session's orders as Paid with a null payment intent id, so the money was
+      // recorded as received with nothing saying which payment received it, and a refund on that
+      // order falls to the no-provider arm as if the order had been cash. Measured before this
+      // guard: two orders completed Paid with a null intent from one event that named no payment.
+      //
+      // The old wrong code is described in words on purpose: a text scan over this tree reads a
+      // field-and-null literal as a write that drops the pointer, and cannot tell a comment from a
+      // statement, so quoting it here would make the comment the defect
+      // (cleanup-abandoned-callers.spec.ts).
+      const intentId = typeof paymentIntent.id === "string" ? paymentIntent.id.trim() : "";
+      if (!sessionId || !userId || !intentId) {
+        const missing = [!sessionId && "sessionId", !userId && "userId", !intentId && "id"]
           .filter(Boolean)
           .join(" and ");
+        // A payment with no id cannot name itself, so the sentences below name the event instead of
+        // printing "Payment undefined" into a log somebody reads during an incident.
+        const payment = intentId ? `Payment ${intentId}` : `The payment intent in event ${event.id}`;
         logger.error(
-          `payment_intent.succeeded ${paymentIntent.id} carries no ${missing} in its metadata; no orders were touched. Money taken with no order - needs reconciliation.`
+          `${payment} carries no ${missing}${intentId ? " in its metadata" : ""}; no orders were touched. Money taken with no order - needs reconciliation.`
         );
         try {
           const adminUser = await adminRecipient(logger);
           if (adminUser) {
             await prisma.notifications.create({
               data: {
-                title: "Paid intent with no checkout session",
-                message: `Payment ${paymentIntent.id} succeeded but its metadata has no ${missing}, so no order could be matched to it. Refund or resolve manually.`,
+                title: intentId ? "Paid intent with no checkout session" : "Paid intent with no id",
+                message: intentId
+                  ? `Payment ${intentId} succeeded but its metadata has no ${missing}, so no order could be matched to it. Refund or resolve manually.`
+                  : `A payment intent succeeded in event ${event.id} and carries no id of its own${sessionId ? ` (session ${sessionId})` : ""}, so no payment record could be matched to an order. Refund or resolve manually.`,
                 creatorId: adminUser.id,
                 receiverId: adminUser.id,
                 redirect_link: `/dashboard/orders`,
@@ -1077,7 +1096,7 @@ export const createOrder = async (
           }
         } catch (notifyError) {
           logger.error(
-            `Failed to flag paid intent ${paymentIntent.id} with missing ${missing}: ${(notifyError as Error)?.message}`
+            `Failed to flag ${payment} with missing ${missing}: ${(notifyError as Error)?.message}`
           );
         }
         await redis.set(`stripe-event:${event.id}`, 'needs-reconciliation', 'EX', 86400);
@@ -1088,15 +1107,15 @@ export const createOrder = async (
         try {
           await recordReconciliation({
             eventId: event.id,
-            intentId: paymentIntent.id,
+            intentId: intentId || null,
             sessionId: sessionId ?? null,
-            kind: `paid intent with no ${missing} in its metadata`,
+            kind: intentId ? `paid intent with no ${missing} in its metadata` : "paid intent with no id",
             amountMinor:
               Number((paymentIntent as any).amount_received ?? (paymentIntent as any).amount ?? 0) || null,
           });
         } catch (queueError) {
           logger.error(
-            `Could not queue payment ${paymentIntent.id} for reconciliation: ${(queueError as Error)?.message}`
+            `Could not queue ${payment} for reconciliation: ${(queueError as Error)?.message}`
           );
         }
         return res.status(200).json({ received: true });
@@ -2102,7 +2121,7 @@ export const createOrder = async (
             user,
             {
               status: "Paid",
-              paymentIntentId: paymentIntent.id,
+              paymentIntentId: intentId,
               // The order never recorded how it was paid: checkout leaves the
               // field empty and this was the first place that knew. Without it
               // a paid card order shows a blank method in every list, and the
