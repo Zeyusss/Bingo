@@ -898,6 +898,7 @@ if (unresolvedBases.length > 0) {
   );
 }
 
+
 // A `for:` this cannot read is still not the same as no `for:` - the absent field means `for: diff`,
 // and reading an unknown word as that default is how a refusal about a subject becomes a refusal
 // about content that has since moved. What the value does is narrower than it used to be, and it
@@ -1590,6 +1591,44 @@ if (patchOnly.length > 0) {
         `\nThe diff being merged has patch-id ${computed}. A patch-id names the change itself, so this line is about a different change - the one it signed has moved, or it was written for another cut.`
     );
   }
+}
+
+// The same distinction for the head, which this file had only for the base until row
+// todo-01MB4AE96J9FPWJND1BYJJBEWD. A `head <sha>, base <sha>` line whose head is not in this clone
+// reached `sameChange`, which answers `one of the two diffs could not be read`, and the run failed
+// with "the diff being merged is not the diff this verdict names" - a finding about content for a
+// range it never read. Measured on a fixture before this existed: the headline said the diff was not
+// the one signed, and only the trailing clause admitted that neither could be read. Twice in one
+// night a lane read that as its cut being wrong, which is why the message matters more than the
+// mechanism here.
+//
+// Only a line carrying both a full head and a full base is stopped: a head alone has no diff to
+// replay and keeps the answer it has (it stops as a head with no base), and a base alone is refused
+// by name above, so a partial line is never turned into an unreadable one. Signatures only, not
+// refusals: a refusal blocks whatever it names and is cleared by a supersession line, so stopping the
+// whole run for a refusal that names a head the force-push removed would take away the mechanism that
+// clears it. The absence is read with `cat-file -e`, the way the base's is, so a shallow clone and a
+// deleted head are one finding - and it is a finding about this checkout, not about the cut.
+const unresolvedHeads = verdicts.flatMap((review) => {
+  const range = signedRangeOf(review);
+  if (!range || !isFullSha(range.head) || !isFullSha(range.base)) return [];
+  // A line naming the head being merged is admitted by that name, and a run whose own head is absent
+  // is a broken invocation with its own answer; this stop is about the older head a line names when
+  // the branch has moved, which is the state a lane meets mid-cut.
+  if (range.head === head) return [];
+  try {
+    execFileSync("git", ["cat-file", "-e", `${range.head}^{commit}`], { stdio: ["ignore", "pipe", "ignore"] });
+    return [];
+  } catch {
+    return [{ reviewer: review.reviewer, sha: range.head }];
+  }
+});
+if (unresolvedHeads.length > 0) {
+  stop(
+    "a verdict line names a head this checkout does not have",
+    unresolvedHeads.map((entry) => `Line: ${entry.reviewer}: head ${entry.sha}`).join("\n") +
+      "\nThe head names no commit in this clone, so the diff the line signed cannot be replayed and this gate cannot check the line. Fetch the commit, or re-sign against a head the pull request can see; where the head was force-pushed away, the patch-id alone names the content and no commit. This is not a finding about the cut: the content may be exactly what was reviewed."
+  );
 }
 
 // A line whose diff the gate could reconstruct has an answer, and that answer is worth more than

@@ -101,8 +101,11 @@ added to a signed cut moved the head and the tree and left the change exactly as
 reads `git diff <base>..<head>` from the two commits the line names, so a head that only gained a
 commit still replays - that is #2998 - but a head removed by a force-push cannot be read at all, and
 equal content does not help because the gate never reaches the comparison. A line naming a deleted
-head fails with "names neither the head nor its tree, and no range whose content matches", and the
-same line with a base the checkout does not hold is stopped outright.
+head **with its base** is stopped outright - "a verdict line names a head this checkout does not have" -
+which says the range could not be read rather than that its content differs, and the same line with a
+base the checkout does not hold stops with the base's own sentence. A **head-only** line naming a
+deleted head has no range to replay and fails "the verdict names neither the head nor its tree, and no
+range whose content matches".
 
 **So choose by what the branch will do, not by preference.** Where the head may be force-pushed or
 deleted, name the **patch-id alone**: it names content and no commit, so it survives any rework - the
