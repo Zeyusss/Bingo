@@ -248,6 +248,20 @@ export const refundNotRecordedLine = (fact: {
             // production; arms for them were copy the app could not print, driven only by a spec.
             // The state that refused the write travels on `refusedStatus`, which the reason below
             // reads.
+            //
+            // `"failed"` is a fourth value and it is deliberately absent. It exists on the event -
+            // `refund_record_refused` with reason `settled_marker_unexplained` writes it - and it
+            // never reaches this line, because that reason composes its own subject instead of
+            // reading `where`: on a failed refund the figure the event carries is the excess the
+            // order is wrong by, not the refund's amount, so "a refund of X" would be the wrong
+            // sentence. An arm here would be a value no sentence reads - and because `where` is
+            // computed eagerly it would not even be unreachable, just thrown away, which is worse.
+            //
+            // What would make it reachable again is a reason that reads `where` and is paired with
+            // `"failed"`. None exists today and the writer's type cannot produce one, since it is
+            // `"refunded" | "pending" | "manual" | null`. If one ever appears, the fallback below is
+            // the honest answer for it - it says the provider's answer is not on the order rather
+            // than inventing one - and the fix belongs in that reason's sentence.
             `The payment provider's answer for ${money} is not on this order`;
   // `settled_elsewhere` is the answer for three states, so the sentence names the one that refused:
   // "it is already marked refunded" is true of `refunded` whether or not a settled figure was
@@ -297,6 +311,23 @@ export const refundNotRecordedLine = (fact: {
           ? "Settle that payout rather than writing a second record."
           : "Nothing here to write.";
     return `${where}. This order is not the record: ${why}. ${next}`;
+  }
+  if (fact.reason === "settled_marker_unexplained") {
+    // Row 4394. The provider's refund failed after this order counted it as settled, and no entry on
+    // the order names that refund - so the settled figure is too high by this amount and nothing in
+    // the code can take it off, because a release has to name the entry it releases.
+    //
+    // The sentence does not reuse `where`, and it makes no claim about the REFUND's size: the figure
+    // on this event is the excess - the settled money no entry explains - and on a failed refund that
+    // is not the refund's amount. Saying "a refund of 100.00" would be right about what to take off
+    // and wrong about the refund, which is the defect this row exists to stop one layer up. So the
+    // amount is named once, as the money counted that nothing explains, and the action takes that
+    // amount off the figure.
+    const counted =
+      fact.amountMinor === null
+        ? "counts money as settled that no entry on it names"
+        : `counts ${formatEgp(fact.amountMinor / 100)} as settled that no entry on it names`;
+    return `A refund failed at the payment provider, and this order ${counted}, so nothing here can take it off. Take that amount off this order's settled figure from the payment record.`;
   }
   if (fact.reason === "unidentified_movement") {
     // The provider sent the money back and this order counts movements of that amount with no refund

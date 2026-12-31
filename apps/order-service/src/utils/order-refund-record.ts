@@ -2189,3 +2189,95 @@ export const settledRefundRecord = (
     refundSettledBaseMinor: 0,
   };
 };
+
+/**
+ * Row 4394. The release arm's terminal guard: no order's entries name the refund that failed, so
+ * nothing here can take the money off any marker - and until this function existed the only trace
+ * was the warning the webhook logs.
+ *
+ * The fact it records is about the ORDER, not about this refund's apportionment: the order found by
+ * the payment counts settled money its own entries do not explain. That is the difference between a
+ * row somebody acts on and a false row in a family whose whole value is that its rows are true, so
+ * the event is written only where the figure exceeds what the entries account for. An order whose
+ * books balance gets nothing; a payment no order carries gets nothing and keeps the warning, because
+ * "no order at all" is a different fact and a different row.
+ *
+ * Not a queue row on purpose: the admin order screen already renders this family and already keys
+ * its sentence on `reason`, and the person who has to act is already on this order's page. A queue
+ * row would need a selector, a page, an ordering rule among the reconciliation rows and a second
+ * place to keep in sync.
+ *
+ * The payload carries no candidates. Candidates exist for `unidentified_movement` because the person
+ * is choosing between entries that exist; here the fact is that no entry names this refund, so an
+ * empty list under a sentence that says nothing was found would only be noise.
+ *
+ * The refund's own amount is NOT an input. The figure the event carries is the excess - settled less
+ * what the entries explain - which this function computes from the row; a parameter for the refund's
+ * amount would be a figure handed in and never read, which is the shape this row has already removed
+ * once (row 4394's dead `where` arm). A caller that wants the refund named has `refundId`.
+ *
+ * The figure is the row's whole unexplained excess, not this refund's share of it: on an order with
+ * two unexplained amounts it is their sum, and this event is about one refund. That is why the
+ * sentence may not claim a refund's size, and it is why the amount cannot come back as a parameter.
+ */
+export const recordSettledMarkerUnexplained = async (
+  db: any,
+  input: {
+    refundId: string;
+    paymentIntentId: string | null;
+    at?: Date;
+  },
+): Promise<boolean> => {
+  const paymentIntentId = typeof input.paymentIntentId === "string" ? input.paymentIntentId.trim() : "";
+  if (!paymentIntentId) return false;
+  const order = await db.orders.findFirst({
+    where: { paymentIntentId },
+    select: { id: true, refundSettledMinor: true, refundSettledMovements: true },
+    // A payment can carry more than one order; the first by id is the one this row is about, and
+    // picking it deterministically keeps a redelivery on the same row rather than a different one.
+    orderBy: { id: "asc" },
+  });
+  if (!order) return false;
+  const settledMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
+  const movements = Array.isArray(order.refundSettledMovements) ? order.refundSettledMovements : [];
+  const explainedMinor = movements.reduce(
+    (sum: number, entry: any) => sum + Math.max(0, Math.round(Number(entry?.landedMinor ?? 0))),
+    0,
+  );
+  // The figure its entries account for is the whole of what this order can show. A settled figure
+  // at or below it is a book that agrees with itself, and writing here would put a row in front of a
+  // person about money that is already accounted for.
+  if (settledMinor <= explainedMinor) return false;
+  // The figure the event carries is the EXCESS, not the refund's own amount: the sentence tells a
+  // person to take "that amount" off the order's settled figure, and the amount the order is wrong
+  // by is what its entries cannot explain. Carrying the refund's amount here would have them remove
+  // more than the error on a screen whose whole job is the number - in the fixture below, 30 000 off
+  // a figure that is 10 000 too high leaves it 20 000 under.
+  const excessMinor = settledMinor - explainedMinor;
+  await db.$transaction(async (tx: Prisma.TransactionClient) =>
+    recordOrderEventOnly(tx, {
+      orderId: String(order.id),
+      kind: "refund_record_refused",
+      actorType: "provider",
+      actorId: null,
+      // The refund, not the cause: the key is kind + order + discriminator, so a second unexplained
+      // refund on the same order appends its own row instead of finding this one and adding nothing.
+      discriminator: `stripe:${input.refundId}:settled-marker-unexplained`,
+      at: input.at ?? new Date(),
+      data: {
+        // The excess the guard computed, not the refund's amount. See above.
+        amountMinor: excessMinor,
+        // `failed`, not `refunded`: this arm is reached only when the provider's refund did not go
+        // through, and the outcome values exist because an admin acts differently on each. The
+        // sentence beside this row says the refund failed, and an event whose data said "refunded"
+        // would be the version an admin quotes back when they read the record instead of the words.
+        refundOutcome: "failed",
+        reason: "settled_marker_unexplained",
+        refusedStatus: null,
+        refundId: input.refundId,
+        paymentIntentId,
+      },
+    }),
+  );
+  return true;
+};

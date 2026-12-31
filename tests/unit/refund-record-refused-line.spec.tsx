@@ -261,6 +261,49 @@ describe("the next step does not restate the reason", () => {
   it("does not say the order is marked refunded twice", () => repeats("refunded", /marked refunded/));
 });
 
+describe("a settled figure the order's entries cannot explain", () => {
+  // Row 4394: the provider's refund failed after the order counted it as settled, and no entry on
+  // the order names that refund. The settled figure is too high and nothing in the code can take it
+  // off, because a release has to name the entry it releases.
+  //
+  // The fallback sentence for this family is "write it down from the payment record", and on this row
+  // writing it down RAISES a figure that is already too high - so the arm exists for the action, not
+  // for the wording: the person has to be told to lower the figure.
+  const fact = () => ({
+    amountMinor: 5_000,
+    refundOutcome: "refunded" as string | null,
+    reason: "settled_marker_unexplained",
+    refusedStatus: null,
+  });
+
+  it("names the excess as the money nothing explains, and never as the refund's size", () => {
+    const line = refundNotRecordedLine(fact());
+
+    // The figure on this event is the EXCESS, not the refund's amount - on a failed refund the two
+    // differ, and a sentence calling the excess "a refund of 50.00" would be right about what to take
+    // off and wrong about the refund. So the assertion is that no refund size appears at all, not
+    // only that the number is right.
+    expect(line).toBe(
+      "A refund failed at the payment provider, and this order counts 50.00 EGP as settled that no entry on it names, so nothing here can take it off. Take that amount off this order's settled figure from the payment record.",
+    );
+    expect(line).not.toContain("refund of");
+    expect(line).toContain("Take that amount off this order's settled figure");
+    // The family's fallback would raise a figure that is already too high, and the never-recorded
+    // reading says the money is missing rather than counted.
+    expect(line).not.toContain("Write it down");
+    expect(line).not.toContain("never recorded it");
+  });
+
+  it("reads without a figure, for an event that could not price the refund", () => {
+    const line = refundNotRecordedLine({ ...fact(), amountMinor: null });
+
+    expect(line).toBe(
+      "A refund failed at the payment provider, and this order counts money as settled that no entry on it names, so nothing here can take it off. Take that amount off this order's settled figure from the payment record.",
+    );
+    expect(line).not.toContain("null");
+  });
+});
+
 describe("a movement the release could not identify", () => {
   // The provider sent the money back and this order counts movements of that amount with no refund
   // id on them, so the release refuses rather than guess. The admin is the person who decides, and

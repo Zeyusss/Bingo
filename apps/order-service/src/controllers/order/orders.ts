@@ -109,7 +109,7 @@ import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
 import { couponLimitRefusal, giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
 import { redemptionDedupeKey } from "../../utils/coupon-redemption";
-import { logMovementClaim, settledMarkerFor, settledMinorOf, isBenignRaiseMiss, REFUND_SETTLED_ELSEWHERE } from "../../utils/order-refund-record";
+import { logMovementClaim, recordSettledMarkerUnexplained, settledMarkerFor, settledMinorOf, isBenignRaiseMiss, REFUND_SETTLED_ELSEWHERE } from "../../utils/order-refund-record";
 import { countedMovementClaim } from "@packages/utils/settled-refund-movement";
 import {
   recordReconciliation,
@@ -4554,8 +4554,27 @@ export const createOrder = async (
             where: { refundFailedIds: { has: refundId } },
           });
           if (tombstoned === 0) {
+            // Row 4394: the line below was the only trace this left, and a person had to find the
+            // money by hand. Where the payment's own order counts settled money its entries do not
+            // explain, that is a fact about the order rather than about this refund's apportionment,
+            // so it goes on the order's log too and the admin screen renders it with the action that
+            // lowers the figure. An order whose books balance, or a payment no order carries, gets
+            // nothing: the line stays the whole record there.
+            const recorded = await recordSettledMarkerUnexplained(prisma, {
+              refundId,
+              paymentIntentId: refundPaymentIntentId,
+            }).catch((error: unknown) => {
+              // The log line below is what this arm had before the row existed, so a write that
+              // fails must not take the line with it: the fact still reaches a person either way.
+              logger.error(
+                `Could not record the unexplained settled figure for refund ${refundId} on payment ${refundPaymentIntentId ?? "unknown"}: ${(error as Error)?.message}`,
+              );
+              return false;
+            });
             logger.warning(
-              `Stripe refund ${refundId} on payment ${refundPaymentIntentId ?? "unknown"} is ${refundStatus} at ${amountMinor} minor units, and no order's settled entries name it. The money is counted somewhere this id cannot reach: a person has to find it by the payment and the amount.`,
+              `Stripe refund ${refundId} on payment ${refundPaymentIntentId ?? "unknown"} is ${refundStatus} at ${amountMinor} minor units, and no order's settled entries name it. The money is counted somewhere this id cannot reach: a person has to find it by the payment and the amount.${
+                recorded ? " The order on this payment counts settled money its own entries do not explain, so the refusal is on its log." : ""
+              }`,
             );
           }
         }

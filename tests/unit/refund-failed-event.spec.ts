@@ -126,6 +126,102 @@ beforeEach(() => {
   cache.set.mockResolvedValue("OK");
 });
 
+// Row 4394. The release arm's terminal guard - neither arm could reach the money and no order
+// tombstoned the refund - used to leave a warning and nothing else. The three cases here drive that
+// guard through the webhook arm itself rather than calling the helper, because the claim they check
+// is about when it runs: only when no order's entries name the refund, and only when the order on
+// the payment counts settled money its own entries do not explain.
+describe("the terminal guard, when neither arm could reach the money", () => {
+  const { recordOrderEventOnly } = require("../../apps/order-service/src/utils/order-events");
+
+  // The lowering finds nothing to release: the order names no movement for this refund and holds no
+  // marker for it. That is `nothing_to_release`, which leaves `released` and `unidentified` at zero.
+  const nothingToRelease = () =>
+    db.orders.findUnique.mockResolvedValue({
+      refundSettledMinor: 0,
+      refundSettledIds: [],
+      refundSettledMovements: [],
+      refundFailedIds: [],
+    });
+
+  // The order the payment carries, with a settled figure its entries do not explain.
+  const orderWithAnUnexplainedFigure = () =>
+    db.orders.findFirst.mockResolvedValue({
+      id: "o1",
+      refundSettledMinor: 30_000,
+      refundSettledMovements: [
+        { refundId: null, amountMinor: 20_000, landedMinor: 20_000, paymentIntentId: "pi_1", driftKey: null },
+      ],
+    });
+
+  const refusalEvents = () =>
+    recordOrderEventOnly.mock.calls
+      .map((call: any[]) => call[1])
+      .filter((event: any) => event?.kind === "refund_record_refused");
+
+  it("puts the unexplained figure on the order's log and says so in the line", async () => {
+    nothingToRelease();
+    orderWithAnUnexplainedFigure();
+
+    // The refund's own amount is 15 000 and the excess is 10 000, so a payload that carried the
+    // refund's figure instead of the guard's is visible here rather than hidden by two numbers that
+    // happen to be equal.
+    const res = await deliver("refund.failed", refund({ amount: 15_000, payment_intent: "pi_1" }));
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    const events = refusalEvents();
+    expect(events).toHaveLength(1);
+    expect(events[0].orderId).toBe("o1");
+    expect(events[0].discriminator).toBe("stripe:re_1:settled-marker-unexplained");
+    // The excess, not the refund's amount: 30 000 settled less the 20 000 the entries explain.
+    expect(events[0].data.amountMinor).toBe(10_000);
+    expect(events[0].data.reason).toBe("settled_marker_unexplained");
+    // And the warning still fires, with the clause that says the row was written.
+    const warnings = (logger.warning as jest.Mock).mock.calls.map((call) => String(call[0]));
+    expect(warnings.some((line) => line.includes("no order's settled entries name it"))).toBe(true);
+    expect(warnings.some((line) => line.includes("counts settled money its own entries do not explain"))).toBe(true);
+  });
+
+  it("writes no event when an order's entries already name the refund", async () => {
+    nothingToRelease();
+    orderWithAnUnexplainedFigure();
+    // One order names the refund, so the guard is not reached at all - this arm is only for the
+    // money an id cannot reach.
+    db.orders.findMany.mockResolvedValue([{ id: "o1" }]);
+
+    await deliver("refund.failed", refund({ payment_intent: "pi_1" }));
+
+    expect(refusalEvents()).toHaveLength(0);
+    const warnings = (logger.warning as jest.Mock).mock.calls.map((call) => String(call[0]));
+    expect(warnings.some((line) => line.includes("counts settled money its own entries do not explain"))).toBe(false);
+  });
+
+  it("writes no event when the refund is already tombstoned", async () => {
+    nothingToRelease();
+    orderWithAnUnexplainedFigure();
+    db.orders.count.mockResolvedValue(1);
+
+    await deliver("refund.failed", refund({ payment_intent: "pi_1" }));
+
+    expect(refusalEvents()).toHaveLength(0);
+  });
+
+  it("writes no event when the order's books balance", async () => {
+    nothingToRelease();
+    db.orders.findFirst.mockResolvedValue({
+      id: "o1",
+      refundSettledMinor: 20_000,
+      refundSettledMovements: [
+        { refundId: null, amountMinor: 20_000, landedMinor: 20_000, paymentIntentId: "pi_1", driftKey: null },
+      ],
+    });
+
+    await deliver("refund.failed", refund({ payment_intent: "pi_1" }));
+
+    expect(refusalEvents()).toHaveLength(0);
+  });
+});
+
 describe("a refund the provider reports as failed after it was counted as settled", () => {
   it("takes its money off the order's marker, and says so", async () => {
     db.orders.findUnique.mockResolvedValue({
