@@ -40,7 +40,7 @@ import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
 const { filesAddingARoute } = require("./lib/route-registration-diff.js");
-const { classifyArm, readRecord, summarise } = require("./lib/pre-push-arms.js");
+const { classifyArm, readRecord, summarise, UNRESOLVED_HEAD } = require("./lib/pre-push-arms.js");
 
 const say = (line) => process.stderr.write(`pre-push: ${line}\n`);
 
@@ -76,7 +76,12 @@ if (mergeBase.status !== 0 || !mergeBase.stdout.trim()) {
 }
 const base = mergeBase.stdout.trim();
 const headRev = git("rev-parse", "HEAD");
-const head = headRev.status === 0 ? headRev.stdout.trim() : null;
+// The sentinel rather than `null` when the read fails: a falsy head made the classifier skip its head
+// comparison and report the arm `checked` over a record that may have been for another commit (row
+// 4335). The base above is already required of this file - it exits when `merge-base` fails - so the
+// head was the one field this caller could still be silent about. See `UNRESOLVED_HEAD` in
+// `scripts/lib/pre-push-arms.js` for why the caller passes a value rather than refusing the push.
+const head = headRev.status === 0 && headRev.stdout.trim() ? headRev.stdout.trim() : UNRESOLVED_HEAD;
 
 // The admin write canary, met before the push.
 //

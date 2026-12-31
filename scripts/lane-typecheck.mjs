@@ -45,7 +45,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
-const { classifyArm, readRecord, summarise } = require("./lib/pre-push-arms.js");
+const { classifyArm, readRecord, summarise, UNRESOLVED_HEAD } = require("./lib/pre-push-arms.js");
 
 const say = (line) => process.stderr.write(`lane-typecheck: ${line}\n`);
 
@@ -60,7 +60,10 @@ if (mergeBase.status !== 0 || !mergeBase.stdout.trim()) {
   process.exit(2);
 }
 const base = mergeBase.stdout.trim();
-const head = git("rev-parse", "HEAD").stdout.trim();
+// `rev-parse` prints nothing when it fails, and an empty head made the classifier skip its head
+// comparison and report an arm `checked` over a record for any commit (row 4335). The sentinel is a
+// value the comparison cannot skip.
+const head = String(git("rev-parse", "HEAD").stdout ?? "").trim() || UNRESOLVED_HEAD;
 const scratch = mkdtempSync(join(tmpdir(), "lane-typecheck-"));
 const specsEvidence = join(scratch, "specs-compiled.json");
 const appsEvidence = join(scratch, "apps-compiled.json");

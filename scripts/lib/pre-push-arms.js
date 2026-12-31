@@ -85,6 +85,22 @@ const skipDetail = (gate, record) => {
   return "no changed path under apps/ or packages/";
 };
 
+// The caller's own head, when it could not be read. A sentinel rather than `null`, because a falsy
+// head was the hole row 4335 was filed on: the comparison below used to read `if (head && ...)`, so a
+// run that could not name its own head skipped it and the arm came out `checked` over a record that
+// may have been for another commit - the record's head was required by row 4334 and the caller's was
+// not. A value the comparison cannot skip is the fix: the caller passes this instead of `null`, and
+// `classifyArm` refuses it before it compares anything.
+//
+// The row's other shape - a stated refusal in the caller, exiting on a failed `rev-parse` - was not
+// taken. One place decides what an (exit code, evidence) pair means, and a caller that exits on its
+// own read is a second place deciding it; it is also the block-on-its-environment shape this hook's
+// callers rule out elsewhere. What the caller owes this module is what it read, and "it could not
+// read its own head" is a value it can pass. The hook then refuses the push on it, which is exactly
+// what row 4334 already accepted for a record with no head: the alternative is a comparison that
+// skips, and a skip is the defect.
+const UNRESOLVED_HEAD = "unresolved-head";
+
 /**
  * Classify one arm.
  *
@@ -107,12 +123,24 @@ const classifyArm = ({ gate, status, record, base, head }) => {
   if (base && record.base !== base) {
     return { state: "unclassified", why: `its evidence is for ${record.base ?? "no base"}, not ${base}` };
   }
-  // The head is required whenever the caller knows it, exactly as the base is. It was optional here
-  // until row 4334, and the optional field was the one that says which commit was measured: a record
-  // that stopped carrying a head was classified against the base alone, and a base cannot tell a run
-  // of this diff from a run of a neighbouring one. `typecheck-changed-apps.js` can write `head: null`
-  // when its own `rev-parse HEAD` fails, which is how a headless record reaches this reader at all.
-  if (head && record.head !== head) {
+  // The head is required of the record and of the caller, and neither side can be silent about it.
+  // Row 4334 made it required of the record: the optional field was the one that says which commit
+  // was measured, so a record that stopped carrying a head was classified against the base alone, and
+  // a base cannot tell a run of this diff from a run of a neighbouring one. `typecheck-changed-apps.js`
+  // can write `head: null` when its own `rev-parse HEAD` fails, which is how a headless record reaches
+  // this reader at all.
+  //
+  // Row 4335 is the same hole on the caller's side: the comparison read `if (head && ...)`, so a
+  // caller whose own head read failed skipped it and the arm was classified `checked` with neither
+  // side naming a commit. Both callers now pass `UNRESOLVED_HEAD` instead of a falsy value, and this
+  // guard refuses it before the comparison - so the head check cannot be skipped, only answered.
+  if (!head || head === UNRESOLVED_HEAD) {
+    return {
+      state: "unclassified",
+      why: "this run could not read its own head, so its evidence cannot be tied to a commit",
+    };
+  }
+  if (record.head !== head) {
     return {
       state: "unclassified",
       why: record.head
@@ -147,4 +175,4 @@ const summarise = (arm) => {
   }
 };
 
-module.exports = { classifyArm, readRecord, summarise, describe, skipDetail, RECORDS };
+module.exports = { classifyArm, readRecord, summarise, describe, skipDetail, RECORDS, UNRESOLVED_HEAD };

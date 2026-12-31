@@ -594,6 +594,9 @@
   "scripts/jest-syntactic-transform.js": [
     "tests/unit/node-version-guard.spec.ts"
   ],
+  "scripts/lane-typecheck.mjs": [
+    "tests/unit/pre-push-hook-arms.spec.ts"
+  ],
   "scripts/lib/create-admin.js": [
     "tests/unit/email-normalisation.spec.ts"
   ],
@@ -621,6 +624,9 @@
   ],
   "scripts/pr-verdict-gate.mjs": [
     "tests/unit/pr-verdict-base.spec.ts"
+  ],
+  "scripts/pre-push-spec-check.mjs": [
+    "tests/unit/pre-push-hook-arms.spec.ts"
   ],
   "scripts/prisma-schema-stamp.js": [
     "tests/unit/prisma-client-schema-stamp.spec.ts"
