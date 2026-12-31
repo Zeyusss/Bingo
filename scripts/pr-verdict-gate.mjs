@@ -19,7 +19,8 @@
 // code does. A verdict naming the head's tree matches too: `git rev-parse <head>^{tree}`
 // is the tree, and a reviewer who quotes it is naming the same thing.
 //
-// A third field, `patch-id`, is on the line and is not an identity a verdict can be admitted on:
+// A third field, `patch-id`, is on the line, and a line carrying the id this gate computes is
+// admitted on it:
 //
 //   Reviewed-by: <agent or name>, patch-id <40 hex>
 //
@@ -96,14 +97,15 @@
 //   - `patch-id <id>` alone, where the head may be force-pushed or deleted. It is the only field
 //     that survives a new head over the same change, and the only one that still means something
 //     after the old head is unreachable.
-//   - `head <sha>, base <sha>` (or `range <base>..<head>`), where the head will only gain commits or
-//     the old head stays reachable. A head naming the head being merged is admitted with or without a
-//     base. A head-only line naming an older commit OF THIS PULL, with no base, stops the run (exit
-//     2, "a verdict line names a head and no base"): the gate can see the commit and cannot
-//     reconstruct the diff the line signed. A head-only line naming a sha that is not in this cut at
-//     all fails (exit 1, "names neither the head nor its tree"). Both cases are measured, and the two
-//     codes are different instructions: exit 2 is a run that could not establish something, exit 1 is
-//     a line that does not name this cut.
+//   - `head <sha>, base <sha>` (or `head <sha>, range <base>..<head>`), where the head will
+//     only gain commits or the old head stays reachable. A head naming the head being merged is
+//     admitted with or without a base. A head-only line naming an older commit OF THIS PULL,
+//     with no base, stops the run (exit 2, "a verdict line names a head and no base"): the gate
+//     can see the commit and cannot reconstruct the diff the line signed. A head-only line
+//     naming a sha that is not in this cut at all fails (exit 1, "names neither the head nor
+//     its tree"). Both cases are measured, and the two codes are different instructions: exit 2
+//     is a run that could not establish something, exit 1 is a line that does not name this
+//     cut.
 //   - A tree on its own is admitted when it names the head's tree, and it is the weakest of the
 //     four: it says which content was read and not which base it was read against, and it stops
 //     meaning anything the moment the content changes. Do not write it alone on a cut that may move.
@@ -465,7 +467,9 @@ const diffParts = (from, to) => {
  * Four questions, in this order, and the patch-id is not one of them. A patch-id hashes the paths
  * and the changed lines and drops the hunk header, so two insertions in different functions of one
  * file are one id - the header measures it - and an id that matches is therefore not evidence that
- * anybody read this diff. The id is recorded in the message and never compared.
+ * anybody read this diff. The id is compared on its own, as the header says, and that comparison is
+ * the weaker of the two identities: it is what a line gets when it names no range, and this function
+ * is what a line gets when it names one.
  */
 const sameChange = (signedBase, signedHead, landingBase, landingHead) => {
   const signed = diffParts(signedBase, signedHead);
@@ -1156,6 +1160,46 @@ if (contradictoryTrees.length > 0) {
   );
 }
 
+// A line that named a commit which is not the head being merged, and carried no base and no range, is
+// the line a re-parent drops: the gate has nothing to replay for it, and the sha it names is the one
+// the replay moved. The refusal names it rather than leaving the lane to work out why its signature
+// vanished - "fewer signatures than this cut requires" is true of a line that fell for this reason and
+// of one that fell for any other, and a lane that re-signs the same way meets the same red. The
+// document already states the cost (docs/WORKFLOW.md, "What a verdict line carries"); this is the
+// instrument saying it at the moment it applies (row 4336).
+const namedAHeadThatMoved = () =>
+  verdicts.filter((review) => {
+    const fields = review.fields ?? [];
+    if (fields.some((field) => field.field === "range" || field.field === "base" || field.field === "merge-base")) {
+      return false;
+    }
+    const headField = fieldOf(review, "head");
+    const treeField = fieldOf(review, "tree");
+    const named = headField ? headField.sha : treeField ? treeField.sha : "";
+    if (!named) return false;
+    const patchField = fieldOf(review, "patch-id");
+    if (patchField && cutPatchId() && patchField.sha === cutPatchId()) return false;
+    return !namesHead(named) && !namesHeadTree(named);
+  });
+
+/** The sentence a lane needs when its line fell for that reason, or "" when none did. */
+const movedHeadSentence = () => {
+  const moved = namedAHeadThatMoved();
+  if (moved.length === 0) return "";
+  return (
+    "\nThese line(s) named a commit that is not the head being merged, and no base or range, so there is no diff for the gate to replay: " +
+    moved
+      .map((review) => {
+        const field = fieldOf(review, "head") ?? fieldOf(review, "tree");
+        return `${review.reviewer} (${field.field} ${field.sha}, against head ${head})`;
+      })
+      .join("; ") +
+    `. If this cut was re-parented, that commit is the head it had before the replay and the change is the same - re-sign at ${head}` +
+    (cutPatchId() ? `, or name the patch-id ${cutPatchId()} alone, which survives a re-parent because the gate computes it from the merge base` : "") +
+    ". A line that names the head and its base as two fields - `head <sha>, base <sha>` - is admitted on the diff the gate replays, so it survives the next move too."
+  );
+};
+
 const matching = [];
 const landingBase = cutPatchId() ? patchIdRange.split("..")[0] : "";
 for (const review of verdicts) {
@@ -1283,7 +1327,8 @@ if (matching.length > 0 && matching.length < requiredSignatures) {
     "fewer signatures than this cut requires",
     `Matching: ${matching.map((v) => `${v.reviewer} (${v.field} ${v.sha})`).join(", ")}` +
       `\nThis cut was checked with --require-signatures ${requiredSignatures} and the body carries ${matching.length} distinct reviewer(s).` +
-      "\nA money cut needs the lanes it is supposed to have rather than any one verdict line: the count is declared by the caller, because nothing in the tree decides which cuts are money cuts."
+      "\nA money cut needs the lanes it is supposed to have rather than any one verdict line: the count is declared by the caller, because nothing in the tree decides which cuts are money cuts." +
+      movedHeadSentence()
   );
 }
 
@@ -1309,7 +1354,7 @@ if (stale.length > 0) {
       "a verdict line names a head and no base, so the signed diff cannot be reconstructed",
       unreadable.map((entry) => `Verdict: ${entry.field} ${entry.sha} (${entry.reviewer})`).join("\n") +
         (patchIdProblem ? `\n${patchIdProblem}.` : "") +
-        "\nThe parent of a commit is the change of that one commit, and the merge base moves whenever the branch it is measured against moves, so neither can stand in for the base a reviewer read. A signature this gate cannot reconstruct is one it cannot check, and it refuses rather than compare two trees the line did not name. Re-sign with the base named: `Reviewed-by: <name>, head <sha>, base <sha>` or `range <base>..<head>`."
+        "\nThe parent of a commit is the change of that one commit, and the merge base moves whenever the branch it is measured against moves, so neither can stand in for the base a reviewer read. A signature this gate cannot reconstruct is one it cannot check, and it refuses rather than compare two trees the line did not name. Re-sign with the base named: `Reviewed-by: <name>, head <sha>, base <sha>`."
     );
   }
 if (stale.length > 0 && !landingBase) {
@@ -1400,6 +1445,7 @@ fail(
   verdicts.map((v) => `Verdict: ${v.reviewer}: ${v.fields.map((f) => `${f.field} ${f.sha}`).join(", ")}`).join("\n") +
     `\nHead: ${head}${headTree ? ` (tree ${headTree})` : " (its tree was not given, so a verdict naming a tree could not match)"}` +
     `\nNone of those shas is the head, the head's tree, or one of the ${commits.length} commit(s) this pull request would merge.` +
-    "\nA patch-id on the line is recorded and not compared, so it cannot admit a verdict. The form that survives a replay names the head and the base together: `head <sha>, base <sha>` is accepted when the diff it names matches the diff being merged - same files, then the changed lines of each file in order - so it stays valid when master moves under it." +
-    (base ? "" : " Pass --base so a range can be compared.")
+    "\nA patch-id on the line is compared, not recorded: a line whose id is the one this gate computes is admitted on it. The form that survives a replay names the head and the base together: `head <sha>, base <sha>` is accepted when the diff it names matches the diff being merged - same files, then the changed lines of each file in order - so it stays valid when master moves under it." +
+    (base ? "" : " Pass --base so a range can be compared.") +
+      movedHeadSentence()
 );

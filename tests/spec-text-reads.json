@@ -632,7 +632,8 @@
     "tests/unit/pr-verdict-base.spec.ts"
   ],
   "scripts/pr-verdict-gate.mjs": [
-    "tests/unit/pr-verdict-base.spec.ts"
+    "tests/unit/pr-verdict-base.spec.ts",
+    "tests/unit/pr-verdict-refusal.spec.ts"
   ],
   "scripts/pre-push-spec-check.mjs": [
     "tests/unit/pre-push-hook-arms.spec.ts"

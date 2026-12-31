@@ -505,3 +505,271 @@ describe("the verdict gate and a refusal", () => {
     expect(result.stderr).toContain("a verdict line carries `for:`");
   });
 });
+
+const reparented = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "verdict-reparent-"));
+  git(dir, ["init", "-q"]);
+  git(dir, ["config", "user.email", "gate@example.test"]);
+  git(dir, ["config", "user.name", "gate"]);
+  fs.writeFileSync(path.join(dir, "a.txt"), "a\n");
+  git(dir, ["add", "."]);
+  git(dir, ["commit", "-qm", "base"]);
+  const base = git(dir, ["rev-parse", "HEAD"]);
+  // The cut, signed where it was cut.
+  git(dir, ["checkout", "-q", "-b", "cut"]);
+  fs.writeFileSync(path.join(dir, "b.txt"), "b\n");
+  git(dir, ["add", "."]);
+  git(dir, ["commit", "-qm", "the cut"]);
+  const signedHead = git(dir, ["rev-parse", "HEAD"]);
+  const signedTree = git(dir, ["rev-parse", "HEAD^{tree}"]);
+  // Another landing moves the branch the cut is measured against, which is the whole of the row.
+  git(dir, ["checkout", "-q", "-b", "moved", base]);
+  fs.writeFileSync(path.join(dir, "c.txt"), "c\n");
+  git(dir, ["add", "."]);
+  git(dir, ["commit", "-qm", "another landing"]);
+  const landingBase = git(dir, ["rev-parse", "HEAD"]);
+  git(dir, ["checkout", "-q", "cut"]);
+  git(dir, ["rebase", "-q", landingBase]);
+  const head = git(dir, ["rev-parse", "HEAD"]);
+  const headTree = git(dir, ["rev-parse", "HEAD^{tree}"]);
+  const patchId = spawnSync("sh", ["-c", `git diff ${landingBase} ${head} | git patch-id --stable | cut -d" " -f1`], {
+    cwd: dir,
+    encoding: "utf8",
+  }).stdout.trim();
+  fs.writeFileSync(path.join(dir, "commits.txt"), `${head}\n`);
+  return { dir, base, landingBase, signedHead, signedTree, head, headTree, patchId };
+};
+
+type RunAt = { dir: string; head: string; headTree: string; landingBase: string };
+
+const runAt = (ctx: RunAt, body: string) => {
+  fs.writeFileSync(path.join(ctx.dir, "body.txt"), body);
+  return spawnSync(
+    process.execPath,
+    [
+      GATE,
+      "--body-file",
+      path.join(ctx.dir, "body.txt"),
+      "--head",
+      ctx.head,
+      "--head-tree",
+      ctx.headTree,
+      "--base",
+      ctx.landingBase,
+      "--commits-file",
+      path.join(ctx.dir, "commits.txt"),
+    ],
+    { cwd: ctx.dir, encoding: "utf8" },
+  );
+};
+
+describe("the verdict gate and a line a re-parent dropped", () => {
+  it("names the line that fell for naming the old head, and says a re-sign is what it needs", () => {
+    // Row 4336's second arm: a re-parent requires a re-sign, and the cost has to be a decision rather
+    // than a surprise. "fewer signatures than this cut requires" is true of a line that fell for this
+    // reason and of one that fell for any other, so the refusal names this one: which head it named,
+    // which head is being merged, and that the fix is to sign at the new one.
+    const ctx = reparented();
+    const result = runAt(
+      ctx,
+      `Reviewed-by: lane-a, head ${ctx.signedHead}\n` +
+        `Reviewed-by: lane-b, patch-id ${ctx.patchId}\n`,
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("fewer signatures than this cut requires");
+    expect(result.stderr).toContain(`lane-a (head ${ctx.signedHead}, against head ${ctx.head})`);
+    expect(result.stderr).toContain(`re-sign at ${ctx.head}`);
+    // And the ways out that do survive a re-parent are named with it, so the lane has somewhere to go.
+    // What each of them is, and that following any one is admitted, is the next case's question.
+    expect(result.stderr).toContain(`patch-id ${ctx.patchId}`);
+  });
+
+  it("admits every way out the sentence names, so a lane that follows it is not refused again", () => {
+    // v2 named `range <base>..<head>` as the shape that survives a re-parent, and the gate refuses a
+    // line carrying only a range - "a review line names only a base or a range" - before anything is
+    // replayed. A sentence that tells a lane to do something the gate refuses costs it another round
+    // trip, which is worse than the silence the sentence replaced, because the lane trusts it. So the
+    // ways the sentence names are driven here and each one has to be admitted: a name in the message
+    // that no line can follow is what this case exists to red on.
+    const ctx = reparented();
+    const refused = runAt(ctx, `Reviewed-by: lane-a, head ${ctx.signedHead}\n`);
+    expect(refused.status).toBe(1);
+    const moved = "named a commit that is not the head being merged";
+    expect(refused.stderr).toContain(moved);
+    // The sentence itself, and only the sentence: the gate prints the accepted forms in its other
+    // refusals too, so a check over the whole stderr passes on words this sentence does not say - which
+    // is how the first version of this case went green over a sentence naming a shape the gate refuses.
+    const sentence = refused.stderr.slice(refused.stderr.indexOf(moved));
+
+    const ways: Array<{ where: string; named: string; line: (reviewer: string) => string }> = [
+      {
+        where: "the head being merged",
+        named: `re-sign at ${ctx.head}`,
+        line: (reviewer) => `Reviewed-by: ${reviewer}, head ${ctx.head}\n`,
+      },
+      {
+        where: "the patch-id alone",
+        named: `patch-id ${ctx.patchId}`,
+        line: (reviewer) => `Reviewed-by: ${reviewer}, patch-id ${ctx.patchId}\n`,
+      },
+      {
+        where: "the head with its base",
+        named: "`head <sha>, base <sha>`",
+        line: (reviewer) => `Reviewed-by: ${reviewer}, head ${ctx.head}, base ${ctx.landingBase}\n`,
+      },
+    ];
+
+    for (const way of ways) {
+      // The sentence names this way out...
+      expect({ where: way.where, named: sentence.includes(way.named) }).toEqual({ where: way.where, named: true });
+      // ...and two reviewers in that shape are what the gate requires by default, so following it lands.
+      const followed = runAt(ctx, way.line("lane-a") + way.line("lane-b"));
+      expect({ where: way.where, status: followed.status, refused: followed.stderr.includes("fewer signatures") }).toEqual({
+        where: way.where,
+        status: 0,
+        refused: false,
+      });
+    }
+
+    // And the shape the sentence must never offer again. A range on its own identifies a comparison
+    // rather than the thing that was read, so it is refused by shape before anything is replayed -
+    // v2's sentence named exactly that, which is the defect this case is for. Two lines, so the
+    // refusal is the shape rule and not a short count.
+    const rangeAlone = runAt(
+      ctx,
+      `Reviewed-by: lane-a, range ${ctx.landingBase}..${ctx.head}\n` +
+        `Reviewed-by: lane-b, range ${ctx.landingBase}..${ctx.head}\n`,
+    );
+    expect(rangeAlone.status).toBe(1);
+    expect(rangeAlone.stderr).toContain("a review line names only a base or a range");
+    expect(sentence).not.toContain("range <base>..<head>");
+  });
+
+  it("leaves the message alone when the line fell for another reason", () => {
+    // The control: two patch-id lines, one of them another change's id. It falls for naming a
+    // different change and not for naming a head that moved, so the sentence above must not appear -
+    // a refusal that tells every lane to re-sign is the noise this exists to avoid.
+    const ctx = reparented();
+    const other = ctx.patchId.replace(/.$/, (last) => (last === "0" ? "1" : "0"));
+    const result = runAt(
+      ctx,
+      `Reviewed-by: lane-a, patch-id ${ctx.patchId}\n` + `Reviewed-by: lane-b, patch-id ${other}\n`,
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("fewer signatures than this cut requires");
+    expect(result.stderr).not.toContain("named a commit that is not the head being merged");
+  });
+});
+
+/** The spellings a message tells a lane to write, as the message writes them. */
+const shapesNamed = (message: string): string[] =>
+  [...message.matchAll(/`([^`]*<[a-z]+>[^`]*)`/g)].map((match) => match[1]);
+
+/** The line a lane would write from one of those spellings, with the fixture's shas in place. */
+const lineFromShape = (
+  shape: string,
+  ctx: { head: string; landingBase: string; patchId: string },
+  reviewer: string,
+): string => {
+  const shas = [ctx.head, ctx.landingBase];
+  let next = 0;
+  const filled = shape.replace(/<(head|base|id|sha|name)>/g, (_whole, name: string) =>
+    name === "head"
+      ? ctx.head
+      : name === "base"
+        ? ctx.landingBase
+        : name === "id"
+          ? ctx.patchId
+          : name === "name"
+            ? reviewer
+            : shas[Math.min(next++, shas.length - 1)],
+  );
+  return `${filled.startsWith("Reviewed-by:") ? filled : `Reviewed-by: ${reviewer}, ${filled}`}\n`;
+};
+
+describe("the verdict gate and the spellings its header offers", () => {
+  it("admits every spelling the header tells a lane to write, so none is refused by shape", () => {
+    // The header lists what to write, and a spelling on that list which the gate refuses by shape is
+    // the same defect as a refusal naming one - worse, because a lane reaches the header before it
+    // ever sees a refusal. `range <base>..<head>` sat on that list until row 4336, and a line
+    // carrying only a range is refused before anything is replayed. The list is read from the file
+    // rather than copied here, so a spelling added to it is driven on the day it is added.
+    const source = fs.readFileSync(path.join(ROOT, "scripts/pr-verdict-gate.mjs"), "utf8");
+    const start = source.indexOf("Which of the four to write");
+    const end = source.indexOf("The id is always this gate's own arithmetic");
+    expect({ found: start > -1, ordered: end > start }).toEqual({ found: true, ordered: true });
+
+    const ctx = reparented();
+    const spellings = shapesNamed(source.slice(start, end));
+    // A list this case could not read would be a green over nothing.
+    expect(spellings.length).toBeGreaterThan(0);
+    for (const spelling of spellings) {
+      const followed = runAt(ctx, lineFromShape(spelling, ctx, "lane-a") + lineFromShape(spelling, ctx, "lane-b"));
+      expect({ spelling, status: followed.status, refused: followed.stderr.includes("names only a base or a range") }).toEqual({
+        spelling,
+        status: 0,
+        refused: false,
+      });
+    }
+  });
+});
+
+const twoCommitCut = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "verdict-stale-head-"));
+  git(dir, ["init", "-q"]);
+  git(dir, ["config", "user.email", "gate@example.test"]);
+  git(dir, ["config", "user.name", "gate"]);
+  fs.writeFileSync(path.join(dir, "a.txt"), "a\n");
+  git(dir, ["add", "."]);
+  git(dir, ["commit", "-qm", "base"]);
+  const base = git(dir, ["rev-parse", "HEAD"]);
+  fs.writeFileSync(path.join(dir, "b.txt"), "b\n");
+  git(dir, ["add", "."]);
+  git(dir, ["commit", "-qm", "the cut's first commit"]);
+  const first = git(dir, ["rev-parse", "HEAD"]);
+  fs.writeFileSync(path.join(dir, "c.txt"), "c\n");
+  git(dir, ["add", "."]);
+  git(dir, ["commit", "-qm", "the head"]);
+  const head = git(dir, ["rev-parse", "HEAD"]);
+  const headTree = git(dir, ["rev-parse", "HEAD^{tree}"]);
+  const patchId = spawnSync("sh", ["-c", `git diff ${base} ${head} | git patch-id --stable | cut -d" " -f1`], {
+    cwd: dir,
+    encoding: "utf8",
+  }).stdout.trim();
+  fs.writeFileSync(path.join(dir, "commits.txt"), `${first}\n${head}\n`);
+  return { dir, base, landingBase: base, first, head, headTree, patchId };
+};
+
+describe("the verdict gate and a head-only line it cannot reconstruct", () => {
+  it("admits the re-sign it names, and refuses the range-only spelling it used to offer", () => {
+    // The other refusal that offered the range spelling: a line naming a commit of this pull that is
+    // not the head, with no base, stops the run because the gate cannot reconstruct the diff that
+    // line signed. What it tells the lane to write has to be a line the gate then admits - v2 left
+    // `range <base>..<head>` on that list, and the shape rule refuses a line carrying only a range.
+    const ctx = twoCommitCut();
+    const refused = runAt(ctx, `Reviewed-by: lane-a, head ${ctx.first}\n`);
+    expect(refused.status).toBe(2);
+    const marker = "names a head and no base";
+    expect(refused.stderr).toContain(marker);
+    // The message, and only the message: the gate prints accepted forms in its other refusals too.
+    const message = refused.stderr.slice(refused.stderr.indexOf(marker));
+
+    const spellings = shapesNamed(message);
+    expect(spellings.length).toBeGreaterThan(0);
+    for (const spelling of spellings) {
+      const followed = runAt(ctx, lineFromShape(spelling, ctx, "lane-a") + lineFromShape(spelling, ctx, "lane-b"));
+      expect({ spelling, status: followed.status }).toEqual({ spelling, status: 0 });
+    }
+
+    // And the spelling it must not offer again, driven rather than asserted: a range on its own is
+    // refused by shape before anything is replayed.
+    const rangeAlone = runAt(
+      ctx,
+      `Reviewed-by: lane-a, range ${ctx.base}..${ctx.head}\n` + `Reviewed-by: lane-b, range ${ctx.base}..${ctx.head}\n`,
+    );
+    expect(rangeAlone.status).toBe(1);
+    expect(rangeAlone.stderr).toContain("a review line names only a base or a range");
+  });
+});
