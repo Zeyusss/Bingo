@@ -807,7 +807,7 @@ const readReviewLines = (text, source = "the body") => {
       continue;
     }
     if (parsed.kind === "refusal") refusals.push(parsed);
-    else verdicts.push(parsed);
+    else verdicts.push({ ...parsed, source });
   }
   if (inFence) unclosedFences.push(source);
 };
@@ -840,7 +840,11 @@ if (commentsFile) {
   }
   commentsRead = comments.accepted.length;
   commentsSkipped = comments.skipped;
-  for (const comment of comments.accepted) readReviewLines(comment.body, `a comment by ${comment.who}`);
+  for (const comment of comments.accepted)
+    readReviewLines(
+      comment.body,
+      comment.id === null || comment.id === undefined ? `a comment by ${comment.who}` : `comment ${comment.id} by ${comment.who}`
+    );
 }
 
 if (rangeOnly.length > 0) {
@@ -1448,6 +1452,64 @@ if (matching.length === 0 && selfSigned.length > 0) {
   );
 }
 
+if (matching.length > 0 && matching.length < requiredSignatures) {
+  fail(
+    "fewer signatures than this cut requires",
+    `Matching: ${matching.map((v) => `${v.reviewer} (${v.field} ${v.sha})`).join(", ")}` +
+      `\nThis cut was checked with --require-signatures ${requiredSignatures} and the body carries ${matching.length} distinct reviewer(s).` +
+      "\nA money cut needs the lanes it is supposed to have rather than any one verdict line: the count is declared by the caller, because nothing in the tree decides which cuts are money cuts." +
+      movedHeadSentence() +
+      unreadableSentence()
+  );
+}
+
+// A line whose only identifying field is a patch-id names no diff: the id is a hash of the change and
+// not a pair of trees, so there is nothing for the gate to reconstruct and nothing to compare. It
+// stops rather than refuses, for the same reason a head without a base does - the line is not wrong,
+// it is uncheckable, and the reader needs to know what to write instead.
+const patchOnly = verdicts.filter((review) => {
+  const fields = review.fields ?? [];
+  const identifying = fields.filter((field) => IDENTIFYING.has(field.field));
+  // A line that names a range, a base or a merge-base has said which two trees it read, so the reason
+  // below - that it names no base - would be false about it. Those lines reach the checks above.
+  const namesABase = fields.some(
+    (field) => field.field === "range" || field.field === "base" || field.field === "merge-base",
+  );
+  return !namesABase && identifying.length > 0 && identifying.every((field) => field.field === "patch-id");
+});
+if (patchOnly.length > 0) {
+  // THE LINE THAT SURVIVES A TEST-ONLY COMMIT ON TOP. A reviewer who names the patch-id of the diff
+  // they read and nothing else has named the one thing that does not move when the head moves for a
+  // reason the diff does not: #2998 was a one-file test fix on top of a signed cut, which changed the
+  // head, changed the tree, and left the change the reviewers read exactly as it was - and the range
+  // form failed there too, because the range's own diff had changed with the head. The id is the
+  // claim, so the gate compares the id it computes to the id the line names, whole, and that
+  // comparison is the admission: no head, no tree and no base are required.
+  const computed = cutPatchId();
+  if (!computed) {
+    stop(
+      "a verdict line carries a patch-id and no base, so the signed diff cannot be reconstructed",
+      patchOnly.map((review) => `Verdict: ${review.reviewer}: ${review.fields.map((field) => `${field.field} ${field.sha}`).join(", ")}`).join("\n") +
+        "\nA line naming only a patch-id is admitted by comparing that id to the one this gate computes for the diff being merged, and this run has nothing to compute it from: pass `--base`, the base the pull request was based on."
+    );
+  }
+  const wrong = patchOnly.filter((review) => (fieldOf(review, "patch-id") ?? {}).sha !== computed);
+  if (wrong.length > 0) {
+    fail(
+      "a verdict line names a patch-id that is not the diff being merged",
+      wrong
+        .map(
+          (review) =>
+            `Verdict: ${review.reviewer}: patch-id ${fieldOf(review, "patch-id").sha}` +
+            (review.source ? ` (${review.source})` : "")
+        )
+        .join("\n") +
+        `\nThe diff being merged has patch-id ${computed}. A patch-id names the change itself, so this line is about a different change - the one it signed has moved, or it was written for another cut.` +
+        "\nWithdraw it: delete the comment that carries it, or take it out of the body, so the only patch-id lines left name the diff being merged. This check runs before the signature count is reported, so a pull that has its two matching lines and still carries a stale one is red until the stale line is gone."
+    );
+  }
+}
+
 if (matching.length >= requiredSignatures) {
   const first = matching[0];
   const how = first.field === "content"
@@ -1495,16 +1557,6 @@ if (matching.length >= requiredSignatures) {
   process.exit(0);
 }
 
-if (matching.length > 0 && matching.length < requiredSignatures) {
-  fail(
-    "fewer signatures than this cut requires",
-    `Matching: ${matching.map((v) => `${v.reviewer} (${v.field} ${v.sha})`).join(", ")}` +
-      `\nThis cut was checked with --require-signatures ${requiredSignatures} and the body carries ${matching.length} distinct reviewer(s).` +
-      "\nA money cut needs the lanes it is supposed to have rather than any one verdict line: the count is declared by the caller, because nothing in the tree decides which cuts are money cuts." +
-      movedHeadSentence() +
-      unreadableSentence()
-  );
-}
 
 const stale = [];
 for (const review of verdicts) {
@@ -1551,46 +1603,6 @@ if (stale.length > 0 && !landingBase) {
       (reasons.length ? `\n${reasons.join("; ")}.` : "") +
       "\nA patch-id would not settle this: it drops the hunk header, so the same lines moved to a different function carry the same id. What the gate compares instead is the file set, then the changed lines of each file in order with no line numbers, then the file blobs when both sides were cut from the same base. Review the head and write a new line."
   );
-}
-
-// A line whose only identifying field is a patch-id names no diff: the id is a hash of the change and
-// not a pair of trees, so there is nothing for the gate to reconstruct and nothing to compare. It
-// stops rather than refuses, for the same reason a head without a base does - the line is not wrong,
-// it is uncheckable, and the reader needs to know what to write instead.
-const patchOnly = verdicts.filter((review) => {
-  const fields = review.fields ?? [];
-  const identifying = fields.filter((field) => IDENTIFYING.has(field.field));
-  // A line that names a range, a base or a merge-base has said which two trees it read, so the reason
-  // below - that it names no base - would be false about it. Those lines reach the checks above.
-  const namesABase = fields.some(
-    (field) => field.field === "range" || field.field === "base" || field.field === "merge-base",
-  );
-  return !namesABase && identifying.length > 0 && identifying.every((field) => field.field === "patch-id");
-});
-if (patchOnly.length > 0) {
-  // THE LINE THAT SURVIVES A TEST-ONLY COMMIT ON TOP. A reviewer who names the patch-id of the diff
-  // they read and nothing else has named the one thing that does not move when the head moves for a
-  // reason the diff does not: #2998 was a one-file test fix on top of a signed cut, which changed the
-  // head, changed the tree, and left the change the reviewers read exactly as it was - and the range
-  // form failed there too, because the range's own diff had changed with the head. The id is the
-  // claim, so the gate compares the id it computes to the id the line names, whole, and that
-  // comparison is the admission: no head, no tree and no base are required.
-  const computed = cutPatchId();
-  if (!computed) {
-    stop(
-      "a verdict line carries a patch-id and no base, so the signed diff cannot be reconstructed",
-      patchOnly.map((review) => `Verdict: ${review.reviewer}: ${review.fields.map((field) => `${field.field} ${field.sha}`).join(", ")}`).join("\n") +
-        "\nA line naming only a patch-id is admitted by comparing that id to the one this gate computes for the diff being merged, and this run has nothing to compute it from: pass `--base`, the base the pull request was based on."
-    );
-  }
-  const wrong = patchOnly.filter((review) => (fieldOf(review, "patch-id") ?? {}).sha !== computed);
-  if (wrong.length > 0) {
-    fail(
-      "a verdict line names a patch-id that is not the diff being merged",
-      wrong.map((review) => `Verdict: ${review.reviewer}: patch-id ${fieldOf(review, "patch-id").sha}`).join("\n") +
-        `\nThe diff being merged has patch-id ${computed}. A patch-id names the change itself, so this line is about a different change - the one it signed has moved, or it was written for another cut.`
-    );
-  }
 }
 
 // The same distinction for the head, which this file had only for the base until row

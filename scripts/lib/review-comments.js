@@ -98,7 +98,7 @@ const acceptedComments = (raw) => {
       continue;
     }
     const who = (comment && comment.author && comment.author.login) || "a comment";
-    accepted.push({ who, body: String((comment && comment.body) || "") });
+    accepted.push({ who, body: String((comment && comment.body) || ""), id: (comment && comment.id) ?? null });
   }
   return { accepted, skipped };
 };

@@ -564,6 +564,42 @@ describe("the verdict gate and a refusal", () => {
     );
   });
 
+  it("fails a pull that carries a stale patch-id line beside its matching signatures", () => {
+    // The ordering, measured on #3177 at 2026-12-31: the same input minus the correct line failed,
+    // the stale line alone failed, and the stale line beside enough matching signatures exited 0 -
+    // because the count was met and the gate exited green before it reached this comparison. A pull
+    // with its two lines and a stranded line from an earlier cut therefore passed, and the documents
+    // say it must not.
+    const { dir, patchId } = repo();
+    const other = patchId.replace(/.$/, (last) => (last === "0" ? "1" : "0"));
+    const comments = path.join(dir, "comments.json");
+    fs.writeFileSync(
+      comments,
+      JSON.stringify([
+        {
+          id: 8258948865,
+          author: { login: "zeyusss" },
+          authorAssociation: "OWNER",
+          body: `Reviewed-by: reviewer-c, patch-id ${other}\n`,
+        },
+      ]),
+    );
+    const result = runGate(
+      dir,
+      `Reviewed-by: reviewer-a, patch-id ${patchId}\nReviewed-by: reviewer-b, patch-id ${patchId}\n`,
+      ["--require-signatures", "2", "--comments-file", comments],
+    );
+
+    expect(result.status).toBe(1);
+    const said = `${result.stdout}${result.stderr}`;
+    expect(said).toContain("a verdict line names a patch-id that is not the diff being merged");
+    expect(said).toContain(other);
+    // The line a person has to delete, named by the comment that carries it, so the fix is a
+    // deletion rather than an investigation.
+    expect(said).toContain("comment 8258948865");
+    expect(said).toContain("Withdraw it");
+  });
+
   it("does not count a signature whose `for:` is prose, and names it as a signature", () => {
     // The mistake this has to survive: a `Reviewed-by:` that carries a `for:` sentence. Counting it
     // would let a line assert coverage without saying what it covers - and the mutation that reads the
