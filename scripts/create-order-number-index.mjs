@@ -87,6 +87,76 @@ const counterRow = async () => {
   return answer?.cursor?.firstBatch?.[0] ?? null;
 };
 
+/**
+ * Where the sequence has to resume: the highest NUMBER already on an order, or one below the
+ * first number when no order carries one.
+ *
+ * Numerically, never over the label. Mongo compares strings, and "ORD-9999" sorts above
+ * "ORD-10000" - a $max over the label answers 9999 on a database that has reached 10000, and
+ * seeding there makes the next checkout collide with a number already in use.
+ *
+ * Fails closed on a label this platform did not write. Seeding over one is a guess, and a guess
+ * here mints duplicates; a person decides which order keeps a hand-made number.
+ */
+const recoverSequence = async ({ onlyReadable = false } = {}) => {
+const answer = await prisma.$runCommandRaw({
+  aggregate: 'orders',
+  pipeline: [
+    { $match: { orderNumber: { $gt: '' } } },
+    {
+      $project: {
+        label: '$orderNumber',
+        digits: { $arrayElemAt: [{ $split: ['$orderNumber', '-'] }, 1] },
+        prefix: { $arrayElemAt: [{ $split: ['$orderNumber', '-'] }, 0] },
+      },
+    },
+    {
+      $project: {
+        label: 1,
+        seq: {
+          $cond: [
+            { $gte: [{ $convert: { input: '$digits', to: 'long', onError: null, onNull: null } }, ORDER_NUMBER_START] },
+            { $convert: { input: '$digits', to: 'long', onError: null, onNull: null } },
+            null,
+          ],
+        },
+        // The whole label, not two slices: ORD-1001-extra and ORD-0001 are not numbers this
+        // platform writes, and a prefix test accepts both.
+        // `$label`, not `$orderNumber`: the projection above replaced the field, and a regex
+        // against a field that no longer exists matches nothing.
+        shaped: { $regexMatch: { input: '$label', regex: '^ORD-[1-9][0-9]*$' } },
+      },
+    },
+    {
+      $group: {
+        _id: null,
+        highest: { $max: { $cond: ['$shaped', '$seq', null] } },
+        unreadable: { $sum: { $cond: [{ $and: ['$shaped', { $ne: ['$seq', null] }] }, 0, 1] } },
+        unreadableSample: {
+          $max: { $cond: [{ $and: ['$shaped', { $ne: ['$seq', null] }] }, null, '$label'] },
+        },
+      },
+    },
+  ],
+  cursor: {},
+});
+const row = answer?.cursor?.firstBatch?.[0];
+if (Number(row?.unreadable ?? 0) > 0 && !onlyReadable) {
+  throw new Error(
+    `orders carry ${String(row?.unreadableSample)}, which is not a number this platform writes. Refusing to seed the sequence over it: decide which order keeps a hand-made number, or restore the counter from the backup that has it.`,
+  );
+}
+const highest = row?.highest;
+if (highest === undefined || highest === null) return onlyReadable ? null : ORDER_NUMBER_START - 1;
+const value = Number(highest);
+if (!Number.isSafeInteger(value) || value < ORDER_NUMBER_START - 1) {
+  throw new Error(
+    `the highest number on an order reads ${String(highest)}, which is not a number this platform writes. Refusing to seed the sequence over it: restore the counter from the backup that has it.`,
+  );
+}
+return value;
+};
+
 const verify = async () => {
   const indexes = await listIndexes(COLLECTION);
   const found = indexes.find(isOneNumberPerOrder);
@@ -185,75 +255,6 @@ const create = async () => {
     }
   }
 
-/**
- * Where the sequence has to resume: the highest NUMBER already on an order, or one below the
- * first number when no order carries one.
- *
- * Numerically, never over the label. Mongo compares strings, and "ORD-9999" sorts above
- * "ORD-10000" - a $max over the label answers 9999 on a database that has reached 10000, and
- * seeding there makes the next checkout collide with a number already in use.
- *
- * Fails closed on a label this platform did not write. Seeding over one is a guess, and a guess
- * here mints duplicates; a person decides which order keeps a hand-made number.
- */
-const recoverSequence = async ({ onlyReadable = false } = {}) => {
-  const answer = await prisma.$runCommandRaw({
-    aggregate: 'orders',
-    pipeline: [
-      { $match: { orderNumber: { $gt: '' } } },
-      {
-        $project: {
-          label: '$orderNumber',
-          digits: { $arrayElemAt: [{ $split: ['$orderNumber', '-'] }, 1] },
-          prefix: { $arrayElemAt: [{ $split: ['$orderNumber', '-'] }, 0] },
-        },
-      },
-      {
-        $project: {
-          label: 1,
-          seq: {
-            $cond: [
-              { $gte: [{ $convert: { input: '$digits', to: 'long', onError: null, onNull: null } }, ORDER_NUMBER_START] },
-              { $convert: { input: '$digits', to: 'long', onError: null, onNull: null } },
-              null,
-            ],
-          },
-          // The whole label, not two slices: ORD-1001-extra and ORD-0001 are not numbers this
-          // platform writes, and a prefix test accepts both.
-          // `$label`, not `$orderNumber`: the projection above replaced the field, and a regex
-          // against a field that no longer exists matches nothing.
-          shaped: { $regexMatch: { input: '$label', regex: '^ORD-[1-9][0-9]*$' } },
-        },
-      },
-      {
-        $group: {
-          _id: null,
-          highest: { $max: { $cond: ['$shaped', '$seq', null] } },
-          unreadable: { $sum: { $cond: [{ $and: ['$shaped', { $ne: ['$seq', null] }] }, 0, 1] } },
-          unreadableSample: {
-            $max: { $cond: [{ $and: ['$shaped', { $ne: ['$seq', null] }] }, null, '$label'] },
-          },
-        },
-      },
-    ],
-    cursor: {},
-  });
-  const row = answer?.cursor?.firstBatch?.[0];
-  if (Number(row?.unreadable ?? 0) > 0 && !onlyReadable) {
-    throw new Error(
-      `orders carry ${String(row?.unreadableSample)}, which is not a number this platform writes. Refusing to seed the sequence over it: decide which order keeps a hand-made number, or restore the counter from the backup that has it.`,
-    );
-  }
-  const highest = row?.highest;
-  if (highest === undefined || highest === null) return onlyReadable ? null : ORDER_NUMBER_START - 1;
-  const value = Number(highest);
-  if (!Number.isSafeInteger(value) || value < ORDER_NUMBER_START - 1) {
-    throw new Error(
-      `the highest number on an order reads ${String(highest)}, which is not a number this platform writes. Refusing to seed the sequence over it: restore the counter from the backup that has it.`,
-    );
-  }
-  return value;
-};
 
   // The counter, seeded before the first checkout rather than by it.
   //
