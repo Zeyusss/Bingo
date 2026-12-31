@@ -715,6 +715,9 @@
   "tests/unit/checkout-personalization-http.spec.ts": [
     "tests/unit/rate-limiter-module-double.spec.ts"
   ],
+  "tests/unit/log-viewer-socket-lifecycle.spec.tsx": [
+    "tests/unit/leftover-mocks-guard.spec.ts"
+  ],
   "tests/unit/optional-column-filters.spec.ts": [
     "tests/unit/optional-column-registry.spec.ts"
   ],
