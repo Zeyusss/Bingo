@@ -2819,3 +2819,79 @@ describe("two decisions on one order", () => {
     expect(balance.refundReservedMinor).toBe(5000);
   }, 30000);
 });
+
+// ---------------------------------------------------------------------------
+// The reserved hold over both shop-key types (row 2418).
+//
+// Every order in this file is seeded with `shopId: { $oid: ... }`, and the hold's match is the
+// raw pipeline `orderIdEitherType` builds, which asks for both forms because `orders.shopId` is
+// `@db.ObjectId` and live rows hold the plain string too. With only objectId-typed orders in the
+// fixture the case cannot tell a both-form read from a one-form one: 18000 is what either answers.
+// The two cases below seed one of each and pin the difference - the total, and the number a
+// narrowed read gives instead.
+// ---------------------------------------------------------------------------
+describe("a shop's reserved hold over both shop-key types", () => {
+  /** The same fixture order, with its shop key stored the way the live rows store it: a plain string. */
+  const storeShopKeyAsString = async (orderId: string, shop: string) => {
+    const res: any = await prisma.$runCommandRaw({
+      update: "orders",
+      updates: [{ q: { _id: { $oid: orderId } }, u: { $set: { shopId: shop } } }],
+    });
+    const changed = res?.nModified ?? res?.n ?? 0;
+    if (changed !== 1) {
+      throw new Error(`rewriting the shop key of order ${orderId} changed ${changed} rows`);
+    }
+  };
+
+  /**
+   * The hold computed through a client whose order read is narrowed to one key form - the shape the
+   * pipeline would have if `orderIdEitherType` were written as a single `$oid` match. It exists to
+   * make the case fail if the read ever stops asking for both, which is the only way a fixture with
+   * one key form can be told from a query that only looks at one.
+   */
+  const holdOverOneKeyForm = async (shop: string, form: "objectId" | "string"): Promise<number> => {
+    const { reservedRefundHoldMinorForShop } = require("../../apps/order-service/src/utils/seller-ledger-write");
+    const narrowed = new Proxy(prisma as any, {
+      get(target, prop, receiver) {
+        if (prop !== "orders") return Reflect.get(target, prop, receiver);
+        const orders = target.orders;
+        return new Proxy(orders, {
+          get(orderTarget, orderProp, orderReceiver) {
+            if (orderProp !== "aggregateRaw") return Reflect.get(orderTarget, orderProp, orderReceiver);
+            return (args: any) => {
+              const pipeline = JSON.parse(JSON.stringify(args?.pipeline ?? []));
+              const match = pipeline.find((stage: any) => stage?.$match && stage.$match.shopId);
+              if (!match) throw new Error("the hold's pipeline no longer matches on shopId");
+              match.$match.shopId = form === "objectId" ? { $oid: shop } : shop;
+              return orderTarget.aggregateRaw({ ...args, pipeline });
+            };
+          },
+        });
+      },
+    });
+    return reservedRefundHoldMinorForShop(shop, narrowed);
+  };
+
+  it("holds over an objectId-typed order and a string-typed order together, where a one-form read sees one", async () => {
+    const fresh = await makeShop(0);
+    const objectTyped = await makeReservedRefundOrder(fresh.shopId);
+    const stringTyped = await makeReservedRefundOrder(fresh.shopId);
+    await storeShopKeyAsString(stringTyped, fresh.shopId);
+
+    await syncSellerLedgerForOrder(objectTyped);
+    await syncSellerLedgerForOrder(stringTyped);
+
+    // Each order earns 450.00 and reserves a 200.00 refund, so each holds 180.00. Two orders on one
+    // shop hold 360.00 - and the shop has to be asked for both forms of its key to see them.
+    expect(await reservedHoldFor(fresh.shopId)).toBe(36000);
+
+    // The control, and the reason this case exists: the same read narrowed to one key form answers
+    // half the hold, which is what the assertion above would be worth if the match were one-form.
+    expect(await holdOverOneKeyForm(fresh.shopId, "objectId")).toBe(18000);
+    expect(await holdOverOneKeyForm(fresh.shopId, "string")).toBe(18000);
+
+    // And the figure the seller reads carries the whole hold, not half of it.
+    const wallet = await readWallet(fresh);
+    expect(wallet.wallet.refundReservedMinor).toBe(36000);
+  }, 30000);
+});
