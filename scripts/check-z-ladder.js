@@ -15,6 +15,16 @@
 // this check's business: a badge, a dropdown, a decorative wash and a hover tooltip all live inside
 // their own stacking context, and the row that asked for this check put them out of scope by name.
 //
+// The surface is the element's opening tag, not the line its class string sits on. A `zIndex:` is
+// written on the line after the className as often as beside it - the migration that put this tree
+// on rungs added `style={{ zIndex: LAYER.x }}` lines of their own - and a guard that reads one line
+// counts those surfaces and never looks at their z. So the unit is the tag: from the line carrying
+// the surface class to the line that closes the tag, which is where this element's own props are and
+// where a text read can honestly claim to see. It stops at the first line that ends with `>` (an
+// arrow function's `=>` does not close it), because past that is a child or a sibling rather than
+// this surface, and it gives up after TAG_WINDOW lines: a tag longer than that is not read, and the
+// surface is reported as unread rather than counted as clean.
+//
 // The ancestor rule is a window over text, not a JSX parse: a surface with no rung is excused by a
 // rung-carrying surface up to twelve lines above it, and only if that one is indented less than it,
 // so a sibling no longer excuses it. What that leaves is in scripts/guard-manifest.json, which names
@@ -72,6 +82,52 @@ const RUNG = /zIndex:\s*(?:\{\s*)?LAYER\./;
 // on the scrim at :20, deliberately, because the parent is the surface. A window rather than a
 // parse: this reads a text file, not JSX, and the register entry says so.
 const ANCESTOR_WINDOW = 12;
+// How far a surface's own opening tag may run before this pass says it could not read it. Ten is the
+// window the rung test already used for the same reason - a surface's props are written within a
+// screenful of its className - and the point of naming it here is that a tag past it is reported as
+// unread, not treated as a tag with no z in it.
+const TAG_WINDOW = 10;
+// Where this line closes the element's opening tag, as a column, or -1 when it does not close one.
+//
+// A `>` is the tag's own close unless it sits inside a quoted string or inside a `{...}` expression.
+// Those two are the ways a text read mistakes a prop's punctuation for the tag's: an arrow-function
+// prop's `=>` and a comparison (`items.length > 0`) both put their `>` inside braces, and a `>` in a
+// title attribute is inside quotes. A `=` test was written here as well and is not in the code: with
+// the brace count in place nothing can reach it, and a mutation that deleted it alone left every case
+// green - an unpinned half, which is the shape this row exists to remove rather than add.
+// The line does not have to END at that `>`. It used to: the rule was "a line ending in `>` and not in
+// `=>`", and a tag that closes mid-line - `<div className="fixed inset-0">{children}` - therefore
+// never closed on its own line, so the span walked into the children and a child's `zIndex` was read
+// as the parent's rung. Measured on a fixture before this changed: base reported `no-rung` on the
+// parent, the line-ending rule reported nothing at all, and the control with the parent's own rung
+// was clean on both - a red turned green, which is the direction nobody looks at again.
+const closeColumn = (line) => {
+  let quote = null;
+  let depth = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === "\\") i += 1;
+      else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "{") {
+      depth += 1;
+      continue;
+    }
+    if (ch === "}") {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (ch !== ">" || depth > 0) continue;
+    return i;
+  }
+  return -1;
+};
 
 const walk = (dir, out) => {
   let entries;
@@ -102,25 +158,69 @@ const scan = ({ root = ROOT } = {}) => {
   for (const dir of ROOTS) walk(path.join(root, dir), files);
   const findings = [];
   let overlays = 0;
+  let read = 0;
   for (const file of files.sort()) {
     const rel = path.relative(ROOT, file).split(path.sep).join("/");
     if (rel === LADDER) continue;
     const lines = fs.readFileSync(file, "utf8").split("\n");
-    // The element's opening tag, read to its closing `>`, so a rung written below the className on a
-    // multi-line element is still this element's rung.
-    const tagHasRung = (index) => {
-      for (let at = index; at < Math.min(lines.length, index + 10); at += 1) {
-        if (RUNG.test(lines[at])) return true;
-        if (at > index && lines[at].includes(">")) return false;
+    // The element's opening tag: from the surface's own line to the line that closes it. `closed` is
+    // the difference between "this surface carries no z" and "this pass could not see the end of it".
+    // The element's opening tag, as text: from the line that opens it to the character that closes it.
+    // The surface's class can sit below the tag's own `<` - 15 of the 46 surfaces at this head carry
+    // text above the className line, three of them real attributes - and a pass that started at the
+    // className line read a rung written above it as no rung at all.
+    const tagStart = (index) => {
+      if (/^\s*</.test(lines[index])) return index;
+      for (let at = index - 1; at >= Math.max(0, index - TAG_WINDOW); at -= 1) {
+        if (closeColumn(lines[at]) !== -1) return index;
+        if (/^\s*</.test(lines[at])) return at;
       }
-      return false;
+      return index;
     };
+    const tagSpan = (index) => {
+      const from = tagStart(index);
+      const last = Math.min(lines.length - 1, from + TAG_WINDOW);
+      for (let at = from; at <= last; at += 1) {
+        const column = closeColumn(lines[at]);
+        if (column !== -1) return { from, to: at, closed: true, cut: column };
+      }
+      return { from, to: last, closed: false, cut: -1 };
+    };
+    // One line of the span. The closing line stops at the `>` that closed it, because what follows on
+    // that line is a child or a sibling: `<div className="fixed inset-0">{...}` is one line, and a
+    // child's `zIndex` written after the parent's `>` is not the parent's.
+    const spanLine = (span, at) =>
+      at === span.to && span.cut >= 0 ? lines[at].slice(0, span.cut + 1) : lines[at];
+    const inSpan = (span, pattern) => {
+      for (let at = span.from; at <= span.to; at += 1) {
+        if (pattern.test(spanLine(span, at))) return at;
+      }
+      return -1;
+    };
+    const tagHasRung = (index) => inSpan(tagSpan(index), RUNG) !== -1;
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index];
       if (isComment(line) || !isOverlay(line)) continue;
       overlays += 1;
-      if (NUMERIC_CLASS.test(line) || NUMERIC_STYLE.test(line)) {
-        findings.push({ file: rel, line: index + 1, text: line.trim(), kind: "numeric", shape: overlayShape(line)[0] });
+      const span = tagSpan(index);
+      // A tag this pass could not read to its end is not a surface with no z in it. It is counted, and
+      // it is reported as unread, because "every one on a rung" about a surface nobody looked at is
+      // the sentence this row exists to stop.
+      if (!span.closed) {
+        findings.push({ file: rel, line: index + 1, text: line.trim(), kind: "unread", shape: overlayShape(line)[0] });
+        continue;
+      }
+      read += 1;
+      const numericAt = Math.max(inSpan(span, NUMERIC_CLASS), inSpan(span, NUMERIC_STYLE));
+      if (numericAt !== -1) {
+        findings.push({
+          file: rel,
+          line: numericAt + 1,
+          text: spanLine(span, numericAt).trim(),
+          kind: "numeric",
+          shape: overlayShape(line)[0],
+          surfaceLine: index + 1,
+        });
         continue;
       }
       // A surface with no rung at all is the other half: it stacks by DOM order and by whatever
@@ -147,7 +247,7 @@ const scan = ({ root = ROOT } = {}) => {
       }
     }
   }
-  return { findings, overlays, files: files.length };
+  return { findings, overlays, read, unread: overlays - read, files: files.length };
 };
 
 // Every numeric z in the tree, not only the ones on a full-viewport surface. Keyed by file and by
@@ -207,7 +307,7 @@ const scanLiterals = ({ root = ROOT } = {}) => {
 
 const main = ({ root = ROOT, argv = process.argv } = {}) => {
   const json = argv.includes("--json");
-  const { findings, overlays, files } = scan({ root });
+  const { findings, overlays, read, unread, files } = scan({ root });
   const { findings: literalFindings, stale, literals } = scanLiterals({ root });
   // Fails closed. A tree this check cannot read is not a tree with no literals in it: if the roots moved,
   // the walk reads nothing and every rule below is satisfied by an empty population, so the step would go
@@ -223,7 +323,7 @@ const main = ({ root = ROOT, argv = process.argv } = {}) => {
   const total = findings.length + literalFindings.length + stale.length;
   if (json) {
     process.stdout.write(
-      `${JSON.stringify({ overlays, findings, literals, literalFindings, stale }, null, 2)}\n`,
+      `${JSON.stringify({ overlays, read, unread, findings, literals, literalFindings, stale }, null, 2)}\n`,
     );
     return total ? 1 : 0;
   }
@@ -250,7 +350,8 @@ const main = ({ root = ROOT, argv = process.argv } = {}) => {
       console.error(`  ${finding.file}:${finding.line}  [${what}]  (${finding.shape})  ${finding.text}`);
     }
     console.error(
-      `check-z-ladder: ${findings.length} finding(s) across ${overlays} full-viewport surface(s). ` +
+      `check-z-ladder: ${findings.length} finding(s) across ${overlays} full-viewport surface(s), ` +
+        `${read} of them read${unread ? ` and ${unread} unread` : ""}. ` +
         `A surface that stacks reads LAYER from ${LADDER}: style={{ zIndex: LAYER.modal }}. ` +
         `The shape named on each finding is the one that makes that line a full-viewport surface; ` +
         `a surface that is not an overlay should not carry either of them.`,
@@ -260,7 +361,7 @@ const main = ({ root = ROOT, argv = process.argv } = {}) => {
   if (total) return 1;
   console.log(
     `check-z-ladder: ${files} file(s) read under ${ROOTS.join(", ")}; ${overlays} full-viewport surface(s), ` +
-      `every one on a rung; ${literals} numeric z site(s), every one a named exception.`,
+      `${read} of them read, every one read on a rung; ${literals} numeric z site(s), every one a named exception.`,
   );
   return 0;
 };

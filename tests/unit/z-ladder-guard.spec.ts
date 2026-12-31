@@ -57,6 +57,189 @@ describe("the z-ladder guard", () => {
     expect(main({ root: dir, argv: [] })).toBe(1);
   });
 
+  // The surface is the element's opening tag, not the line its class string sits on. The migration
+  // that put this tree on rungs added `style={{ zIndex: LAYER.x }}` lines of their own, so a guard
+  // that reads one line counts those surfaces and never looks at their z - 15 of the 39 it counted
+  // at #2877's head had their z somewhere else. These cases are that shape, both ways.
+  const surfaceRoot = (body: string) => {
+    const dir = mkdtempSync(join(tmpdir(), "z-ladder-surface-"));
+    mkdirSync(join(dir, "apps", "fixture"), { recursive: true });
+    writeFileSync(join(dir, "apps", "fixture", "surface.tsx"), body);
+    return dir;
+  };
+
+  it("reads a z written on the next line, and reds when that z is a raw number", () => {
+    // The mutation #2877 shipped green: the same surface, the rung replaced by a literal on its own
+    // line. The finding names the line the number is on, not the line the class is on - a message
+    // pointing at the className would send a reader to a line that is fine.
+    const dir = surfaceRoot(
+      [
+        "<div",
+        '  className="fixed inset-0 bg-black/50"',
+        "  style={{ zIndex: 50 }}",
+        ">",
+        "  <span>hi</span>",
+        "</div>",
+        "",
+      ].join("\n"),
+    );
+    const result = scan({ root: dir });
+    expect(result.overlays).toBe(1);
+    expect(result.read).toBe(1);
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0].kind).toBe("numeric");
+    expect(result.findings[0].line).toBe(3);
+    expect(result.findings[0].text).toContain("zIndex: 50");
+  });
+
+  it("is green on the same surface when the next line reads a rung", () => {
+    const dir = surfaceRoot(
+      [
+        "<div",
+        '  className="fixed inset-0 bg-black/50"',
+        "  style={{ zIndex: LAYER.modal }}",
+        ">",
+        "  <span>hi</span>",
+        "</div>",
+        "",
+      ].join("\n"),
+    );
+    const result = scan({ root: dir });
+    expect(result.overlays).toBe(1);
+    expect(result.read).toBe(1);
+    expect(result.findings).toEqual([]);
+  });
+
+  it("does not read an arrow function's `=>` as the end of the tag, so a rung below it is still this surface's", () => {
+    // `closesTag` refuses a line ending in `=>` for one reason: a props block that opens a handler
+    // there has not closed the element, and the `>` it ends with is the arrow's, not the tag's.
+    // Without that half the span stops on the handler line and the rung written below it belongs to
+    // nobody - the false positive this row was filed about, one line further down. None of the 46
+    // surfaces in the tree carries a line ending in `=>` today, which is why this shape is a fixture
+    // and why the clause had no case until now: the tree cannot pin a line it does not contain.
+    const dir = surfaceRoot(
+      [
+        "<div",
+        '  className="fixed inset-0 bg-black/50"',
+        "  onClick={() =>",
+        "    close()",
+        "  }",
+        "  style={{ zIndex: LAYER.modal }}",
+        ">",
+        "  <span>hi</span>",
+        "</div>",
+        "",
+      ].join("\n"),
+    );
+    const result = scan({ root: dir });
+    expect(result.overlays).toBe(1);
+    expect(result.read).toBe(1);
+    expect(result.findings).toEqual([]);
+  });
+
+  it("reads a tag that closes mid-line as closed, so a child's rung is not the surface's", () => {
+    // The rule required the line to END at the `>`. A tag that closes and carries its first child on
+    // the same line therefore never closed at its own line, the span walked into the children, and
+    // the first rung it met was the child's - a surface with no rung of its own read as on a rung.
+    // Measured on this fixture before the change: the base rule said `no-rung` on the outer surface,
+    // the line-ending rule said nothing at all. Latent on the tree - none of the 46 closes mid-line
+    // today - and a red turned green is the direction nobody looks at again.
+    const dir = surfaceRoot(
+      [
+        '<div className="fixed inset-0 bg-black/50">{children}',
+        "  {items.length > 0 && (",
+        "    <div style={{ zIndex: LAYER.modal }}>inner</div>",
+        "  )}",
+        "</div>",
+        "",
+      ].join("\n"),
+    );
+    const result = scan({ root: dir });
+    expect(result.overlays).toBe(1);
+    expect(result.read).toBe(1);
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0].kind).toBe("no-rung");
+    expect(result.findings[0].line).toBe(1);
+  });
+
+  it("reads a rung written above the className line, because the tag starts there and not at the class", () => {
+    // The span started at the className line, so a rung written above it was outside the tag this
+    // pass read and the surface was reported as having none. 15 of the 46 surfaces at this head
+    // carry text above their className line and three of those lines are real attributes.
+    const dir = surfaceRoot(
+      [
+        "<div",
+        "  style={{ zIndex: LAYER.modal }}",
+        '  className="fixed inset-0 bg-black/50"',
+        ">",
+        "  <span>hi</span>",
+        "</div>",
+        "",
+      ].join("\n"),
+    );
+    const result = scan({ root: dir });
+    expect(result.overlays).toBe(1);
+    expect(result.read).toBe(1);
+    expect(result.findings).toEqual([]);
+  });
+
+  it("does not read a `>` inside a quoted attribute as the end of the tag", () => {
+    // The other half of the same read: a `>` in a title attribute is punctuation inside a string, not
+    // the tag's close, and counting it closed the tag one line above the rung and reported the
+    // surface as having none. Pinned because `covers` now says quoted strings are handled.
+    const dir = surfaceRoot(
+      [
+        "<div",
+        '  className="fixed inset-0 bg-black/50"',
+        '  title="a > b"',
+        "  style={{ zIndex: LAYER.modal }}",
+        ">",
+        "  <span>hi</span>",
+        "</div>",
+        "",
+      ].join("\n"),
+    );
+    const result = scan({ root: dir });
+    expect(result.overlays).toBe(1);
+    expect(result.read).toBe(1);
+    expect(result.findings).toEqual([]);
+  });
+
+  it("counts a surface it could not read to the end of its tag as unread, not as on a rung", () => {
+    // A tag longer than the window is the shape a text read cannot finish. It is counted and it is
+    // reported: the sentence "every one on a rung" must never be printed about a surface this pass
+    // stopped reading part-way through.
+    const dir = surfaceRoot(
+      [
+        "<div",
+        '  className="fixed inset-0 bg-black/50"',
+        ...Array.from({ length: 14 }, (_, i) => `  data-prop${i}={${i}}`),
+        ">",
+        "</div>",
+        "",
+      ].join("\n"),
+    );
+    const result = scan({ root: dir });
+    expect(result.overlays).toBe(1);
+    expect(result.read).toBe(0);
+    expect(result.unread).toBe(1);
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0].kind).toBe("unread");
+  });
+
+  it("says how many surfaces it read, not only how many it counted", () => {
+    const lines: string[] = [];
+    const spy = jest.spyOn(console, "log").mockImplementation((line: string) => {
+      lines.push(String(line));
+    });
+    try {
+      expect(main({ root: join(__dirname, "..", ".."), argv: [] })).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(lines.join("\n")).toMatch(/\d+ full-viewport surface\(s\), \d+ of them read, every one read on a rung/);
+  });
+
   it("names the file count on a green run, so a green line states its population", () => {
     const lines: string[] = [];
     const spy = jest.spyOn(console, "log").mockImplementation((line: string) => {
