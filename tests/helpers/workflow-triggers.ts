@@ -59,6 +59,17 @@ const splitFlow = (body: string): string[] => {
   return parts.map((part) => part.trim()).filter(Boolean);
 };
 
+/**
+ * The items of a flow collection, with the quotes YAML allows around each one removed.
+ *
+ * A comma inside a quoted item belongs to that item: `branches: ['release,hotfix', master]` is two
+ * patterns, not three. Every list in this reader is read through here rather than through
+ * `String.split(",")`, because a pattern nobody wrote is the same class of wrong answer as a
+ * trigger nobody wrote.
+ */
+const flowItems = (body: string): string[] =>
+  splitFlow(body.replace(/^\[|\]$/g, "")).map((item) => item.replace(/^["']|["']$/g, ""));
+
 /** The `key: value` entries of a `{...}` flow mapping, at its own depth. */
 const flowEntries = (flow: string): { key: string; value: string }[] =>
   splitFlow(flow.trim().replace(/^\{/, "").replace(/\}$/, "")).map((pair) => {
@@ -82,11 +93,7 @@ const flowBranchPatterns = (value: string): string[] => {
   if (!value.startsWith("{")) return [];
   const branches = flowEntries(value).find((entry) => entry.key === "branches");
   if (!branches) return [];
-  return branches.value
-    .replace(/^\[|\]$/g, "")
-    .split(",")
-    .map((branch) => branch.trim().replace(/^["']|["']$/g, ""))
-    .filter(Boolean);
+  return flowItems(branches.value);
 };
 
 /**
@@ -112,7 +119,7 @@ const readTriggers = (text: string): Triggers => {
   if (inline) {
     const value = inline[1].trim();
     if (value.startsWith("[")) {
-      const names = value.replace(/^\[|\]$/g, "").split(",").map((n) => n.trim().replace(/^["']|["']$/g, ""));
+      const names = flowItems(value);
       const onPullRequest = names.includes("pull_request");
       return {
         pushBranches: names.includes("push") ? [] : null,
@@ -169,9 +176,8 @@ const readTriggers = (text: string): Triggers => {
       // would report "no keys" for it, which is the false answer this extension exists to stop.
       const inlineMap = /^pull_request:\s*\{(.*)\}\s*(#.*)?$/.exec(lines[trigger.from].trim());
       if (inlineMap) {
-        pullRequestKeys = inlineMap[1]
-          .split(",")
-          .map((pair) => pair.trim().replace(/:.*$/, "").replace(/^["']|["']$/g, ""))
+        pullRequestKeys = flowItems(inlineMap[1])
+          .map((pair) => pair.replace(/:.*$/, "").replace(/^["']|["']$/g, ""))
           .filter(Boolean);
       } else {
         pullRequestKeys = [];
@@ -200,7 +206,7 @@ const readTriggers = (text: string): Triggers => {
       if (indent <= trigger.indent) break;
       const inlineList = /^\s*branches:\s*\[(.*?)\]\s*(#.*)?$/.exec(line);
       if (inlineList) {
-        pushBranches = inlineList[1].split(",").map((b) => b.trim().replace(/^["']|["']$/g, ""));
+        pushBranches = flowItems(inlineList[1]);
         break;
       }
       if (/^\s*branches:\s*(#.*)?$/.test(line)) {

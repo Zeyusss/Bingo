@@ -116,6 +116,36 @@ describe("the workflow trigger reader", () => {
     expect(readTriggers(text)).toEqual({ pushBranches: ["master", "merge/**"], pullRequest: true, pullRequestKeys: [] });
   });
 
+  it("reads a quoted comma as one item at every list in the trigger, not four separate answers", () => {
+    // Four places in the reader split a flow collection: the flow-mapping branch filter, the inline
+    // list of triggers, the flow-mapping pull_request keys, and the block `branches:` inline list.
+    // A quoted comma has to read as one item at all four. A pattern nobody wrote is the same wrong
+    // answer as a trigger nobody wrote, and fixing three of four leaves the fourth to be found by
+    // whichever workflow spells it that way next.
+    const flowBranches = readTriggers(
+      ["on: {push: {branches: ['release,hotfix', master]}}", "jobs: {}"].join("\n"),
+    );
+    expect(flowBranches.pushBranches).toEqual(["release,hotfix", "master"]);
+
+    const blockBranches = readTriggers(
+      ["on:", "  push:", "    branches: ['release,hotfix', master]", "jobs: {}"].join("\n"),
+    );
+    expect(blockBranches.pushBranches).toEqual(["release,hotfix", "master"]);
+
+    // The block spelling with an inline mapping on the trigger's own line: this is the reader that
+    // splits the mapping itself, not the flow-mapping one above.
+    const blockKeys = readTriggers(
+      ["on:", "  pull_request: {paths: ['apps/a,b/**']}", "jobs: {}"].join("\n"),
+    );
+    expect(blockKeys.pullRequestKeys).toEqual(["paths"]);
+
+    // One quoted name is one name: the naive split turns it into two triggers and reports a
+    // pull_request trigger and a push trigger that the file does not have.
+    const eventList = readTriggers(["on: ['push,pull_request']", "jobs: {}"].join("\n"));
+    expect(eventList.pullRequest).toBe(false);
+    expect(eventList.pushBranches).toBeNull();
+  });
+
   it("still names a flow mapping that carries no pull_request key", () => {
     // The failure direction that matters for a parser fix: becoming permissive. A flow mapping with
     // only a push trigger runs on no pull request, and must be named by the same predicate the rule
