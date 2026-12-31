@@ -11,8 +11,18 @@ const { classifyLine, joinArguments, literalClaims, main } = require("../../scri
   classifyLine: (line: string) => { claims: string[]; unreadable: string | null };
   joinArguments: (line: string) => { args: string | null }[];
   literalClaims: (line: string, file: string, helpers?: string[], lists?: string[][]) => string[];
-  main: () => number;
+  main: (options?: {
+    root?: string;
+    floors?: { distinct: { count: number; date: string; why: string }; sites: { count: number; date: string; why: string } };
+    unparseable?: { file: string; shape: string; why: string }[];
+    fixtureText?: { file: string; lines: number; why: string }[];
+  }) => number;
 };
+const READ = "read" + "FileSync";
+const JOIN = "jo" + "in";
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
 
 const SPEC = "tests/unit/some.spec.ts";
 
@@ -115,5 +125,75 @@ describe("the run", () => {
     expect(status).toBe(0);
     expect(out).toContain("distinct path(s) named by");
     expect(out).toContain("all present");
+    // The lines a case carries as text are counted and declared rather than passed over in
+    // silence: nine in this spec, and the register in scripts/check-test-repo-paths.js holds each
+    // file's count and fails the run when one moves either way. The count is part of the case so a
+    // register that stops counting - the defect this replaced - reds here.
+    expect(out).toContain("not read as claims: 22 line(s) in 4 file(s)");
+    // And the comment branch is reachable: five call-shaped tokens sit inside comments in the tree.
+    // A pass that matches on comment-stripped text instead of on the file cannot see them, which is
+    // how the branch printed a sentence it could never make true.
+    expect(out).toContain("prose, not reads: 5 call-shaped token(s)");
   }, 60000);
+});
+
+describe("the per-call rule, driven over a fixture tree", () => {
+  const capture = (run: () => number) => {
+    const write = console.log;
+    const writeError = console.error;
+    let text = "";
+    console.log = (line: string) => {
+      text += `${line}\n`;
+    };
+    console.error = (line: string) => {
+      text += `${line}\n`;
+    };
+    let status: number;
+    try {
+      status = run();
+    } finally {
+      console.log = write;
+      console.error = writeError;
+    }
+    return { status, text };
+  };
+
+  it("claims the real read on a line that also carries a fixture, and counts the line", () => {
+    // The difference between the per-call rule existing and the per-call rule being enforced. With
+    // `if (carried > 0) return;` - the per-line answer the first cut had - this run resolves 0 distinct
+    // paths and exits 2, so the case reds on the wiring rather than on the predicate.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "repo-paths-"));
+    fs.mkdirSync(path.join(root, "tests/unit"), { recursive: true });
+    fs.mkdirSync(path.join(root, "scripts"), { recursive: true });
+    fs.writeFileSync(path.join(root, "scripts/real-one.js"), "const x = 1;\n");
+    fs.writeFileSync(
+      path.join(root, "tests/unit/probe.spec.ts"),
+      [
+        'import fs from "fs";',
+        'import path from "path";',
+        'const ROOT = path.resolve(__dirname, "../..");',
+        // One line: a real read, then a fixture string carrying a call of its own. The names are
+        // assembled rather than spelled, so this spec does not carry a read-shaped line of its own -
+        // the same reason `READ` exists in tests/unit/spec-text-reads.spec.ts.
+        `const mixed = fs.${READ}(${JOIN}(ROOT, "scripts", "real-one.js"), "utf8") + '${READ}("scripts/carried.js", "utf8")';`,
+        "expect(mixed).toBeTruthy();",
+      ].join("\n"),
+    );
+    const { status, text } = capture(() =>
+      main({
+        root,
+        floors: {
+          distinct: { count: 1, date: "fixture", why: "the one path the case reads" },
+          sites: { count: 1, date: "fixture", why: "the one claim the case makes" },
+        },
+        unparseable: [],
+        fixtureText: [{ file: "tests/unit/probe.spec.ts", lines: 1, why: "the fixture the case carries" }],
+      }),
+    );
+    expect(status).toBe(0);
+    expect(text).toContain("1 distinct path(s) named by 1 claim(s)");
+    expect(text).toContain("not read as claims: 1 line(s) in 1 file(s)");
+    // The carried path is not a claim, so it is not named anywhere in the report.
+    expect(text).not.toContain("carried.js");
+  });
 });
