@@ -186,6 +186,40 @@ describe("saving a destination", () => {
     expect(JSON.stringify(res.body)).not.toContain(data.identifierCiphertext);
   });
 
+  it("refuses a label that is blank after trimming, before anything is written", async () => {
+    // `label` is a plain `String` in prisma/schema.prisma, so a row with no name is a row the
+    // database is happy with - and on the page where a seller chooses where their money goes, that
+    // row is a destination with nothing to recognise it by. The rule is the helper's: the export at
+    // packages/utils/seller-payout-destinations.ts:664 is `destinationRefusal`, which answers
+    // "Give this destination a name you will recognise." for a label that is blank after trimming,
+    // and its own spec pins that sentence. What this case pins is the other half - that the route
+    // asks it, at apps/order-service/src/controllers/order/payout-destinations.ts:125, before it
+    // writes. No case on the writer can see that: the write itself stores the blank without
+    // complaint, because `label: String(body.label).trim()` is a coercion and not a check.
+    for (const blank of ["", "   ", "\t\n "]) {
+      const res = response();
+      await createPayoutDestination(
+        req({
+          type: "vodafone",
+          holderName: "Zeyad Mohamed",
+          label: blank,
+          identifier: "01012345678",
+        }),
+        res,
+        jest.fn(),
+      );
+
+      expect(res.statusCode).toBe(400);
+      // By equality rather than containment: a containment assertion passes on a string that
+      // carries both the right sentence and the wrong one.
+      expect(res.body.message).toBe("Give this destination a name you will recognise.");
+      // And nothing reached the database, neither the row nor its audit entry: the refusal is a
+      // decision about the request, not a validation the write performs on its way in.
+      expect(methods.create).not.toHaveBeenCalled();
+      expect(audits.create).not.toHaveBeenCalled();
+    }
+  });
+
   it("records the change in the audit trail by name and by mask", async () => {
     methods.create.mockImplementation(({ data }: any) => ({ id: "pm_1", ...data }));
     await createPayoutDestination(
