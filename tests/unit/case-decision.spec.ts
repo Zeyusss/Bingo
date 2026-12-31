@@ -2160,6 +2160,52 @@ describe("a provider answer and a provider call that threw are recorded differen
     expect(unverified[0].data).toMatchObject({ amountMinor: 3000 });
   });
 
+  // The gate on that append, and the fixture it took three attempts to find. A row whose money is
+  // already counted against the settled base still lands on `unverified` and still matches its mark,
+  // but the writer's increment is 0 - so `refundMovementAfterDecision` is 0 with the append otherwise
+  // reachable. An event saying "reserved 0" is truthful to the fold and a lie to a person reading the
+  // log: it says something happened when nothing did. Nothing is appended.
+  //
+  // `count: 0` on the reservation does NOT reach this: it drops `released?.count` with it, so the
+  // append is skipped for a different reason and the case would pass whatever the gate did.
+  it("appends nothing when the decision reserved no new money, because the row already carried it", async () => {
+    provider(async () => ({
+      provider: "stripe",
+      answer: "manual",
+      refunded: false,
+      pending: false,
+      manual: true,
+      manualReason: "provider-unreadable-permanent",
+      message: "The payment provider refused the refund-state check.",
+    }));
+    // 13000 on the column and 13000 settled against a base of 5000: the 8000 this decision decides is
+    // already inside the commitment, so the reservation's increment is 0.
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      total: 180,
+      status: "Paid",
+      refundedMinor: 13000,
+      refundSettledMinor: 13000,
+      refundSettledBaseMinor: 5000,
+      refundOwedMinor: null,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 13000,
+      refundSettledMinor: 13000,
+      refundSettledBaseMinor: 5000,
+      refundOwedMinor: null,
+      refundStatus: "Paid",
+    });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: true, refundStatus: "unverified" });
+    const unverified = prisma.__tx.order_events.create.mock.calls
+      .map(([arg]: any) => arg.data)
+      .filter((data: any) => data?.kind === "refund_unverified");
+    expect(unverified).toHaveLength(0);
+  });
+
   // The failure arm, and the one this row was opened for. The writer answers `count: 0` without
   // raising when its claim matches no row, so a caller that only awaits it commits the cap and
   // drops the log entry: the order carries money the shop owes and the fold never hears of it.
