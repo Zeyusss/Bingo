@@ -77,6 +77,26 @@ export default function SideCart({ isOpen, onClose }: SideCartProps) {
         // itself moved it - which is the one number that would collapse the split again. As siblings
         // in the root both children resolve against the header, which is the comparison that matters.
         //
+        // And `position: fixed` is not the only property that creates one, and a property being present
+        // is not a context being made: each of these counts at a value other than its own default.
+        // `transform`, `filter`, `perspective`, `clip-path`, `mask` at anything but `none`; `opacity`
+        // below 1; `mix-blend-mode` other than `normal`; `backdrop-filter` other than `none`; and
+        // `scale`, `rotate` and `translate` other than `none` - their default IS `none`, so `scale: 1`
+        // and `translate: 0` are already contexts, where `opacity: 1` is not. Those three are the
+        // individual transform properties, and this tree does not write them yet: its Tailwind v3 emits
+        // `rotate-45`, `scale-105` and `-translate-y-1/2` as `transform`, which is the first item on the
+        // list. A Tailwind v4 upgrade turns them into `rotate: 45deg` and the rest, which is why they
+        // are named here - the upgrade changes which property is written, not which context is made.
+        // `will-change` creates one only when it names a property that would.
+        //
+        // Unconditionally: `isolation: isolate`, `content-visibility: auto` - the one that arrives as a
+        // harmless perf tweak - and `contain` at `layout`, `paint`, `strict` or `content`.
+        //
+        // Not a context: `contain: size` on its own. So a wrapper above these two children that carries
+        // any of the first group at a value that counts, or any of the second, puts both rungs inside it
+        // and collapses the split the same way the fixed wrapper did - and no case in the layer spec can
+        // see it, because jsdom does not compute stacking.
+        //
         // What the split costs: with the scrim at 25 and the header at 30 the whole header sits above
         // the cart's scrim, not only the menu button. On any width where the panel is narrower than
         // the viewport every header control therefore stays live while the cart is open. That is the
