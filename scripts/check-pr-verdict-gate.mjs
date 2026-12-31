@@ -152,6 +152,25 @@ writeFileSync(join(repo, "f.txt"), "one\nTWO\nthree\n");
 const CUT_HEAD = commitAll("the cut");
 const CUT_TREE = git(["rev-parse", "HEAD^{tree}"]);
 const CUT_PATCH_ID = patchIdOf(CUT_BASE, CUT_HEAD);
+// A commit whose author name carries two spaces, the way every commit on this repository does, and a
+// label written the way a person writes a name - one space. Row 4338's first cut compared the two
+// strings as they arrived, so the set held `gate  fixture` and the label `gate fixture` matched
+// nothing; this fixture is the only version of it that would have failed.
+git(["checkout", "-q", "-B", "double-space", CUT_BASE]);
+writeFileSync(join(repo, "d.txt"), "double space\n");
+git(["add", "-A"]);
+git(["-c", "user.name=gate  fixture", "-c", "user.email=gate@example.test", "commit", "-qm", "a commit by a name with two spaces"]);
+const DOUBLE_SPACE_HEAD = git(["rev-parse", "HEAD"]);
+const DOUBLE_SPACE_TREE = git(["rev-parse", "HEAD^{tree}"]);
+// A commit whose author name carries a comma, the way `Doe, John` does. The identity rule has to
+// match a whole label before it splits one, or this name is unmatchable and the author's own line
+// counts again.
+git(["checkout", "-q", "-B", "comma-name", CUT_BASE]);
+writeFileSync(join(repo, "c.txt"), "comma name\n");
+git(["add", "-A"]);
+git(["-c", "user.name=Doe, John", "-c", "user.email=doe@example.test", "commit", "-qm", "a commit by a name with a comma"]);
+const COMMA_NAME_HEAD = git(["rev-parse", "HEAD"]);
+const COMMA_NAME_TREE = git(["rev-parse", "HEAD^{tree}"]);
 // The base moves: a commit off the base that touches nothing the cut touches, so the cut is not in
 // its history - which is the shape of a queued cut whose branch was cut before this landed.
 git(["checkout", "-q", "-B", "moved", CUT_BASE]);
@@ -531,6 +550,141 @@ try {
     "a line carrying only the cut's patch-id is admitted, because the id is the claim the gate can compare",
     byPatchId.status === 0 && /reviewed the diff whose patch-id is/.test(byPatchId.output),
     `exit ${byPatchId.status}: ${byPatchId.output.trim().slice(0, 400)}`
+  );
+
+  // Row 4338: the label was free text, so a line signed with an author of the pull counted as one of
+  // the two distinct reviewers - the gate's own run on #3099 returned "2 distinct reviewer(s) signed"
+  // with the author's own name as one of them. The commits here carry the name `gate fixture`, which
+  // is the identity the rule reads.
+  const authorLine = run({
+    body: `Reviewed-by: gate fixture, head ${CUT_HEAD}, base ${CUT_BASE}\n`,
+    head: CUT_HEAD,
+    commits: [CUT_BASE, CUT_HEAD],
+    headTree: CUT_TREE,
+    base: CUT_BASE,
+    cwd: repo,
+    requireSignatures: 2,
+  });
+  check(
+    "refuses a label naming an author of this pull, and counts it as no reviewer at all",
+    authorLine.status === 1 &&
+      /names an author of this pull/.test(authorLine.output) &&
+      /carries 0 distinct reviewer\(s\)/.test(authorLine.output),
+    `exit ${authorLine.status}: ${authorLine.output.trim().slice(0, 400)}`
+  );
+
+  // The same line beside two lanes that are not identities on the pull: the count is two, and the
+  // refused line is named rather than silently dropped, so a green run says what it did not count.
+  const authorBesideTwo = run({
+    body:
+      `Reviewed-by: reviewer-a, head ${CUT_HEAD}, base ${CUT_BASE}\n` +
+      `Reviewed-by: reviewer-b, head ${CUT_HEAD}, base ${CUT_BASE}\n` +
+      `Reviewed-by: gate fixture, head ${CUT_HEAD}, base ${CUT_BASE}\n`,
+    head: CUT_HEAD,
+    commits: [CUT_BASE, CUT_HEAD],
+    headTree: CUT_TREE,
+    base: CUT_BASE,
+    cwd: repo,
+    requireSignatures: 2,
+  });
+  check(
+    "counts the two lanes when the author's line sits beside them, and says the author's line was not counted",
+    authorBesideTwo.status === 0 &&
+      /2 distinct reviewer\(s\) signed/.test(authorBesideTwo.output) &&
+      /name an author or committer of this pull, so they are not signatures/.test(authorBesideTwo.output),
+    `exit ${authorBesideTwo.status}: ${authorBesideTwo.output.trim().slice(0, 500)}`
+  );
+
+  const doubleSpaced = run({
+    body: `Reviewed-by: gate fixture, head ${DOUBLE_SPACE_HEAD}, base ${CUT_BASE}\n`,
+    head: DOUBLE_SPACE_HEAD,
+    // Only the two-space commit, and on purpose: CUT_BASE is authored by `gate fixture` with one
+    // space, so listing it would put the single-space spelling in the identity set and the case would
+    // pass with no normalisation at all - which is what the first version of this case did.
+    commits: [DOUBLE_SPACE_HEAD],
+    headTree: DOUBLE_SPACE_TREE,
+    base: CUT_BASE,
+    cwd: repo,
+    requireSignatures: 2,
+  });
+  check(
+    "refuses a label written with one space against an author whose commit carries two",
+    doubleSpaced.status === 1 && /names an author of this pull/.test(doubleSpaced.output),
+    `exit ${doubleSpaced.status}: ${doubleSpaced.output.trim().slice(0, 400)}`
+  );
+
+  // An empty commits file is a legitimate caller shape - the workflow writes the list with
+  // `git rev-list <base>..pr-head`, which is empty for a branch with no commits ahead of its base -
+  // so the gate says the identity rule did not run rather than refusing the pull for it.
+  const noCommits = run({
+    body: `Reviewed-by: reviewer-a, head ${HEAD}\n`,
+    commits: [],
+    requireSignatures: 1,
+  });
+  check(
+    "says the identity rule did not run when the commits file names no commits, rather than counting in silence",
+    noCommits.status === 0 &&
+      /the commits file named no commits, so no label was checked against an author of this pull/.test(noCommits.output),
+    `exit ${noCommits.status}: ${noCommits.output.trim().slice(0, 400)}`
+  );
+
+  // Row 4338's v4, and the three spellings that have to be told apart. The money lane proved the
+  // hole rather than arguing it: it changed one input in the author case below from
+  // `Reviewed-by: gate fixture` to `Reviewed-by: gate fixture, money lane`, ran the harness, and the
+  // case failed with "fewer signatures than this cut requires" - the gate never said "names an
+  // author of this pull", it counted the line and came up one short.
+  const authorWithALane = run({
+    body: `Reviewed-by: gate fixture, money lane, head ${CUT_HEAD}, base ${CUT_BASE}\n`,
+    head: CUT_HEAD,
+    commits: [CUT_BASE, CUT_HEAD],
+    headTree: CUT_TREE,
+    base: CUT_BASE,
+    cwd: repo,
+    requireSignatures: 2,
+  });
+  check(
+    "refuses the author's own name when a lane follows it, and says so rather than coming up short",
+    authorWithALane.status === 1 &&
+      /names an author of this pull/.test(authorWithALane.output) &&
+      /carries 0 distinct reviewer\(s\)/.test(authorWithALane.output),
+    `exit ${authorWithALane.status}: ${authorWithALane.output.trim().slice(0, 400)}`
+  );
+
+  // A person's git name can carry a comma. Matching the first segment first would split `Doe, John`
+  // into `doe` and miss the whole-label match, so this spelling is the one that made the one-line
+  // fix wrong.
+  const commaName = run({
+    body: `Reviewed-by: Doe, John, head ${COMMA_NAME_HEAD}, base ${CUT_BASE}\n`,
+    head: COMMA_NAME_HEAD,
+    commits: [COMMA_NAME_HEAD],
+    headTree: COMMA_NAME_TREE,
+    base: CUT_BASE,
+    cwd: repo,
+    requireSignatures: 2,
+  });
+  check(
+    "refuses an author whose own name carries a comma",
+    commaName.status === 1 && /names an author of this pull/.test(commaName.output),
+    `exit ${commaName.status}: ${commaName.output.trim().slice(0, 400)}`
+  );
+
+  // And a lane whose first segment is nobody on the pull still counts: the rule refuses identities,
+  // not commas.
+  const laneLabel = run({
+    body:
+      `Reviewed-by: second line, non-money lane, head ${CUT_HEAD}, base ${CUT_BASE}\n` +
+      `Reviewed-by: reviewer-b, head ${CUT_HEAD}, base ${CUT_BASE}\n`,
+    head: CUT_HEAD,
+    commits: [CUT_BASE, CUT_HEAD],
+    headTree: CUT_TREE,
+    base: CUT_BASE,
+    cwd: repo,
+    requireSignatures: 2,
+  });
+  check(
+    "admits a lane label whose first segment is nobody on the pull",
+    laneLabel.status === 0 && /2 distinct reviewer\(s\) signed/.test(laneLabel.output),
+    `exit ${laneLabel.status}: ${laneLabel.output.trim().slice(0, 400)}`
   );
 
   const replayedByPatchId = run({

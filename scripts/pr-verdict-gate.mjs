@@ -170,7 +170,10 @@
 // What this gate is NOT, said here so no reader mistakes a green check for more than it is:
 //   - It proves a line exists in a body the pull request author can edit. It cannot show
 //     that a review happened.
-//   - It does not require the reviewer to be anyone other than the author.
+//   - It does not prove the reviewer is a second person, and it does not try to: it refuses a label
+//     that matches an author or committer name on this pull, which is an identity and not a
+//     personhood. A lane that signs with a colleague's name, or a person who signs with the same
+//     name as an author by coincidence, is outside what a git commit can tell it.
 //   - It compares a PRE-MERGE head. It cannot see the tree that lands: #1332 was
 //     rebase-merged into new objects, and a conflict resolved at merge time can change the
 //     tree with no re-check. The line is evidence of a review of a tree that was pushed,
@@ -1201,7 +1204,60 @@ const movedHeadSentence = () => {
 };
 
 const matching = [];
+const selfSigned = [];
 const landingBase = cutPatchId() ? patchIdRange.split("..")[0] : "";
+// The identities this pull carries, read from its own commits (row 4338).
+//
+// A verdict line's label was free text with nothing asked of it, so a line signed with the pull
+// author's own name counted as one of the two distinct reviewers: the gate's own run on #3099
+// returned "2 distinct reviewer(s) signed" with `Reviewed-by: Zeyad Ali` as one of them. "Distinct"
+// was distinct label text - `matching` dedupes on the reviewer's words - and the author's words
+// differ from every lane's, so the line was a second reviewer as far as this file could tell.
+//
+// The rule is the identity and not the shape. A shape rule - requiring a lane or numbered-reviewer
+// form - would stop a bare personal name and still admit a lane that types the author's name; the
+// line that got through was the author's own, so the identity is the narrower rule and the stronger.
+//
+// Read from the commits the caller names, because those are the pull. A commit this checkout does
+// not have cannot answer, and the gate says which rather than reading silence as "no identity".
+// A name as a person writes it and as git records it are not the same string. Every commit on this
+// repository carries `Zeyad  Ali` with two spaces, and the line that got through on #3099 read
+// `Zeyad Ali` with one - so a set built from the commits and a label typed by a person matched
+// nothing, and the rule was inert on exactly the line it was filed for. Both sides are collapsed to
+// single spaces and lowercased before they are compared.
+const identityOf = (name) => name.trim().replace(/\s+/g, " ").toLowerCase();
+
+const pullIdentities = (() => {
+  const names = new Map();
+  const unreadable = [];
+  for (const sha of commits) {
+    try {
+      const out = execFileSync("git", ["show", "-s", "--format=%an%n%cn", sha], {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      for (const line of out.split("\n")) {
+        const name = line.trim();
+        if (name && !names.has(identityOf(name))) names.set(identityOf(name), sha);
+      }
+    } catch {
+      unreadable.push(sha);
+    }
+  }
+  return { names, unreadable };
+})();
+
+// An empty list is not "no identity found", it is "nothing was looked at", and the caller can
+// legitimately produce one: `.github/workflows/pr-verdict.yml` writes the list with
+// `git rev-list <base>..pr-head`, which is empty when the branch carries no commits ahead of its
+// base, and nothing in the workflow refuses that. So this says it out loud rather than stopping the
+// run - a stop would fail a landing for a reason that is not the cut - and the count it is about to
+// report is marked as unchecked by the identity rule.
+if (commits.length === 0) {
+  console.log(
+    "pr verdict: the commits file named no commits, so no label was checked against an author of this pull: the count below is unchecked by the identity rule."
+  );
+}
 for (const review of verdicts) {
   const patchField = fieldOf(review, "patch-id");
   const headField = fieldOf(review, "head");
@@ -1226,6 +1282,19 @@ for (const review of verdicts) {
     Boolean(cutPatchId()) &&
     patchField.sha === cutPatchId();
   if (!contentOk && !headOk && !treeOk && !patchIdOnly) continue;
+  // A label that is an identity on this pull is not a second reviewer, however well its fields
+  // check out (row 4338). Recorded rather than dropped, so the refusal can name it.
+  // Two parts, and both are needed. A lane writes `<name>, <lane>`, so the whole label is not an
+  // identity and its first comma segment is; but a person's git name can itself carry a comma -
+  // `Doe, John` - so splitting first would miss the whole-label match and count the author's own
+  // line again. Whole label first, its first segment only if that misses, both normalised.
+  const authorOfThisPull =
+    pullIdentities.names.get(identityOf(review.reviewer)) ??
+    pullIdentities.names.get(identityOf(review.reviewer.split(",")[0]));
+  if (authorOfThisPull) {
+    selfSigned.push({ reviewer: review.reviewer, commit: authorOfThisPull });
+    continue;
+  }
   if (matching.some((seen) => seen.reviewer.toLowerCase() === review.reviewer.toLowerCase())) continue;
   matching.push({
     reviewer: review.reviewer,
@@ -1276,6 +1345,36 @@ const requiredSignatures = (() => {
   }
   return parsed;
 })();
+// Said before the verdict, so a green run is read with it: the identity rule can only answer for the
+// commits this checkout has, and a pull whose commits are missing here is a pull it did not check.
+if (pullIdentities.unreadable.length > 0) {
+  console.error(
+    `pr verdict: the identity rule could not read ${pullIdentities.unreadable.length} commit(s) this checkout does not have, so no label was checked against their authors or committers: ${pullIdentities.unreadable.join(", ")}.`
+  );
+}
+// The lines this gate refused as signatures, named rather than dropped (row 4338). A body carrying
+// one of these is a body whose count a person should read, so it is printed on a green run too.
+if (selfSigned.length > 0) {
+  // On stdout with the rest of the accounting rather than on stderr: this is part of what the count
+  // is made of, and a green run's stderr is not where a reader looks for the count's own terms.
+  console.log(
+    `pr verdict: ${selfSigned.length} verdict line(s) name an author or committer of this pull, so they are not signatures:`
+  );
+  for (const entry of selfSigned) console.log(`  Reviewed-by: ${entry.reviewer} (an identity on ${entry.commit})`);
+  console.log(
+    "A signature is a second person's line. Sign with the lane you are, not with the account that posted it."
+  );
+}
+if (matching.length === 0 && selfSigned.length > 0) {
+  fail(
+    "the verdict line names an author of this pull, so this pull carries no signature",
+    selfSigned.map((entry) => `Line: Reviewed-by: ${entry.reviewer} (an identity on ${entry.commit})`).join("\n") +
+      `\nThe diff being merged is ${patchIdRange || `${landingBase}..${head}`}.` +
+      `\nThis cut requires ${requiredSignatures} signature(s) and the body carries 0 distinct reviewer(s): a label that matches a git author or committer name on the pull is not a second reviewer.` +
+      "\nThe rule is an identity, not a shape - a lane name that happens to be an author's name is refused the same way - so sign with the lane you are, and have the second line written by the lane that read it."
+  );
+}
+
 if (matching.length >= requiredSignatures) {
   const first = matching[0];
   const how = first.field === "content"
