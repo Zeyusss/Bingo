@@ -36,6 +36,45 @@ const WELL_FORMED_CASE_ID = "0123456789abcdef01234571";
 // A row whose own `_id` is not an ObjectId, which is the one shape no update can repair: it is the
 // residue arm's fixture, and the baseline is the file that decides whether such a row is accepted.
 const UNADDRESSABLE_CASE_ID = "e2e-objectid-guard-unaddressable-id";
+// The ledger's own fixture. Its two ObjectId columns were outside the guard's table until this case
+// existed, which is why a plain-string row there was invisible to every typed ledger read and nothing
+// red for it: readShopLedger, heldMinorForShop, discountMinorForShop and feeUnknownForShop all sum
+// money over typed reads of this collection.
+const MALFORMED_LEDGER_ORDER_ID = "e2e-objectid-guard-ledger-plain";
+const WELL_FORMED_LEDGER_ENTRY_ID = "0123456789abcdef01234572";
+
+// A ledger row, written through the raw command for the same reason the case rows are: the fixture has
+// to be able to hold a value Prisma would refuse to write.
+const insertLedgerEntry = (entryId: string, orderId: string | { $oid: string }) =>
+  prisma.$runCommandRaw({
+    insert: "ledger_entries",
+    documents: [
+      {
+        _id: { $oid: entryId },
+        orderId,
+        shopId: { $oid: WELL_FORMED_ORDER_ID },
+        account: "seller",
+        entryType: "sale_earning",
+        direction: "credit",
+        amountMinor: 1000,
+        currency: "EGP",
+        availableAt: null,
+        idempotencyKey: `e2e-objectid-guard:${entryId}`,
+        createdAt: { $date: "2026-12-13T00:00:00.000Z" },
+      },
+    ],
+  });
+
+const removeLedgerEntries = () =>
+  prisma.$runCommandRaw({
+    delete: "ledger_entries",
+    deletes: [
+      {
+        q: { _id: { $in: [{ $oid: WELL_FORMED_LEDGER_ENTRY_ID }] } },
+        limit: 0,
+      },
+    ],
+  });
 
 const runGuard = () =>
   spawnSync(process.execPath, ["scripts/check-objectid-columns.mjs"], {
@@ -189,6 +228,27 @@ describe("the ObjectId guard", () => {
     expect(run.stderr).toContain("order_cases.userId");
     expect(run.stderr).toContain(MALFORMED_USER_ID);
     await removeCases();
+    expect(runGuard().status).toBe(baseline);
+  });
+
+  it("does not name a ledger row whose order id is an ObjectId", async () => {
+    await insertLedgerEntry(WELL_FORMED_LEDGER_ENTRY_ID, { $oid: WELL_FORMED_ORDER_ID });
+    const run = runGuard();
+    expect(run.status).toBe(baseline);
+    expect(run.stderr).not.toContain("ledger_entries.orderId");
+    await removeLedgerEntries();
+  });
+
+  it("reds a ledger row whose order id is a plain string, which the table did not look at before", async () => {
+    // The money table, and the reason it belongs here: every typed read of the ledger filters on these
+    // columns, so a string row is a wallet figure summed over half its rows - and until this case there
+    // was no instrument that would have said so.
+    await insertLedgerEntry(WELL_FORMED_LEDGER_ENTRY_ID, MALFORMED_LEDGER_ORDER_ID);
+    const run = runGuard();
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("ledger_entries.orderId");
+    expect(run.stderr).toContain(MALFORMED_LEDGER_ORDER_ID);
+    await removeLedgerEntries();
     expect(runGuard().status).toBe(baseline);
   });
 });

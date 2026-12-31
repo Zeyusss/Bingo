@@ -1,9 +1,9 @@
-// The two `_id` columns of check-objectid-columns.mjs are acceptance-bearing, and the other twelve
+// The two `_id` columns of check-objectid-columns.mjs are acceptance-bearing, and the other fourteen
 // are not. This file pins the mechanism rather than the database: the guard hands the rows whose
 // own `_id` is not an ObjectId to the same baseline the migration uses, keyed by row id, one
 // directionally - so an accepted row stays green and a second, unrecorded one reds by name.
 //
-// Why those two and not the seven: a string `userId`, `shopId`, `helpRequestId` or `orderId` is
+// Why those two and not the fourteen: a string `userId`, `shopId`, `helpRequestId` or `orderId` is
 // convertible, and a run that finds one must fail. A string `_id` cannot be repaired by an update at
 // all, and one row of that shape is kept on purpose so the guard has a real instance to red against.
 // Failing on it permanently is the rule that gets switched off within a week.
@@ -34,7 +34,7 @@ const compare = (rows: Array<{ rowId: string; label?: string; collection?: strin
 
 const row = (rowId: string) => ({ rowId, label: "ORD-0000", collection: "orders" });
 
-const FOURTEEN = [
+const SIXTEEN = [
   "order_events.orderId",
   "order_cases.orderId",
   "orders.userId",
@@ -47,6 +47,8 @@ const FOURTEEN = [
   "BlogLike.blogId",
   "BlogCommentReport.commentId",
   "notifications.receiverId",
+  "ledger_entries.orderId",
+  "ledger_entries.shopId",
   "orders._id",
   "order_cases._id",
 ];
@@ -87,15 +89,15 @@ describe("the two _id columns and the acceptance baseline", () => {
   });
 
   it("names the acceptance-bearing columns from the table itself, not from the shape of a test", () => {
-    // The decision is a fact about the table, so this compares the whole of it: which fourteen
+    // The decision is a fact about the table, so this compares the whole of it: which sixteen
     // columns are there, and which two of them are accepted by row id. A predicate widened to
     // `column === "_id" || column.endsWith("Id")` keeps every substring the source case looks for
-    // and softens all twelve reference columns - their rows are not returned by `idRows`, whose match
+    // and softens all fourteen reference columns - their rows are not returned by `idRows`, whose match
     // is on the row's own `_id`, so `verdict` answers 0 for nothing and the plain failure is skipped.
-    // Here that widening turns seven entries true and this case reds on the list.
+    // Here that widening turns sixteen entries true and this case reds on the list.
     const columns = table();
 
-    expect(columns.map((entry) => `${entry.collection}.${entry.column}`)).toEqual(FOURTEEN);
+    expect(columns.map((entry) => `${entry.collection}.${entry.column}`)).toEqual(SIXTEEN);
     expect(columns.filter((entry) => entry.acceptanceBearing).map((entry) => `${entry.collection}.${entry.column}`)).toEqual([
       "orders._id",
       "order_cases._id",
@@ -158,8 +160,8 @@ describe("the two _id columns and the acceptance baseline", () => {
     expect(result.stderr).toContain("Nothing was measured");
   });
 
-  it("routes the two _id columns through that comparison, and the other twelve around it", () => {
-    // Read from the guard itself rather than restated: the twelve reference columns must stay hard,
+  it("routes the two _id columns through that comparison, and the other fourteen around it", () => {
+    // Read from the guard itself rather than restated: the fourteen reference columns must stay hard,
     // and the `_id` branch must be the one that consults the baseline. A guard whose `_id` handling
     // drifted back to a plain failure would leave the database cases green while the red window
     // returned.

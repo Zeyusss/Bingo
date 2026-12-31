@@ -48,7 +48,7 @@ const entries = (text: string) =>
 // else without an owner is a crash waiting for the first row it finds.
 const OWNERLESS = ["orders._id", "order_cases._id"];
 
-// The five the guard reports and the repair deliberately does not convert, named rather than left as
+// The seven the guard reports and the repair deliberately does not convert, named rather than left as
 // the difference between two lists. "The report names a row the repair will not fix" is a situation
 // somebody meets at three in the morning, and it should be a declared set with its reason beside it
 // rather than a gap a reader has to reconstruct. None of them is on a refusal path - a string there
@@ -59,6 +59,8 @@ const NOT_REPAIRED = [
   "BlogComment.blogId",
   "BlogCommentReport.commentId",
   "BlogLike.blogId",
+  "ledger_entries.orderId",
+  "ledger_entries.shopId",
   "notifications.receiverId",
   "reviewReports.reviewId",
 ];
@@ -89,7 +91,7 @@ describe("the string-ObjectId guard and the repair cover one table", () => {
 
   it("gives every exempt column a reason in the register, so it cannot join the set silently", () => {
     // A declared set is only declared if the declaration is written down where a person looks. Both
-    // entries name every exempt column and say the repair does not convert it; a sixth column added
+    // entries name every exempt column and say the repair does not convert it; another column added
     // to NOT_REPAIRED without that sentence reds here rather than becoming a hole with a name.
     const manifest = JSON.parse(source("scripts/guard-manifest.json"));
     const checkCovers = String(manifest.scripts?.["check-objectid-columns.mjs"]?.covers ?? "");

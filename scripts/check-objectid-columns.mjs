@@ -1,17 +1,17 @@
 // The columns below, checked for rows that are not an ObjectId - the ones where a typed read misses
 // a row and answers cleanly while doing it.
 //
-// Fourteen of the schema's 162 `@db.ObjectId` columns, chosen rather than derived. The failure the
+// Sixteen of the schema's 162 `@db.ObjectId` columns, chosen rather than derived. The failure the
 // set is for: a read filters on the column, so a value of the wrong type makes that read match
 // nothing and answer as if the row were absent - a refusal that reads empty instead of refusing, a
 // duplicate check that admits the duplicate, a list that comes back short.
 //
 // This is a chosen set and not a complete one. A column with that same failure may not be in the
-// table, and this file does not claim the other 148 are safe - only that these fourteen are checked.
+// table, and this file does not claim the other 146 are safe - only that these sixteen are checked.
 //
 // scripts/report-objectid-filters.mjs is the map of those others: it lists every @db.ObjectId column
-// a `where:` filters on that this table does not carry, 64 of them when it was written, and it is a
-// report rather than a gate because which of the 64 belong here is a classification, not a count.
+// a `where:` filters on that this table does not carry, 62 of them at this table's sixteen, and it is a
+// report rather than a gate because which of the 62 belong here is a classification, not a count.
 // The history it is written against is a sentence citing an instrument that never looked at the rest
 // ("the only mixed column is orderId", over a table of nine); the guard against repeating that is a
 // set that says what it is, not a set that claims to be everything. Growing it is a classification
@@ -39,7 +39,7 @@
 // them wrong, and nothing in the code says which.
 //
 // So the question this asks is not "does a read look right" but "is the column one type".
-// Exit 0 means every row in the twelve reference columns is an ObjectId, and that every row whose own
+// Exit 0 means every row in the fourteen reference columns is an ObjectId, and that every row whose own
 // `_id` is not one is recorded in scripts/objectid-unaddressable.baseline.json. Exit 1 lists the
 // rows that are not, by collection and by column, so a person can decide whether they are scratch
 // data to delete or a write path nobody knows about. It reads only.
@@ -56,7 +56,7 @@
 // the type and, for a string, whether the driver could parse it - not whether the row points at a
 // record that exists. An orphan id of the right type is a different question with its own row.
 //
-// The two `_id` columns are acceptance-bearing and the other seven are not, because they are not
+// The two `_id` columns are acceptance-bearing and the other fourteen are not, because they are not
 // the same kind of fact. A string `userId`, `shopId`, `helpRequestId` or `orderId` is convertible
 // and must be a plain red. A string `_id` cannot be repaired by an update at all - the row cannot
 // be addressed as an ObjectId, so the repair is delete, reinsert and rewrite every row that refers
@@ -93,6 +93,17 @@ const COLUMNS = [
   // A user's own notification list: both reads filter on it beside the row's id, so a string here
   // makes the list short for the one person it is about.
   { collection: "notifications", column: "receiverId", label: "title" },
+  // The ledger, which is the table the money figures are summed from. Both columns were in
+  // scripts/report-objectid-filters.mjs - orderId with twelve `where:` filters behind it - and not in
+  // this table, so a plain-string row here was invisible to every typed ledger read while nothing red
+  // for it. The evidence that it is not hypothetical is in the reader itself: seller-ledger-write.ts
+  // records one shop with "40 refund-ish orders split 34 objectId-typed and 6 string-typed", and pays
+  // for a raw either-type match because of it. The classification the header asks for is this: the
+  // reads that filter on these columns - readShopLedger, heldMinorForShop, discountMinorForShop,
+  // feeUnknownForShop - sum money, and a row they cannot see is a wallet figure that is wrong in the
+  // direction nobody can see.
+  { collection: "ledger_entries", column: "orderId", label: "entryType" },
+  { collection: "ledger_entries", column: "shopId", label: "entryType" },
   // The row's own id. A string `_id` cannot be addressed as an ObjectId at all, so the row is
   // invisible to every typed read of its collection rather than to one column's filter - and no
   // update can repair it, which is why it is reported here and left to a person.
@@ -129,7 +140,7 @@ const schemaColumns = (file = process.env.OBJECTID_SCHEMA || new URL("../prisma/
  * that pins it reads the whole table through `--columns` and compares the two lists, so a widening -
  * `endsWith("Id")`, a hand-written list, `true` - changes the answer it prints and reds there. A
  * predicate the case can only see as a substring can be widened past it: `column === "_id" ||
- * column.endsWith("Id")` contains the substring the old case looked for and softens all twelve
+ * column.endsWith("Id")` contains the substring the old case looked for and softens all fourteen
  * reference columns, whose rows `idRows` never returns and `verdict` therefore passes with zero.
  */
 export const isAcceptanceBearing = (column) => column === "_id";
@@ -252,7 +263,7 @@ const unparsableStrings = async (collection, column) => {
 const main = async () => {
   // The routing, printed as the table it is, with no database: which columns are acceptance-bearing
   // and which are not. This is what the unit case compares, so the decision is pinned as an answer
-  // over fourteen entries rather than as three strings in the source.
+  // over sixteen entries rather than as three strings in the source.
   // The row printer, as an answer over rows handed to it, with no database: this is what the unit
   // case compares, so the difference between a convertible string and a thrower is pinned at the
   // line the report prints rather than in the shape of the code that builds it.
