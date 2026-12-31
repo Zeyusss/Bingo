@@ -173,6 +173,20 @@ describe("the pre-push hook's two greens", () => {
     expect(result.output).toContain("its evidence is for head 0000000000000000000000000000000000000000");
   });
 
+  it("reads a measured record that compiled no project as a skip, not as a check", () => {
+    // Row 4333. The apps arm asked for `reason === "measured"` and nothing else, where the specs arm
+    // asks for a non-empty set, and the module's own header says an empty set is a measurement of
+    // nothing. Today the app gate writes `no-changed-path` or `no-importing-project` before it can
+    // write `measured` with nothing in it, so this is a case about the condition rather than about a
+    // state the gate reaches - which is the whole of the finding: the rule held by the order of two
+    // returns, not by its own condition.
+    const result = harness(specsSkipped, "nothing to check", { reason: "measured", apps: [] }, "0 project(s) to compile");
+
+    expect(result.status).toBe(0);
+    expect(result.output).toContain("apps nothing to check (the gate measured no project)");
+    expect(result.output).not.toContain("apps checked, no error");
+  });
+
   it("refuses a reason it does not recognise, so a new answer has to be taught rather than assumed", () => {
     const result = harness(specsSkipped, "nothing to check", { reason: "skipped-for-speed", apps: [] }, "nothing to check");
 

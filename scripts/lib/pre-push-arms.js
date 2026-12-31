@@ -38,8 +38,17 @@ const RECORDS = {
       record.ran === false || (record.ran === true && Array.isArray(record.files) && record.files.length === 0),
   },
   apps: {
-    checked: (record) => record.reason === "measured",
-    nothingToCheck: (record) => record.reason === "no-changed-path" || record.reason === "no-importing-project",
+    // The set matters as much as the reason. Until row 4333 this asked for `reason === "measured"`
+    // alone, where the specs arm asks for a non-empty `files`, so an empty plan would have been a
+    // green on this arm - and the header above says an empty set is a measurement of nothing. It
+    // cannot bite today only because the gate writes `no-changed-path` or `no-importing-project`
+    // before it can write `measured` with nothing in it, which is the rule holding by the order of
+    // two returns rather than by its own condition.
+    checked: (record) => record.reason === "measured" && Array.isArray(record.apps) && record.apps.length > 0,
+    nothingToCheck: (record) =>
+      record.reason === "no-changed-path" ||
+      record.reason === "no-importing-project" ||
+      (record.reason === "measured" && Array.isArray(record.apps) && record.apps.length === 0),
   },
 };
 
@@ -71,9 +80,9 @@ const skipDetail = (gate, record) => {
       ? "no spec file changed"
       : "the compiler included none of the changed specs";
   }
-  return record.reason === "no-importing-project"
-    ? "a changed spec whose imports belong to no project"
-    : "no changed path under apps/ or packages/";
+  if (record.reason === "no-importing-project") return "a changed spec whose imports belong to no project";
+  if (record.reason === "measured") return "the gate measured no project";
+  return "no changed path under apps/ or packages/";
 };
 
 /**
