@@ -1,0 +1,22 @@
+{
+  "$comment": "Every .mjs under scripts/ that no ci.yml step and no spec names, with the reason it is not covered. scripts/check-mjs-coverage.mjs reads the folder and subtracts this list, so a file added tomorrow that nobody lists is an error rather than a silent absence. A file named only by a package.json script is on this list rather than counted as covered: an npm script is a place a lane runs a script, not a place its behaviour is checked, and the four here are the ones the row's own census counted as uncovered. Each entry says what the script is and why nothing runs it as part of a check, because a list of bare filenames is where a file goes to be forgotten.",
+  "files": {
+    "scripts/attribute-legacy-product-images.mjs": "Records the owning shop on product images uploaded before ownership was kept. A one-off repair over production rows, so there is no fixture a case could build.",
+    "scripts/backfill-cart-variant-key.mjs": "Gives cart lines written before variants existed an empty variantKey. One pass over rows the current writer cannot produce.",
+    "scripts/backfill-image-positions.mjs": "Gives every product image row a position. One pass over stored rows, and the defect it fixes is MongoDB's ordering of a missing field, which a fixture would have to reproduce rather than assert.",
+    "scripts/backfill-message-client-ids.mjs": "Gives every message written before clientMessageId a stable one. Its header orders the rollout around draining old instances first, which no fixture reproduces.",
+    "scripts/backfill-message-content.mjs": "Repairs message rows whose stored body is not text. It depends on rows written by the old writer, which nothing in this tree can create.",
+    "scripts/check-jest-paths-guard.mjs": "Run by `npm run test:unit:paths` in the unit chain, which is a run and not a case, and it hangs past 120 seconds on a sparse checkout - a runtime fact, so it needs a line of its own rather than a spec.",
+    "scripts/check-pr-verdict-gate.mjs": "Run by the `npm run test:unit` chain. Its behaviour is asserted by its own 85 checks rather than by a spec in tests/, and this list says so rather than counting an npm script as coverage.",
+    "scripts/check-spec-parse-gate.mjs": "Run by the `npm run test:unit` chain: it proves the spec transform fails a spec that does not parse, and no spec in tests/ asserts that.",
+    "scripts/dedupe-image-file-ids.mjs": "Merges image rows that share one file_id, the step before the unique index on images.file_id. It writes, and it is run by hand with a dry run first.",
+    "scripts/find-double-leaks.mjs": "Finds spec cases whose outcome depends on the cases before them. A measurement over the tree rather than a gate: it prints and changes nothing.",
+    "scripts/jest-paths-guard.mjs": "Run by the `npm run test:unit:paths` chain; it is the guard behind the paths rule and has no case of its own.",
+    "scripts/measure-public-verification-files.mjs": "Measurement only, by its own header: it reads, deletes nothing, writes no row and changes no file. Its answer is read by a person.",
+    "scripts/notification-order-refs.mjs": "The read list and the scan that keeps it honest, run from the repo root by hand.",
+    "scripts/purge-public-verification-files.mjs": "Removes the public copies of seller verification documents. It deletes files, so it is run by hand and never from a step.",
+    "scripts/purge-unreferenced-blog-images.mjs": "Deletes blog images that no blog still uses. It deletes, and it is run by hand.",
+    "scripts/replay-patch.mjs": "Replays a cut onto a base and builds the landing commit. A lane helper used from a shell, not a step.",
+    "scripts/stamp-legacy-product-deleted-at.mjs": "Gives soft-deleted products that have no purge date one. One pass over production rows."
+  }
+}
