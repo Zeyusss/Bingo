@@ -32,6 +32,30 @@ const ROOT = path.join(__dirname, "..");
 const ROOTS = ["apps/seller-ui/src", "apps/admin-ui/src", "apps/user-ui/src"];
 const PREDICATE = "query-read-state";
 
+// A file that carries an empty arm and fetches another way is outside this guard's population, and the
+// clean count used to say nothing about it: "0 findings across 73 react-query files" read as a claim
+// about the code when it was a claim about 73 files (row 4353). Each entry below records why that file
+// cannot carry the failure this guard is about; anything else found outside the population is named
+// without a reason, so a reader sees the set this check did not read rather than a number that invites
+// them to stop.
+// The other half of "fetches another way": a file whose empty arm sits behind a request the page makes
+// itself. A component that receives its rows as props carries an empty arm too, and it cannot be paused
+// by anything, so naming it would be noise rather than a population.
+// The spellings the tree actually uses, named so a reader can see what "fetches for itself" means here
+// rather than assuming it means `fetch(`. A spaced `fetch (` and a client of our own - `apiClient.`,
+// which is how most pages in these three apps make a request - were both missed by the first version of
+// this pattern, and a file it misses is silent in exactly the way this row is about.
+const MANUAL_FETCH = /\bfetch\s*\(|axios|apiClient\.|useSWR\s*\(|\.then\s*\(/;
+
+const OUTSIDE = new Map([
+  [
+    "apps/admin-ui/src/app/dashboard/reconciliation/page.tsx",
+    "a manual fetch with a useState loading flag, not react-query: a fetch that never resolves leaves a " +
+      "spinner rather than a false empty, so the paused-read failure this guard is about cannot happen " +
+      "here (row 4353). Recorded rather than converted, and recorded rather than silently skipped.",
+  ],
+]);
+
 // The line that carries the empty arm, as it was when the exemption was written.
 const ARM_CLAUSE = /length\s*===\s*0|===\s*0\s*\?/;
 
@@ -264,6 +288,7 @@ const clausesNamedBy = (entry) => entry.clauses ?? [{ clause: entry.clause, kind
 
 const files = ROOTS.flatMap((r) => walk(path.join(ROOT, r)));
 const queryFiles = [];
+const outside = [];
 const armFiles = [];
 const asking = [];
 const exempt = [];
@@ -274,7 +299,15 @@ const seenExempt = new Set();
 for (const file of files) {
   const rel = path.relative(ROOT, file).split(path.sep).join("/");
   const source = fs.readFileSync(file, "utf8");
-  if (!source.includes("@tanstack/react-query")) continue;
+  if (!source.includes("@tanstack/react-query")) {
+    // Named, not counted: the summary below says which files carry an empty arm outside the population
+    // and why each one is there, so the clean count is a sentence about a stated population.
+    const clauses = clausesOf(source);
+    if (clauses.length > 0 && MANUAL_FETCH.test(source)) {
+      outside.push({ file: rel, clauses, why: OUTSIDE.get(rel) ?? "" });
+    }
+    continue;
+  }
   queryFiles.push(rel);
   const clauses = clausesOf(source);
   if (clauses.length === 0) continue;
@@ -340,6 +373,9 @@ const report = {
   exemptNotAnEmptyArm: notAnEmptyArm.length,
   exemptClauses: clausesNamed,
   staleExemptions: stale.length,
+  outsidePopulation: outside.length,
+  outsidePaths: outside.map((entry) => entry.file),
+  outsideUnrecorded: outside.filter((entry) => !entry.why).map((entry) => entry.file),
   findings: findings.length,
   findingPaths: findings,
   stalePaths: stale,
@@ -355,6 +391,20 @@ if (json) {
       `${stale.length} stale exemption(s), ${findings.length} finding(s)`,
   );
   console.log(`  population: ${queryFiles.length} react-query files read across ${ROOTS.join(", ")}`);
+  // The set this check did not read, by name. A count without it is a sentence about a population the
+  // reader was not told, and the silence of a file outside it is indistinguishable from a clean one.
+  console.log(
+    `  outside that population: ${outside.length} file(s) carry an empty arm and fetch another way`,
+  );
+  for (const entry of outside.filter((one) => one.why)) {
+    console.log(`  outside, recorded: ${entry.file} - ${entry.why}`);
+  }
+  const unrecorded = outside.filter((entry) => !entry.why).map((entry) => entry.file);
+  if (unrecorded.length > 0) {
+    // Named rather than counted, and on one line so the list stays readable: these carry an empty arm,
+    // fetch for themselves, and nothing here has decided what their silence means.
+    console.log(`  outside, not read and not recorded: ${unrecorded.join(", ")}`);
+  }
   for (const rel of exempt) {
     for (const n of clausesNamedBy(EXEMPT.get(rel))) {
       console.log(`  ${n.kind}: ${rel} - ${JSON.stringify(n.clause)} - ${n.why}`);
