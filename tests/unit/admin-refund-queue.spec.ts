@@ -212,11 +212,52 @@ describe("getRefundsNeedingAttention", () => {
         // The loss arm asks `gt`: a loss recorded as an amount is a positive figure, and an evaluator
         // that cannot answer the comparison reads that arm as never matching.
         if ("gt" in value) return typeof cell === "number" && cell > value.gt;
+        // Row 4317: the drift arm asks `{ refundUnattributedAt: { not: null } }` - the mark is
+        // there. On this adapter that is an explicit value, and an absent column and an explicit
+        // null both answer false, which is the difference the arm exists for. Only `not: null` is
+        // read; a nested operator under `not` falls to the throw below rather than being guessed at.
+        if ("not" in value && value.not === null) return cell !== null && cell !== undefined;
         if ("in" in value) return (value.in as unknown[]).includes(cell);
         if ("notIn" in value) return !(value.notIn as unknown[]).includes(cell);
+        // Row 4317: any other operator object is one this evaluator cannot read, and the equality
+        // below would answer "no match" for a clause it never evaluated - a green tick on a
+        // question nobody asked. It fails instead, and names the operator so the next case either
+        // teaches this function the operator or stops pretending to test that filter.
+        throw new Error(
+          `clauseMatches cannot read the operator on "${key}": ${JSON.stringify(value)}. ` +
+            "Supported: isSet, lte, gte, gt, not: null, in, notIn. Add the operator here rather than letting " +
+            "the clause answer no-match.",
+        );
       }
       return (cell ?? null) === value;
     });
+
+  // Row 4317, the instrument's own two cases. The evaluator above read a handful of keys and then
+  // compared for equality, so every operator it did not implement answered "no match" for a clause
+  // nobody had evaluated - which is how a case about the person-priced arm passed for the wrong
+  // reason, twice. These pin both halves of the rule: the operators the queue's where actually asks
+  // are read, and one it cannot read fails instead of answering.
+  it("reads the comparison operators the queue's where asks, rather than answering no-match", () => {
+    expect(clauseMatches({ refundOwedMinor: { gt: 0 } }, { refundOwedMinor: 5000 })).toBe(true);
+    expect(clauseMatches({ refundOwedMinor: { gt: 0 } }, { refundOwedMinor: 0 })).toBe(false);
+    // The drift arm's shape: the mark is there. An explicit null and an absent column are both
+    // "no mark", which is the difference that arm exists for.
+    expect(clauseMatches({ refundUnattributedAt: { not: null } }, { refundUnattributedAt: "2026-01-01" })).toBe(true);
+    expect(clauseMatches({ refundUnattributedAt: { not: null } }, { refundUnattributedAt: null })).toBe(false);
+    expect(clauseMatches({ refundUnattributedAt: { not: null } }, {})).toBe(false);
+  });
+
+  it("fails loudly on an operator it cannot read, instead of answering no-match", () => {
+    // The defect this row was filed for, stated as the rule the matcher now keeps: a check that
+    // answers a question it cannot read is a lie with a green tick on it.
+    expect(() => clauseMatches({ refundOwedMinor: { startsWith: "5" } }, { refundOwedMinor: 5000 })).toThrow(
+      /cannot read the operator on "refundOwedMinor"/,
+    );
+    // A nested operator under `not` is one of them: only `not: null` is read here.
+    expect(() => clauseMatches({ refundOwedMinor: { not: { gt: 0 } } }, { refundOwedMinor: 5000 })).toThrow(
+      /cannot read the operator on "refundOwedMinor"/,
+    );
+  });
 
   it("hides a row claimed from the hand-pay arm until the sweep has spent its attempts, and shows it again at the count the arm asks for", async () => {
     // Row 1980's stated residual. The guard claims a row carrying `manual` - the right call, the
