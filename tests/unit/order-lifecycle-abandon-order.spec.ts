@@ -527,6 +527,72 @@ describe("sweepAbandonedOrders", () => {
     });
   });
 
+  // Row 4331. The order a 201 creates keeps its status and its stock reservation
+  // after the checkout session itself has expired: the redis key is gone, the
+  // page is dead, and the row is still pending_payment with a unit held until
+  // this sweep runs. The row's close condition asks for a case that drives an
+  // orphaned session to expiry and says what happens to the order and the
+  // reservation, so this one starts from the expiry the sweep selects on - an
+  // order with no payment intent, which is the shape an orphaned 201 leaves.
+  it("releases an orphaned session's order and reservation, on the session's own expiry", async () => {
+    const items = [{ productId: "product-1", quantity: 1 }];
+    orders.findMany.mockResolvedValueOnce([
+      {
+        id: "order-1018",
+        paymentIntentId: null,
+        sessionId: "session-orphaned",
+        // One minute past the session's expiry, not the half-hour staleness the
+        // challenge case uses: the sweep selects on `checkoutExpiresAt`, which is
+        // the moment the session's own key went, and the fifteen-minute cron is
+        // the only delay after it.
+        checkoutExpiresAt: new Date(Date.now() - 60 * 1000),
+        items,
+      },
+    ]);
+
+    // The clock the sweep reads is bracketed, so the bound can be checked against
+    // the moment the query was built rather than against "some Date": a bound half
+    // an hour back is a different sweep, and `toEqual({ lt: expect.any(Date) })`
+    // would not have told the two apart.
+    const beforeTheSweep = Date.now();
+    await sweepAbandonedOrders();
+    const afterTheSweep = Date.now();
+
+    // The expiry is what puts it in the set: an arm asks for a `checkoutExpiresAt`
+    // already in the past, which is the session's own deadline rather than a fixed
+    // staleness measured on the order. The bound is `now` at the moment the sweep
+    // built its query, so it sits inside the bracket taken either side of the call
+    // - no tolerance to tune, and a bound of `now - 30 minutes` falls outside it.
+    const [[candidate]] = candidateCalls();
+    const expiredArm = (candidate.where.OR ?? []).find((arm: any) => arm?.checkoutExpiresAt);
+    expect(expiredArm).toBeDefined();
+    const bound = expiredArm.checkoutExpiresAt.lt;
+    expect(bound).toBeInstanceOf(Date);
+    expect(bound.getTime()).toBeGreaterThanOrEqual(beforeTheSweep);
+    expect(bound.getTime()).toBeLessThanOrEqual(afterTheSweep);
+
+    // An orphan with no intent is not asked about at the provider: there is
+    // nothing to retrieve, so the row goes straight to the release.
+    expect((stripe as any).paymentIntents.retrieve).not.toHaveBeenCalled();
+
+    // The two facts the row is about: the unit goes back, and the order leaves
+    // pending_payment - guarded on the status it was in, so a row another path
+    // already moved is not closed twice.
+    expect(releaseReservation).toHaveBeenCalledWith({
+      sessionId: "session-orphaned",
+      items,
+      reason: "order order-1018 abandoned",
+    });
+    expect(orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-1018", status: "pending_payment", AND: [unset("needsReconciliationAt")] },
+      data: {
+        status: "abandoned",
+        stateProjection: expect.anything(),
+        lastEventAt: expect.any(Date),
+      },
+    });
+  });
+
   it("cancels a challenged intent once its grace period has passed", async () => {
     orders.findMany
       .mockResolvedValueOnce([])
