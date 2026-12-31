@@ -153,6 +153,17 @@ export type CancelRefundRecord = RefundSettledForThePage & {
    */
   totalMinor: number | null | undefined;
   refundedMinor: number | null | undefined;
+  /**
+   * When a person closed this row on its recorded chargeback loss, and the loss that close recorded.
+   *
+   * Both, not either: the close is what says nothing more will be sent, and the loss is what says the
+   * money went back through the bank rather than through us. A row whose loss the bank later handed
+   * back has its figure cleared (`recomputeChargebackLoss`'s win arm nulls `chargebackLostMinor`) and
+   * keeps the stamp, so a reader asking the stamp alone would answer "nothing owed" on the one row
+   * where the buyer is owed everything again.
+   */
+  chargebackLossClosedAt?: Date | string | null;
+  chargebackLostMinor?: number | null;
 };
 
 /**
@@ -224,6 +235,9 @@ export const refundOnRecordRefusesCancel = (order: CancelRefundRecord): boolean 
  */
 export const outstandingRefundMinor = (order: {
   totalMinor?: number | null;
+  /** See `CancelRefundRecord`: a closed-on-loss row owes nothing while the loss still stands. */
+  chargebackLossClosedAt?: Date | string | null;
+  chargebackLostMinor?: number | null;
   /**
    * The money that actually went back, and REQUIRED (row 4390). It is the row's settled column and
    * nothing else: on the order row, `refundedMinor` is what the row has COMMITTED, reservations
@@ -244,6 +258,12 @@ export const outstandingRefundMinor = (order: {
   moneyState?: string | null;
 }): number => {
   if (order.moneyState === "refunded") return 0;
+  // A row a person closed on its recorded loss owes nothing: that close sends no money and says so
+  // on the row. The loss has to still stand - the bank handing it back clears the figure and leaves
+  // the stamp - because on that row the buyer is owed the remainder again.
+  if (order.chargebackLossClosedAt && Math.max(0, Math.round(Number(order.chargebackLostMinor ?? 0))) > 0) {
+    return 0;
+  }
   const totalMinor = Math.round(Number(order.totalMinor ?? 0));
   const settledMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
   return Math.max(0, totalMinor - settledMinor);

@@ -5370,6 +5370,11 @@ export const orderDetailSelect = <A extends OrderAudience>(audience: A) => ({
   // shop is read for the admin arm alone: it is not the buyer's or the seller's payload,
   // and the seller is the shop.
   ...(audience === "admin" ? { shop: { select: ORDER_ADMIN_SHOP_VIEW } } : {}),
+  // The sentence a close wrote onto the row, for the admin's page alone: a row closed on a recorded
+  // chargeback loss can leave money unsent, and the note is where that figure lives. Stored rather
+  // than derived at read, because a closed row is a historical fact and the loss column it would be
+  // derived from is rewritten by every recompute.
+  ...(audience === "admin" ? { refundNote: true } : {}),
   // Staff-only: the buyer's page offers no door, so it is not handed the columns behind one.
   ...((audience === "buyer" ? {} : ORDER_STAFF_CLOSE_COD_VIEW) as CloseCodFor<A>),
   // One definition of the item fields for the query and the response, so the
@@ -9206,9 +9211,50 @@ const wholeMinorOrNull = (value: unknown): number | null => {
   return null;
 };
 
-/** The sentence a row closed on a recorded chargeback loss carries, and the person reads. */
-export const chargebackLossClosedNote = (lossMinor: number): string =>
-  `Closed with nothing sent from here: the buyer's bank already returned ${formatEgp(lossMinor / 100)} of this payment in a lost chargeback, so the refund this row carried is not owed. The loss is recorded on the order and no refund will be sent.`;
+/**
+ * The sentence a row closed on a recorded chargeback loss carries, and the person reads.
+ *
+ * `owedMinor` is what the row still showed owed when the close ran - the price less the loss. On a
+ * loss that covers the row it is zero and the sentence says nothing about a remainder. On a loss that
+ * does not, it names the figure: the row closes over money nobody is going to send, and the number
+ * belongs in the record rather than only in the queue's arithmetic, so a person who later asks what
+ * this close left behind reads it here instead of reconstructing it.
+ */
+export const chargebackLossClosedNote = (
+  promisedMinor: number,
+  lossMinor: number,
+  notSentMinor: number,
+): string => {
+  const promised = Math.max(0, Math.round(Number(promisedMinor ?? 0)));
+  const loss = Math.max(0, Math.round(Number(lossMinor ?? 0)));
+  const notSent = Math.max(0, Math.round(Number(notSentMinor ?? 0)));
+  const closed =
+    `Closed with nothing sent from here: the buyer's bank already returned ${formatEgp(loss / 100)} of this payment in a lost chargeback, so the refund this row carried is not owed. The loss is recorded on the order and no refund will be sent.`;
+  if (notSent === 0) return closed;
+  // The three figures, because this is the only place the row says what closing over a remainder
+  // meant: what the order promised, what the bank returned directly, and what is not being sent.
+  return `${closed} The order promised ${formatEgp(promised / 100)}, the bank returned ${formatEgp(loss / 100)} of it, and ${formatEgp(notSent / 100)} is not being sent: that part is between the buyer and their bank.`;
+};
+
+/**
+ * What the buyer is told when a chargeback loss closes their refund (row: the close pays nobody).
+ *
+ * Zeyad's decision was that the remainder is between the buyer and their bank rather than ours to
+ * send, and that decision only holds if the buyer is told. No figure and no date: we are not
+ * promising anything and nothing is coming from us.
+ */
+export const chargebackLossClosedBuyerCopy = (owedMinor: number): { title: string; message: string } =>
+  Math.max(0, Math.round(Number(owedMinor ?? 0))) > 0
+    ? {
+        title: "Your refund was closed",
+        message:
+          "The bank returned part of your payment for this order directly, and we have closed the refund here without sending one. The rest is between you and your bank: nothing further will be sent from here.",
+      }
+    : {
+        title: "Your refund was closed",
+        message:
+          "The bank returned your payment for this order directly through a chargeback, so we have closed the refund here without sending one. Nothing further will be sent from here.",
+      };
 
 export const settleManualOrderRefund = async (
   req: any,
@@ -9636,16 +9682,22 @@ export const settleManualOrderRefund = async (
     // row whose loss covers what was owed it is zero, and zero is what closes the row without a
     // payout - the arm below that already records nothing, writes no ledger row and sends no notice.
     const owedMinor = Math.max(0, pricedOwedMinor - chargebackLossMinorAcknowledged);
-    // The arm this request takes, decided once: the named loss covers the row, so it closes on the
-    // loss and nothing is sent.
-    const closesAsChargebackLoss = chargebackLossMinorAcknowledged > 0 && owedMinor === 0;
+    // The arm this request takes, decided once: a row whose loss is recorded closes on that loss and
+    // nothing is sent, WHATEVER the bank took.
+    //
+    // It used to require `owedMinor === 0`, so a row where the bank took less than the order promised
+    // did not close - it fell through to the hand-payout arm below and paid the remainder. That is the
+    // behaviour the owner decided against: the remainder is between the buyer and their bank, and this
+    // route sends nothing on a lost chargeback. So the condition is the recorded loss alone, and every
+    // payout gate below carries `!closesAsChargebackLoss` to keep the paying arm unreachable from here.
+    const closesAsChargebackLoss = chargebackLossMinorAcknowledged > 0;
     // Row 1442. This is the route a person uses after they have already sent the
     // money, and the reference is the only thing on the record that ties the ledger
     // row to that transfer. Refused before anything is written, and only on the arm
     // that records a payout: the arm above that finds the provider already refunded
     // sends no money of ours and needs no reference from the person clicking.
     const reference = handPayoutReference(req.body?.reference);
-    if (owedMinor > 0 && !reference) {
+    if (owedMinor > 0 && !closesAsChargebackLoss && !reference) {
       return sendApiError(
         res,
         HAND_PAYOUT_REFERENCE_REQUIRED.code,
@@ -9740,7 +9792,7 @@ export const settleManualOrderRefund = async (
             refundOwedMinor: null,
             refundSettledBaseMinor: null,
             refundNote: closesAsChargebackLoss
-              ? chargebackLossClosedNote(chargebackLossMinorAcknowledged)
+              ? chargebackLossClosedNote(pricedOwedMinor, chargebackLossMinorAcknowledged, owedMinor)
               : null,
             // The stamp, written by the only route that closes a row on its loss.
             ...(closesAsChargebackLoss ? { chargebackLossClosedAt: new Date() } : {}),
@@ -9749,7 +9801,7 @@ export const settleManualOrderRefund = async (
             // never assigned to the decision's figure, so a provider partial that landed
             // earlier is added to instead of replaced (row 1303). Nothing owed means no
             // money moved, and the stamp is left as it was.
-            ...(owedMinor > 0
+            ...(owedMinor > 0 && !closesAsChargebackLoss
               ? settledMarkerFor({
                   currentMarker: order.refundSettledMinor ?? null,
                   statusBefore: order.refundStatus,
@@ -9800,7 +9852,7 @@ export const settleManualOrderRefund = async (
           });
           if (filled.count === 1) filledCommittedMinor = goneBackMinor;
         }
-        if (owedMinor > 0) {
+        if (owedMinor > 0 && !closesAsChargebackLoss) {
           // The same row the case route writes for a hand payout, under this
           // order's own key so a retry cannot record the same payout twice.
           await tx.ledger_entries.create({
@@ -9841,7 +9893,7 @@ export const settleManualOrderRefund = async (
         // is the order's history, which is the one place a buyer reads it; and the settlement is the
         // figure `scripts/order-events-replay.ts` compares against `refundSettledMinor`, so the nightly
         // run reported a correctly-behaving order as a contradiction every night.
-        if (owedMinor > 0) {
+        if (owedMinor > 0 && !closesAsChargebackLoss) {
           // The committed figure rises only where this write filled it. On the ordinary row the
           // amount was recorded by the writer that queued it, and its own event is the one that says
           // so - appending a second here would count the same money twice in the fold.
@@ -9963,7 +10015,23 @@ export const settleManualOrderRefund = async (
       // Nothing was sent, so there is nothing to tell the buyer: the refunded copy
       // carries the amount, and "Order X was refunded ... 0.00" is a false sentence
       // about money. The row still closes, and the ledger row and the order's own log are the record.
-      if (order.userId && owedMinor > 0) {
+      // A row closed on its loss pays nobody, so the payout copy below would say "a refund of 0.00"
+      // and the buyer would hear nothing about money the bank returned. The decision is that the
+      // remainder is between the buyer and their bank, and a decision nobody is told is not one the
+      // buyer can act on - so this arm says it, in the same channel the payout notice uses.
+      if (order.userId && closesAsChargebackLoss) {
+        const closedCopy = chargebackLossClosedBuyerCopy(owedMinor);
+        await prisma.notifications.create({
+          data: {
+            title: closedCopy.title,
+            message: closedCopy.message,
+            creatorId: order.userId,
+            receiverId: order.userId,
+            redirect_link: `/order/${orderId}`,
+          },
+        });
+      }
+      if (order.userId && owedMinor > 0 && !closesAsChargebackLoss) {
         // moneyBack: a person recorded the handover, so the money is in the buyer's hand
         // rather than in flight.
         // One builder for one payout: the case route sends this same copy through
@@ -9994,14 +10062,17 @@ export const settleManualOrderRefund = async (
     );
     return res.status(200).json({
       settled: true,
-      amountMinor: owedMinor,
+      // Zero on the close arm: nothing was sent, and the figure the row still showed owed is not a
+      // payment. The remainder travels in the note and in `chargebackLossMinor` below, so a screen
+      // reading this answer cannot read a remainder as money that went out.
+      amountMinor: closesAsChargebackLoss ? 0 : owedMinor,
       // Row 1298: the answer says which of the two things happened, so a screen can tell a person
       // that nothing was sent rather than showing a settlement of zero.
       ...(closesAsChargebackLoss
         ? {
             closedAsChargebackLoss: true,
             chargebackLossMinor: chargebackLossMinorAcknowledged,
-            message: chargebackLossClosedNote(chargebackLossMinorAcknowledged),
+            message: chargebackLossClosedNote(pricedOwedMinor, chargebackLossMinorAcknowledged, owedMinor),
           }
         : {}),
     });

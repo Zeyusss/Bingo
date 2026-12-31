@@ -535,6 +535,107 @@ describe("the base a queue-settled row carries", () => {
   });
 });
 
+describe("a close on a loss that did not cover the order", () => {
+  // 300 promised, the bank returned 100 directly. The owner's decision is that this row closes on
+  // its loss and sends nothing - the remainder is between the buyer and their bank - so the close
+  // must not fall through to the hand-payout arm that pays the remainder. Every assertion below is
+  // one way that arm could still be reached.
+  const partCoveredRow = () =>
+    queuedRow({
+      refundStatus: "manual",
+      refundOwedMinor: 30000,
+      refundedMinor: 30000,
+      refundSettledMinor: null,
+      chargebackLostAt: new Date("2026-12-01T00:00:00Z"),
+      chargebackLostMinor: 10000,
+    });
+
+  const drive = (row: Record<string, any>) => {
+    const { state, apply } = rowStore(row);
+    db.orders.findUnique.mockImplementation(async () => ({ ...state.row }));
+    db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
+      if (!matches(where, state.row)) return { count: 0 };
+      apply(data);
+      state.writes.push({ where, data });
+      return { count: 1 };
+    });
+    return state;
+  };
+
+  const press = async (body: Record<string, any>) => {
+    const res = makeRes();
+    await settleManualOrderRefund(
+      { params: { orderId: ORDER_ID }, user: { id: "admin-1" }, body } as any,
+      res,
+      jest.fn(),
+    );
+    return res;
+  };
+
+  const appended = () => db.order_events.create.mock.calls.map((call: any) => call[0].data);
+
+  it("closes the row on the loss, sends nothing, and never reaches the paying arm", async () => {
+    const state = drive(partCoveredRow());
+
+    const res = await press({ chargebackLossMinor: 10000 });
+
+    expect(res.json.mock.calls[0][0]).toMatchObject({ settled: true, amountMinor: 0, closedAsChargebackLoss: true });
+    // The money that moved: nothing. The marker stands where it was, the status stands, and the
+    // owed figure is cleared because the close is the end of this row.
+    expect(state.row.refundSettledMinor).toBeNull();
+    expect(state.row.refundStatus).toBe("manual");
+    expect(state.row.refundOwedMinor).toBeNull();
+    // The note carries the three figures: promised, returned, not sent.
+    expect(String(state.row.refundNote)).toContain("promised 300.00 EGP");
+    expect(String(state.row.refundNote)).toContain("returned 100.00 EGP");
+    expect(String(state.row.refundNote)).toContain("200.00 EGP is not being sent");
+    // The paying arm, in each of the ways it announces itself.
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+    expect(appended().map((event: any) => event?.kind)).not.toContain("refund_settled");
+    expect(state.writes.some((write: any) => "refundedMinor" in (write.data ?? {}))).toBe(false);
+    expect(state.row.refundedMinor).toBe(30000);
+  });
+
+  it("leaves both readers answering nothing owed while the loss stands, and the remainder again when it is handed back", async () => {
+    const { outstandingRefundMinor } = require("../../packages/utils/cancel-refusal");
+    const { refundStillOwedMinor } = require("../../packages/utils/order-status");
+    const state = drive(partCoveredRow());
+
+    await press({ chargebackLossMinor: 10000 });
+
+    const closed = {
+      totalMinor: 30000,
+      total: 300,
+      refundStatus: "manual",
+      refundSettledMinor: null,
+      chargebackLostMinor: state.row.chargebackLostMinor,
+      chargebackLossClosedAt: state.row.chargebackLossClosedAt,
+    };
+    expect(closed.chargebackLossClosedAt).toBeInstanceOf(Date);
+    expect(outstandingRefundMinor(closed)).toBe(0);
+    expect(refundStillOwedMinor(closed)).toBe(0);
+
+    // The bank hands the loss back: the win arm clears the figure and leaves the stamp, so a reader
+    // that asked the stamp alone would answer "nothing owed" on the one row that owes it all again.
+    const reversed = { ...closed, chargebackLostMinor: null };
+    expect(outstandingRefundMinor(reversed)).toBe(30000);
+    expect(refundStillOwedMinor(reversed)).toBe(30000);
+  });
+
+  it("lets the cancel door cancel it, because a closed row owes nothing", async () => {
+    const { refundOnRecordRefusesCancel } = require("../../packages/utils/cancel-refusal");
+    expect(
+      refundOnRecordRefusesCancel({
+        totalMinor: 30000,
+        refundedMinor: 30000,
+        refundSettledMinor: null,
+        chargebackLostMinor: 10000,
+        chargebackLossClosedAt: new Date("2026-12-02T00:00:00Z"),
+      }),
+    ).toBe(false);
+  });
+});
+
 describe("the close on a recorded chargeback loss (row 1298)", () => {
   // A close that can run twice is a close whose idempotency lives nowhere. The second press rewrote
   // the same fields and answered 200, which looked harmless and proved the route had no notion of
