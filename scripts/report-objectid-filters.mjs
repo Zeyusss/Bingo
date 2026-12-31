@@ -7,9 +7,13 @@
 // further columns, but that number was an upper bound: it matched the column's NAME anywhere in the
 // tree, and names are shared - `userId` is an ObjectId column on twenty models, `shopId` on eighteen,
 // `orderId` on ten - so a filter on `orders.userId` counted as a filter on `cart_items.userId` too.
-// Keyed on the collection instead, the population is 64 of those 126. The rest was noise.
+// Keyed on the collection instead, the population is what the run below prints: 64 of those 126 when
+// this was written, and the tool's own output rather than this sentence is the fact - a column added
+// to the schema or a filter removed from the tree moves it, and a header that restated it would be
+// wrong the next time either happened.
 //
-// It is a report rather than a gate because it cannot know which of those 64 should be guarded. That
+// It is a report rather than a gate because it cannot know which of the columns it prints should be
+// guarded. That
 // is a classification per column, on evidence, and a script that failed a build over its own lower
 // bound would be the defect this family is about, one level out: a check that cannot see its
 // population and reports green over it. So this prints what it found and exits 0.
@@ -33,14 +37,14 @@
 //     discriminator })` is a value this `where` passes somewhere, not a field it filters on, and
 //     reading it credited `order_events.orderId` to a line in `order-refund-record.ts` that filters
 //     nothing. A call's arguments are skipped.
-//   - A KNOWN LIMITATION, and the one shape this walk would get wrong: an object literal nested under
-//     the `where` is read as fields of the same model. That is right for a compound unique
+//   - NOT a field under a relation filter, and not the site it sits on. An object literal nested under
+//     the `where` is read as fields of the same model, which is right for a compound unique
 //     (`commentId_reporterId: { commentId, reporterId }`) and for the objects inside `AND`/`OR`/`NOT`,
-//     which are the reason it is read at all. It is wrong for a relation filter: `where: { shop: { id:
-//     x } }` compiles onto `orders.shopId`, so reading `id` there credits `orders._id` and misses
-//     `orders.shopId`. No site in this tree has that shape - the only nested literal that is not
-//     `AND`/`OR`/`NOT` is `commentId_reporterId` - so no count here is wrong today; a future one would
-//     be, in both directions.
+//     and wrong for a relation: `where: { shop: { id: x } }` compiles onto `orders.shopId`, so reading
+//     `id` there credited `orders._id` and missed `orders.shopId`. The walk no longer resolves a
+//     relation to its foreign key - that is a convention guess it cannot verify against the schema -
+//     it stops at the relation and reports the site as uncredited, in both directions, so the site is
+//     a question somebody answers rather than a column nobody named being credited quietly.
 //   - NOT a field that arrives through a spread or a shorthand: `{ where: { ...filter } }` and
 //     `{ where, }` name no property in the source, so neither is read.
 //
@@ -88,14 +92,23 @@ if (!fs.existsSync(schemaPath)) {
   process.exit(2);
 }
 
-// model -> the @db.ObjectId fields it declares, and the column each is stored in.
+// model -> the @db.ObjectId fields it declares, and the column each is stored in; and, separately,
+// the fields that are relations rather than columns.
+//
+// The relation set is what makes a relation filter refusable. A filter on `shop: { id: x }` compiles
+// onto this model's `shopId`, and reading the `id` inside it as this model's `id` credits `_id` for a
+// filter that never touches it. The walk cannot resolve `shop` to `shopId` - that is a convention
+// guess it has no way to verify - so it refuses instead, which fails closed and makes the site
+// visible rather than crediting a column nobody named.
+const schemaText = fs.readFileSync(schemaPath, "utf8");
+const modelNames = new Set([...schemaText.matchAll(/^model\s+(\w+)\s*\{/gm)].map((m) => m[1]));
 const models = new Map();
 let current = null;
-for (const raw of fs.readFileSync(schemaPath, "utf8").split("\n")) {
+for (const raw of schemaText.split("\n")) {
   const line = raw.trim();
   const open = /^model\s+(\w+)\s*\{/.exec(line);
   if (open) {
-    current = { fields: new Map() };
+    current = { fields: new Map(), relations: new Set() };
     models.set(open[1], current);
     continue;
   }
@@ -104,9 +117,16 @@ for (const raw of fs.readFileSync(schemaPath, "utf8").split("\n")) {
     current = null;
     continue;
   }
-  const field = /^(\w+)\s+[\w[\]]+\s*(.*)$/.exec(line);
-  if (!field || !/@db\.ObjectId/.test(field[2])) continue;
-  const stored = /@map\("([^"]+)"\)/.exec(field[2]);
+  const field = /^(\w+)\s+([\w[\]]+)\s*(.*)$/.exec(line);
+  if (!field) continue;
+  // A field whose type is another model is a relation, whatever its name. `Shop[]` is the list form.
+  const type = field[2].replace(/\[\]$/, "");
+  if (modelNames.has(type)) {
+    current.relations.add(field[1]);
+    continue;
+  }
+  if (!/@db\.ObjectId/.test(field[3])) continue;
+  const stored = /@map\("([^"]+)"\)/.exec(field[3]);
   current.fields.set(field[1], stored ? stored[1] : field[1]);
 }
 
@@ -148,25 +168,44 @@ if (files.length === 0) {
 
 // Every property name this `where` selects on: the names in the object literal itself, and the names
 // in the object literals nested under it - a compound unique (`commentId_reporterId: { commentId,
-// reporterId }`) and the objects inside `AND`/`OR`/`NOT`. A relation filter is the shape this gets
-// wrong: `where: { shop: { id: x } }` names the foreign key on this model, so reading `id` there
-// credits `orders._id` and misses `orders.shopId`. No site in this tree has that shape. A call's
-// arguments are not read: `orderEventKey({ kind, orderId, discriminator })` is a value this where
-// passes somewhere, not a field it filters on, and that is the shape that credited
+// reporterId }`) and the objects inside `AND`/`OR`/`NOT`.
+//
+// A relation is where this stops. `where: { shop: { id: x } }` compiles onto `orders.shopId`, and the
+// object under `shop` names columns of another model, so reading the `id` inside it as this model's
+// `id` is wrong in both directions. The schema parse records which fields are relations, the walk
+// refuses to descend into one, and the site is credited with nothing and reported with the relation
+// it filtered on - nothing is resolved from `shop` to `shopId`, because that is a convention this
+// cannot verify against the schema. That is the rule the function below implements, and it is stated
+// once in the header and once here rather than only in the header.
+//
+// A call's arguments are not read: `orderEventKey({ kind, orderId, discriminator })` is a value this
+// where passes somewhere, not a field it filters on, and that is the shape that credited
 // `order_events.orderId` to `order-refund-record.ts`. A spread or a shorthand names no property in
 // the source, and that is the under-count this file states rather than works around.
-const whereFields = (node) => {
+const whereFields = (node, model) => {
   const names = [];
+  const relations = [];
+  const relationsOf = models.get(model)?.relations ?? new Set();
   const visit = (n) => {
     if (ts.isCallExpression(n) || ts.isNewExpression(n)) return;
-    if (ts.isPropertyAssignment(n) && (ts.isIdentifier(n.name) || ts.isStringLiteral(n.name))) names.push(n.name.text);
+    if (ts.isPropertyAssignment(n) && (ts.isIdentifier(n.name) || ts.isStringLiteral(n.name))) {
+      // A relation field is where this walk stops. Its object names columns of ANOTHER model, and the
+      // foreign key it compiles onto is not the field name written here - so the whole site is
+      // reported as uncredited rather than credited with a column nobody named.
+      if (relationsOf.has(n.name.text)) {
+        relations.push(n.name.text);
+        return;
+      }
+      names.push(n.name.text);
+    }
     ts.forEachChild(n, visit);
   };
   visit(node);
-  return names;
+  return { names, relations };
 };
 
 const found = new Map();
+const uncredited = [];
 let sites = 0;
 
 for (const file of files) {
@@ -185,7 +224,19 @@ for (const file of files) {
           if (where && ts.isObjectLiteralExpression(where.initializer)) {
             sites += 1;
             const line = source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
-            for (const field of whereFields(where.initializer)) {
+            const read = whereFields(where.initializer, model);
+            if (read.relations.length) {
+              // Nothing from this site is credited, in either direction: the filter is on a relation,
+              // so which column it lands on is a question the walk cannot answer from the source.
+              uncredited.push({
+                site: `${path.relative(ROOT, file)}:${line}`,
+                model,
+                relations: [...new Set(read.relations)].sort(),
+              });
+              ts.forEachChild(node, visit);
+              return;
+            }
+            for (const field of read.names) {
               const stored = models.get(model).fields.get(field);
               if (!stored) continue;
               const key = `${model}.${stored}`;
@@ -217,6 +268,7 @@ if (AS_JSON) {
     guarded: guarded.map((r) => r.key),
     unguarded: unguarded.map((r) => ({ column: r.key, first: r.sites[0], sites: r.sites.length })),
     guardTable: [...GUARD].sort(),
+    uncreditedSites: uncredited,
   }, null, 2));
   process.exit(0);
 }
@@ -230,6 +282,16 @@ console.log(
   "  a lower bound: a where built into a variable and passed by shorthand is not a literal, so it is not " +
     "seen here - which is why the hand table stays the guard and this audits it.",
 );
+if (uncredited.length) {
+  console.log("\nsites not credited, because the filter is on a relation rather than on a column of the model:");
+  for (const site of uncredited) {
+    console.log(
+      `  ${site.site}\t${site.model}: the where filters on ${site.relations.map((r) => `\`${r}\``).join(", ")}, ` +
+        "which is a relation - its object names columns of another model, and the foreign key it compiles onto " +
+        "is not the field name written there, so this site credits nothing rather than crediting the wrong column.",
+    );
+  }
+}
 if (unguarded.length) {
   console.log("\nunguarded columns, with the first site that filters on each:");
   for (const row of unguarded) console.log(`  ${row.key}\t${row.sites[0]}${row.sites.length > 1 ? ` (+${row.sites.length - 1} more)` : ""}`);

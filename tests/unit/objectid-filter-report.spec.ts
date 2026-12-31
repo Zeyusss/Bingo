@@ -15,12 +15,27 @@ const SCHEMA = `
 model orders {
   id     String @id @default(auto()) @map("_id") @db.ObjectId
   userId String @db.ObjectId
+  shopId String @db.ObjectId
+  shop   shops  @relation(fields: [shopId], references: [id])
   note   String
 }
 
 model cart_items {
   id     String @id @default(auto()) @map("_id") @db.ObjectId
   userId String @db.ObjectId
+}
+
+model shops {
+  id     String @id @default(auto()) @map("_id") @db.ObjectId
+  orders orders[]
+}
+
+model comments {
+  id         String @id @default(auto()) @map("_id") @db.ObjectId
+  commentId  String @db.ObjectId
+  reporterId String @db.ObjectId
+
+  @@unique([commentId, reporterId])
 }
 `;
 
@@ -55,6 +70,49 @@ export const find = (db: any, value: string) => db.${model}.findMany({ where: ${
 `;
 
 describe("objectid filter report", () => {
+  it("credits nothing at a site whose filter is on a relation, and says so", () => {
+    // `where: { shop: { id: value } }` compiles onto `orders.shopId`. Reading the `id` inside it as
+    // this model's `id` credited `orders._id` for a filter that never touches it, and missed
+    // `orders.shopId` - wrong in both directions. The walk does not resolve `shop` to `shopId` (that
+    // is a convention it cannot verify against the schema), so it refuses the site and names it.
+    const { code, stdout } = run({
+      "apps/shop-service/src/a.ts": filterOn("orders", "{ shop: { id: value } }"),
+    });
+    expect(code).toBe(0);
+    expect(stdout).toContain("sites not credited");
+    expect(stdout).toContain("`shop`");
+    // Neither column, in either direction: the site is the only one in the tree, so nothing is
+    // credited at all. (The guard's own `orders._id` entry still prints in the "shapes this walk
+    // cannot read" list, which is the report being honest that it no longer sees that column - it is
+    // not a credit.)
+    expect(stdout).toContain("1 where: site(s)");
+    expect(stdout).toContain("0 @db.ObjectId column(s) are filtered on");
+  });
+
+  it("credits nothing else at that site either, rather than crediting the fields around it", () => {
+    // A site is one filter. Half-crediting it would report a column for a query whose other half the
+    // walk could not read, which is the kind of number this report exists not to produce.
+    const { code, stdout } = run({
+      "apps/shop-service/src/a.ts": filterOn("orders", "{ shop: { id: value }, userId: value }"),
+    });
+    expect(code).toBe(0);
+    expect(stdout).not.toContain("orders.userId");
+    expect(stdout).toContain("`shop`");
+    expect(stdout).toContain("0 @db.ObjectId column(s) are filtered on");
+  });
+
+  it("still credits a compound unique, so the refusal cannot become 'nothing nested counts'", () => {
+    const { code, stdout } = run({
+      "apps/shop-service/src/a.ts": filterOn(
+        "comments",
+        "{ commentId_reporterId: { commentId: a, reporterId: b } }",
+      ),
+    });
+    expect(code).toBe(0);
+    expect(stdout).toContain("comments.reporterId");
+    expect(stdout).not.toContain("sites not credited");
+  });
+
   it("lists an ObjectId column a where filters on and the guard does not carry", () => {
     const { code, stdout } = run({ "apps/shop-service/src/a.ts": filterOn("orders", "{ userId: value }") });
     expect(code).toBe(0);
@@ -117,9 +175,10 @@ export const find = (db: any, value: string) => db.orders.findMany({
     expect(stdout).toContain("0 @db.ObjectId column(s) are filtered on");
   });
 
-  it("reads a field inside a nested object literal, which a compound key and a relation filter both use", () => {
+  it("reads a field inside a compound key, which is a nested object that really does name columns", () => {
     // `where: { commentId_reporterId: { commentId, reporterId } }` is Prisma's compound unique, and it
-    // does filter on both columns. Skipping every nested object would lose it.
+    // does filter on both columns. Skipping every nested object would lose it - and skipping every
+    // nested object is exactly the over-correction the relation refusal must not become.
     const source = `
 export const find = (db: any, value: string) => db.orders.findMany({
   where: { commentId_userId: { commentId: value, userId: value } },
