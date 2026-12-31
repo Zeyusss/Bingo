@@ -42,7 +42,7 @@
 //                                                         same replay is refused, which is the cost
 //                                                         this field exists to remove
 //   a replay whose diff changed                 exit 1  - different content, so the verdict is stale
-//   a patch-id with no base to recompute it     exit 1  - the gate does not pass a number it cannot
+//   a patch-id with no base to recompute it     exit 2  - the gate does not pass a number it cannot
 //                                                         compute itself
 //   a patch-id computed two-dot over a base     exit 1  - that diff shows the base's own newer
 //     the cut does not contain                             commits as reversions and reads exactly
