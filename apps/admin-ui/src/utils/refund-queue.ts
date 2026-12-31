@@ -638,7 +638,13 @@ export function refundRecordAboveTotal(order: RefundQueueRow): number {
   const total = Number(order.total ?? 0);
   if (!Number.isFinite(recorded) || !Number.isFinite(total) || total <= 0) return 0;
   const excess = recorded - total;
-  return excess > 0 ? excess : 0;
+  // To the cent, because the column is a count of minor units: every real excess is a whole number of
+  // cents, so the only thing the division and the subtraction can add is representation noise -
+  // 62033 against 500 is 120.33000000000004. This is not a printed figure only: the row compares it
+  // (`aboveTotal > 0`) as well as printing it, so what it returns has to be a number that can be
+  // compared, not one that happens to survive a formatter.
+  const rounded = Math.round(excess * 100) / 100;
+  return rounded > 0 ? rounded : 0;
 }
 
 /**

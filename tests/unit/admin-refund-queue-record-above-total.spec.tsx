@@ -58,6 +58,31 @@ it("names the excess when the record is larger than the order, and keeps the ref
   expect(html).toContain("The record says");
 });
 
+it("names the excess at a fraction of a unit, and prints the figure the reader returned", () => {
+  // 620.50 recorded against an order worth 500.00: 120.50 of the record has no order value behind it.
+  // The pair is the subject here, not either function. The reader divides minor units by 100 and
+  // subtracts the order's total, so it answers 120.5 rather than 120, and the row prints that same
+  // number through `formatEgp`, which is what turns a half unit into "120.50 EGP". Every case above
+  // drives a whole-unit pair, where a reader that rounded and a formatter that rounded agree - so a
+  // formatter rounding to whole units would print "121 EGP" on this row and leave the reader's own
+  // assertion green. This is the case that sees it.
+  const row = { ...base, refundedMinor: 62050 };
+  const html = rowHtml(render([row]));
+
+  expect(refundRecordAboveTotal(row)).toBe(120.5);
+  expect(html).toContain("120.50 EGP");
+  expect(html).toContain("more went back than this order was worth");
+
+  // A cent pair, where the division and the subtraction leave representation noise behind: 620.33
+  // less 500 is 120.33000000000004 in binary. The reader answers the figure a person would write,
+  // because the column counts minor units and every real excess is a whole number of cents - so the
+  // assertion is the figure and not the float, and a reader that stopped rounding would have to be
+  // right about the noise to pass.
+  const cents = { ...base, refundedMinor: 62033 };
+  expect(refundRecordAboveTotal(cents)).toBe(120.33);
+  expect(rowHtml(render([cents]))).toContain("120.33 EGP");
+});
+
 it("says nothing extra on a row that is at or under its total", () => {
   for (const refundedMinor of [0, 50000]) {
     const row = { ...base, refundedMinor };
