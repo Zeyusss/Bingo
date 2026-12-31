@@ -19,8 +19,8 @@
 //   checked           the gate measured something and reported no error
 //   nothing-to-check  the gate measured nothing, and its own record says so
 //   not-applicable    the app gate's exit 3: a changed path no project owns
-//   unclassified      not a pair this module knows - no evidence, evidence for another diff, a
-//                     reason it does not recognise, an exit code outside 0/1/2/3
+//   unclassified      not a pair this module knows - no evidence, evidence for another diff or with
+//                     no head on it, a reason it does not recognise, an exit code outside 0/1/2/3
 //
 // `unclassified` is never a pass. A reader that treats an unfamiliar answer as clean is the defect
 // above wearing a different shape, so the caller refuses on it and names the arm and the reason.
@@ -98,8 +98,18 @@ const classifyArm = ({ gate, status, record, base, head }) => {
   if (base && record.base !== base) {
     return { state: "unclassified", why: `its evidence is for ${record.base ?? "no base"}, not ${base}` };
   }
-  if (head && record.head && record.head !== head) {
-    return { state: "unclassified", why: `its evidence is for head ${record.head}, not ${head}` };
+  // The head is required whenever the caller knows it, exactly as the base is. It was optional here
+  // until row 4334, and the optional field was the one that says which commit was measured: a record
+  // that stopped carrying a head was classified against the base alone, and a base cannot tell a run
+  // of this diff from a run of a neighbouring one. `typecheck-changed-apps.js` can write `head: null`
+  // when its own `rev-parse HEAD` fails, which is how a headless record reaches this reader at all.
+  if (head && record.head !== head) {
+    return {
+      state: "unclassified",
+      why: record.head
+        ? `its evidence is for head ${record.head}, not ${head}`
+        : `its evidence carries no head, and this run is at ${head}`,
+    };
   }
   if (records.checked(record)) {
     return { state: "checked", why: "the gate measured this branch's files and reported no error" };

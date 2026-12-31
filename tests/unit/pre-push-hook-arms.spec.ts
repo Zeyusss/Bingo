@@ -47,7 +47,12 @@ const record = ${JSON.stringify(record)};
 const out = value("--evidence-out");
 if (out && record) {
   fs.mkdirSync(path.dirname(out), { recursive: true });
-  fs.writeFileSync(out, JSON.stringify(Object.assign({ base: value("--base") }, record)) + "\\n");
+  // The head as well as the base: a record is evidence for one commit of one diff, and every case
+  // below that expects a classification now depends on the stub saying which commit it measured.
+  // Before row 4334 this line wrote the base alone, which is how six cases stayed green over a reader
+  // that never compared a head.
+  const head = require("node:child_process").execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  fs.writeFileSync(out, JSON.stringify(Object.assign({ base: value("--base"), head }, record)) + "\\n");
 }
 process.stdout.write(${JSON.stringify(prose)} + "\\n");
 process.exit(${status});
@@ -144,6 +149,28 @@ describe("the pre-push hook's two greens", () => {
 
     expect(result.status).toBe(1);
     expect(result.output).toContain("its evidence is for 0000000000000000000000000000000000000000");
+  });
+
+  it("refuses a record with no head on it, because a base cannot say which commit was measured", () => {
+    // The sibling of the case above, and the gap row 4334 was filed on: the base was required here and
+    // the head was not, so a record that stopped carrying a head was classified against the base alone,
+    // and a base cannot tell a run of this diff from a run of a neighbouring one. `head: null` is a shape
+    // the writer produces rather than a hypothetical: `typecheck-changed-apps.js` writes it when its own
+    // `rev-parse HEAD` fails.
+    const result = harness({ ...specsSkipped, head: null }, "nothing to check", appsSkipped, "nothing to check");
+
+    expect(result.status).toBe(1);
+    expect(result.output).toContain("its evidence carries no head, and this run is at");
+    expect(result.output).not.toContain("checked, no error");
+  });
+
+  it("refuses evidence written for another head, the way it refuses another base", () => {
+    // The head half of the case above it, kept separate so a reader that compares one and not the
+    // other has a case that names which half went missing.
+    const result = harness({ ...specsSkipped, head: "0".repeat(40) }, "nothing to check", appsSkipped, "nothing to check");
+
+    expect(result.status).toBe(1);
+    expect(result.output).toContain("its evidence is for head 0000000000000000000000000000000000000000");
   });
 
   it("refuses a reason it does not recognise, so a new answer has to be taught rather than assumed", () => {
