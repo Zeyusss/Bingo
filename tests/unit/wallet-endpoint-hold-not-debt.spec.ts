@@ -11,7 +11,7 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     shops: { findUnique: jest.fn() },
-    withdrawal_requests: { findMany: jest.fn() },
+    withdrawal_requests: { findMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
   },
 }));
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
@@ -127,4 +127,18 @@ it("describes the recorded balance without calling it a ceiling on what the sell
   expect(res.body.wallet.caveat).toBe(
     "These figures are what the platform has recorded for your shop so far. They can change as refunds and bank disputes are posted. Orders without a recorded platform fee are counted separately and left out of these figures.",
   );
+});
+
+// The pending rows are read raw now, so the raw member answers from the same stub each case
+// already arms: one arming, two paths, and a case cannot pass by arming only the one the code
+// stopped using. The rows come back in the database's shape, `_id` included.
+beforeEach(() => {
+  (db.withdrawal_requests.aggregateRaw as jest.Mock).mockImplementation(async () => {
+    const rows = (await (db.withdrawal_requests.findMany as jest.Mock)()) ?? [];
+    return rows.map((row: any, index: number) => ({
+      _id: { $oid: `wd-${index}` },
+      status: row.status ?? "pending",
+      ...("amountMinor" in row ? { amountMinor: row.amountMinor } : {}),
+    }));
+  });
 });

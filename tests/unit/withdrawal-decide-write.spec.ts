@@ -8,7 +8,14 @@ import { asTransactionHandle } from "../helpers/interactive-transaction-fixture"
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
-    withdrawal_requests: { findUnique: jest.fn(), updateMany: jest.fn(), findMany: jest.fn() },
+    withdrawal_requests: {
+      findUnique: jest.fn(),
+      updateMany: jest.fn(),
+      findMany: jest.fn(),
+      // The pending rows and the rival request are read raw now: a typed filter on `shopId` cannot
+      // ask an `@db.ObjectId` column for the plain string it also holds, and both answers are money.
+      aggregateRaw: jest.fn(async () => []),
+    },
     ledger_entries: { findMany: jest.fn() },
     // The reserved-refund hold reads the shop's order ids through the raw pipeline first, then the
     // orders through the typed select. A double that answers only findMany reports a hold of zero -
@@ -71,6 +78,23 @@ const fakeClient = (
       // The other request in this shop already carrying the rail's reference, when the case
       // is about that. Null is the ordinary shape: nothing else holds it.
       findFirst: jest.fn(async () => opts.rival ?? null),
+      // Both request reads are raw now - the pending rows the caps count, and the rival request
+      // carrying the rail's reference - so the double answers the pipeline it is handed.
+      aggregateRaw: jest.fn(async ({ pipeline }: any) => {
+        const wantsRival = JSON.stringify(pipeline).includes('"payoutReference"');
+        if (wantsRival) {
+          return opts.rival
+            ? [{ _id: { $oid: String(opts.rival.id) }, payoutAt: opts.rival.payoutAt ?? null }]
+            : [];
+        }
+        return [
+          {
+            _id: { $oid: String(state.row.id) },
+            status: String(state.row.status),
+            amountMinor: state.row.amountMinor,
+          },
+        ];
+      }),
     },
     orders: { findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []) },
     wallet_locks: {
@@ -93,6 +117,21 @@ const fakeClient = (
       updateMany: jest.fn(claim),
       findMany: jest.fn(async () => [{ id: state.row.id, amountMinor: state.row.amountMinor }]),
       findFirst: jest.fn(async () => opts.rival ?? null),
+      aggregateRaw: jest.fn(async ({ pipeline }: any) => {
+        const wantsRival = JSON.stringify(pipeline).includes('"payoutReference"');
+        if (wantsRival) {
+          return opts.rival
+            ? [{ _id: { $oid: String(opts.rival.id) }, payoutAt: opts.rival.payoutAt ?? null }]
+            : [];
+        }
+        return [
+          {
+            _id: { $oid: String(state.row.id) },
+            status: String(state.row.status),
+            amountMinor: state.row.amountMinor,
+          },
+        ];
+      }),
     },
     $transaction: jest.fn(async (cb: any) => {
       try {
@@ -555,7 +594,10 @@ describe("one transfer is one request", () => {
         code: "P2002",
       }),
     );
-    client.withdrawal_requests.findFirst.mockResolvedValue(rival);
+    // The arm's read is raw now, so this is the member that answers with the rival request.
+    client.withdrawal_requests.aggregateRaw.mockResolvedValue([
+      { _id: { $oid: String(rival.id) }, payoutAt: rival.payoutAt ?? null },
+    ]);
     const outcome = await decideWithdrawalById(
       { id: "wd_1", action: "pay", actor: "admin", settledMinor: 50_000, payoutReference: "PMB-1", now: NOW },
       client as any,

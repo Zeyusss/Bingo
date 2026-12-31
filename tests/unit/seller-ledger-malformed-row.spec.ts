@@ -18,7 +18,7 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     shops: { findUnique: jest.fn() },
-    withdrawal_requests: { findUnique: jest.fn(), findMany: jest.fn() },
+    withdrawal_requests: { findUnique: jest.fn(), findMany: jest.fn() , aggregateRaw: jest.fn(async () => []) },
     seller_payout_methods: { findFirst: jest.fn() },
     ledger_entries: { findMany: jest.fn(), findFirst: jest.fn(async () => null) },
     order_cases: { aggregateRaw: jest.fn(async () => []), findUnique: jest.fn(), findFirst: jest.fn() },
@@ -287,13 +287,13 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
     const write = jest.fn();
     const row = { id: "wd_1", shopId: "shop-1", sellerId: "seller-1", amountMinor: 50_00, currency: "EGP", status: "approved" };
     const tx = {
-      withdrawal_requests: { findMany: jest.fn(async () => []), updateMany: claim, findUnique: jest.fn(async () => row), findFirst: jest.fn(async () => null) },
+      withdrawal_requests: { findMany: jest.fn(async () => []), updateMany: claim, findUnique: jest.fn(async () => row), findFirst: jest.fn(async () => null) , aggregateRaw: jest.fn(async () => []) },
       wallet_locks: { upsert: jest.fn() },
       ledger_entries: { findMany: jest.fn(async () => []), create: write },
       orders: { findMany: jest.fn(async () => []) },
     };
     const client = {
-      withdrawal_requests: { findUnique: jest.fn(async () => row), updateMany: claim, findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
+      withdrawal_requests: { findUnique: jest.fn(async () => row), updateMany: claim, findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) , aggregateRaw: jest.fn(async () => []) },
       $transaction: jest.fn(async (cb: any) => cb(asTransactionHandle(tx))),
     };
 
@@ -368,6 +368,9 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
         findMany: jest.fn(async () => []),
         findFirst: jest.fn(async () => null),
         updateMany: jest.fn(async () => ({ count: 1 })),
+        // The pending rows are read raw now: a typed filter on `shopId` cannot ask an
+        // `@db.ObjectId` column for the plain string it also holds.
+        aggregateRaw: jest.fn(async () => []),
       },
       ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
       $transaction: jest.fn(async () => {
@@ -435,7 +438,7 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
           findMany: jest.fn(async () => []),
           updateMany: jest.fn(async () => ({ count: 1 })),
         },
-        withdrawal_requests: { findMany: jest.fn(async () => []) },
+        withdrawal_requests: { findMany: jest.fn(async () => []) , aggregateRaw: jest.fn(async () => []) },
         ledger_entries: {
           findMany: jest.fn(async () => []),
           findFirst: jest.fn(async () => null),
@@ -470,6 +473,9 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
         updateMany: claim,
         findUnique: jest.fn(async () => row),
         findFirst: jest.fn(async () => null),
+        // The pending rows are read raw now: a typed filter on `shopId` cannot ask an
+        // `@db.ObjectId` column for the plain string it also holds.
+        aggregateRaw: jest.fn(async () => []),
       },
       wallet_locks: { upsert: jest.fn() },
       ledger_entries: {
@@ -481,7 +487,7 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
     };
     const client = {
       ...outer,
-      withdrawal_requests: { findUnique: jest.fn(async () => row), updateMany: claim, findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
+      withdrawal_requests: { findUnique: jest.fn(async () => row), updateMany: claim, findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) , aggregateRaw: jest.fn(async () => []) },
       $transaction: jest.fn(async (cb: any) => cb(asTransactionHandle(tx))),
     };
 
@@ -518,6 +524,9 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
         updateMany: claim,
         findUnique: jest.fn(async () => row),
         findFirst: jest.fn(async () => null),
+        // The pending rows are read raw now: a typed filter on `shopId` cannot ask an
+        // `@db.ObjectId` column for the plain string it also holds.
+        aggregateRaw: jest.fn(async () => []),
       },
       wallet_locks: { upsert: jest.fn() },
       ledger_entries: {
@@ -529,7 +538,7 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
     };
     const client = {
       ...outer,
-      withdrawal_requests: { findUnique: jest.fn(async () => row), updateMany: claim, findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
+      withdrawal_requests: { findUnique: jest.fn(async () => row), updateMany: claim, findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) , aggregateRaw: jest.fn(async () => []) },
       $transaction: jest.fn(async (cb: any) => cb(asTransactionHandle(tx))),
     };
 
@@ -592,7 +601,7 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
           findMany: jest.fn(async () => []),
           updateMany: jest.fn(async () => ({ count: 1 })),
         },
-        withdrawal_requests: { findMany: jest.fn(async () => []) },
+        withdrawal_requests: { findMany: jest.fn(async () => []) , aggregateRaw: jest.fn(async () => []) },
         ledger_entries: {
           findMany: jest.fn(async () => {
             throw conversionError();

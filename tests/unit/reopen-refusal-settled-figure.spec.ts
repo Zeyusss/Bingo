@@ -15,7 +15,7 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: { findFirst: jest.fn(async () => null), aggregateRaw: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn(), findMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
-    withdrawal_requests: { findMany: jest.fn() },
+    withdrawal_requests: { findMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
     ledger_entries: { findFirst: jest.fn(), count: jest.fn(), findMany: jest.fn() },
     // The order's log, for the movement a release appends inside this transaction, and the
     // version move that append makes. The bundle below declares both, so a fixture that loses
@@ -143,7 +143,7 @@ const refusalFor = async (
   const keyedCaseIds = new Set((ledger.keyedCaseIds ?? []).map(String));
   const client: any = {
     orders: { findUnique: jest.fn(async () => ({ stateVersion: 0, stateProjection: null, lastEventAt: null, ...order })) },
-    withdrawal_requests: { findMany: jest.fn(async () => []) },
+    withdrawal_requests: { findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []) },
     ledger_entries: {
       findFirst: jest.fn(async (args: any) => {
         const clauses: any[] = args?.where?.OR ?? [];

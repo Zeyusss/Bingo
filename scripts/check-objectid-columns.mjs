@@ -1,17 +1,17 @@
 // The columns below, checked for rows that are not an ObjectId - the ones where a typed read misses
 // a row and answers cleanly while doing it.
 //
-// Sixteen of the schema's 162 `@db.ObjectId` columns, chosen rather than derived. The failure the
+// Seventeen of the schema's 162 `@db.ObjectId` columns, chosen rather than derived. The failure the
 // set is for: a read filters on the column, so a value of the wrong type makes that read match
 // nothing and answer as if the row were absent - a refusal that reads empty instead of refusing, a
 // duplicate check that admits the duplicate, a list that comes back short.
 //
 // This is a chosen set and not a complete one. A column with that same failure may not be in the
-// table, and this file does not claim the other 146 are safe - only that these sixteen are checked.
+// table, and this file does not claim the other 145 are safe - only that these seventeen are checked.
 //
 // scripts/report-objectid-filters.mjs is the map of those others: it lists every @db.ObjectId column
-// a `where:` filters on that this table does not carry, 62 of them at this table's sixteen, and it is a
-// report rather than a gate because which of the 62 belong here is a classification, not a count.
+// a `where:` filters on that this table does not carry, 61 of them at this table's seventeen, and it is a
+// report rather than a gate because which of the 61 belong here is a classification, not a count.
 // The history it is written against is a sentence citing an instrument that never looked at the rest
 // ("the only mixed column is orderId", over a table of nine); the guard against repeating that is a
 // set that says what it is, not a set that claims to be everything. Growing it is a classification
@@ -39,7 +39,7 @@
 // them wrong, and nothing in the code says which.
 //
 // So the question this asks is not "does a read look right" but "is the column one type".
-// Exit 0 means every row in the fourteen reference columns is an ObjectId, and that every row whose own
+// Exit 0 means every row in the fifteen reference columns is an ObjectId, and that every row whose own
 // `_id` is not one is recorded in scripts/objectid-unaddressable.baseline.json. Exit 1 lists the
 // rows that are not, by collection and by column, so a person can decide whether they are scratch
 // data to delete or a write path nobody knows about. It reads only.
@@ -56,7 +56,7 @@
 // the type and, for a string, whether the driver could parse it - not whether the row points at a
 // record that exists. An orphan id of the right type is a different question with its own row.
 //
-// The two `_id` columns are acceptance-bearing and the other fourteen are not, because they are not
+// The two `_id` columns are acceptance-bearing and the other fifteen are not, because they are not
 // the same kind of fact. A string `userId`, `shopId`, `helpRequestId` or `orderId` is convertible
 // and must be a plain red. A string `_id` cannot be repaired by an update at all - the row cannot
 // be addressed as an ObjectId, so the repair is delete, reinsert and rewrite every row that refers
@@ -76,6 +76,10 @@ const COLUMNS = [
   { collection: "order_cases", column: "orderId", label: "status" },
   { collection: "orders", column: "userId", label: "orderNumber" },
   { collection: "orders", column: "shopId", label: "orderNumber" },
+  // The shop's withdrawal requests. Both reads on this column are money: the rows the caps count
+  // are subtracted from what the wallet offers, so a string here offers the same money twice, and
+  // the duplicate-reference guard cannot see the request that already carries the rail's reference.
+  { collection: "withdrawal_requests", column: "shopId", label: "status" },
   // The case's own references. A string in any of these makes the case invisible to the reads that
   // join it to its order, its buyer or its shop - the same clean-but-wrong answer one level down.
   { collection: "order_cases", column: "userId", label: "status" },
@@ -140,7 +144,7 @@ const schemaColumns = (file = process.env.OBJECTID_SCHEMA || new URL("../prisma/
  * that pins it reads the whole table through `--columns` and compares the two lists, so a widening -
  * `endsWith("Id")`, a hand-written list, `true` - changes the answer it prints and reds there. A
  * predicate the case can only see as a substring can be widened past it: `column === "_id" ||
- * column.endsWith("Id")` contains the substring the old case looked for and softens all fourteen
+ * column.endsWith("Id")` contains the substring the old case looked for and softens all fifteen
  * reference columns, whose rows `idRows` never returns and `verdict` therefore passes with zero.
  */
 export const isAcceptanceBearing = (column) => column === "_id";
@@ -263,7 +267,7 @@ const unparsableStrings = async (collection, column) => {
 const main = async () => {
   // The routing, printed as the table it is, with no database: which columns are acceptance-bearing
   // and which are not. This is what the unit case compares, so the decision is pinned as an answer
-  // over sixteen entries rather than as three strings in the source.
+  // over seventeen entries rather than as three strings in the source.
   // The row printer, as an answer over rows handed to it, with no database: this is what the unit
   // case compares, so the difference between a convertible string and a thrower is pinned at the
   // line the report prints rather than in the shape of the code that builds it.

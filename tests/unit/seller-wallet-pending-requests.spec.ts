@@ -8,7 +8,7 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     shops: { findUnique: jest.fn() },
-    withdrawal_requests: { findMany: jest.fn() },
+    withdrawal_requests: { findMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
   },
 }));
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
@@ -89,11 +89,13 @@ describe("the wallet's available figure", () => {
     expect(res.body.wallet.pendingRequestMinor).toBe(100_000);
     expect(res.body.wallet.availableMinor).toBe(400_000);
     // Read in the statuses the caps count, which is what makes the two agree.
-    expect(db.withdrawal_requests.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { shopId: "shop_1", status: { in: ["pending", "approved"] } },
-      }),
-    );
+    // The read is raw now, so the assertion is on the pipeline's own match: the shop in both id
+    // forms, and the statuses the caps count.
+    const match = (db.withdrawal_requests.aggregateRaw as jest.Mock).mock.calls[0][0].pipeline[0].$match;
+    expect(match).toEqual({
+      shopId: { $in: [{ $oid: "shop_1" }, "shop_1"] },
+      status: { $in: ["pending", "approved"] },
+    });
   });
 
   it("offers the whole balance when nothing has been asked for", async () => {
@@ -135,5 +137,19 @@ describe("the wallet's available figure", () => {
     await getSellerWallet({ seller: { id: "seller_1" } }, res, jest.fn());
     expect(res.body.wallet.pendingRequestMinor).toBe(150_000);
     expect(res.body.wallet.availableMinor).toBe(350_000);
+  });
+});
+
+// The pending rows are read raw now, so the raw member answers from the same stub each case
+// already arms: one arming, two paths, and a case cannot pass by arming only the one the code
+// stopped using. The rows come back in the database's shape, `_id` included.
+beforeEach(() => {
+  (db.withdrawal_requests.aggregateRaw as jest.Mock).mockImplementation(async () => {
+    const rows = (await (db.withdrawal_requests.findMany as jest.Mock)()) ?? [];
+    return rows.map((row: any, index: number) => ({
+      _id: { $oid: `wd-${index}` },
+      status: row.status ?? "pending",
+      ...("amountMinor" in row ? { amountMinor: row.amountMinor } : {}),
+    }));
   });
 });

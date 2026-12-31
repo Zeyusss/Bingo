@@ -22,10 +22,30 @@
 // this guard. And the question "does this read filter on status" is answered by looking for the
 // literal word `status` in the where text, so a where handed over as a variable -
 // `where: openWhere`, `where: { ...openWhere }` - classifies as a read by id and stays green.
-// All 24 reads in the service build their where inline today, so that is a limit rather than a live
+// Every read in the service builds its where inline today, so that is a limit rather than a live
 // hole; the shape is pinned in tests/unit/withdrawal-freeze-read.spec.ts, which reds when someone
 // closes it. Closing it means resolving the identifier to its declaration, which is a different
 // kind of check rather than a wider regex.
+//
+// Two shapes were invisible to the first version of this regex, and both are how the money reads are
+// written now. `aggregateRaw` is the delegate that carries the either-type match - `orderIdEitherType`
+// is a `$in` over an ObjectId and a string, and the typed delegate casts the string to an ObjectId
+// before sending it, which is the defect the whole class removes - and its filter is a `$match` in a
+// `pipeline`, not a `where`. And the six money sites no longer read the collection at all: they call
+// `pendingRequestRowsFor` in apps/order-service/src/utils/withdrawal-request-rows.ts, so a guard that
+// only matched `withdrawal_requests.<delegate>(` found nothing at them and six entries went on
+// declaring an exemption over a read it could not see, every one of them covering zero. Both are read
+// here now: the pipeline's `$match` is the where text, and a call to the shared reader is a read keyed
+// by the helper's name and the status set the call passes. A call that passes no status set at all is
+// keyed as unreadable rather than skipped, so the guard fails closed on the shape it cannot classify
+// instead of filing it as a read by id. The reader's own pipeline is declared once,
+// with the reason it is the one place the raw read is written. HELPER is what keeps the call sites
+// honest, not what keeps the module covered: a fourth caps-summing reader added there is caught by
+// the module's own pipeline, which this walk reads - as an exemption covering two when its clause
+// matches the declared one, and as an unlisted read when it does not. What is genuinely out of reach
+// is a fourth by-id reader: no status set, so the class this guard leaves alone by design, and the
+// one shape a new entry point can take and stay invisible. Both are pinned in
+// tests/unit/withdrawal-freeze-read.spec.ts.
 //
 // Exemptions are declared and counted, not blanket. Each entry names the read it exempts -
 // the file, the enclosing function, the operation and the status clause - and how many reads
@@ -65,7 +85,17 @@ const { stripComments } = require("./lib/strip-comments");
 const ROOT = path.resolve(__dirname, "..");
 const SCOPE = "apps/order-service/src";
 const BUILDER = "unfinishedWithdrawalsWhere(";
-const READ = /withdrawal_requests\s*\.\s*(findMany|findFirst|findUnique|count|aggregate)\s*\(/g;
+const READ = /withdrawal_requests\s*\.\s*(findMany|findFirst|findUnique|count|aggregate|aggregateRaw)\s*\(/g;
+// The shared reader the money reads go through. It is a read of withdrawal_requests as surely as
+// the delegate is - it is the only place the pipeline is written - so the guard has to see the call
+// site too: with the reads moved behind it and only the delegate in this regex, six entries went on
+// declaring a read the walk could no longer find and every one of them covered zero.
+// The names the walk can see. A list rather than a regex literal so the register's sentence can be
+// held against it: a case in tests/unit/withdrawal-freeze-read.spec.ts asserts that every name here
+// appears in the covers sentence and that the sentence's count of them agrees, so teaching the guard
+// a fourth entry point without moving the sentence reds instead of going quiet.
+const HELPER_NAMES = ["pendingRequestRowsFor", "rivalRequestFor", "requestHistoryFor"];
+const HELPER = new RegExp(`\\b(${HELPER_NAMES.join("|")})\\s*\\(`, "g");
 
 const W = "apps/order-service/src/controllers/order";
 
@@ -111,8 +141,8 @@ const ALLOW = [
   {
     file: "apps/order-service/src/controllers/order/withdrawals.ts",
     fn: "requestWithdrawal",
-    operation: "findMany",
-    status: "status: { in: [...COUNTED_TOWARD_CAPS] } }",
+    operation: "pendingRequestRowsFor",
+    status: "statuses: COUNTED_TOWARD_CAPS",
     exempts: 1,
     reason:
       "the per-shop sum the request route subtracts before it offers a figure. Same class as the freeze, not a different question: it sums COUNTED_TOWARD_CAPS, so a value nobody has classified is not counted and the figure reads too high. Deferred to row 1207 because the safe default is the complement, and it moves the available figure across seven call sites, which needs its own row and its own tests. This entry declared 2 until the per-recipient sum it also covered moved to apps/order-service/src/utils/withdrawal-caps.ts, outside the directory this guard walks, so that read - which builds OPEN_CAP_STATUSES and SETTLED_CAP_STATUSES inline - is now watched by nothing here, and the count above it has to say 1 rather than keep a number the entry no longer covers",
@@ -120,8 +150,8 @@ const ALLOW = [
   {
     file: "apps/order-service/src/controllers/order/cases.ts",
     fn: "reopenRefusalOf",
-    operation: "findMany",
-    status: "status: { in: [...COUNTED_TOWARD_CAPS] } }",
+    operation: "pendingRequestRowsFor",
+    status: "statuses: COUNTED_TOWARD_CAPS",
     exempts: 1,
     reason:
       "the wallet caps subtraction. Same class as the freeze, not a different question: it sums COUNTED_TOWARD_CAPS, so a state nobody has classified is not subtracted and the balance offered is too high. Deferred to row 1207 with the other caps reads, because the safe complement moves the available figure the seller sees",
@@ -129,8 +159,8 @@ const ALLOW = [
   {
     file: "apps/order-service/src/utils/shop-wallet-figures.ts",
     fn: "shopWalletFigures",
-    operation: "findMany",
-    status: "status: { in: [...COUNTED_TOWARD_CAPS] } }",
+    operation: "pendingRequestRowsFor",
+    status: "statuses: COUNTED_TOWARD_CAPS",
     exempts: 1,
     reason:
       "the admin row's figure for what a shop still holds: it sums COUNTED_TOWARD_CAPS, so a request in a state nobody has classified is not subtracted and the admin reads a balance the seller cannot ask for. Same class as the freeze and the same list, deferred to row 1207 with the other caps reads because the safe complement moves a figure a person reads on a screen",
@@ -147,8 +177,8 @@ const ALLOW = [
   {
     file: "apps/order-service/src/utils/withdrawal-commit.ts",
     fn: "pendingMinorFor",
-    operation: "findMany",
-    status: "status: { in: [...COUNTED_TOWARD_CAPS] } }",
+    operation: "pendingRequestRowsFor",
+    status: "statuses: COUNTED_TOWARD_CAPS",
     exempts: 1,
     reason:
       "the pending total the commit re-reads inside its own transaction, which is where the cap is actually enforced: it sums COUNTED_TOWARD_CAPS, so a request in an unclassified state is not in the total and a second payout can be committed against money already spoken for. Deferred to row 1207 rather than fixed here for the same reason as the others - one change moves the complement everywhere it is summed",
@@ -156,8 +186,8 @@ const ALLOW = [
   {
     file: "apps/order-service/src/utils/withdrawal-decide.ts",
     fn: "payOnce",
-    operation: "findMany",
-    status: "status: { in: [...COUNTED_TOWARD_CAPS] } }",
+    operation: "pendingRequestRowsFor",
+    status: "statuses: COUNTED_TOWARD_CAPS",
     exempts: 1,
     reason:
       "the shop's pending rows read through the decision's transaction before it pays: COUNTED_TOWARD_CAPS again, so an unclassified request is invisible to the affordability question and the payout is priced against a total that is missing it. Deferred to row 1207, which owns the complement for every caps sum",
@@ -165,11 +195,28 @@ const ALLOW = [
   {
     file: "apps/order-service/src/controllers/order/wallet.ts",
     fn: "getSellerWallet",
-    operation: "findMany",
-    status: "status: { in: [...COUNTED_TOWARD_CAPS] } }",
+    operation: "pendingRequestRowsFor",
+    status: "statuses: COUNTED_TOWARD_CAPS",
     exempts: 1,
     reason:
       "the wallet caps subtraction on the same COUNTED_TOWARD_CAPS list the request route enforces. Same class as the freeze: an unclassified state is not subtracted, so the figure is too high. Deferred to row 1207, which moves the complement across all seven call sites at once",
+  },
+  {
+    // The one place the pipeline is written. It is exempt because the either-type match cannot be
+    // said through the typed delegate at all - Prisma casts the 24-hex string to an ObjectId before
+    // sending it, which is the defect this whole class of cuts exists to remove - and because the
+    // status set it filters on is the caller's, not its own: it applies COUNTED_TOWARD_CAPS when
+    // that is what the caller passes and says nothing about whether the list is complete. Every
+    // caller is declared above, so the question this entry defers is the same one, in one place.
+    // `fn` is empty because the read sits in the arrow's expression body, which the enclosing-name
+    // scan does not name; the file, the operation and the pipeline's status clause key it alone.
+    file: "apps/order-service/src/utils/withdrawal-request-rows.ts",
+    fn: "",
+    operation: "aggregateRaw",
+    status: "status: { $in: [...statuses] } }",
+    exempts: 1,
+    reason:
+      "the shared reader's own pipeline: the either-type match cannot be expressed through the typed delegate, and the status set is the caller's, so this entry defers nothing new - it declares the one place the raw read is written, and every caller of it is declared above",
   },
 ];
 
@@ -221,7 +268,12 @@ const argumentOf = (source, openIndex) => {
 // that selects `status` is still a read by id, and counting it as a status read would put a
 // number in an entry that says nothing true about it.
 const whereText = (args) => {
-  const at = /\bwhere\s*:/.exec(args);
+  // A typed delegate names its rows in `where`; a raw pipeline names them in the `$match` of
+  // `pipeline`. Both are the place a read says which rows it wants, and the pipeline form is how
+  // the either-type match is expressed, so a guard that only read `where` went blind the moment the
+  // money reads moved to it - the pipeline read then classified as "by id, out of scope" and the
+  // run stayed green over a status set it had not looked at.
+  const at = /\bwhere\s*:/.exec(args) || /\$match\s*:/.exec(args);
   if (!at) return "";
   let i = at.index + at[0].length;
   while (i < args.length && /\s/.test(args[i])) i += 1;
@@ -288,6 +340,57 @@ const statusShape = (args) => {
   return clause.replace(/\s+/g, " ").trim().replace(/,\s*$/, "").slice(0, 70).trim();
 };
 
+// The arguments of a call, split on its top-level commas.
+const splitArgs = (args) => {
+  const parts = [];
+  let depth = 0;
+  let quote = null;
+  let current = "";
+  for (let i = 0; i < args.length; i += 1) {
+    const ch = args[i];
+    if (quote) {
+      current += ch;
+      if (ch === "\\") {
+        current += args[i + 1] ?? "";
+        i += 1;
+      } else if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      current += ch;
+    } else if (ch === "(" || ch === "[" || ch === "{") {
+      depth += 1;
+      current += ch;
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      depth -= 1;
+      current += ch;
+    } else if (ch === "," && depth === 0) {
+      parts.push(current);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  parts.push(current);
+  return parts.map((part) => part.trim()).filter((part) => part !== "");
+};
+
+// The status set a shared-reader call passes, as the third argument. `pendingRequestRowsFor` is the
+// only one of the three that takes a status set at all - the other two ask for a reference and for
+// history - so a call to them is not a status read and needs no entry.
+const statusSetOf = (operation, args) => {
+  if (operation !== "pendingRequestRowsFor") return "";
+  const parts = splitArgs(args);
+  // A call whose status argument cannot be read is a read this guard cannot classify, and an
+  // unclassifiable read is a violation rather than a pass. Returning "" here would file it as a
+  // "read by id" and leave the run green - the shape of a guard that goes green the moment the
+  // code is written differently from the day it was taught, which is the failure mode a caller
+  // spreading its statuses or naming them somewhere else would find first.
+  if (parts.length < 3) return "statuses: (no status argument to read)";
+  return `statuses: ${parts[parts.length - 1].replace(/\s+/g, " ").slice(0, 60)}`;
+};
+
 const findCalls = (file, source) => {
   const code = stripComments(source);
   const calls = [];
@@ -306,6 +409,25 @@ const findCalls = (file, source) => {
       // A read by id asks "what is this row", not "which rows are open": no status set to
       // get wrong, so it is out of scope.
       filtersStatus: /\bstatus\b/.test(whereText(args)),
+      args,
+    });
+  }
+  // The call sites of the shared reader, which is the read these money paths actually make now.
+  // The key names the helper and the status set the call passes, so an entry can say "this function
+  // asks pendingRequestRowsFor for COUNTED_TOWARD_CAPS" instead of "this file contains a read".
+  HELPER.lastIndex = 0;
+  while ((match = HELPER.exec(code)) !== null) {
+    const openIndex = match.index + match[0].length - 1;
+    const args = argumentOf(code, openIndex);
+    const status = statusSetOf(match[1], args);
+    calls.push({
+      file,
+      operation: match[1],
+      line: code.slice(0, match.index).split("\n").length,
+      fn: enclosingName(code, match.index),
+      status,
+      usesBuilder: false,
+      filtersStatus: status !== "",
       args,
     });
   }
@@ -412,4 +534,4 @@ if (require.main === module) {
   process.exit(report(scan(), { json: process.argv.slice(2).includes("--json") }));
 }
 
-module.exports = { scan, findCalls, report, argumentOf, entryFor, ALLOW, SCOPE };
+module.exports = { scan, findCalls, report, argumentOf, entryFor, ALLOW, SCOPE, HELPER_NAMES };

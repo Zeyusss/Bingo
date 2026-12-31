@@ -94,6 +94,7 @@ import {
 import { readShopLedgerWithGaps } from "../../utils/seller-ledger-gap";
 import { findLedgerRowsWithoutCreatedAt, isConversionFailure } from "../../utils/seller-ledger-malformed";
 import { isWriteConflict } from "@packages/utils/write-conflict";
+import { pendingRequestRowsFor } from "../../utils/withdrawal-request-rows";
 
 // One sentence for one fact: the reopen's transaction lost its rows to another writer and nothing
 // was written. Two arms reach it - a transaction abort that the server refused, and the status pin
@@ -2126,10 +2127,9 @@ export const reopenRefusalOf = async (
       readShopLedgerWithGaps(shopId, {}, client),
       heldMinorForShop(shopId, client),
       reservedRefundHoldMinorForShop(shopId, client),
-      client.withdrawal_requests.findMany({
-        where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
-        select: { id: true, status: true, amountMinor: true },
-      }),
+      // Both id forms on the shop, for the reason `shop-wallet-figures` gives: these rows are
+      // money the shop has already asked for, and the re-hold is priced against them.
+      pendingRequestRowsFor(client, shopId, COUNTED_TOWARD_CAPS),
     ]);
     // A ledger the read could not convert is not a ledger to decide on: what a re-hold takes
     // back is a sum over these rows, and a row dropped from it moves the answer in whichever

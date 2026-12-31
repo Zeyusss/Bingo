@@ -14,6 +14,10 @@ jest.mock("@packages/libs/prisma", () => ({
       findUnique: jest.fn(),
       findMany: jest.fn(),
       create: jest.fn(),
+      // The pending rows the cap is enforced on are read raw now: a typed filter on `shopId`
+      // cannot ask an `@db.ObjectId` column for the plain string it also holds, and a request it
+      // cannot see is a cap that lets the payout through.
+      aggregateRaw: jest.fn(async () => []),
     },
     withdrawal_holds: { create: jest.fn() },
     $transaction: jest.fn(),
@@ -223,6 +227,16 @@ describe("the commit that enforces the cap", () => {
       withdrawal_requests: {
         findMany: jest.fn(async () =>
           options.pendingRows ?? state.pending.map((amountMinor) => ({ amountMinor })),
+        ),
+        // The same rows through the raw path: the cap's read is the raw one now.
+        aggregateRaw: jest.fn(async () =>
+          (options.pendingRows ?? state.pending.map((amountMinor) => ({ amountMinor }))).map(
+            (row: any, index: number) => ({
+              _id: { $oid: `wd-${index}` },
+              status: "pending",
+              ...("amountMinor" in row ? { amountMinor: row.amountMinor } : {}),
+            }),
+          ),
         ),
         create: jest.fn(async ({ data }: any) => {
           const composite = `${String(data.shopId)}::${String(data.idempotencyKey)}`;
@@ -522,7 +536,9 @@ describe("the commit that enforces the cap", () => {
     // pending read and the bump, which is the only place the conflict can be provoked.
     const { client, tx } = commitClient();
     const order: string[] = [];
-    (tx.withdrawal_requests.findMany as jest.Mock).mockImplementation(async () => {
+    // The pending read is the raw one now, so this is the member that marks where it happened:
+    // the seam has to sit between that read and the bump, and arming `findMany` marks nothing.
+    (tx.withdrawal_requests.aggregateRaw as jest.Mock).mockImplementation(async () => {
       order.push("read");
       return [];
     });
@@ -616,6 +632,26 @@ describe("the route", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    // The pending rows are read raw now. Every case below arms `findMany` for the set it wants,
+    // so the raw read is answered from that same stub: the shop id comes out of the pipeline's
+    // own match, and the rows come back in the database's shape. A case that arms nothing gets
+    // an empty read, which is the answer it asked for.
+    (prisma.withdrawal_requests.aggregateRaw as jest.Mock).mockImplementation(async (args: any) => {
+      const match = args?.pipeline?.[0]?.$match ?? {};
+      const wanted = match.shopId?.$in ?? [];
+      const shopId = wanted.map((value: any) => (value && typeof value === "object" ? value.$oid : value))[0];
+      // The statuses travel with the shop, because the cases below answer by the set the query
+      // asks for: a stub handed only the shop would answer "no pending rows" to every case.
+      const statuses = match.status?.$in ?? [];
+      const rows = await (prisma.withdrawal_requests.findMany as jest.Mock)({
+        where: { shopId, status: { in: statuses } },
+      });
+      return (rows ?? []).map((row: any, index: number) => ({
+        _id: { $oid: `wd-${index}` },
+        status: row.status ?? "pending",
+        ...("amountMinor" in row ? { amountMinor: row.amountMinor } : {}),
+      }));
+    });
     (prisma.shops.findUnique as jest.Mock).mockResolvedValue({ id: "shop_1" });
     (prisma.seller_payout_methods.findFirst as jest.Mock).mockResolvedValue({
       id: "pm_1",

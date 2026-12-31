@@ -33,7 +33,7 @@ jest.mock("@packages/libs/prisma", () => {
     // The seller-side guard reads the ledger and the shop's payouts; nothing
     // released and nothing paid in this scenario.
     ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), count: jest.fn(async () => 0) },
-    withdrawal_requests: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
+    withdrawal_requests: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []) },
   };
   const prisma: any = {
     order_cases: { findFirst: jest.fn(async () => null), findUnique: jest.fn(), update: jest.fn() },

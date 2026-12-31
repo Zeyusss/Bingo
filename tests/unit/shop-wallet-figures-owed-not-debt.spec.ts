@@ -7,7 +7,7 @@
 // with a debit.
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
-  default: { withdrawal_requests: { findMany: jest.fn() } },
+  default: { withdrawal_requests: { findMany: jest.fn(), aggregateRaw: jest.fn(async () => []) } },
 }));
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   __esModule: true,
@@ -67,4 +67,18 @@ it("shows the shortfall for the same hold when a debit is what took the balance 
 
   expect(figures.availableMinor).toBe(0);
   expect(figures.owedMinor).toBe(100000);
+});
+
+// The pending rows are read raw now, so the raw member answers from the same stub each case
+// already arms: one arming, two paths, and a case cannot pass by arming only the one the code
+// stopped using. The rows come back in the database's shape, `_id` included.
+beforeEach(() => {
+  (db.withdrawal_requests.aggregateRaw as jest.Mock).mockImplementation(async () => {
+    const rows = (await (db.withdrawal_requests.findMany as jest.Mock)()) ?? [];
+    return rows.map((row: any, index: number) => ({
+      _id: { $oid: `wd-${index}` },
+      status: row.status ?? "pending",
+      ...("amountMinor" in row ? { amountMinor: row.amountMinor } : {}),
+    }));
+  });
 });

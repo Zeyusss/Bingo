@@ -16,6 +16,9 @@ jest.mock("@packages/libs/prisma", () => ({
     withdrawal_requests: {
       findUnique: jest.fn(),
       findMany: jest.fn(),
+      // The pending rows are read raw now; a typed filter on `shopId` cannot ask an
+      // `@db.ObjectId` column for the plain string it also holds.
+      aggregateRaw: jest.fn(async () => []),
       create: jest.fn(),
     },
     withdrawal_holds: { create: jest.fn() },
@@ -76,6 +79,21 @@ const serveRequests = (rows: RequestRow[]) => {
     if (Array.isArray(status?.in)) return status.in;
     return null;
   };
+  // The route's pending figure is read raw now, so the raw member answers from the same rows and
+  // the same status set: the shop id comes out of the pipeline's own match.
+  (prisma.withdrawal_requests.aggregateRaw as jest.Mock).mockImplementation(async ({ pipeline }: any) => {
+    const match = pipeline?.[0]?.$match ?? {};
+    const shopId = (match.shopId?.$in ?? [])
+      .map((value: any) => (value && typeof value === "object" ? value.$oid : value))[0];
+    const allowed: string[] = match.status?.$in ?? [];
+    return rows
+      .filter((row) => row.shopId === shopId && allowed.includes(row.status))
+      .map((row, index) => ({
+        _id: { $oid: `wd-${index}` },
+        status: row.status,
+        amountMinor: row.amountMinor,
+      }));
+  });
   (prisma.withdrawal_requests.findMany as jest.Mock).mockImplementation(
     async ({ where }: any) => {
       if (!where?.shopId) return [];

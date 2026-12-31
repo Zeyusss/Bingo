@@ -4,6 +4,7 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 import { earningKeyOf, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import { WITHDRAWALS_OPEN } from "@packages/utils/seller-payout-destinations";
+import { pendingRequestRowsFor } from "../../utils/withdrawal-request-rows";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import {
   heldMinorForShop,
@@ -79,10 +80,9 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
     // us to pay, and only the first of those is a decision outstanding. `withdrawalWaitSplitOf`
     // is the one place that says which is which (row 1220). The total is the same sum the caps
     // and the balance have always used, so what the seller can ask for does not move.
-    const pendingRequests = await prisma.withdrawal_requests.findMany({
-      where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
-      select: { status: true, amountMinor: true },
-    });
+    // Both id forms on the shop, for the reason the figures module gives: the rows subtracted
+    // here are money the shop has already asked for, and one this read cannot see is offered again.
+    const pendingRequests = await pendingRequestRowsFor(prisma, shopId, COUNTED_TOWARD_CAPS);
     const waitSplit = withdrawalWaitSplitOf(pendingRequests as any[]);
     const pendingRequestMinor = waitSplit.countedTowardCapsMinor;
 

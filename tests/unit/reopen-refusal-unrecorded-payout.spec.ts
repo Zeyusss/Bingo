@@ -97,7 +97,7 @@ const clientWith = (rows: any[]) => ({
     aggregateRaw: orderCasesAggregateDouble(rows),
   },
   orders: { findUnique: jest.fn(async () => ({ ...cleanOrder })) },
-  withdrawal_requests: { findMany: jest.fn(async () => []) },
+  withdrawal_requests: { findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []) },
   ledger_entries: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
 });
 

@@ -7,6 +7,7 @@ import {
   readShopLedger,
 } from "./seller-ledger-write";
 import type { ShopWalletFigures } from "./withdrawal-queue-figures";
+import { pendingRequestRowsFor } from "./withdrawal-request-rows";
 
 /**
  * What a shop holds right now, in the same terms the seller's own screen uses.
@@ -25,10 +26,11 @@ export const shopWalletFigures = async (shopId: string): Promise<ShopWalletFigur
     readShopLedger(shopId),
     heldMinorForShop(shopId),
     reservedRefundHoldMinorForShop(shopId),
-    prisma.withdrawal_requests.findMany({
-      where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
-      select: { status: true, amountMinor: true },
-    }),
+    // The requests the shop has already made, whichever way their `shopId` is stored: a typed
+    // filter is cast to an ObjectId before it is sent, so a string-keyed request was invisible -
+    // and these rows are subtracted from what the wallet offers, which means offering money the
+    // shop has already asked for a second time.
+    pendingRequestRowsFor(prisma, shopId, COUNTED_TOWARD_CAPS),
   ]);
   // One definition of what these rows sum to, shared with the seller's own route (row 1220):
   // the admin's figure and the seller's figure are the same subtraction.

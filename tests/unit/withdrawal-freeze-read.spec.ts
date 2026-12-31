@@ -8,7 +8,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 
-const { scan, findCalls, SCOPE } = require("../../scripts/check-withdrawal-freeze-read");
+const { scan, findCalls, SCOPE, HELPER_NAMES } = require("../../scripts/check-withdrawal-freeze-read");
 
 const FIXTURES = path.join(__dirname, "fixtures/withdrawal-freeze");
 
@@ -198,7 +198,7 @@ describe("the withdrawal freeze read guard", () => {
   // The classifier answers "does this read filter on status" by looking for the literal word
   // `status` in the where text. A where that is an identifier carries no such word, so a read
   // written as `where: openWhere` - or as a spread of one - classifies as a read by id and the run
-  // stays green at 9 exempt against 9 declared. Both shapes below are the ones the reviewer ran
+  // stays green at 10 exempt against 10 declared. Both shapes below are the ones the reviewer ran
   // against the guard; the third read is the inline question they are equivalent to, and it is in
   // this case so the difference reads as the classifier's, not the fixture's.
   //
@@ -246,6 +246,220 @@ describe("the withdrawal freeze read guard", () => {
     const named = result.violations.filter((violation: any) => violation.file === path.join(SCOPE, "utils/legacy.mjs"));
     expect(named).toHaveLength(1);
     expect(named[0].why).toMatch(/does not read it/);
+  });
+
+  // The two shapes the money reads are written in now, and neither was visible to the first
+  // version of this guard's regex. `aggregateRaw` carries the either-type match and names its rows
+  // in a pipeline's `$match`; the six sites call the shared reader instead of touching the
+  // collection. A guard that saw neither reported clean while six entries declared an exemption over
+  // a read it could not find - every one of them covering zero - which is the silent shrink this
+  // whole row is about, one level up from the status set.
+  it("reads a pipeline's $match as the where, because the either-type read has no where", () => {
+    const calls = findCalls(
+      "x.ts",
+      'prisma.withdrawal_requests.aggregateRaw({ pipeline: [{ $match: { shopId: orderIdEitherType(shopId), status: { $in: [...COUNTED_TOWARD_CAPS] } } }, { $project: { amountMinor: 1 } }] })',
+    ) as Array<{ operation: string; filtersStatus: boolean; status: string; usesBuilder: boolean }>;
+    expect(calls).toHaveLength(1);
+    expect(calls[0].operation).toBe("aggregateRaw");
+    expect(calls[0].filtersStatus).toBe(true);
+    expect(calls[0].usesBuilder).toBe(false);
+    expect(calls[0].status).toBe("status: { $in: [...COUNTED_TOWARD_CAPS] } }");
+  });
+
+  it("sees a call to the shared reader as a read, keyed by the helper and the status set it passes", () => {
+    // The helper is the only place the pipeline is written, so the call site is the read: keyed by
+    // the helper's name and the set the call passes, which is what an entry can say something true
+    // about. The other two helpers take no status set and stay out of scope, like a read by id.
+    const calls = findCalls(
+      "x.ts",
+      [
+        "const rows = await pendingRequestRowsFor(client, shopId, COUNTED_TOWARD_CAPS);",
+        "const history = await requestHistoryFor(client, shopId, 50);",
+        "const rival = await rivalRequestFor(client, shopId, reference, requestId);",
+      ].join("\n"),
+    ) as Array<{ operation: string; filtersStatus: boolean; status: string }>;
+    expect(calls.map((call) => call.operation)).toEqual([
+      "pendingRequestRowsFor",
+      "requestHistoryFor",
+      "rivalRequestFor",
+    ]);
+    expect(calls.map((call) => call.filtersStatus)).toEqual([true, false, false]);
+    expect(calls[0].status).toBe("statuses: COUNTED_TOWARD_CAPS");
+    expect(calls[1].status).toBe("");
+  });
+
+  it("reds when an exempt site writes its own pipeline instead of asking the shared reader", () => {
+    // The defect this re-key exists to prevent: the entry goes on declaring one exempt read, the
+    // site stops matching it, and a pipeline read the entry says nothing about sits where it used
+    // to be. Both halves are asserted, because either alone passes on a run that has lost a read.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "withdrawal-freeze-pipeline-"));
+    const file = `${SCOPE}/utils/scratch-pipeline.ts`;
+    fs.mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
+    const helperCall =
+      "  const rows = await pendingRequestRowsFor(client, shopId, COUNTED_TOWARD_CAPS);\n  return rows;\n";
+    const ownPipeline =
+      "  const rows = await client.withdrawal_requests.aggregateRaw({ pipeline: [{ $match: { status: { $in: [...COUNTED_TOWARD_CAPS] } } }] });\n  return rows;\n";
+    const source = (body: string) =>
+      `export const pendingMinorFor = async (client: any, shopId: string) => {\n${body}};\n`;
+    const entry = [
+      {
+        file,
+        fn: "pendingMinorFor",
+        operation: "pendingRequestRowsFor",
+        status: "statuses: COUNTED_TOWARD_CAPS",
+        exempts: 1,
+        reason: "the read this case is about",
+      },
+    ];
+
+    fs.writeFileSync(path.join(root, file), source(helperCall));
+    expect(scan(root, entry).violations).toEqual([]);
+
+    fs.writeFileSync(path.join(root, file), source(ownPipeline));
+    const result = scan(root, entry);
+    expect(result.violations.some((violation: any) => /covers 0/.test(violation.why))).toBe(true);
+    expect(
+      result.violations.some((violation: any) => /reads withdrawal_requests\.aggregateRaw/.test(violation.why)),
+    ).toBe(true);
+  });
+
+  // The two answers a guard that goes green on a shape it was never taught has to give: a call it
+  // cannot read is a violation, and a call whose status set is not the one an entry names does not
+  // inherit that entry. Both are measured here rather than left to the day someone spreads the
+  // statuses, which is the day this would have gone quiet.
+  it("fails closed on a helper call whose status set it cannot read", () => {
+    const calls = findCalls(
+      "x.ts",
+      [
+        "await pendingRequestRowsFor(client, shopId);",
+        "await pendingRequestRowsFor(client, shopId, someStatuses);",
+        "await pendingRequestRowsFor(client, shopId, COUNTED_TOWARD_CAPS);",
+      ].join("\n"),
+    ) as Array<{ status: string; filtersStatus: boolean }>;
+
+    // No status argument: keyed as unreadable, so it needs an entry that says so rather than
+    // filing as a read by id and passing.
+    expect(calls[0].filtersStatus).toBe(true);
+    expect(calls[0].status).toBe("statuses: (no status argument to read)");
+    // An identifier is keyed as the identifier. It does not match an entry that names a set, so a
+    // site that starts passing something else reds instead of inheriting the exemption.
+    expect(calls[1].status).toBe("statuses: someStatuses");
+    expect(calls[2].status).toBe("statuses: COUNTED_TOWARD_CAPS");
+
+    // And the whole run, on a tree whose only read is the unreadable call: an entry for the set the
+    // six real entries name does not cover it, and both halves of that red are asserted.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "withdrawal-freeze-unreadable-"));
+    const file = `${SCOPE}/utils/scratch-args.ts`;
+    fs.mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, file),
+      "export const pendingMinorFor = async (client: any, shopId: string) => {\n  const rows = await pendingRequestRowsFor(client, shopId);\n  return rows;\n};\n",
+    );
+    const result = scan(root, [
+      {
+        file,
+        fn: "pendingMinorFor",
+        operation: "pendingRequestRowsFor",
+        status: "statuses: COUNTED_TOWARD_CAPS",
+        exempts: 1,
+        reason: "the set this call used to pass",
+      },
+    ]);
+    expect(result.violations.some((violation: any) => /covers 0/.test(violation.why))).toBe(true);
+    expect(
+      result.violations.some((violation: any) => /reads withdrawal_requests\.pendingRequestRowsFor/.test(violation.why)),
+    ).toBe(true);
+  });
+
+  // The reader's own entry is counted like every other: a second pipeline read at the top level of
+  // that module makes it cover two and the run reds, which is what "declared, not blanket" means
+  // for an entry that keys a file the guard would otherwise trust by name.
+  it("counts the reader's own entry in both directions", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "withdrawal-freeze-reader-"));
+    const file = `${SCOPE}/utils/withdrawal-request-rows.ts`;
+    fs.mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
+    const one = [
+      "export const pendingRows = async (client: any, shopId: string) =>",
+      "  client.withdrawal_requests.aggregateRaw({ pipeline: [{ $match: { shopId, status: { $in: [...statuses] } } }] });",
+      "",
+    ].join("\n");
+    fs.writeFileSync(path.join(root, file), one);
+    expect(scan(root).violations).toEqual([]);
+
+    fs.writeFileSync(path.join(root, file), `${one}${one.replace("pendingRows", "pendingRowsAgain")}`);
+    expect(scan(root).violations.some((violation: any) => /covers 2/.test(violation.why))).toBe(true);
+  });
+
+  // The disclosed limit, pinned as a limit rather than as a guarantee. HELPER is a fixed list of the
+  // three entry points that module exports today, so a fourth one added to it is invisible here: its
+  // call sites classify as no read at all and a run over a tree that used it stays green. This case
+  // exists so that silence is a recorded fact with a test behind it. It does not fail when a fourth
+  // entry point arrives - that is the point - so the person adding one has to add it to HELPER
+  // deliberately, and the title says what happens if they do not. Closing it is not a wider regex: the
+  // guard would have to know which calls into that module return withdrawal rows.
+  it("catches a fourth caps-summing entry point without being told its name", () => {
+    // Measured, not assumed: the module's own pipeline sits inside the walked directory, so a new
+    // caps reader there is caught whether or not the helper list names it - as an exemption covering
+    // two when its status clause reads like the declared one, and as an unlisted read when it does
+    // not. This is the fact the register's sentence has to state, and the case reds the day someone
+    // teaches the walk to skip that module's own read.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "withdrawal-freeze-fourth-"));
+    const file = `${SCOPE}/utils/withdrawal-request-rows.ts`;
+    fs.mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
+    const base = [
+      "export const pendingRows = async (client: any, shopId: string) =>",
+      "  client.withdrawal_requests.aggregateRaw({ pipeline: [{ $match: { shopId, status: { $in: [...statuses] } } }] });",
+      "",
+    ].join("\n");
+    const sameClause = [
+      "export const pendingRowsByStatus = async (client: any, shopId: string, statuses: string[]) =>",
+      "  client.withdrawal_requests.aggregateRaw({ pipeline: [{ $match: { shopId, status: { $in: [...statuses] } } }] });",
+      "",
+    ].join("\n");
+    const otherClause = [
+      "export const pendingRowsOpenOnly = async (client: any, shopId: string) =>",
+      '  client.withdrawal_requests.aggregateRaw({ pipeline: [{ $match: { shopId, status: { $in: ["pending"] } } }] });',
+      "",
+    ].join("\n");
+
+    // The names the walk reads are the three entry points; neither new reader is among them.
+    expect(HELPER_NAMES).not.toContain("pendingRowsByStatus");
+    expect(HELPER_NAMES).not.toContain("pendingRowsOpenOnly");
+
+    fs.writeFileSync(path.join(root, file), `${base}${sameClause}`);
+    expect(
+      scan(root).violations.some((violation: any) => /covers 2/.test(violation.why)),
+    ).toBe(true);
+
+    fs.writeFileSync(path.join(root, file), `${base}${otherClause}`);
+    expect(
+      scan(root).violations.some((violation: any) =>
+        /reads withdrawal_requests\.aggregateRaw with a status filter/.test(violation.why),
+      ),
+    ).toBe(true);
+  });
+
+  it("stays silent on a fourth by-id entry point, which is the residual blindness and not a guarantee", () => {
+    // The one shape the guard does not police: a reader that asks what one row is has no status set
+    // to get wrong, so it is out of scope by design, and a by-id entry point added to that module is
+    // invisible here. Pinned so the limit is a recorded fact rather than an assumption, and titled
+    // so nobody reads the silence as coverage.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "withdrawal-freeze-byid-"));
+    const file = `${SCOPE}/utils/withdrawal-request-rows.ts`;
+    fs.mkdirSync(path.join(root, path.dirname(file)), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, file),
+      [
+        "export const pendingRows = async (client: any, shopId: string) =>",
+        "  client.withdrawal_requests.aggregateRaw({ pipeline: [{ $match: { shopId, status: { $in: [...statuses] } } }] });",
+        "",
+        "export const pendingRowById = async (client: any, id: string) =>",
+        "  client.withdrawal_requests.aggregateRaw({ pipeline: [{ $match: { _id: { $oid: id } } }] });",
+        "",
+      ].join("\n"),
+    );
+    expect(HELPER_NAMES).not.toContain("pendingRowById");
+    expect(scan(root).violations).toEqual([]);
   });
 
   it("reads the argument of the call, not the rest of the file", () => {

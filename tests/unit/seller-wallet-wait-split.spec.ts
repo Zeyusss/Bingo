@@ -10,7 +10,7 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     shops: { findUnique: jest.fn() },
-    withdrawal_requests: { findMany: jest.fn() },
+    withdrawal_requests: { findMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
   },
 }));
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
@@ -166,12 +166,12 @@ describe("the seller's wallet body", () => {
     ).toBe(res.body.wallet.pendingRequestMinor);
     // Read in the statuses the caps count, and now with the status selected: the split cannot
     // be computed from an amount alone.
-    expect(db.withdrawal_requests.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { shopId: "shop_1", status: { in: ["pending", "approved"] } },
-        select: { status: true, amountMinor: true },
-      }),
-    );
+    // The read is raw now: the shop in both id forms, and the statuses the caps count.
+    const match = (db.withdrawal_requests.aggregateRaw as jest.Mock).mock.calls[0][0].pipeline[0].$match;
+    expect(match).toEqual({
+      shopId: { $in: [{ $oid: "shop_1" }, "shop_1"] },
+      status: { $in: ["pending", "approved"] },
+    });
   });
 
   it("reports nothing outstanding when the only request is already paid", async () => {
@@ -184,5 +184,19 @@ describe("the seller's wallet body", () => {
     expect(res.body.wallet.awaitingPaymentMinor).toBe(0);
     expect(res.body.wallet.pendingRequestMinor).toBe(0);
     expect(res.body.wallet.availableMinor).toBe(500_000);
+  });
+});
+
+// The pending rows are read raw now, so the raw member answers from the same stub each case
+// already arms: one arming, two paths, and a case cannot pass by arming only the one the code
+// stopped using. The rows come back in the database's shape, `_id` included.
+beforeEach(() => {
+  (db.withdrawal_requests.aggregateRaw as jest.Mock).mockImplementation(async () => {
+    const rows = (await (db.withdrawal_requests.findMany as jest.Mock)()) ?? [];
+    return rows.map((row: any, index: number) => ({
+      _id: { $oid: `wd-${index}` },
+      status: row.status ?? "pending",
+      ...("amountMinor" in row ? { amountMinor: row.amountMinor } : {}),
+    }));
   });
 });

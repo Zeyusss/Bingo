@@ -12,6 +12,9 @@
 jest.mock("@packages/libs/prisma", () => {
   const model = {
     findMany: jest.fn(async () => []),
+    // Every read answers empty, and the raw one is a read like any other: a model without this
+    // member is a TypeError on the wallet route, not an empty answer.
+    aggregateRaw: jest.fn(async () => []),
     findFirst: jest.fn(async () => null),
     findUnique: jest.fn(async () => ({ id: "shop-1" })),
     count: jest.fn(async () => 0),

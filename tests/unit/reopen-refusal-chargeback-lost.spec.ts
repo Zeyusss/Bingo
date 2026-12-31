@@ -105,7 +105,7 @@ const refusalForMissingOrder = async (orderCase: Record<string, any>) => {
     // (row 2337). No case is stamped here: this file is about the bank-close arm.
     order_cases: { aggregateRaw: orderCasesAggregateDouble([]), findFirst: jest.fn(async () => null) },
     orders: { findUnique: jest.fn(async () => null) },
-    withdrawal_requests: { findMany: jest.fn(async () => []) },
+    withdrawal_requests: { findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []) },
     ledger_entries: {
       findFirst: jest.fn(async () => null),
       findMany: jest.fn(async () => []),
@@ -120,7 +120,7 @@ const refusalFor = async (order: Record<string, any>, orderCase: Record<string, 
     // The same read as below, on the arm where the order row exists.
     order_cases: { aggregateRaw: orderCasesAggregateDouble([]), findFirst: jest.fn(async () => null) },
     orders: { findUnique: jest.fn(async () => ({ ...order })) },
-    withdrawal_requests: { findMany: jest.fn(async () => []) },
+    withdrawal_requests: { findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []) },
     // The per-case money arm (#1338) asks two questions of the order's ledger: whether this
     // case's own decision settled under its key, and which platform-side refund and
     // cod_settlement rows belong to which case. Both answer empty here, which is the state a

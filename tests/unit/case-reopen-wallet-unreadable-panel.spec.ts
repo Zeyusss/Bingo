@@ -36,7 +36,7 @@ jest.mock("@packages/libs/prisma", () => {
       // it throws inside the route and the panel paints an error instead of its own sentence.
       aggregate: jest.fn(async () => ({ _sum: { amountMinor: 0 }, _count: { _all: 0 } })),
     },
-    withdrawal_requests: { findMany: jest.fn(async () => []) },
+    withdrawal_requests: { findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []) },
   };
   return { __esModule: true, default: prisma };
 });

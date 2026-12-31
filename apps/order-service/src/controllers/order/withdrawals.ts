@@ -28,6 +28,7 @@ import {
   WITHDRAWALS_OPEN,
   withdrawalAvailabilityRefusal,
 } from "@packages/utils/seller-payout-destinations";
+import { pendingRequestRowsFor, requestHistoryFor } from "../../utils/withdrawal-request-rows";
 import {
   heldMinorForShop,
   reservedRefundHoldMinorForShop,
@@ -359,14 +360,13 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       // must offer exactly the figure the screen shows, or a seller can be allowed to ask
       // for the share of a refund the platform has already committed to give back.
       reservedRefundHoldMinorForShop(shopId),
-      prisma.withdrawal_requests.findMany({
-        // The same set the wallet's available figure subtracts (wallet.ts reads
-        // COUNTED_TOWARD_CAPS): approval writes no ledger debit, so an approved request is
-        // money that is spoken for and must keep refusing the next one. Counting "pending"
-        // alone let a shop with an approved request ask for the same money twice.
-        where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
-        select: { amountMinor: true },
-      }),
+      // The same set the wallet's available figure subtracts (wallet.ts reads
+      // COUNTED_TOWARD_CAPS): approval writes no ledger debit, so an approved request is
+      // money that is spoken for and must keep refusing the next one. Counting "pending"
+      // alone let a shop with an approved request ask for the same money twice. Both id forms
+      // on the shop, so a request written by a seed or a restore is not invisible here and
+      // offered again.
+      pendingRequestRowsFor(prisma, shopId, COUNTED_TOWARD_CAPS),
       currentWithdrawalMinimum(),
     ]);
     // The floor, read here rather than inside the decision so the pure function stays pure and its
@@ -507,11 +507,9 @@ export const listShopWithdrawals = async (req: any, res: Response, next: any) =>
     const shopId = await shopIdFor(String(req.seller.id));
     if (!shopId) return sendApiError(res, 404, MONEY_REFUSALS.noShopOnRead);
 
-    const rows = await prisma.withdrawal_requests.findMany({
-      where: { shopId },
-      orderBy: { requestedAt: "desc" },
-      take: 50,
-    });
+    // The seller's own record of what they asked for. A request missing from it is the kind of
+    // wrong that makes someone distrust the whole screen, so this reads both id forms too.
+    const rows = await requestHistoryFor(prisma, shopId, 50);
     return res.status(200).json({
       success: true,
       // Whether a seller can send a new request at all. The queue an operator works answers

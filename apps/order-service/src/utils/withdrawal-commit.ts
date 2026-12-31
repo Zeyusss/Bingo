@@ -3,6 +3,7 @@ import prisma from "@packages/libs/prisma";
 import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { rowAmountMinor } from "@packages/utils/seller-ledger";
+import { pendingRequestRowsFor } from "./withdrawal-request-rows";
 
 // Where a withdrawal request stops being a decision and becomes a commitment.
 //
@@ -128,13 +129,12 @@ export type WithdrawalCommitHooks = {
 };
 
 const pendingMinorFor = async (client: any, shopId: string): Promise<number> => {
-  const rows = await client.withdrawal_requests.findMany({
-    // Pending and approved: the set the wallet subtracts and the route's own pre-read uses.
-    // Approval writes no debit, so an approved request is still money the shop cannot ask
-    // for twice, and this read is the one the cap is enforced on inside the transaction.
-    where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
-    select: { amountMinor: true },
-  });
+  // Pending and approved: the set the wallet subtracts and the route's own pre-read uses.
+  // Approval writes no debit, so an approved request is still money the shop cannot ask for
+  // twice, and this read is the one the cap is enforced on inside the transaction. Both id
+  // forms on the shop: a request this read cannot see is a request the cap does not count, so
+  // the cap is too high and the payout commits against money already spoken for.
+  const rows = await pendingRequestRowsFor(client, shopId, COUNTED_TOWARD_CAPS);
   // The total the cap is enforced on inside the transaction: a row whose amount was not read is not
   // a row for nothing, so it refuses rather than letting a second payout commit against money
   // already spoken for.

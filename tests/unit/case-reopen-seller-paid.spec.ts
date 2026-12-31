@@ -12,7 +12,7 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: { findFirst: jest.fn(async () => null), aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
-    withdrawal_requests: { findMany: jest.fn() },
+    withdrawal_requests: { findMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
     ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null), count: jest.fn(async () => 0) },
   };
   const prisma: any = {

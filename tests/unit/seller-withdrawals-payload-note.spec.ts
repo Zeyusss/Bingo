@@ -8,7 +8,7 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     shops: { findUnique: jest.fn() },
-    withdrawal_requests: { findMany: jest.fn() },
+    withdrawal_requests: { findMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
   },
 }));
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
@@ -89,4 +89,19 @@ it("keeps the note on a failed row, for the same reason", async () => {
   const res = await list();
 
   expect(res.body.withdrawals[0].decisionNote).toBe("Paid by hand from the ops account.");
+});
+
+// The pending rows are read raw now, so the raw member answers from the same stub each case
+// already arms: one arming, two paths, and a case cannot pass by arming only the one the code
+// stopped using. The rows come back in the database's shape, `_id` included.
+beforeEach(() => {
+  (withdrawals.aggregateRaw as jest.Mock).mockImplementation(async () => {
+    const rows = (await (withdrawals.findMany as jest.Mock)()) ?? [];
+    // The whole row, not a projection: the payload cases read the note and the timestamps off it,
+    // and a mirror that kept only the money columns would answer a narrower row than the driver.
+    return rows.map((row: any, index: number) => ({
+      ...row,
+      _id: { $oid: String(row.id ?? `wd-${index}`) },
+    }));
+  });
 });

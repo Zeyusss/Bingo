@@ -28,6 +28,7 @@ import {
 } from "./seller-ledger-write";
 import { readShopLedgerWithGaps } from "./seller-ledger-gap";
 import { findLedgerRowsWithoutCreatedAt, isConversionFailure } from "./seller-ledger-malformed";
+import { pendingRequestRowsFor, rivalRequestFor } from "./withdrawal-request-rows";
 import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 
@@ -189,10 +190,9 @@ export const decideWithdrawalById = async (
         readShopLedgerWithGaps(shopId, {}, tx),
         heldMinorForShop(shopId, tx),
         reservedRefundHoldMinorForShop(shopId, tx),
-        tx.withdrawal_requests.findMany({
-          where: { shopId, status: { in: [...COUNTED_TOWARD_CAPS] } },
-          select: { id: true, status: true, amountMinor: true },
-        }),
+        // Both id forms, for the reason `shop-wallet-figures` gives: the rows the caps count are
+        // money already claimed, and one this read cannot see is money the wallet offers twice.
+        pendingRequestRowsFor(tx, shopId, COUNTED_TOWARD_CAPS),
       ]);
       // A ledger this read could not convert is not a ledger to pay from: the balance is a sum
       // over rows, and the direction of the error depends on which row was dropped - a credit
@@ -229,10 +229,9 @@ export const decideWithdrawalById = async (
       // the partial unique index refuses the write, and this read refuses it first with a
       // sentence that names the row the reference is already on. Read through the
       // transaction's client so the answer comes from the snapshot the write below uses.
-      const rival = await tx.withdrawal_requests.findFirst({
-        where: { shopId, payoutReference: reference, id: { not: request.id } },
-        select: { id: true, payoutAt: true },
-      });
+      // Both id forms on the shop, so the rival request is reached whichever way it was written;
+      // the request being paid is excluded by its own id in the helper.
+      const rival = await rivalRequestFor(tx, shopId, reference, String(request.id));
       if (rival) throw referenceTaken(reference, rival);
       if (settled > available) {
         const refusal: any = new Error("insufficient balance");
@@ -408,10 +407,7 @@ export const decideWithdrawalById = async (
       // The other shape a duplicate key takes here: the index refused the reference because
       // another request of this shop took it between the read above and this write. The same
       // refusal as the read path, so one situation reads as one sentence to the admin.
-      const rival = await client.withdrawal_requests.findFirst({
-        where: { shopId: String(row.shopId), payoutReference: reference, id: { not: request.id } },
-        select: { id: true, payoutAt: true },
-      });
+      const rival = await rivalRequestFor(client, String(row.shopId), reference, String(request.id));
       if (rival) {
         return {
           ok: false,

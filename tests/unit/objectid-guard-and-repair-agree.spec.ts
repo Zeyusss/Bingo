@@ -63,6 +63,7 @@ const NOT_REPAIRED = [
   "ledger_entries.shopId",
   "notifications.receiverId",
   "reviewReports.reviewId",
+  "withdrawal_requests.shopId",
 ];
 
 describe("the string-ObjectId guard and the repair cover one table", () => {
