@@ -44,7 +44,7 @@ jest.mock("apps/user-ui/src/utils/axiosInstance", () => ({
 }));
 
 import OrderPage from "../../apps/user-ui/src/app/(routes)/order/[orderId]/page";
-import { refundLabel } from "../../apps/user-ui/src/shared/refund-status";
+import { moneyStatementForStatus } from "@packages/utils/order-status";
 
 const row = (extra: any = {}) => ({
   id: "64b7f0f0f0f0f0f0f0f0f0f0",
@@ -86,29 +86,73 @@ const methodLine = () =>
 
 afterEach(cleanup);
 
-it("prints the refund's own word on the payment line of a refunded row with no log", async () => {
+it("states a refunded row's refund once: the Refund paragraph carries it and the payment line does not repeat it", async () => {
   route(row({ refundStatus: "refunded", refundedMinor: 50000, refundSettledMinor: 50000 }));
 
   render(<OrderPage />);
 
-  await waitFor(() => expect(screen.getByText("Payment Status")).toBeTruthy());
-  // The word comes from the module the refund block's sentences come from. If the page
-  // grows its own literal, this case is the one that notices.
-  expect(paymentWord()).toBe(refundLabel("refunded"));
-  expect(paymentWord()).not.toBe("Paid");
-  // And the refund line is still there, saying the same fact in its own sentence.
-  expect(screen.getByText(/Refund:/)).toBeTruthy();
+  await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
+  // One fact, in the place that carries the figure and the sentence around it. The payment line
+  // used to print the same word under a label promising a status - "Payment Status: Refunded"
+  // directly above the refund paragraph - which is the duplicate this case now refuses. That is a
+  // reversal of what this case used to assert, and the reversal is the cut.
+  expect(screen.queryByText("Payment Status")).toBeNull();
 });
 
-it("prints the refund's own word on a row whose refund is still owed", async () => {
-  // The other side of the same defect: the money has not moved, and "Paid" over a refund
-  // line saying it is pending leaves the buyer to work out which sentence to believe.
+it("states a still-owed refund once, on the same terms", async () => {
+  // The other side of the same defect: the money has not moved, and "Paid" over a refund line
+  // saying it is pending leaves the buyer to work out which sentence to believe - while the refund
+  // word over the same paragraph is the duplicate. The paragraph answers; the payment line stays out.
   route(row({ refundStatus: "pending" }));
 
   render(<OrderPage />);
 
+  await waitFor(() => expect(screen.getByText(/Refund:/)).toBeTruthy());
+  expect(screen.queryByText("Payment Status")).toBeNull();
+});
+
+it("states a refused refund once, under Case decision rather than under the payment line", async () => {
+  // The refusal is the fifth shape: `manual_refused` renders no `Refund:` paragraph at all, so a
+  // union built from the four `Refund:` gates would let the payment line print the refund word
+  // beside the framing - and a page that suppressed on the refund view's word alone would say
+  // nothing about the money anywhere on it.
+  route(row({ caseDecision: { outcome: "no_refund", reasonCode: null } }));
+
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Case decision:/)).toBeTruthy());
+  expect(screen.queryByText("Payment Status")).toBeNull();
+});
+
+it("renders no comment text on the page, in either arm of the payment line", async () => {
+  // A `//` line between two JSX tags is not a comment: it is a child, and React renders it. The first
+  // version of this cut put two of them inside the payment line's fragment and every order page printed
+  // them above the status - on all eight shapes rendered, which is every buyer. None of the 554 cases
+  // around this page could see it, because every one of them asserts what IS on the page.
+  //
+  // So this asserts absence, twice: the exact note that escaped, and the shape that let it out. The
+  // second is the class, and it is the one that catches the next cut.
+  for (const extra of [{ status: "Paid", refundStatus: null }, { refundStatus: "refunded", refundedMinor: 50000, refundSettledMinor: 50000 }]) {
+    route(row(extra));
+    render(<OrderPage />);
+    await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
+    const text = document.body.textContent ?? "";
+    expect(text).not.toContain("Nothing to say when the block below states the refund");
+    expect(text).not.toMatch(/\/\/ /);
+    cleanup();
+  }
+});
+
+it("keeps the payment line where no refund paragraph prints, because it is the only money answer there", async () => {
+  // The other half of the gate, and the half a suppression can quietly eat: on a row with no refund
+  // fact at all, nothing below states the money, so the payment line has to. Without this case the
+  // union could be `true` everywhere and every case above would still pass.
+  route(row({ status: "Paid", refundStatus: null }));
+
+  render(<OrderPage />);
+
   await waitFor(() => expect(screen.getByText("Payment Status")).toBeTruthy());
-  expect(paymentWord()).toBe(refundLabel("pending"));
+  expect(paymentWord()).toBe(moneyStatementForStatus("Paid"));
 });
 
 it("keeps the paid answer when the refund attempt failed, because the money did not move", async () => {

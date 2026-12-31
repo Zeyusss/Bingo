@@ -360,8 +360,10 @@ it("prints the settled figure the row records, and never the arithmetic differen
 
   await waitFor(() => expect(screen.getByText("Total Paid:")).toBeTruthy());
   expect(blockLines("Total Paid:")).toEqual([
-    // The claim about the money, in the refund's own words rather than the column's "Paid".
-    "Payment Status Checking your refund",
+    // No "Payment Status" line: the refund paragraph below states the money, and the same word
+    // above it under a label promising a status was the duplicate that cut removed. This list used
+    // to open with "Payment Status Checking your refund" - the page said the fact twice, once in
+    // the refund's own words and once under a label that is not about a refund.
     "Total Paid: 500 EGP (Credit Card)",
     // The figure the row records, named as returned. It is the same figure the with-log row prints
     // in its refund sentence, read off the same column.

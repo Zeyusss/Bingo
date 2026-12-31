@@ -1196,6 +1196,45 @@ const page = () => {
     statusLineIsStateForm &&
     blockRefundFigures.some((figure) => figure.value !== "" && line.includes(figure.value));
 
+  // Whether a paragraph stating the refund prints below, in any of the five shapes this block has:
+  // the card case's sentence, the cash order's, the block's own sentence, the caveat under a partial
+  // refund, and the refusal's `Case decision:` framing. One expression, read by the payment line
+  // above and by the paragraphs themselves, because they answer one question - is this page saying
+  // something about the money besides the block's figures.
+  //
+  // The payment line used to print the refund's own word on these rows too, so a refunded order read
+  // "Payment Status: Refunded" directly above a "Refund:" paragraph carrying the same word: one
+  // fact twice, once under a label promising a status. It prints only where nothing below states
+  // the refund, which is the rows where that word is the page's only money sentence.
+  //
+  // The refusal is in the union rather than left out because of the refund view's word: a
+  // `manual_refused` row renders no `Refund:` paragraph at all - its sentence sits under `Case
+  // decision:` - so a union built from the four `Refund:` gates alone would let the payment line
+  // print the refund word beside that framing, and suppressing on the view's word alone would leave
+  // the page saying nothing about the money anywhere.
+  const refundLinePrints =
+    // 1. the card case's own sentence
+    (Boolean(cardCaseRefundLine) &&
+      !stateCarriesMoneyFact(order?.state) &&
+      cardCaseRefundLine !== refundViewLine &&
+      refundView.kind !== "settled" &&
+      refundView.kind !== "partial" &&
+      refundView.kind !== "failed" &&
+      moneyBlock.sentence === null) ||
+    // 2. the cash order's sentence
+    (!replacesRefusal && !stateCarriesMoneyFact(order?.state) && Boolean(cashRefundLine)) ||
+    // 3. the block's one sentence
+    ((replacesRefusal || !stateCarriesMoneyFact(order?.state)) &&
+      moneyBlock.sentence !== null &&
+      refundView.kind !== "refused" &&
+      !stateAlreadySaysTheFailure &&
+      moneyBlock.sentence !== orderHeadline.sentence &&
+      !restatesABlockFigure(moneyBlock.sentence)) ||
+    // 4. the caveat under a partial refund
+    (!stateAlreadySaysTheFailure && Boolean(refundCaveat)) ||
+    // 5. the refusal's own framing
+    (refundView.kind === "refused" && moneyBlock.sentence !== null);
+
   return (
     <div
       data-testid="order-page"
@@ -1551,7 +1590,11 @@ const page = () => {
           // paid. What is left here is the status's own money meaning - never its label, which is
           // how a delivered order came to read "Payment Status Delivered".
           <>
-            {(refundWord ?? moneyStatementForStatus(order?.status)) ? (
+            {/* Nothing to say when the block below states the refund: the word here would be the
+                same fact under a label promising a status, which is the duplicate this cut removes.
+                In braces, because `//` between two tags is not a comment - it is text, and the first
+                version of this cut printed these two lines above the payment line on every order. */}
+            {!refundLinePrints && (refundWord ?? moneyStatementForStatus(order?.status)) ? (
               <p>
                 <span className="font-semibold">Payment Status</span>{" "}
                 <span className="text-gray-700 font-medium">
@@ -1581,7 +1624,10 @@ const page = () => {
             </p>
           ),
         )}
-        {refundView.kind === "refused" && (
+        {/* Gated on the sentence as well as the kind, because the union above reads this paragraph:
+            a refused row with no sentence would otherwise suppress the payment line and print the
+            framing with nothing in it. */}
+        {refundView.kind === "refused" && moneyBlock.sentence !== null && (
           <p>
             <span className="font-semibold">Case decision:</span>{" "}
             <span className="font-medium">
