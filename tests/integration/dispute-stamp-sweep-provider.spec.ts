@@ -166,6 +166,17 @@ describe("the dispute stamp sweep against the provider stand-in", () => {
     expect(result.won).toBeGreaterThanOrEqual(1);
     expect(result.stamped).toBeGreaterThanOrEqual(1);
 
+    // The repair pass is inert on these fixtures, and that is the fact this spec was not recording: it is
+    // handed the job's real `syncLedger` and the real `disputeRows`, so the day a fixture reaches the repair
+    // path it writes a real ledger debit against a database this file cleans only its own orders from. Pinned
+    // at zero, that day reds here instead of landing silently. It also says what this spec proves: the
+    // stamped-and-won paths, not the repair. It is loud rather than preventive, and it must not read as
+    // though it prevented anything: the assertion runs after the sweep, so the day a fixture reaches the
+    // repair path the debit is written first and this case reds second.
+    expect(result.repaired).toBe(0);
+    expect(result.flagged).toBe(0);
+    expect(result.cleared).toBe(0);
+
     const read = (id: string) => (prisma as any).orders.findUnique({ where: { id } });
 
     const lost = await read(fixtures[1]);
@@ -207,6 +218,17 @@ describe("the dispute stamp sweep against the provider stand-in", () => {
     expect(result.failed).toBe(0);
     // Two payments read as won now: this one and the first case's won intent.
     expect(result.won).toBeGreaterThanOrEqual(2);
+
+    // The repair pass is inert on these fixtures, and that is the fact this spec was not recording: it is
+    // handed the job's real `syncLedger` and the real `disputeRows`, so the day a fixture reaches the repair
+    // path it writes a real ledger debit against a database this file cleans only its own orders from. Pinned
+    // at zero, that day reds here instead of landing silently. It also says what this spec proves: the
+    // stamped-and-won paths, not the repair. It is loud rather than preventive, and it must not read as
+    // though it prevented anything: the assertion runs after the sweep, so the day a fixture reaches the
+    // repair path the debit is written first and this case reds second.
+    expect(result.repaired).toBe(0);
+    expect(result.flagged).toBe(0);
+    expect(result.cleared).toBe(0);
     // Nothing new is stamped, and the order stamped a moment ago carries no stamp after
     // the run: the outcome follows the status, not the route answering.
     const after = await (prisma as any).orders.findUnique({ where: { id: stampedOrderId } });
