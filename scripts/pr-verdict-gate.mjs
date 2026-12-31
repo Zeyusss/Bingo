@@ -242,6 +242,7 @@
 // Usage: node scripts/pr-verdict-gate.mjs --body-file b.txt --head <sha> --commits-file c.txt [--head-tree <sha>] [--base <sha>] [--comments-file comments.json]
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { acceptedComments } from "./lib/review-comments.js";
 
 const args = process.argv.slice(2);
 const value = (name) => {
@@ -820,7 +821,9 @@ readReviewLines(body);
 // The comments, when the caller hands them over. No file is the body-only reading this gate did
 // before comments existed, and the pass line says which it was rather than leaving a reader to
 // assume the comments were read and found empty.
-const WRITE_SET = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+// The comments, through the same reader `check-body-shas` uses: the write set and the payload shape
+// are one question, and two copies of them is how the two gates come to disagree about which
+// comments are review lines. See scripts/lib/review-comments.js.
 let commentsRead = 0;
 let commentsSkipped = 0;
 if (commentsFile) {
@@ -833,30 +836,16 @@ if (commentsFile) {
       `${String(error && error.message)}\nThe workflow passes the pull request's comments as JSON. A gate that read an unreadable file as "no comments" would refuse a pull a reviewer had signed in a comment, which is the defect this input exists to remove.`
     );
   }
-  const list = Array.isArray(rawComments)
-    ? rawComments
-    : Array.isArray(rawComments && rawComments.comments)
-      ? rawComments.comments
-      : null;
-  if (!list) {
+  const comments = acceptedComments(rawComments);
+  if (!comments) {
     fail(
       "the comments file is not a list of comments",
       `got: ${JSON.stringify(rawComments).slice(0, 200)}\nThe file is what \`gh pr view --json comments\` answers: an array (or an object with a \`comments\` array) of objects carrying \`author.login\`, \`authorAssociation\` and \`body\`.`
     );
   }
-  for (const comment of list) {
-    const association = String(comment && (comment.authorAssociation ?? comment.author_association) || "").toUpperCase();
-    // The write set, and nothing else. A body line can only come from someone who can write the
-    // body; anyone who can comment can comment, so the association is what makes reading a comment
-    // the same trust level as reading the body rather than a wider one.
-    if (!WRITE_SET.has(association)) {
-      commentsSkipped += 1;
-      continue;
-    }
-    commentsRead += 1;
-    const who = (comment && comment.author && comment.author.login) || "a comment";
-    readReviewLines(String((comment && comment.body) || ""), `a comment by ${who}`);
-  }
+  commentsRead = comments.accepted.length;
+  commentsSkipped = comments.skipped;
+  for (const comment of comments.accepted) readReviewLines(comment.body, `a comment by ${comment.who}`);
 }
 
 if (rangeOnly.length > 0) {

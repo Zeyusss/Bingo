@@ -289,7 +289,12 @@ const verdictFieldProblems = (body, resolves) => {
  */
 const checkBodyShas = (body, known, options = {}) => {
   const problems = [];
-  const allowed = [known.head, known.base, known.tree, known.patchId].filter(Boolean);
+  // The values a reviewer signed, from every source the caller read - the body's own verdict blocks
+  // and the accepted comments. A body that names the head a reviewer signed is accounting for it, and
+  // until this existed the only accounting the check could see was a block in the body itself, which
+  // is why a pull signed in comments red a check whose reason had already been answered.
+  const signed = Array.isArray(options.signedValues) ? options.signedValues.filter(Boolean) : [];
+  const allowed = [known.head, known.base, known.tree, known.patchId, ...signed].filter(Boolean);
 
   // Loud, and named: the shas inside a fence are checked either way now, and a reader who sees one
   // red needs to know the check was never told which pull it was checking rather than that the body

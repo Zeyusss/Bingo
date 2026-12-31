@@ -19,10 +19,12 @@
 // scan it, PATCH. The scan is what this script does; the fetch-and-edit part is still a person's.
 
 import { execFileSync } from "child_process";
+import { readFileSync } from "node:fs";
 import { createRequire } from "module";
 
 const require = createRequire(import.meta.url);
-const { checkBodyShas } = require("./lib/body-shas.js");
+const { checkBodyShas, verdictFields } = require("./lib/body-shas.js");
+const { acceptedComments } = require("./lib/review-comments.js");
 
 const args = process.argv.slice(2);
 const value = (name) => {
@@ -32,6 +34,9 @@ const value = (name) => {
 const repo = value("--repo") ?? "Zeyusss/Bingo";
 const pull = value("--pull");
 const headOverride = value("--head");
+// The same file the verdict gate takes, so a lane can run both against one payload. Without it the
+// comments are fetched, which is what CI does.
+const commentsFile = value("--comments-file") ?? process.env.PR_COMMENTS_FILE ?? "";
 const token = process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? "";
 
 const say = (line) => console.error(line);
@@ -96,16 +101,50 @@ const resolves = (sha, kind) => {
 
 // `pull` is what makes a fence's `--pull` comparable: a quoted run about another pull is evidence,
 // and one naming this pull is the body quoting itself, which is a claim.
-const { ok, problems, tokens, ranges } = checkBodyShas(pullRequest.body, known, { resolves, pull });
+// The comments, which are where a reviewer's line usually is. Read before the body is checked, because
+// the body may name the head a reviewer signed and that value is only knowable from their line: without
+// it the body reads as a stale sha and the pull is refused for a reason it has already answered.
+const rawComments = commentsFile
+  ? (() => {
+      try {
+        return JSON.parse(readFileSync(commentsFile, "utf8"));
+      } catch (error) {
+        stop(2, `check-body-shas: ${commentsFile} could not be read (${String(error && error.message)}), so the comments a reviewer may have signed in were not read.`);
+      }
+    })()
+  : await api(`/issues/${pull}/comments?per_page=100`);
+const comments = acceptedComments(rawComments);
+if (!comments) {
+  stop(2, "check-body-shas: the comments are not a list of comments, so the ones a reviewer signed in were not read.");
+}
 
-if (!ok) {
-  for (const problem of problems) say(`check-body-shas: ${problem.kind} at line ${problem.line}: ${problem.message}`);
-  say(`check-body-shas: pull #${pull} head ${head.slice(0, 7)} - ${problems.length} problem(s); the body names a sha that is not this head's change.`);
+// Every value a verdict line in an accepted comment names. Read from the line only, never its block: a
+// reviewer's later paragraph can name a superseded head, and that is not a claim about this pull.
+const signedValues = comments.accepted.flatMap((comment) =>
+  verdictFields(comment.body).flatMap((fields) => [fields.head, fields.tree, fields.patchId]).filter(Boolean)
+);
+
+const { ok, problems, tokens, ranges } = checkBodyShas(pullRequest.body, known, { resolves, pull, signedValues });
+
+// A comment is checked too, on its own: the shas in it must be the same values, and its verdict lines
+// are shape-checked like the body's. A comment from outside the write set was never read.
+const commentProblems = comments.accepted.flatMap((comment) =>
+  checkBodyShas(comment.body, known, { resolves, pull, signedValues }).problems.map((problem) => ({
+    ...problem,
+    kind: `COMMENT_${problem.kind}`,
+    message: `${comment.who}: ${problem.message}`,
+  }))
+);
+
+if (!ok || commentProblems.length > 0) {
+  for (const problem of [...problems, ...commentProblems]) say(`check-body-shas: ${problem.kind} at line ${problem.line}: ${problem.message}`);
+  say(`check-body-shas: pull #${pull} head ${head.slice(0, 7)} - ${problems.length + commentProblems.length} problem(s) across the body and ${comments.accepted.length} comment(s); a sha is not this head's change and no reviewer's line accounts for it.`);
   process.exit(1);
 }
 
 say(
   `check-body-shas: pull #${pull}, head ${head.slice(0, 7)}, base ${base.slice(0, 7)} - ` +
-    `${tokens.length} sha token(s), every one of them the head, the base, the tree, the patch-id or in a reviewer's verdict block` +
+    `${tokens.length} sha token(s) in the body, every one of them the head, the base, the tree, the patch-id, a value a reviewer signed or in a verdict block` +
+    `; ${comments.accepted.length} comment(s) read, ${comments.skipped} outside the write set` +
     `${ranges.length ? `; ${ranges.length} file-list range(s), each ending at ${ranges[ranges.length - 1].head}` : "; no file-list range to check"}.`,
 );

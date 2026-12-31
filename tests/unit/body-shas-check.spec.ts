@@ -19,6 +19,7 @@
 // signature - and counts the problems so that excusing the note's own line and excusing the paragraph
 // are both pinned rather than one standing in for the other.
 const { checkBodyShas, shaTokens, fileListRanges, quotedFences } = require("../../scripts/lib/body-shas.js");
+const { acceptedComments } = require("../../scripts/lib/review-comments.js");
 
 const HEAD = "1125a21475928d977ea11d6f0bf95ff686f1db98";
 const BASE = "ab0b2a49cabc2fa46c86d70f150623da52c3a82e";
@@ -325,5 +326,39 @@ describe("the body's shas", () => {
     };
     const { ok } = checkBodyShas(body(), known, { resolves });
     expect(ok).toBe(true);
+  });
+});
+
+// The reviewer's line is usually a comment, not a body edit, and the body still names the head they
+// signed - in prose, where no verdict block excuses it. Until the checker read the comments it refused
+// that body for a reason the pull had already answered, and the red stayed until someone re-ran the
+// job by hand. These three cases pin the accounting and the trust rule it rests on.
+describe("the head a reviewer signed in a comment", () => {
+  const SIGNED = "c3f31b24a1b2c3d4e5f60718293a4b5c6d7e8f90";
+  const prose = `The hand ran it at ${SIGNED} and the case passed there.\n\nReviewed-by: independent-reviewer, head ${HEAD}, base ${BASE}\n`;
+
+  it("reds the body when nothing accounts for the sha, and passes once the reviewer's line does", () => {
+    const before = checkBodyShas(prose, known, { pull: "3054", resolves: () => true });
+    expect(before.ok).toBe(false);
+    expect(before.problems.map((problem: any) => problem.kind)).toContain("STALE_SHA");
+
+    const after = checkBodyShas(prose, known, { pull: "3054", resolves: () => true, signedValues: [SIGNED] });
+    expect(after.ok).toBe(true);
+  });
+
+  it("reads a comment only from the write set, because a comment is not a wider trust level than the body", () => {
+    const payload = [
+      { author: { login: "owner" }, authorAssociation: "OWNER", body: "one" },
+      { author: { login: "drive-by" }, authorAssociation: "NONE", body: "two" },
+      { author: { login: "member" }, author_association: "MEMBER", body: "three" },
+    ];
+    const parsed = acceptedComments(payload);
+    expect(parsed.accepted.map((comment: any) => comment.who)).toEqual(["owner", "member"]);
+    expect(parsed.skipped).toBe(1);
+  });
+
+  it("answers null for a payload that is not a list, so the caller refuses it rather than reading no comments", () => {
+    expect(acceptedComments({ nope: 1 })).toBeNull();
+    expect(acceptedComments("nope")).toBeNull();
   });
 });
