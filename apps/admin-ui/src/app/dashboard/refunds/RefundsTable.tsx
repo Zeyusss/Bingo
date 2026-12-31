@@ -5,6 +5,7 @@ import Link from "next/link";
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { formatEgp } from "../../../utils/format-currency";
 import {
+  chargebackLossOf,
   recordOwedWouldBeRead,
   refundCapOf,
   refundOutstanding,
@@ -118,6 +119,9 @@ const RefundsTable = ({
         // zero, so without this the row reads as fully refunded and the excess is silent - which is
         // the one state the drift instrument can only report, shown to the person who could price it.
         const aboveTotal = refundRecordAboveTotal(row);
+        // The loss the bank took, on the row listed only so it can be seen (row 4328). Zero on every
+        // row that recorded none, which is every row that is not a lost chargeback.
+        const loss = chargebackLossOf(row);
         return (
           <li
             key={row.id}
@@ -196,13 +200,40 @@ const RefundsTable = ({
                 // The figure is the invitation. On a row the bank has already
                 // refunded there is nothing to send, so the cell says what happened
                 // instead of naming an amount to pay.
-                <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">
-                  {row.noActionReason
-                    ? "Loss recorded, nothing to refund"
-                    : row.handPayoutBlockedLost
-                      ? "Taken back by the bank"
-                      : "In a chargeback dispute"}
-                </div>
+                row.noActionReason ? (
+                  // Row 4328: this row is listed so a loss can be seen, and it printed the phrase
+                  // where every row beside it prints a figure - so the one fact it exists to show
+                  // needed the order page opened to learn, which is the work this queue saves.
+                  //
+                  // No colour on this box, so the figure inherits the row's own: the sibling
+                  // "still owed" figure sits in a box with no colour class either, and a lighter
+                  // number in the same column reads as a lesser fact rather than the same one.
+                  //
+                  // "loss" and not "the bank took": the row's own sentence already opens with that
+                  // actor one line above, and the useful thing to scan for is the class of money -
+                  // parallel to "still owed" below. Nothing here needs to say the row cannot be
+                  // pressed; "Not payable by hand" says it.
+                  //
+                  // One class for the sentence in both arms: the amount column's explanation lines
+                  // are all `text-xs text-gray-500` ("of <figure>", "last attempt...", "Not payable
+                  // by hand"), and the sentence printed at 16px on the row without a figure and at
+                  // 12px under the figure made one fact read as two.
+                  <div className="whitespace-normal lg:whitespace-nowrap">
+                    {loss > 0 ? (
+                      <>
+                        <span className="mr-1 text-xs text-gray-500">loss</span>
+                        <span className="font-semibold">{formatEgp(loss)}</span>
+                        <span className="block text-xs text-gray-500">Loss recorded, nothing to refund</span>
+                      </>
+                    ) : (
+                      <span className="text-xs text-gray-500">Loss recorded, nothing to refund</span>
+                    )}
+                  </div>
+                ) : (
+                  <div className="text-gray-600 whitespace-normal lg:whitespace-nowrap">
+                    {row.handPayoutBlockedLost ? "Taken back by the bank" : "In a chargeback dispute"}
+                  </div>
+                )
               ) : row.settleThroughCase && providerSent(row) ? (
                 // "Paid by the provider" says money left, so the gate is the money that moved and
                 // not a figure on the record: the refund route writes a cap when an attempt leaves

@@ -120,6 +120,18 @@ export interface RefundQueueRow {
    */
   chargebackLossMinor?: number | null;
   /**
+   * The order's own column for a chargeback loss, in minor units, carried onto this row with the
+   * rest of the order (row 4328).
+   *
+   * It is a different field from `chargebackLossMinor` above, and the difference is the whole
+   * reason this row exists: that one is the figure the close control sends, typed on the arm that
+   * OFFERS the control, and it is null on the row that has no control at all - the one listed only
+   * so a loss can be seen. The figure on that row is the order's column, and it is already in the
+   * payload because the queue's select carries it (`orders.ts:8613`) and the row spreads the order,
+   * so reading it needs no new query and no new field on the wire.
+   */
+  chargebackLostMinor?: number | null;
+  /**
    * True when the row is here because a case owns the refund, not because of what
    * the order says. The provider's own refund can leave the order reading
    * "refunded" while the case is still decided + manual_pending, and only the
@@ -627,6 +639,24 @@ export function refundRecordAboveTotal(order: RefundQueueRow): number {
   if (!Number.isFinite(recorded) || !Number.isFinite(total) || total <= 0) return 0;
   const excess = recorded - total;
   return excess > 0 ? excess : 0;
+}
+
+/**
+ * The loss the bank took on this row, in major units, or 0 when it recorded none (row 4328).
+ *
+ * The queue's amount slot printed a phrase on this row and a figure on every row beside it, so a
+ * person working the queue could see that a loss existed and not how much without opening the order
+ * - which is the work the queue exists to save, on the row whose own sentence says it is listed so
+ * the loss can be seen.
+ *
+ * `chargebackLostMinor` and not `chargebackLossMinor`: the second is the figure the close control
+ * sends and is null on exactly the row that has no control. Minor units in, major units out, like
+ * every other reader in this file - the column is written in minor units and the screen prints
+ * `formatEgp`.
+ */
+export function chargebackLossOf(order: RefundQueueRow): number {
+  const recorded = Number(order.chargebackLostMinor ?? 0);
+  return Number.isFinite(recorded) && recorded > 0 ? recorded / 100 : 0;
 }
 
 export function refundOutstanding(order: RefundQueueRow): number | null {

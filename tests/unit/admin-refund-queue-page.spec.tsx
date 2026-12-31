@@ -635,3 +635,49 @@ it("lists a row whose loss is recorded with no refund on it, and draws no contro
   expect(screen.getByText(noActionReason)).toBeTruthy();
   expect(screen.getByText("Loss recorded, nothing to refund")).toBeTruthy();
 });
+
+// Row 4328. Property: the row listed so a loss can be seen prints the loss, in the same amount slot
+// every row beside it prints its figure in - and a row that recorded no loss prints no figure rather
+// than a zero. Drive: drop the figure from the slot and the first assertion fails; drop the `loss > 0`
+// guard and the second one fails on "0.00 EGP", which is the shape a person would read as a loss of
+// nothing rather than as no loss recorded.
+it("prints the loss the bank took on the row listed so the loss can be seen", async () => {
+  const noActionReason =
+    "The bank took this payment back and the loss is recorded on the order, so there is no refund to send and nothing here can be pressed. The row is listed so the loss can be seen.";
+  const lossRow = (over: Record<string, any>) =>
+    row({
+      status: "Cancelled",
+      refundStatus: null,
+      refundNote: "No refund is owed: this payment was already returned to the buyer when the chargeback was lost.",
+      refundOwedMinor: null,
+      canSettle: false,
+      settleKind: null,
+      handPayoutBlockedLost: true,
+      handPayoutBlocked: "The bank took this payment back.",
+      noActionReason,
+      chargebackLossMinor: null,
+      ...over,
+    });
+
+  get.mockResolvedValue(payload([lossRow({ orderNumber: "ORD-1015", chargebackLostMinor: 39000 })]));
+  render(React.createElement(RefundsNeedingAttentionPage));
+  await screen.findByText("ORD-1015");
+
+  // The figure is on the row, in the slot the rows beside it use.
+  expect(screen.getByText("390.00 EGP")).toBeTruthy();
+  expect(screen.getByText("loss")).toBeTruthy();
+  // And the phrase is still the explanation it was, not replaced by the number.
+  expect(screen.getByText("Loss recorded, nothing to refund")).toBeTruthy();
+
+  cleanup();
+
+  // A row that recorded no loss prints no figure. A zero here would read as "the bank took nothing",
+  // which is a different claim from "no loss was recorded".
+  get.mockResolvedValue(payload([lossRow({ orderNumber: "ORD-1016", chargebackLostMinor: null })]));
+  render(React.createElement(RefundsNeedingAttentionPage));
+  await screen.findByText("ORD-1016");
+
+  expect(screen.getByText("Loss recorded, nothing to refund")).toBeTruthy();
+  expect(screen.queryByText("0.00 EGP")).toBeNull();
+  expect(screen.queryByText("loss")).toBeNull();
+});
