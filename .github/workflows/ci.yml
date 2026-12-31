@@ -728,6 +728,13 @@ jobs:
       - name: Class assertions do not pass on a class they do not name
         run: node scripts/check-class-contains.js --fail-on-hazard
 
+      # A count assertion on a mock that survives from one case into the next is green with nothing in
+      # it: #3184's second case was satisfied by the first case's call, before its own request went out.
+      # jest.unit.config.js sets no clearMocks, so a file that does not clear its mocks itself is
+      # asserting against whatever the case above left behind.
+      - name: A count assertion on a module-scope mock clears it between cases
+        run: node scripts/check-leftover-mocks.js
+
       # A spec that reads a file as text imports nothing, so no changed-file selection reaches it:
       # #2770 and #2810 both went red on main that way, and both times every selection involved was
       # right for its own files. `tests/spec-text-reads.json` is the map of which spec reads which
