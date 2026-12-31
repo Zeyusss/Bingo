@@ -21,6 +21,17 @@
  *   name a unit under test is asked to classify. Those name no file because they are not paths.
  * - prose. Comments are stripped first, so a comment explaining that something used to live at an
  *   old path is text, not a read.
+ * - a read-shaped call inside a string, a template or a regex: a fixture a case hands to a parser,
+ *   or a line it writes into a temporary file. `readFileSync(join(ROOT, "scripts", "one.js"), "utf8")`
+ *   inside a quoted string is text the case carries, not a file it reads, so it is not a claim. The
+ *   pass used to return no claims for such a line and say nothing, which reads as clean; it now
+ *   counts the line and says so, and `FIXTURE_TEXT` below is where a file declares how many it
+ *   carries. A file that starts carrying one, or whose count moves either way, fails the run. The
+ *   count is per call, not per line: a line holding both a real read and a fixture is examined for
+ *   the read it makes, with only the carried literal blanked out of it.
+ * - a call inside a comment. Comments are stripped before anything is read, so a token there names
+ *   nothing; it is counted and printed rather than declared, because a comment is prose and not a
+ *   fixture a case carries.
  *
  * Declared exceptions are named here with their reason, and there are two: a path that is the label
  * an in-memory source is parsed under rather than a file any case reads, and a path a case passes
@@ -30,6 +41,7 @@
  */
 const fs = require("fs");
 const path = require("path");
+const { blankedRanges } = require("./lib/strip-comments.js");
 
 const ROOT = path.resolve(__dirname, "..");
 const TEST_ROOT = path.join(ROOT, "tests");
@@ -342,6 +354,42 @@ const UNPARSEABLE = [
 const declaredShape = (file, line) => UNPARSEABLE.some((entry) => entry.file === file && line.includes(entry.shape));
 
 /**
+ * Files that carry read-shaped calls inside a literal, and how many lines of each.
+ *
+ * `blankedRanges` says which characters are a string, a template, a regex or a comment, so a
+ * `readFileSync(` or `join(` that begins in one of them is text the case carries rather than a path
+ * it reads. Those lines are not claims and are not findings - but they are not nothing either, and
+ * the pass used to return an empty claim list for them, which is a clean verdict over a line it
+ * never read. The register makes the count the check: a file not named here that carries one fails,
+ * and a named file whose count moves in either direction fails, so a case that starts carrying a
+ * fixture is a diff someone accepts rather than a line that quietly stops being examined.
+ *
+ * Counted by line, not by occurrence: a line holding two calls is one line a reader has to look at.
+ */
+const FIXTURE_TEXT = [
+  {
+    file: "tests/unit/test-repo-paths.spec.ts",
+    lines: 9,
+    why: "The parser's own cases: each one is a line of source text handed to `classifyLine`, so the call it describes is a string the case carries. The paths in them name no file on purpose - one case is a rename, one is a file the pass is meant to refuse.",
+  },
+  {
+    file: "tests/unit/spec-text-reads.spec.ts",
+    lines: 10,
+    why: "The scanner's own cases: each fixture is a source file the case writes into a temporary tree and then scans, so the calls in it are text the case carries rather than files this spec reads.",
+  },
+  {
+    file: "tests/unit/click-flow-failure-block-names-what-it-saw.spec.ts",
+    lines: 2,
+    why: "Two assertions on the text of a console line the flow prints. The `join(` in each is Array.prototype.join inside the string being asserted about, not a path joined from the tree.",
+  },
+  {
+    file: "tests/unit/policy-pages-match-code.spec.ts",
+    lines: 1,
+    why: "One assertion on a page's own template source, and the `join(` in it is Array.prototype.join inside the string rather than a path read.",
+  },
+];
+
+/**
  * The run, as a function so a case can drive the parser without the walk and without the exit.
  * The module is required by `tests/unit/test-repo-paths.spec.ts`; the CLI path below is the only
  * thing that exits the process, which is what keeps a spec from ending the suite it runs in.
@@ -354,20 +402,60 @@ const main = () => {
   const declared = new Set();
   // Declared before the walk because a line the pass cannot parse pushes here while it runs.
   const unreadable = [];
+  // Lines a case carries as text: file -> count. Filled in the walk, checked against FIXTURE_TEXT
+  // after it, so a new one fails the run instead of reading as a clean line.
+  const fixtureLines = new Map();
+  // Call-shaped tokens inside a comment: prose, counted and printed, never declared and never read.
+  let commentCalls = 0;
 
   for (const file of walk(TEST_ROOT)) {
     const relative = path.relative(ROOT, file).split(path.sep).join("/");
-    const text = withoutComments(fs.readFileSync(file, "utf8"));
+    const raw = fs.readFileSync(file, "utf8");
+    const text = withoutComments(raw);
+    // Two views of the same file, offset for offset: `rawLines` is what the ranges are measured
+    // against, `lines` is `text` with comments already blanked. `withoutComments` keeps every
+    // character position and every newline, so an index in one is the same index in the other.
+    const rawLines = raw.split("\n");
     const lines = text.split("\n");
+    const ranges = blankedRanges(raw);
+    const rangeAt = (at) => ranges.find((range) => at >= range.start && at < range.end) ?? null;
+    const starts = [];
+    for (let offset = 0, index = 0; index < rawLines.length; index += 1) {
+      starts.push(offset);
+      offset += rawLines[index].length + 1;
+    }
     const helpers = readHelpers(lines);
     const lists = joinedLists(text, helpers);
     let named = 0;
 
-    lines.forEach((line, index) => {
+    rawLines.forEach((line, index) => {
       const trimmed = line.trim();
       if (trimmed.startsWith("*")) return;
-      if (!line.includes("existsSync")) {
-        for (const repoPath of literalClaims(line, file, [...helpers], lists)) {
+      // Every call-shaped token on the line, decided one at a time. A per-line answer loses the real
+      // read on a line that also carries a fixture - the line is not text, the string in it is - so
+      // the carried literal is blanked out of the line the claim passes read, and whatever else is
+      // on that line is examined as it always was.
+      let claimable = lines[index];
+      let carried = 0;
+      for (const match of line.matchAll(/\b(?:readFileSync|join)\s*\(/g)) {
+        const range = rangeAt(starts[index] + match.index);
+        if (!range) continue;
+        // A call inside a comment is prose this pass already strips before it reads anything. It is
+        // counted and printed so it cannot pass for a read, and it needs no declaration: a comment
+        // names no file.
+        if (range.kind === "comment") {
+          commentCalls += 1;
+          continue;
+        }
+        carried += 1;
+        const from = Math.max(0, range.start - starts[index]);
+        const to = Math.min(line.length, range.end - starts[index]);
+        if (to > from) claimable = claimable.slice(0, from) + " ".repeat(to - from) + claimable.slice(to);
+      }
+      if (carried > 0) fixtureLines.set(relative, (fixtureLines.get(relative) ?? 0) + 1);
+      const claimLine = claimable;
+      if (!claimLine.includes("existsSync")) {
+        for (const repoPath of literalClaims(claimLine, file, [...helpers], lists)) {
           named += 1;
           const at = `${relative}:${index + 1}`;
           if (!covered.has(repoPath)) covered.set(repoPath, []);
@@ -377,13 +465,13 @@ const main = () => {
         }
       }
 
-      if (line.includes("existsSync")) return;
-      const verdict = classifyLine(line);
+      if (claimLine.includes("existsSync")) return;
+      const verdict = classifyLine(claimLine);
       // A shape this pass cannot parse fails the run instead of being skipped: a pass that reads a
       // prefix of a path and reports clean over the rest is the defect this whole row is about.
       if (verdict.unreadable) {
-        if (declaredShape(relative, line)) {
-          declared.add(`${relative}\u0000${UNPARSEABLE.find((entry) => entry.file === relative && line.includes(entry.shape)).shape}`);
+        if (declaredShape(relative, claimLine)) {
+          declared.add(`${relative}\u0000${UNPARSEABLE.find((entry) => entry.file === relative && claimLine.includes(entry.shape)).shape}`);
           return;
         }
         unreadable.push(`${relative}:${index + 1} - ${verdict.unreadable}`);
@@ -409,6 +497,23 @@ const main = () => {
   for (const entry of UNPARSEABLE) {
     if (!declared.has(`${entry.file}\u0000${entry.shape}`)) {
       unreadable.push(`the declared shape \`${entry.shape}\` in ${entry.file} no longer appears - remove the entry`);
+    }
+  }
+  // The register in both directions: a file that carries read-shaped text and is not named here, and
+  // a named file whose count moved. Both are a diff someone has to accept, which is the point.
+  for (const entry of FIXTURE_TEXT) {
+    const found = fixtureLines.get(entry.file) ?? 0;
+    if (found !== entry.lines) {
+      unreadable.push(
+        `${entry.file} carries ${found} line(s) whose read-shaped call sits inside a literal, the register says ${entry.lines}`,
+      );
+    }
+  }
+  for (const [file, count] of fixtureLines) {
+    if (!FIXTURE_TEXT.some((entry) => entry.file === file)) {
+      unreadable.push(
+        `${file} carries ${count} line(s) whose read-shaped call sits inside a literal, and nothing here says so - declare it in FIXTURE_TEXT with the reason it is text`,
+      );
     }
   }
   if (scanned === 0) unreadable.push("the walk found no test files");
@@ -443,6 +548,13 @@ const main = () => {
   console.log(`declared exceptions: ${EXCEPTIONS.length}`);
   console.log(
     `not covered: ${unread.length} file(s) mention readFileSync and name no literal path this check can resolve - a directory walk, or a list built in another module.`,
+  );
+  const fixtureTotal = [...fixtureLines.values()].reduce((total, count) => total + count, 0);
+  console.log(
+    `not read as claims: ${fixtureTotal} line(s) in ${fixtureLines.size} file(s) carry a read-shaped call inside a string, a template or a regex, all declared.`,
+  );
+  console.log(
+    `prose, not reads: ${commentCalls} call-shaped token(s) sit inside a comment, which this pass strips before it reads anything.`,
   );
 
   return findings.length ? 1 : 0;

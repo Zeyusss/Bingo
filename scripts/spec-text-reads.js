@@ -23,6 +23,19 @@
  * either direction. A file with three runtime-built paths says so; a file that starts holding one is
  * a diff someone has to accept.
  *
+ * What that record counts, and what it does not. It describes the specs' own reads. A spec that
+ * carries the shape of a read inside a string literal - a fixture handed to a parser, a case whose
+ * input is source text - is not reading that file, and the occurrence is recorded as
+ * `inside-a-string` rather than resolved. The same holds for a template, a regex literal and a
+ * comment: the record names the kind, because `blankedRanges` reports it and a record that says
+ * `inside-a-string` about a comment is the same confidently-wrong answer this row is about. The
+ * scanner can see the literal and cannot tell what the text is for, so it says that instead of
+ * counting a fixture as a read: `tests/unit/test-repo-paths.spec.ts` carries nine such shapes, and
+ * before this they were nine blind sites in a record about a file nobody was reading.
+ * `blankedRanges` in scripts/lib/strip-comments.js is the one answer to "is this character inside
+ * blanked text", so this pass and check-test-repo-paths.js ask it the same way rather than each
+ * deciding for itself.
+ *
  * Usage:
  *   node scripts/spec-text-reads.js            print the map the tree currently produces
  *   node scripts/spec-text-reads.js --write    rewrite tests/spec-text-reads.json from the tree
@@ -33,6 +46,7 @@
  */
 const fs = require("fs");
 const path = require("path");
+const { blankedRanges } = require("./lib/strip-comments.js");
 
 const ROOT = path.resolve(__dirname, "..");
 const MAP_PATH = path.join(ROOT, "tests", "spec-text-reads.json");
@@ -146,8 +160,9 @@ const assignedTwice = (source) => {
  * first `)` records `join("a` as the path - the same confidently-wrong shape as the reassignment,
  * only in the other direction. A backtick is skipped whole, which covers its `${...}` with it.
  */
-const readSites = (source) => {
+const readSites = (source, ranges = blankedRanges(source)) => {
   const sites = [];
+  const blankedAt = (at) => ranges.find((range) => at >= range.start && at < range.end)?.kind ?? null;
   for (const match of source.matchAll(/\breadFileSync\s*\(/g)) {
     const open = match.index + match[0].length - 1;
     let depth = 0;
@@ -171,6 +186,13 @@ const readSites = (source) => {
       argument: close === -1 ? source.slice(open + 1, open + 200) : source.slice(open + 1, close),
       line: lineAt(source, match.index),
       closed: close !== -1,
+      // A `readFileSync(` that starts inside a blanked range is text this spec carries, not a read
+      // it makes: a fixture string, a template, a regex literal or a comment. The kind is kept
+      // rather than flattened, because `blankedRanges` can say which one it is and a record that
+      // says `inside-a-string` about a comment would be the same confidently-wrong answer the row
+      // is about. Resolving one of these is how a fixture's own words became entries in a record
+      // about the spec's reads.
+      blanked: blankedAt(match.index),
     });
   }
   return sites;
@@ -341,6 +363,16 @@ const scanWithBlind = (root = ROOT) => {
     const source = fs.readFileSync(specAbs, "utf8");
     const spec = rel(specAbs, root);
     for (const site of readSites(source)) {
+      if (site.blanked) {
+        blind.push({
+          file: spec,
+          line: site.line,
+          why: site.blanked === "string" || site.blanked === "template" ? "inside-a-string" : `inside-a-${site.blanked}`,
+          closed: site.closed,
+          argument: site.argument.replace(/\s+/g, " ").trim().slice(0, 120),
+        });
+        continue;
+      }
       const { targets, why } = resolveRead(specAbs, site.argument, source, root);
       if (why) {
         blind.push({
