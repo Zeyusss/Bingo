@@ -8,7 +8,13 @@ import { parseCorsOrigins } from "@packages/utils/cors-origins";
 // HMAC of the refresh session keyed from it - so a service without it would
 // refuse every write it guards (row 484). Missing is a boot failure, not a
 // runtime 403 nobody can explain.
-requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "REFRESH_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN", "EMAIL_UNSUBSCRIBE_SECRET", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET");
+// The ImageKit three are here because the client is constructed at import, in
+// `packages/libs/imagekit`, and the dependency throws in its constructor when any of the three is
+// missing. A configuration that satisfied the seven below therefore got past this line and died at
+// module load with a stack trace instead of a named list (row 4339). The names are the ones the
+// module reads - `IMAGEKIT_SECRET_KEY` is what `privateKey` is fed from - and the list is what the
+// import graph needs at import time, not the whole set a running service uses.
+requireEnv("DATABASE_URL", "ACCESS_TOKEN_SECRET", "REFRESH_TOKEN_SECRET", "INTERNAL_SERVICE_TOKEN", "EMAIL_UNSUBSCRIBE_SECRET", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "IMAGEKIT_PUBLIC_KEY", "IMAGEKIT_SECRET_KEY", "IMAGEKIT_URL_ENDPOINT");
 
 import { assertPublicApiUrlConfigured } from "@packages/utils/unsubscribe-token";
 

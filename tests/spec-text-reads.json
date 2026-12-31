@@ -219,6 +219,7 @@
     "tests/unit/cleanup-abandoned-callers.spec.ts",
     "tests/unit/create-order-limiter.spec.ts",
     "tests/unit/entrypoint-wiring.spec.ts",
+    "tests/unit/order-service-boot-env.spec.ts",
     "tests/unit/prisma-client-schema-stamp.spec.ts",
     "tests/unit/route-guards.spec.ts",
     "tests/unit/seller-ledger-repair-wiring.spec.ts"
@@ -482,6 +483,9 @@
   ],
   "package.json": [
     "tests/unit/typecheck-gate.spec.ts"
+  ],
+  "packages/libs/imagekit/index.ts": [
+    "tests/unit/order-service-boot-env.spec.ts"
   ],
   "packages/libs/message-read.ts": [
     "tests/unit/message-read-single-door.spec.ts"
