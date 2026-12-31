@@ -287,6 +287,48 @@ describe("handlePaidOrderCannotComplete", () => {
     expect(mail).not.toHaveBeenCalled();
   });
 
+  // Row 4341. The obligation row is reachable on any card session - a single-shop
+  // session whose captured payment cannot complete while a case holds the money is
+  // an ordinary checkout - but the drain's WORK is the session's other orders, so a
+  // session with one order has nothing for it to close. Nobody held that answer:
+  // the row was written here and the drain was never run on it, so "the drain does
+  // nothing" and "the drain never ran" looked the same.
+  it("answers nothing_owed on a single-order session whose only order its case decided, and leaves the order alone", async () => {
+    const { drainRefundObligationBySession } = require("../../apps/order-service/src/utils/refund-obligations");
+    // The writer's own shape: one order, held by a case, so the obligation is written.
+    db.orders.findMany.mockResolvedValue([
+      { id: "o1", total: 120, status: "pending_payment", paymentMethod: "Credit Card", fundsFrozenAt: new Date(), openCaseId: "case-1" },
+    ]);
+    db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+    await handlePaidOrderCannotComplete(details);
+    expect(db.refund_obligations.upsert).toHaveBeenCalledTimes(1);
+
+    // Now the case decides, and its decision drains the row it left behind. The
+    // decided order is excluded, so the session has nothing else to close.
+    db.orders.findMany.mockReset();
+    db.orders.findMany
+      .mockResolvedValueOnce([])   // the drain's candidates
+      .mockResolvedValueOnce([]);  // and what is still held
+    db.orders.updateMany.mockClear();
+    db.refund_obligations.findUnique.mockResolvedValue({ id: "ob1", status: "held" });
+    db.refund_obligations.updateMany.mockResolvedValue({ count: 1 });
+
+    const drained = await drainRefundObligationBySession(db, {
+      sessionId: "session-1",
+      caseId: "case-1",
+      excludeOrderId: "o1",
+    });
+
+    // The answer, not an absence: `nothing_owed` is what the drain says when the
+    // session had nothing left for it to close.
+    expect(drained.outcome).toBe("nothing_owed");
+    // And the order is untouched by the drain: no close, no queued refund.
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.refund_obligations.updateMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ status: "drained", drainOutcome: "nothing_owed" }) }),
+    );
+  });
+
   it("acks a redelivery on a drained obligation without draining anything again", async () => {
     // The drain closed this session's orders into refundStatus "pending" and the
     // settle job pays them one by one. The redelivery finds nothing open to close
