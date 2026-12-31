@@ -260,6 +260,44 @@ describe("the map of files specs read as text", () => {
     expect(blind).toEqual([]);
   });
 
+  it("records a call written inside a string literal as text the spec carries, not as a read", () => {
+    // The nine sites in tests/unit/test-repo-paths.spec.ts were nine blind sites in a record about a
+    // file nobody was reading: each case hands source text to a parser, and the call in that text is
+    // a string the case carries. `blankedRanges` says which characters are a literal, so the
+    // occurrence is recorded as `inside-a-string` and never resolved - and the file it names is not
+    // an entry in the map, because this spec does not read it.
+    const root = fixture({
+      "scripts/carried.txt": "x",
+      [SPEC]: `const carried = 'const text = fs.${READ}(join(ROOT, "scripts", "carried.txt"), "utf8");';`,
+    });
+    const { map, blind } = scanWithBlind(root);
+    expect(map["scripts/carried.txt"]).toBeUndefined();
+    expect(blind.map((entry: { why: string }) => entry.why)).toEqual(["inside-a-string"]);
+  });
+
+  it("holds the parser spec's nine carried sites, and no entry for the paths they name", () => {
+    // The record and the map, measured on the tree rather than a fixture: nine sites carried as
+    // text, and no map entry for any path inside them. A scanner that started resolving those
+    // strings again reds here before it reds on main four heads later.
+    const found = blindRecord(scanWithBlind().blind);
+    expect(found["tests/unit/test-repo-paths.spec.ts"]).toEqual({ "inside-a-string": 9 });
+    expect(Object.keys(scan()).filter((file) => file === "scripts/one.js" || file === "scripts/two.js")).toEqual([]);
+  });
+
+  it("records a call written inside a regex literal as text, which is the branch nothing else reaches", () => {
+    // `blankedRanges` reports a regex literal as its own kind, and no file in the tree carries a call
+    // inside one - so without this case `inside-a-regex` is a name no fixture can make true, the same
+    // shape as a clause no input can reach. The target file exists, so a pass that stopped blanking
+    // the regex kind would resolve it and the map would gain an entry for a file this spec never reads.
+    const root = fixture({
+      "scripts/regex-carried.txt": "x",
+      [SPEC]: `const pattern = /${READ}(join(ROOT, "scripts", "regex-carried.txt"), "utf8")/;`,
+    });
+    const { map, blind } = scanWithBlind(root);
+    expect(map["scripts/regex-carried.txt"]).toBeUndefined();
+    expect(blind.map((entry: { why: string }) => entry.why)).toEqual(["inside-a-regex"]);
+  });
+
   it("holds a read whose next character is }, ] or ;, which the terminator class did not all match", () => {
     // `[,)]` decided where a call ended by looking at what came after it, so a read in an array, in a
     // template substitution, or as a whole statement ended somewhere the class did not accept and the

@@ -389,7 +389,7 @@
     "name-followed-to-nothing": 1
   },
   "tests/unit/spec-text-reads.spec.ts": {
-    "assigned-more-than-once": 1
+    "inside-a-comment": 1
   },
   "tests/unit/star-picker-focus-visible.spec.tsx": {
     "name-followed-to-nothing": 1
@@ -408,9 +408,7 @@
     "name-followed-to-nothing": 1
   },
   "tests/unit/test-repo-paths.spec.ts": {
-    "built-at-runtime": 2,
-    "literal-names-no-file": 6,
-    "name-followed-to-nothing": 1
+    "inside-a-string": 9
   },
   "tests/unit/token-version-bump-paired.spec.ts": {
     "built-at-runtime": 1
