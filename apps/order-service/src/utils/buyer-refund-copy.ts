@@ -405,8 +405,31 @@ export const handPayoutRecordedCopy = (options: {
    * refunded" over a part payout is the completeness claim #2171 removed from the order card.
    */
   scope?: "agreed" | "order";
+  /**
+   * What the buyer's bank returned directly on a lost chargeback, when this payout is the remainder
+   * of a payment the bank took part of.
+   *
+   * The sentence is ours, not a payment provider's: no provider rule reconciles the bank's part with
+   * ours, and neither of the two large ones documents a queued commitment at all. So it states the
+   * two figures and the wait, and the wait attaches to OUR refund - "that refund" rather than "it" -
+   * because the bank's part is already in the buyer's hands and promising a timeline for it would be
+   * a promise about somebody else's money.
+   *
+   * Null on every ordinary hand payout, which keeps the existing lead: a row the bank never touched
+   * must not be told a bank returned part of it.
+   */
+  bankTookMinor?: number | null;
 }): { title: string; message: string } =>
-  buyerRefundCopy.refunded({
+  (options.bankTookMinor ?? 0) > 0
+    ? {
+        // The title alone, from the module that owns the words - the same cash title the ordinary
+        // hand payout carries. Calling the shared builder for it and discarding its message left
+        // three arguments (followUp, scope, method) that this branch passed and never read, which
+        // reads as though two sentences were in play when only one is.
+        title: refundedCashTitle(),
+        message: `The bank returned ${formatEgp(Number(options.bankTookMinor) / 100)} of this payment directly. We are sending you the remaining ${formatEgp(options.amountMinor / 100)}, and that refund can take ${REFUND_WAITING_TIME} to show in your bank or wallet, depending on your provider.`,
+      }
+    : buyerRefundCopy.refunded({
     // formatEgp already ends with the currency: the literal " EGP" that used to sit here printed
     // "100.00 EGP EGP" in the bell. The page builds from the same formatter without it, which is
     // how the two came to disagree about one payout while sharing every other piece.

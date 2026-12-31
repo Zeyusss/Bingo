@@ -108,6 +108,8 @@ export const refundOnRecordRefusal = async (
     /** The order's total as the row stores it, converted here to the unit the cap uses. */
     total?: number | null;
     refundedMinor?: number | null;
+    /** What the bank returned directly on a lost chargeback, read off the same row as the rest. */
+    chargebackLostMinor?: number | null;
   },
 ): Promise<RefundOnRecordAnswer> => {
   const moneyState = await logMoneyState(client, order);
@@ -121,6 +123,9 @@ export const refundOnRecordRefusal = async (
     // money ever came back.
     totalMinor: orderTotalMinor(order.total),
     refundedMinor: order.refundedMinor,
+    // Normalised here for the reason the settled figure is: the function will not guess, and this
+    // caller's input is optional because most callers' rows carry no loss at all.
+    chargebackLostMinor: order.chargebackLostMinor ?? null,
   };
   return {
     message: refundOnRecordRefusesCancel(figures) ? CANCEL_REFUSED_BY_REFUND_ON_RECORD : null,

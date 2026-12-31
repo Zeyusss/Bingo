@@ -109,7 +109,7 @@ import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import { heldUnitsByProduct, releaseReservation } from "../../utils/stock-reservation";
 import { couponLimitRefusal, giveBackCouponUse, retakeCouponUse } from "../../utils/coupon-claim";
 import { redemptionDedupeKey } from "../../utils/coupon-redemption";
-import { logMovementClaim, recordSettledMarkerUnexplained, settledMarkerFor, settledMinorOf, isBenignRaiseMiss, REFUND_SETTLED_ELSEWHERE } from "../../utils/order-refund-record";
+import { logMovementClaim, recordSettledMarkerUnexplained, releaseChargebackLossFromCommitment, settledMarkerFor, settledMinorOf, isBenignRaiseMiss, REFUND_SETTLED_ELSEWHERE } from "../../utils/order-refund-record";
 import { countedMovementClaim } from "@packages/utils/settled-refund-movement";
 import {
   recordReconciliation,
@@ -8164,6 +8164,55 @@ export const REFUND_QUEUE_LISTED_AFTER_LOSS_NOTE =
   "The bank already took this payment back, so nothing is owed on this row and no refund is sent from here. Recording the loss closes it: the order keeps the loss named.";
 
 /**
+ * The refusal a part-covered lost chargeback raises when the bank's part cannot come off the
+ * commitment. Thrown inside the payout's transaction rather than returned, because a return commits
+ * the settlement that transaction has already written; the 409 is raised from the throw outside.
+ */
+const CHARGEBACK_RELEASE_MOVED = "CHARGEBACK_RELEASE_MOVED";
+const isChargebackReleaseMoved = (error: unknown): boolean =>
+  Boolean(error && typeof error === "object" && (error as { code?: unknown }).code === CHARGEBACK_RELEASE_MOVED);
+
+/**
+ * What the row still owes after the bank returned its part directly: the price the settle route will
+ * pay from, less the loss. The same function the route calls, so the screen and the write cannot
+ * disagree about the figure a person is about to send.
+ */
+const pricedRemainderMinor = (order: any, lossMinor: number): number =>
+  Math.max(0, Math.round(Number(refundPayoutPrice(order).owedMinor ?? 0)) - Math.max(0, Math.round(Number(lossMinor))));
+
+/**
+ * The three figures a person presses on: what the row promised, what the bank returned directly, and
+ * what is left for us to send. The third is derived here rather than left to a subtraction on screen.
+ */
+export const chargebackRemainderNote = (
+  committedMinor: number,
+  lossMinor: number,
+  remainderMinor: number,
+): string =>
+  `The order promised a refund of ${formatEgp(committedMinor / 100)}. The bank has already returned ${formatEgp(lossMinor / 100)} of it directly, so the buyer is still owed ${formatEgp(remainderMinor / 100)}: record that payout with the reference the transfer carries.`;
+
+/**
+ * What a row says when the bank took PART of the payment and the rest is still owed.
+ *
+ * The note above is true only when the bank's part covers the row. On a payment where it does not,
+ * the row is a payout and not a close: the buyer is owed the difference, and the loss the person
+ * names is what proves they are looking at the right row rather than a figure that cancels the debt.
+ */
+/**
+ * What a row says when a chargeback was lost and the order records no figure for what the bank took.
+ *
+ * The route's own words, because that is what the person will meet if they find another way to press
+ * it: there is nothing to confirm and nothing to close until the amount is read from the dispute and
+ * recorded. The row carries no control in this state - `canAct` withholds one from every blocked row -
+ * so the sentence is the whole of what the screen offers.
+ */
+export const REFUND_QUEUE_LOSS_WITHOUT_A_FIGURE_NOTE =
+  "This order's payment was taken back through a chargeback, but the order records no figure for what the bank took, so there is nothing to confirm and nothing to close here. Read the amount from the dispute in the payment provider and record it before closing this row.";
+
+export const REFUND_QUEUE_LISTED_AFTER_PARTIAL_LOSS_NOTE =
+  "The bank returned part of this payment directly, so the buyer is still owed the rest. Record that remainder as a hand payout, with the reference the transfer carries: the bank's part is not owed by us and recording the loss does not send it.";
+
+/**
  * What a row says when its loss is already recorded and there is no refund on it at all.
  *
  * Row 4311's shape: a cancelled order whose payment the bank took back, whose loss a person recorded
@@ -8750,14 +8799,39 @@ export const getRefundsNeedingAttention = async (
         // settle route refuses a row with no refund waiting, so a row with an empty status has to be
         // asked about before the kind is chosen, not after a person has pressed the button.
         const hasRefundState = String((order as { refundStatus?: string | null }).refundStatus ?? "").trim() !== "";
+        const recordedLossMinor = Math.max(
+          0,
+          Math.round(Number((order as { chargebackLostMinor?: number | null }).chargebackLostMinor ?? 0)),
+        );
         const lossRecordedOpen =
           disputeBlock.blocked &&
           disputeBlock.lost &&
-          Math.max(0, Math.round(Number((order as { chargebackLostMinor?: number | null }).chargebackLostMinor ?? 0))) > 0 &&
+          recordedLossMinor > 0 &&
           !(order as { chargebackLossClosedAt?: Date | null }).chargebackLossClosedAt;
+        // Whether the bank's part covers what the row promised. It decides which job the row is:
+        // at or above the commitment there is nothing left to send and the row closes on the loss;
+        // below it the buyer is still owed the difference, and the row is a payout. Filing the
+        // second shape as a close is what left the remainder with a control that could not send it -
+        // the close carries no reference, and the route refuses a payout without one.
+        const committedMinor = Math.max(
+          0,
+          Math.round(Number((order as { refundedMinor?: number | null }).refundedMinor ?? 0)),
+        );
+        const lossCoversCommitment = recordedLossMinor >= committedMinor;
         // Row 4311: the same loss, with nothing left to close. It is not work, so it gets no kind and
         // no control - it gets a sentence saying why it is here.
-        const listedAfterLoss = hasRefundState && lossRecordedOpen;
+        const listedAfterLoss = hasRefundState && lossRecordedOpen && lossCoversCommitment;
+        // A lost chargeback on a row that records NO figure for what the bank took. It is not a
+        // close and not a payout: the route refuses it before it compares anything ("the order
+        // records no figure for what the bank took... record it before closing this row"), so the
+        // row must not carry a control either. `canAct` already withholds one from every blocked
+        // row; this flag is what gives it a sentence that says what to do instead of the generic
+        // "the bank took this payment back".
+        const lossRecordedWithoutFigure =
+          hasRefundState && disputeBlock.blocked && disputeBlock.lost && recordedLossMinor <= 0 &&
+          !(order as { chargebackLossClosedAt?: Date | null }).chargebackLossClosedAt;
+        const listedAfterLossOwingRemainder =
+          hasRefundState && lossRecordedOpen && !lossCoversCommitment;
         const lossRecordedWithoutRefund = !hasRefundState && lossRecordedOpen;
         // Three facts, one field, because the row has to say one thing about all of them: nobody
         // may send money on this row before the provider has been read. Money moved that the
@@ -8852,7 +8926,11 @@ export const getRefundsNeedingAttention = async (
         handPayoutBlocked: disputeBlock.blocked
           ? listedAfterLoss
             ? REFUND_QUEUE_LISTED_AFTER_LOSS_NOTE
-            : disputeBlock.message
+            : listedAfterLossOwingRemainder
+              ? REFUND_QUEUE_LISTED_AFTER_PARTIAL_LOSS_NOTE
+              : lossRecordedWithoutFigure
+                ? REFUND_QUEUE_LOSS_WITHOUT_A_FIGURE_NOTE
+                : disputeBlock.message
           : null,
         // Lost or merely open: the row says which, because only one of the two
         // means the money has actually gone back.
@@ -8872,7 +8950,7 @@ export const getRefundsNeedingAttention = async (
         // reads the right confirmation - the figure the bank took, named by the person.
         settleKind: listedAfterLoss
           ? "close_chargeback_loss"
-          : canSettle
+          : canSettle || listedAfterLossOwingRemainder
           ? personPriced
             ? "settle_person_priced"
             : stateOf(order.refundStatus) === "unverified"
@@ -8892,11 +8970,19 @@ export const getRefundsNeedingAttention = async (
         // Why this row offers no control, when it offers none for a reason a person would otherwise
         // have to guess. Null on every row that has something to press.
         noActionReason: lossRecordedWithoutRefund ? REFUND_QUEUE_LOSS_RECORDED_NO_ACTION_NOTE : null,
-        canSettle: canSettle || listedAfterLoss,
+        canSettle: canSettle || listedAfterLoss || listedAfterLossOwingRemainder,
         canConfirmProvider,
         // The figure the person has to name to close the row, and the only figure the route accepts.
-        chargebackLossMinor: listedAfterLoss
-          ? Math.max(0, Math.round(Number((order as { chargebackLostMinor?: number | null }).chargebackLostMinor ?? 0)))
+        // Both arms need the figure: the close confirms it, and the payout arm sends it back so the
+        // route can price the remainder and the release can move exactly the bank's part.
+        chargebackLossMinor:
+          listedAfterLoss || listedAfterLossOwingRemainder ? recordedLossMinor : null,
+        // The three figures the person presses on, built from the same price the route will pay
+        // from: what the row promised, what the bank returned directly, and what is left - the third
+        // derived here rather than left to the reader's subtraction, because the whole reason the
+        // remainder exists is that two of the three numbers disagree with the obvious answer.
+        chargebackPayoutNote: listedAfterLossOwingRemainder
+          ? chargebackRemainderNote(committedMinor, recordedLossMinor, pricedRemainderMinor(order, recordedLossMinor))
           : null,
         refundPriceMissing,
         // True when the row is here because a case owns the refund rather than
@@ -9206,9 +9292,30 @@ const wholeMinorOrNull = (value: unknown): number | null => {
   return null;
 };
 
-/** The sentence a row closed on a recorded chargeback loss carries, and the person reads. */
-export const chargebackLossClosedNote = (lossMinor: number): string =>
-  `Closed with nothing sent from here: the buyer's bank already returned ${formatEgp(lossMinor / 100)} of this payment in a lost chargeback, so the refund this row carried is not owed. The loss is recorded on the order and no refund will be sent.`;
+/**
+ * The sentence a row closed on a recorded chargeback loss carries, and the person reads.
+ *
+ * It says the refund this row carried is NOT OWED, which is true only while the bank's part covers
+ * what the row still owed before the loss was applied. On the arm where it does not - the bank took
+ * part of the payment and the rest is still owed to the buyer - the same words would close a row
+ * that still has money to send, and the person would read that nothing is owed while a remainder
+ * sat there. So the sentence is refused rather than softened: `null` says this row is not a
+ * whole-loss close, and the caller on that arm prints the remainder's own copy instead.
+ *
+ * Both figures are required, and the second is the one the caller's own arm computed
+ * (`pricedOwedMinor`, what the row owed before the loss came off it). Passing the commitment
+ * instead would let the guard disagree with the arm that decides whether anything is sent: the two
+ * are different quantities whenever part of the commitment has settled.
+ */
+export const chargebackLossClosedNote = (
+  lossMinor: number,
+  owedBeforeLossMinor: number,
+): string | null => {
+  const loss = Math.max(0, Math.round(Number(lossMinor)));
+  const owedBefore = Math.max(0, Math.round(Number(owedBeforeLossMinor)));
+  if (loss < owedBefore) return null;
+  return `Closed with nothing sent from here: the buyer's bank already returned ${formatEgp(loss / 100)} of this payment in a lost chargeback, so the refund this row carried is not owed. The loss is recorded on the order and no refund will be sent.`;
+};
 
 export const settleManualOrderRefund = async (
   req: any,
@@ -9740,7 +9847,7 @@ export const settleManualOrderRefund = async (
             refundOwedMinor: null,
             refundSettledBaseMinor: null,
             refundNote: closesAsChargebackLoss
-              ? chargebackLossClosedNote(chargebackLossMinorAcknowledged)
+              ? chargebackLossClosedNote(chargebackLossMinorAcknowledged, pricedOwedMinor)
               : null,
             // The stamp, written by the only route that closes a row on its loss.
             ...(closesAsChargebackLoss ? { chargebackLossClosedAt: new Date() } : {}),
@@ -9900,6 +10007,47 @@ export const settleManualOrderRefund = async (
             );
           }
         }
+        // The bank's part comes off the commitment, in the commit that records the remainder
+        // (row 4394's sibling). The buyer already holds it: the bank returned it directly, so the
+        // row's commitment still carrying the whole payment is what makes every reader price a
+        // remainder the buyer has been given, and what would let this payout send it again.
+        //
+        // After the settlement above rather than before it, because the write above pins
+        // `refundedMinor` on the commitment-priced arm - lowering the column first would make the
+        // payout's own claim match nothing. The movement is the bank's part, never the figure left
+        // behind, because the fold sums movements. The settled marker is not touched: a chargeback
+        // is not this platform's refund and the marker is what stops the same money going twice.
+        if (chargebackLossMinorAcknowledged > 0 && owedMinor > 0) {
+          const committedAfterFillMinor =
+            filledCommittedMinor > 0
+              ? filledCommittedMinor
+              : Math.max(0, Math.round(Number(order.refundedMinor ?? 0)));
+          const released = await releaseChargebackLossFromCommitment({
+            tx,
+            orderId,
+            lossMinor: chargebackLossMinorAcknowledged,
+            committedMinor: committedAfterFillMinor,
+            settledMinor: goneBackMinor,
+            // The row's own key for this fact, so a retry cannot release the same loss twice - and
+            // the dispute id where the row carries one, because a payment can lose two disputes.
+            discriminator: `order-hand-refund-${orderId}-chargeback-loss:committed`,
+            actorType: "admin",
+            actorId: req.user?.id ?? null,
+          });
+          if (!released.ok) {
+            // A `return` here would COMMIT what this transaction has already written - the
+            // settlement above - and the 409 would then go out over a row that has been paid with
+            // the claim still held, which is the exact state the ordering exists to prevent. The
+            // two existing call sites of a release throw for this reason and raise the refusal
+            // outside (reconciliation.ts's ChargebackCloseMovedOn, cases.ts's CASE_ORDER_MOVED).
+            throw Object.assign(
+              new Error(
+                `order ${orderId} could not release the bank's part of a committed refund: ${released.reason}`,
+              ),
+              { code: CHARGEBACK_RELEASE_MOVED },
+            );
+          }
+        }
         // The seller's reversal, in this commit: the reservation hold stops here and the
         // debit that replaces it is written here, so there is no window where the shop
         // reads the seller's share as available.
@@ -9912,6 +10060,16 @@ export const settleManualOrderRefund = async (
       // Two admins settling at once both reach the ledger insert, and the second
       // hits the key. That is the guard doing its job, not a server failure: the
       // caller reads a refusal, not a 500 with the driver's message in it.
+      if (isChargebackReleaseMoved(error)) {
+        // The payout and the release are one transaction, so nothing was written: the row still
+        // carries the commitment it had, and the person re-reads it rather than paying over a
+        // figure the row no longer holds.
+        return sendApiError(
+          res,
+          409,
+          "This order's refund changed while you were looking at it, so nothing was written and nothing was paid. The bank's part could not be taken off the commitment this payout was priced from: reload the queue and read the row again."
+        );
+      }
       if (isDuplicateKey(error) || isWriteConflict(error)) {
         return sendApiError(
           res,
@@ -9971,7 +10129,15 @@ export const settleManualOrderRefund = async (
         // handover in two vocabularies. The scope is the order's, because nothing was agreed on a
         // case here, and the lead names the amount that was paid rather than saying the order was
         // refunded - a part payout is not a refunded order.
-        const copy = handPayoutRecordedCopy({ amountMinor: owedMinor, scope: "order" });
+        // A payout that is the remainder of a payment the bank took part of says so, and says both
+        // figures: the bank's part is already the buyer's, and the wait belongs to our refund only.
+        // Null on every ordinary hand payout, so a row the bank never touched keeps the plain lead.
+        const copy = handPayoutRecordedCopy({
+          amountMinor: owedMinor,
+          scope: "order",
+          bankTookMinor:
+            chargebackLossMinorAcknowledged > 0 && owedMinor > 0 ? chargebackLossMinorAcknowledged : null,
+        });
         await prisma.notifications.create({
           data: {
             title: copy.title,
@@ -10001,7 +10167,7 @@ export const settleManualOrderRefund = async (
         ? {
             closedAsChargebackLoss: true,
             chargebackLossMinor: chargebackLossMinorAcknowledged,
-            message: chargebackLossClosedNote(chargebackLossMinorAcknowledged),
+            message: chargebackLossClosedNote(chargebackLossMinorAcknowledged, pricedOwedMinor) ?? undefined,
           }
         : {}),
     });

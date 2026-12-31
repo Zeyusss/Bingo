@@ -119,6 +119,8 @@ export interface RefundQueueRow {
    * the screen sends the number it was given rather than composing one.
    */
   chargebackLossMinor?: number | null;
+  /** The three figures the payout dialog prints on a part-covered lost chargeback, from the server. */
+  chargebackPayoutNote?: string | null;
   /**
    * The order's own column for a chargeback loss, in minor units, carried onto this row with the
    * rest of the order (row 4328).
@@ -436,7 +438,14 @@ export function refundReason(order: RefundQueueRow): string {
   // says what happened; this says what to do about it, because until this control existed the answer
   // was nothing and the row sat in the queue for good.
   if (order.settleKind === "close_chargeback_loss") {
-    return `The bank took ${formatEgp(Number(order.chargebackLossMinor ?? 0) / 100)} of this payment back in a chargeback, so nothing is owed on this row and no refund is sent from here. Recording the loss closes it: the order keeps the loss named.`;
+    // Unreachable through the selector, and kept as defence: this kind requires a POSITIVE recorded
+    // loss (the server's `lossRecordedOpen`), and a row without one is given its own sentence and no
+    // control at all (`lossRecordedWithoutFigure`). If a future selector ever breaks that, the branch
+    // prints the server's sentence rather than "The bank took EGP 0.00" - a figure nobody recorded,
+    // on the one screen that is about money.
+    const lossMinor = Math.max(0, Math.round(Number(order.chargebackLossMinor ?? 0)));
+    if (lossMinor === 0) return order.handPayoutBlocked ?? "";
+    return `The bank took ${formatEgp(lossMinor / 100)} of this payment back in a chargeback, so nothing is owed on this row and no refund is sent from here. Recording the loss closes it: the order keeps the loss named.`;
   }
   // The clock the sweep keeps. It sits after the two refusals above on purpose: on a row
   // the bank has taken back, or one whose money the record cannot place, the answer is

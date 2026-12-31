@@ -67,6 +67,9 @@ const RefundsNeedingAttentionPage = () => {
   // Row 1298: the close arm sends the figure the route will accept and nothing else - no reference,
   // because nothing is paid, and no payout field, because the money is already the buyer's.
   const closesAsChargebackLoss = pendingSettle?.settleKind === "close_chargeback_loss";
+  // The row the panel is about, so the figures the person presses on come from the server's own
+  // reading of it rather than from anything re-derived here.
+  const pendingSettleRow = pendingSettle ? rows.find((row) => row.id === pendingSettle.id) : undefined;
 
   const load = useCallback(async (wantedPage: number) => {
     setLoading(true);
@@ -286,6 +289,15 @@ const RefundsNeedingAttentionPage = () => {
             <p className="mb-3">
               This row's refund was never confirmed, so recording the loss asks the payment provider
               once and closes the row on what it answers.
+            </p>
+          )}
+          {!providerOnly && pendingSettleRow?.chargebackPayoutNote && (
+            // The three figures, on screen at the moment of the press: what the row promised, what
+            // the bank returned directly, and what is left for us to send. A part-covered lost
+            // chargeback is the one row where the obvious answer to "how much?" is wrong, and the
+            // person is about to send money on it.
+            <p className="mb-3 font-medium" data-testid="refund-settle-chargeback-figures">
+              {pendingSettleRow.chargebackPayoutNote}
             </p>
           )}
           {!providerOnly && !closesAsChargebackLoss && (<>

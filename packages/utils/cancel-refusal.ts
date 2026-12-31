@@ -153,6 +153,13 @@ export type CancelRefundRecord = RefundSettledForThePage & {
    */
   totalMinor: number | null | undefined;
   refundedMinor: number | null | undefined;
+  /**
+   * What the buyer's bank returned directly on a lost chargeback, in minor units, or null when no
+   * loss is recorded. Required for the reason `refundSettledMinor` is: the buyer already holds this
+   * money, and a caller that leaves it out would be answered with a remainder that overstates what
+   * is owed by exactly the bank's part.
+   */
+  chargebackLostMinor: number | null;
 };
 
 /**
@@ -205,7 +212,9 @@ export const refundOnRecordRefusesCancel = (order: CancelRefundRecord): boolean 
 };
 
 /**
- * What the buyer is still owed: the order total less the money that actually went back.
+ * What the buyer is still owed: the order total less the money that actually went back, whether it
+ * went back through us (`refundSettledMinor`) or directly from the buyer's bank on a lost chargeback
+ * (`chargebackLostMinor`).
  *
  * This is the figure a refund request may ask the provider to move, and it is not the figure the
  * claim records as its cap. The cap is the total less what the row has COMMITTED (`refundedMinor`,
@@ -224,6 +233,18 @@ export const refundOnRecordRefusesCancel = (order: CancelRefundRecord): boolean 
  */
 export const outstandingRefundMinor = (order: {
   totalMinor?: number | null;
+  /**
+   * What the buyer's bank returned directly on a lost chargeback, and REQUIRED for the reason
+   * `refundSettledMinor` is required (row 4390): optional is what turns "I do not hold this figure"
+   * into 0 and then into a remainder that overstates what is owed by the bank's part. The money did
+   * reach the buyer - through the bank rather than through us - so it is money that went back, and
+   * `refundSettledMinor` does not carry it because the marker deliberately stands still on this arm
+   * (a chargeback is not this platform's refund; `chargebackLostMinor` is the loss record).
+   *
+   * `null` means no loss is recorded, which is the ordinary row, and it is not the same as a loss of
+   * zero: both answer 0 here, and neither can be told from the other by a caller reading this.
+   */
+  chargebackLostMinor: number | null;
   /**
    * The money that actually went back, and REQUIRED (row 4390). It is the row's settled column and
    * nothing else: on the order row, `refundedMinor` is what the row has COMMITTED, reservations
@@ -246,7 +267,12 @@ export const outstandingRefundMinor = (order: {
   if (order.moneyState === "refunded") return 0;
   const totalMinor = Math.round(Number(order.totalMinor ?? 0));
   const settledMinor = Math.max(0, Math.round(Number(order.refundSettledMinor ?? 0)));
-  return Math.max(0, totalMinor - settledMinor);
+  // The bank's part came off the same payment, so it is subtracted here and nowhere else: the
+  // marker cannot carry it (it stands still on a lost chargeback by rule) and the commitment cannot
+  // either (it is what we promised, not what went back). Without this the row answers with a
+  // remainder the buyer has already been given.
+  const lostMinor = Math.max(0, Math.round(Number(order.chargebackLostMinor ?? 0)));
+  return Math.max(0, totalMinor - settledMinor - lostMinor);
 };
 
 /**

@@ -1509,10 +1509,21 @@ describe("a row whose chargeback loss is already recorded (row 1298)", () => {
     // A partial chargeback: the bank took 200.00 of a 300.00 refund. The buyer already has the
     // 200.00, so the payout is the remaining 100.00 - the confirmation names the loss, and the
     // figure the person may send is the record less that loss.
-    db.orders.findUnique.mockResolvedValue({
-      ...lostRow,
-      refundOwedMinor: 30000,
-      refundedMinor: 30000,
+    // A live row rather than a snapshot, because the release re-reads it inside the transaction:
+    // its floor is the settled marker, and that marker is raised by the settlement above it in the
+    // same transaction. A fixed answer would hand the release the row as it was before the payout
+    // and refuse a floor that is correct in production.
+    let row: Record<string, any> = { ...lostRow, refundOwedMinor: 30000, refundedMinor: 30000 };
+    db.orders.findUnique.mockImplementation(async () => ({ ...row }));
+    db.orders.updateMany.mockImplementation(async ({ data }: any) => {
+      for (const [key, value] of Object.entries(data ?? {})) {
+        if (value && typeof value === "object" && "increment" in (value as any)) {
+          row[key] = Math.round(Number(row[key] ?? 0)) + Number((value as any).increment);
+        } else {
+          row[key] = value;
+        }
+      }
+      return { count: 1 };
     });
 
     const res = await settleWith({ chargebackLossMinor: 20000, reference: "vodafone-1" });

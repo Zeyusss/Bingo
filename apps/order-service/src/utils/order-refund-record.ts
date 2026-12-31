@@ -1599,6 +1599,75 @@ export const releaseRefundedMinor = async (input: {
  * compile error at each site instead of a silent extra alert or a silent extra silence.
  */
 /**
+ * Take the bank's part off a committed refund, on a lost chargeback where the bank took less than
+ * the row had already promised.
+ *
+ * The buyer was given part of this payment directly by their bank. The row's commitment still
+ * carries the whole of it, so every reader that prices a remainder from the commitment overstates
+ * what is still owed by exactly the bank's part, and a payout of the remainder would send money the
+ * buyer already has. What comes off is the MOVEMENT - the figure the bank took - and not the figure
+ * left behind, because the fold sums movements: a release of the wrong one leaves a commitment the
+ * row does not hold.
+ *
+ * Three rules, and the first two are the caller's and the writer's as they are everywhere else:
+ *
+ *   - `committedMinor` is the figure this release was priced from and is pinned into the write
+ *     (`expectMinor`), so a second click matches nothing and its own conflict arm runs instead of
+ *     releasing the same money twice.
+ *   - The write cannot cross the settled marker (`atLeastMinor`), because money that actually moved
+ *     is not releasable whatever the commitment says.
+ *   - A loss at or above the commitment releases nothing. That is the close arm - the bank took the
+ *     whole of what the row promised, so there is no remainder to protect - and a movement of zero
+ *     would say something came off a commitment that is entirely the bank's.
+ *
+ * The settled marker is deliberately not touched: a chargeback is not this platform's refund, the
+ * marker is what stops the same money being paid twice, and `chargebackLostMinor` is the loss
+ * record. This function moves one column and appends one movement, and nothing else.
+ */
+export const releaseChargebackLossFromCommitment = async (input: {
+  tx: Prisma.TransactionClient;
+  orderId: string;
+  /** What the bank returned directly: the movement, never the figure it leaves. */
+  lossMinor: number;
+  /** The committed figure this release was priced from, pinned into the write. */
+  committedMinor: number;
+  /** The row's settled marker as `whole()` reads it: the floor no lowering may cross. */
+  settledMinor: number;
+  discriminator: string;
+  actorType: OrderEventActor;
+  actorId?: string | null;
+}): Promise<{ ok: true; releasedMinor: number } | { ok: false; reason: "order_missing" | "conflict" }> => {
+  const loss = Math.max(0, Math.round(Number(input.lossMinor)));
+  const committed = Math.max(0, Math.round(Number(input.committedMinor)));
+  const released = loss < committed ? loss : 0;
+  if (released === 0) return { ok: true, releasedMinor: 0 };
+  // Required lazily for the reason `releaseRefundedMinor` states: this module builds the Prisma
+  // client at load and the writer imports from here, so a top-level import resolves against a
+  // half-initialised module.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { writeRefundedMinor } = require("./refunded-minor-write") as typeof import("./refunded-minor-write");
+  const written = await writeRefundedMinor({
+    tx: input.tx,
+    orderId: input.orderId,
+    expectMinor: committed,
+    value: committed - released,
+    atLeastMinor: Math.max(0, Math.round(Number(input.settledMinor))),
+    data: { updatedAt: new Date() },
+  });
+  if (!written.ok) return { ok: false, reason: written.reason === "order_missing" ? "order_missing" : "conflict" };
+  await recordRefundMovementIn({
+    tx: input.tx,
+    orderId: input.orderId,
+    // Negative: the column came down, and the fold reads the sign to pick `refund_released`.
+    movementMinor: -released,
+    discriminator: input.discriminator,
+    actorType: input.actorType,
+    actorId: input.actorId ?? null,
+  });
+  return { ok: true, releasedMinor: released };
+};
+
+/**
  * The refund figure the order's own log folds to, read inside the caller's transaction.
  *
  * The same fold the replay compares against `orders.refundSettledMinor`, so the raise and the replay

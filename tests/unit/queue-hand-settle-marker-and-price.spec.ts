@@ -127,6 +127,13 @@ jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
 
 import prisma from "@packages/libs/prisma";
 import { settleManualOrderRefund } from "../../apps/order-service/src/controllers/order";
+import {
+  chargebackLossClosedNote,
+  chargebackRemainderNote,
+} from "../../apps/order-service/src/controllers/order/orders";
+import { outstandingRefundMinor } from "../../packages/utils/cancel-refusal";
+import { refundPayoutPrice } from "../../packages/utils/order-status";
+import { formatEgp } from "@packages/utils/currency";
 
 const db = prisma as any;
 const ORDER_ID = "64b7f0f0f0f0f0f0f0f0f0f0";
@@ -535,6 +542,119 @@ describe("the base a queue-settled row carries", () => {
   });
 });
 
+describe("the payout of the remainder on a part-covered lost chargeback", () => {
+  // The bank took 200 of a 300 payment the row had promised to refund. The commitment still carries
+  // the whole 300, so the buyer is owed the 100 that is left, and the release takes the bank's 200
+  // off the commitment. Two cases, and the second is the one that makes paying the remainder safe:
+  // the settlement and the release are one transaction, so a release that cannot run must take the
+  // payout with it. A `return` inside that transaction would COMMIT the settlement and answer a 409
+  // over a row that has been paid with the claim still held - a double payment, which is the exact
+  // state the ordering exists to prevent.
+  const partCoveredRow = () =>
+    queuedRow({
+      refundStatus: "manual",
+      refundOwedMinor: 30000,
+      refundedMinor: 30000,
+      refundSettledMinor: null,
+      chargebackLostAt: new Date("2026-12-01T00:00:00Z"),
+      chargebackLostMinor: 20000,
+    });
+
+  const drive = (row: Record<string, any>) => {
+    const { state, apply } = rowStore(row);
+    // A read of the store as it stands, not a snapshot taken once: the release re-reads the row
+    // inside the transaction (that is where its pin and its floor come from), so a fixed answer
+    // would price it against the row as it was before the settlement above it moved the marker.
+    db.orders.findUnique.mockImplementation(async () => ({ ...state.row }));
+    db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
+      if (!matches(where, state.row)) return { count: 0 };
+      apply(data);
+      state.writes.push({ where, data });
+      return { count: 1 };
+    });
+    // The transaction, as a transaction: a throw restores the row and the log it touched. Without
+    // this the store keeps whatever the failing attempt wrote, and a case asserting that nothing
+    // was written would be asserting it about a store that cannot roll back - it would fail on the
+    // correct code and pass on the shape this cut exists to prevent.
+    db.$transaction = async (work: any) => {
+      const before = { ...state.row };
+      const writesBefore = state.writes.length;
+      const eventsBefore = db.order_events.create.mock.calls.length;
+      try {
+        return await work(require("../helpers/interactive-transaction-fixture").transactionView(db));
+      } catch (error) {
+        for (const key of Object.keys(state.row)) delete state.row[key];
+        Object.assign(state.row, before);
+        state.writes.length = writesBefore;
+        db.order_events.create.mock.calls.length = eventsBefore;
+        throw error;
+      }
+    };
+    return state;
+  };
+
+  const press = async (body: Record<string, any>) => {
+    const res = makeRes();
+    await settleManualOrderRefund(
+      { params: { orderId: ORDER_ID }, user: { id: "admin-1" }, body } as any,
+      res,
+      jest.fn(),
+    );
+    return res;
+  };
+
+  const appended = () => db.order_events.create.mock.calls.map((call: any) => call[0].data);
+
+  it("sends the remainder and takes the bank's part off the commitment, as a movement", async () => {
+    const state = drive(partCoveredRow());
+
+    const res = await press({ reference: "vodafone-1", chargebackLossMinor: 20000 });
+
+    expect(res.json.mock.calls[0][0]).toEqual({ settled: true, amountMinor: 10000 });
+    // The commitment comes down by the bank's part, not to the figure it leaves: 300 less 200 is
+    // the 100 the buyer is still owed, and the fold sums movements.
+    expect(state.row.refundedMinor).toBe(10000);
+    // The marker is not the release's to move: the bank's money is not this platform's refund.
+    expect(state.row.refundSettledMinor).toBe(10000);
+    const released = appended().filter((event: any) => event?.kind === "refund_released");
+    expect(released).toHaveLength(1);
+    expect(released[0].data).toMatchObject({ amountMinor: 20000 });
+    expect(state.row.chargebackLostMinor).toBe(20000);
+  });
+
+  it("takes the settlement with it when the release cannot run, and answers 409 rather than 200", async () => {
+    // The row moves between the route's read and the write: the route prices from a commitment of
+    // 300 and the row now holds 250, so the release's pin matches nothing. This is the ok:false path
+    // the helper actually has - a pin that misses - and it is the one where a `return` would commit.
+    const state = drive(partCoveredRow());
+    // The route's first read prices the row at a commitment of 300. Every read after it answers a
+    // row that now holds 250 - another writer moved the figure in the window - so the release's pin
+    // (300) matches nothing.
+    let reads = 0;
+    db.orders.findUnique.mockImplementation(async () => {
+      reads += 1;
+      if (reads === 1) return { ...state.row };
+      state.row.refundedMinor = 25000;
+      return { ...state.row };
+    });
+
+    const res = await press({ reference: "vodafone-1", chargebackLossMinor: 20000 });
+
+    // One: the settlement is not on the row.
+    expect(state.row.refundStatus).toBe("manual");
+    expect(state.row.refundSettledMinor).toBeNull();
+    expect(state.row.refundedMinor).toBe(30000);
+    // Two: the answer is the route's refusal, not a settlement of 100.
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0][0].settled).toBeUndefined();
+    expect(res.json.mock.calls[0][0].message).toContain("nothing was written and nothing was paid");
+    // Three: neither movement reached the order's log.
+    const kinds = appended().map((event: any) => event?.kind);
+    expect(kinds).not.toContain("refund_released");
+    expect(kinds).not.toContain("refund_settled");
+  });
+});
+
 describe("the close on a recorded chargeback loss (row 1298)", () => {
   // A close that can run twice is a close whose idempotency lives nowhere. The second press rewrote
   // the same fields and answered 200, which looked harmless and proved the route had no notion of
@@ -633,4 +753,63 @@ describe("the close on a recorded chargeback loss (row 1298)", () => {
     const payoutWrite = state.writes[state.writes.length - 1];
     expect(JSON.stringify(payoutWrite.where)).not.toContain("chargebackLossClosedAt");
   });
+});
+
+describe("the note and the reader on a part-covered lost chargeback", () => {
+describe("the close note on a recorded chargeback loss", () => {
+  it("is produced when the bank's part covers what the row owed", () => {
+    const note = chargebackLossClosedNote(30000, 30000);
+    expect(note).toContain("is not owed");
+    expect(note).toContain("no refund will be sent");
+  });
+
+  it("is refused when the bank's part leaves a remainder, rather than softened", () => {
+    // The same words here would close a row that still has 100 to send: the person would read that
+    // nothing is owed while the remainder sat there.
+    expect(chargebackLossClosedNote(20000, 30000)).toBeNull();
+  });
+
+  it("is produced when the bank took more than the row owed", () => {
+    // Over-covering is still a whole-loss close: nothing is left to send either way.
+    expect(chargebackLossClosedNote(35000, 30000)).toContain("is not owed");
+  });
+});
+
+describe("the figures the payout panel prints", () => {
+  const row = { total: 300, refundOwedMinor: 30000, refundedMinor: 30000, refundSettledMinor: null };
+
+  it("names the commitment, the bank's part and the remainder the route will pay", () => {
+    const loss = 20000;
+    const remainder = Math.max(0, Number(refundPayoutPrice(row).owedMinor ?? 0) - loss);
+    const note = chargebackRemainderNote(30000, loss, remainder);
+    // Read off the pricing function rather than written as literals: a literal here stays green when
+    // the price changes and the sentence does not, which is the drift the shared function prevents.
+    expect(note).toContain(`promised a refund of ${formatEgp(30000 / 100)}`);
+    expect(note).toContain(`returned ${formatEgp(loss / 100)}`);
+    expect(note).toContain(`still owed ${formatEgp(remainder / 100)}`);
+    expect(remainder).toBe(10000);
+  });
+});
+
+describe("what the buyer is still owed on a lost chargeback", () => {
+  it("subtracts the bank's part, because the buyer already holds it", () => {
+    // Total 300, nothing settled through us, the bank returned 200: 100 is still owed, not 300.
+    expect(
+      outstandingRefundMinor({ totalMinor: 30000, refundSettledMinor: null, chargebackLostMinor: 20000 }),
+    ).toBe(10000);
+  });
+
+  it("answers the same as before when no loss is recorded", () => {
+    expect(
+      outstandingRefundMinor({ totalMinor: 30000, refundSettledMinor: 10000, chargebackLostMinor: null }),
+    ).toBe(20000);
+  });
+
+  it("clamps at zero when the bank took more than the order was worth", () => {
+    expect(
+      outstandingRefundMinor({ totalMinor: 30000, refundSettledMinor: null, chargebackLostMinor: 40000 }),
+    ).toBe(0);
+  });
+});
+
 });
