@@ -72,7 +72,7 @@ import {
   refundAtProvider,
 } from "../../apps/order-service/src/utils/processRefund";
 import { settlePendingRefund } from "../../apps/order-service/src/jobs/order-lifecycle.job";
-import { UNVERIFIED_REFUND_NOTE } from "../../apps/order-service/src/utils/settle-pending-refund";
+import { UNVERIFIED_REFUND_ESCALATED_NOTE, UNVERIFIED_REFUND_NOTE } from "../../apps/order-service/src/utils/settle-pending-refund";
 import { refundedSettledTitle } from "../../packages/utils/refund-copy";
 
 process.env.STRIPE_SECRET_KEY = "sk_test_refund_state";
@@ -576,11 +576,14 @@ describe("settlePendingRefund only closes the order on money that is back", () =
     // The row, as the writes leave it.
     const row: { refundNote: string } = { refundNote: UNVERIFIED_REFUND_NOTE };
     deps.prisma.orders.updateMany.mockImplementation(async (arg: any) => {
-      if (arg?.where?.refundNote === UNVERIFIED_REFUND_NOTE) {
-        if (row.refundNote !== UNVERIFIED_REFUND_NOTE) return { count: 0 };
-        row.refundNote = arg.data.refundNote;
-        return { count: 1 };
-      }
+      // Row 4378: the escalation's match is an EXCLUSION - every unverified row except one already
+      // carrying the escalated marker - so the double refuses on the marker rather than on the plain
+      // note. A double that keyed on the plain note is what made the old equality look right here and
+      // left this file green when the code stopped matching rows with any other sentence.
+      const isEscalation = arg?.data?.refundNote === UNVERIFIED_REFUND_ESCALATED_NOTE;
+      if (!isEscalation) return { count: 1 };
+      if (row.refundNote === UNVERIFIED_REFUND_ESCALATED_NOTE) return { count: 0 };
+      row.refundNote = arg.data.refundNote;
       return { count: 1 };
     });
 

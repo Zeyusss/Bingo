@@ -42,6 +42,12 @@
       "match": "reinstatedRefundSentence(amountMinor), creatorId: String(userId), receiverId: String(userId), redirect_link: `/order/${orderId}`, }, })",
       "needs": "read",
       "why": "The buyer's reinstated-refund notice names the order only in its redirect link, and the sentence names the amount the bank's reversal took back. The restore's own read of the order selects the refund fields and the buyer this notice goes to (case-refund-reinstated.ts, repriceForClearedLoss), not the order's number, so naming it by short number needs that column on a read the arm already does. The sentence cannot take the number as a parameter the way a helper's can: it is built in the shared copy module (packages/utils/refund-copy.ts) from the amount alone, and adding an order reference to it would put an order id in the buyer's refund copy for every future caller of the shared copy."
+    },
+    {
+      "file": "apps/order-service/src/utils/settle-pending-refund.ts",
+      "match": "const message = rowNote ? `Order ${order.id} has a refund of ${amountLabel}",
+      "needs": "read",
+      "why": "An operator notice, not a buyer's copy: it names the order id so the person receiving it can find the row, and it renders nothing a buyer reads. The row is already in scope here - the function took it as its argument - so this body is in the register because it prints the id, and it stays open until an operator surface prints the number instead. Added with row 4378, which is the cut that introduced the sentence."
     }
   ]
 }

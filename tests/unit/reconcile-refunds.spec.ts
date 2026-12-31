@@ -1621,12 +1621,115 @@ describe("an unverified refund", () => {
     const escalated = deps.prisma.orders.updateMany.mock.calls
       .map((call: any[]) => call[0])
       .filter((arg: any) => arg.data?.refundNote === UNVERIFIED_REFUND_ESCALATED_NOTE);
-    expect(escalated).toEqual([
-      {
-        where: { id: "order-1", refundStatus: "unverified", refundNote: UNVERIFIED_REFUND_NOTE },
-        data: { refundNote: UNVERIFIED_REFUND_ESCALATED_NOTE },
-      },
+    expect(escalated).toHaveLength(1);
+    expect(escalated[0].data).toEqual({ refundNote: UNVERIFIED_REFUND_ESCALATED_NOTE });
+    const where = escalated[0].where as any;
+    expect(where.id).toBe("order-1");
+    expect(where.refundStatus).toBe("unverified");
+    // The match is an EXCLUSION of the marker, not an equality against the plain note (row 4378). The
+    // `null` arm beside it is defensive - no code path puts an unverified row on the table without a
+    // note - so this asserts the exclusion and deliberately not the arm.
+    // Structural, not a string search: the clause must be an exclusion of the MARKER. A string check
+    // would also pass on an equality against the marker, which is the defect this row is about.
+    // The canonical pair for this database: the exclusion for a row carrying a sentence, and
+    // `isSet: false` for a row carrying no key at all (a `null` clause matches neither, measured in
+    // optional-column-filters.spec.ts).
+    const clauses = where.OR as any[];
+    expect(clauses.some((clause: any) => clause?.refundNote?.not === UNVERIFIED_REFUND_ESCALATED_NOTE)).toBe(true);
+    expect(clauses.some((clause: any) => clause?.refundNote?.isSet === false)).toBe(true);
+    expect(where.refundNote).not.toBe(UNVERIFIED_REFUND_NOTE);
+  });
+
+  it("escalates a row carrying a caller's own note, and carries that sentence into the notice", async () => {
+    // Row 4378, the shape that is live at master. `markUnverified` takes a note and one caller passes a
+    // truer sentence - a refund the provider accepted whose recording failed is not a provider nobody
+    // could read. The escalation matched `refundNote` to the PLAIN sentence, so that row sat in
+    // `unverified`, past the band, and no operator was ever told.
+    //
+    // The double answers like the database on the MATCH, not on the shape: an exclusion matches every
+    // row that does not already carry the marker, an equality matches only its own sentence. That is
+    // what lets this case red when the equality comes back without asserting a where clause.
+    const CUSTOM = "The provider accepted this refund but our record of it failed, so nothing here may be settled by hand.";
+    const deps = makeDeps({ processRefund: jest.fn().mockResolvedValue(unreadAnswer()) });
+    const row: { refundNote: string | null } = { refundNote: CUSTOM };
+    deps.prisma.orders.updateMany.mockImplementation(async (arg: any) => {
+      const where = arg?.where ?? {};
+      const filter = where.refundNote;
+      // Three shapes a database would honour and a double must too: an OR of an exclusion and a null
+      // check, a bare exclusion, and an equality. The first two refuse only a row already carrying the
+      // marker; the third matches its own sentence and nothing else.
+      const matches = where.OR
+        ? row.refundNote !== UNVERIFIED_REFUND_ESCALATED_NOTE
+        : filter && typeof filter === "object" && "not" in filter
+          ? row.refundNote !== (filter as any).not
+          : filter === row.refundNote;
+      if (!matches) return { count: 0 };
+      if (arg?.data?.refundNote) row.refundNote = arg.data.refundNote;
+      return { count: 1 };
+    });
+    const order = makeOrder({
+      total: 20_000,
+      refundStatus: "unverified",
+      updatedAt: new Date(Date.now() - 3 * HOUR),
+      refundNote: CUSTOM,
+    });
+    deps.prisma.order_events.findMany.mockResolvedValue([
+      { kind: "refund_unverified", seq: 1, at: new Date(Date.now() - 3 * HOUR) },
     ]);
+
+    await settlePendingRefund(order, deps);
+
+    // The alert fires for a row the old match skipped, and it tells the person WHICH fact this is:
+    // the row's own sentence is quoted, because the write below replaces it and the event carries no
+    // text (row 4378). A marker without the sentence would trade silence for a wrong instruction.
+    expect(titles(deps)).toEqual(["Refund could not be verified - do not settle by hand"]);
+    const bodies = messages(deps);
+    expect(bodies).toHaveLength(1);
+    // Quoted, so our instruction cannot read as part of the row's sentence, and the sweep count is on
+    // this path too - the row's age is what tells a person how long the money has been in this state.
+    expect(bodies[0]).toContain(`"${CUSTOM}"`);
+    expect(bodies[0]).toContain("sweeps since the last answer");
+    expect(bodies[0].indexOf(CUSTOM)).toBeLessThan(bodies[0].indexOf("Nothing may be settled by hand yet"));
+    // And the marker is what the row ends up carrying, so a second pass says nothing more.
+    expect(row.refundNote).toBe(UNVERIFIED_REFUND_ESCALATED_NOTE);
+  });
+
+  it("escalates a row that carries no note at all, which a null clause would have missed", async () => {
+    // The third path. `{ refundNote: null }` does not match a document where the key was never written,
+    // and neither does the NOT form - this repo measured that against a real mongod
+    // (optional-column-filters.spec.ts) - so the arm that reaches this row is `isSet: false`. The row is
+    // escalated with the plain clause, because there is no sentence of its own to quote.
+    const deps = makeDeps({ processRefund: jest.fn().mockResolvedValue(unreadAnswer()) });
+    const row: { refundNote?: string | null } = {};
+    deps.prisma.orders.updateMany.mockImplementation(async (arg: any) => {
+      const where = arg?.where ?? {};
+      const clauses = (where.OR ?? []) as any[];
+      const excluded = clauses.some((c: any) => c?.refundNote?.not && row.refundNote === c.refundNote.not);
+      const reachedByAbsence = clauses.some((c: any) => c?.refundNote?.isSet === false && row.refundNote === undefined);
+      const matched = where.OR
+        ? !excluded && (row.refundNote !== undefined || reachedByAbsence)
+        : where.refundNote === row.refundNote;
+      if (!matched) return { count: 0 };
+      if (arg?.data?.refundNote) row.refundNote = arg.data.refundNote;
+      return { count: 1 };
+    });
+    const order = makeOrder({
+      total: 20_000,
+      refundStatus: "unverified",
+      updatedAt: new Date(Date.now() - 3 * HOUR),
+    });
+    deps.prisma.order_events.findMany.mockResolvedValue([
+      { kind: "refund_unverified", seq: 1, at: new Date(Date.now() - 3 * HOUR) },
+    ]);
+
+    await settlePendingRefund(order, deps);
+
+    expect(titles(deps)).toEqual(["Refund could not be verified - do not settle by hand"]);
+    const body = messages(deps)[0] as string;
+    expect(body).toContain("could not be read for");
+    expect(body).toContain("sweeps since the last answer");
+    expect(body).not.toContain("the row's own note says");
+    expect(row.refundNote).toBe(UNVERIFIED_REFUND_ESCALATED_NOTE);
   });
 
   it("dates the wait from the newest unverified event, not the oldest", async () => {
@@ -1788,10 +1891,11 @@ describe("an unverified refund", () => {
     });
     deps.prisma.order_events.findMany.mockResolvedValue([{ kind: "refund_unverified", seq: 1, at: new Date(Date.now() - 5 * HOUR) }]);
 
-    // The double answers the guard the way the database would: a write that matches
-    // on the plain note finds nothing on a row already carrying the marker.
-    deps.prisma.orders.updateMany.mockImplementation(async (arg: any) =>
-      arg?.where?.refundNote ? { count: 0 } : { count: 1 },
+    // The double answers the guard the way the database would. Row 4378 made the match an exclusion
+    // rather than an equality against the plain note, so what the database refuses to match is a row
+    // already carrying the escalated marker - and that is the row this case is about.
+    deps.prisma.orders.updateMany.mockImplementation(async () =>
+      order.refundNote === UNVERIFIED_REFUND_ESCALATED_NOTE ? { count: 0 } : { count: 1 },
     );
 
     const result = await settlePendingRefund(order, deps);

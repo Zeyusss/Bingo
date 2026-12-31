@@ -1162,13 +1162,62 @@ export const settlePendingRefund = async (
     const unverifiedSince =
       committedMs !== null && committedMs <= markedAtMs ? committedMs : markedAtMs;
     if (now - unverifiedSince < refundVerifyPatienceMs(orderTotalMinor(order.total))) return;
+    // THE MARKER IS THE ONLY NOTE THIS MATCHES ON, and it is the escalated one (row 4378). The match
+    // used to require the PLAIN sentence, which made the guard's population depend on a field three
+    // other writers own: `markUnverified` takes a note, and a caller that passes a truer sentence put
+    // a row in `unverified` that this equality could never see - so `count` was 0, the function
+    // returned, and the operator was never told. An equality that misses looks exactly like a row that
+    // was already escalated: no error, no log line, no count to notice.
+    //
+    // Matching everything EXCEPT the escalated sentence inverts that: the only rows this skips are the
+    // ones a previous pass already escalated, which is the dedupe the guard wants, and a row carrying
+    // any other sentence - the plain one or a caller's truer one - is escalated. Rows already annotated
+    // before this fix were invisible to the old match and are found by this one.
+    //
+    // The second arm is `isSet: false` and not `null`, and that is this repo's measured rule for this
+    // database (`optional-column-filters.spec.ts`, taken from a real mongod): a clause naming null does
+    // not match a document where the key was never written, and the NOT form does not either - only
+    // `isSet: false` does. `{ refundNote: null }` would have read as "the absent row is escalated" while
+    // matching nothing, which is the shape the optional-column guard exists to catch.
     const escalated = await db.orders.updateMany({
-      where: { id: order.id, refundStatus: 'unverified', refundNote: UNVERIFIED_REFUND_NOTE },
+      where: {
+        id: order.id,
+        refundStatus: 'unverified',
+        OR: [
+          { refundNote: { not: UNVERIFIED_REFUND_ESCALATED_NOTE } },
+          { refundNote: { isSet: false } },
+        ],
+      },
       data: { refundNote: UNVERIFIED_REFUND_ESCALATED_NOTE },
     });
     if (escalated.count !== 1) return;
+    // THE ROW'S OWN SENTENCE GOES INTO THE NOTICE, read before the write above replaces it (row 4378).
+    // The caller that passes a note is writing one of two facts - the money moved and our record of it
+    // failed, or the provider could not be read at all - and those send a person to opposite actions.
+    // The `refund_unverified` event carries `{ amountMinor }` and no text, so the note is the only
+    // record of which one happened: overwriting it with the marker without quoting it would trade
+    // silence for a wrong sentence, which on this path is worse. The same idiom as the day-old
+    // hand-over above: "The refund could not be confirmed for more than a day. ${order.refundNote}".
+    const rowNote =
+      typeof order.refundNote === 'string' && order.refundNote.trim() !== '' && order.refundNote !== UNVERIFIED_REFUND_NOTE
+        ? order.refundNote.trim()
+        : null;
+    const amountLabel =
+      owedMinor !== null && Number.isFinite(owedMinor) ? formatEgp(owedMinor / 100) : 'an amount this row cannot price';
+    const sweepsSince = String(Math.max(0, Math.round((now - unverifiedSince) / (30 * 60 * 1000))));
+    // THE LEAD CLAUSE AGREES WITH THE FACT THE ROW CARRIES, AND OUR WORDS ARE NOT THE ROW'S. A row
+    // escalated with a caller's note was READ and answered - the recording failed - so "the provider
+    // could not be read" is false on that path, and it is the wrong job for the person who acts on it:
+    // one asks the provider, the other fixes the record. The stored note is QUOTED and our instruction
+    // stands outside the quotation, because an operator has to be able to tell where the row's sentence
+    // ends - unquoted, ", so nothing may be settled by hand yet" reads as part of what the row says.
+    // The sweep count is on both paths: how long the row has been sitting matters most where the money
+    // moved and the recording failed.
+    const message = rowNote
+      ? `Order ${order.id} has a refund of ${amountLabel}, ${sweepsSince} sweeps since the last answer, and the row's own note says why it needs a person: "${rowNote}". Nothing may be settled by hand yet; the sweep keeps asking.`
+      : `Order ${order.id} has a refund of ${amountLabel} that the payment provider could not be read for, ${sweepsSince} sweeps since the last answer. The provider has not said whether the money went back, so nothing may be settled by hand yet; the sweep keeps asking.`;
     await notifyAdminRefundNeedsManual(
-      `Order ${order.id} has a refund of ${owedMinor !== null && Number.isFinite(owedMinor) ? formatEgp(owedMinor / 100) : 'an amount this row cannot price'} that the payment provider could not be read for, ${String(Math.max(0, Math.round((now - unverifiedSince) / (30 * 60 * 1000))))} sweeps since the last answer. The provider has not said whether the money went back, so nothing may be settled by hand yet; the sweep keeps asking.`,
+      message,
       // Not the manual-settling title: this escalation exists to stop a hand settlement on money
       // that may already have gone back, and an operator who reads only the list must not be told
       // to do the one thing this forbids.

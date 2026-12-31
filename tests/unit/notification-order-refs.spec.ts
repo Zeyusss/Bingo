@@ -389,7 +389,12 @@ describe("the register in the tree", () => {
     // than registered - the handler reads the whole order row, so its sentence prints the number
     // the buyer's own pages print instead of the hex id. A body that has the row in scope does not
     // belong in the register, which is what the register's own third case says.
-    expect(bodies.length).toBe(22);
+    //
+    // 23 with the refund escalation's notice (row 4378): a new body and a registered one, because it
+    // prints the order id for an OPERATOR to find the row with - it renders nothing a buyer reads -
+    // and it stays open until an operator surface prints the number instead. A body that names the
+    // order is what the count is for, whichever audience it serves.
+    expect(bodies.length).toBe(23);
     expect(bodies.filter((body: any) => body.resolved).length).toBe(15);
   });
 
