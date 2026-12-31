@@ -465,22 +465,34 @@ describe("the lost chargeback close, on a hand refund still held as a reservatio
           for (const key of Object.keys(project)) {
             if (project[key] && key !== "_id" && key in stored) kept[key] = stored[key];
           }
-          return [kept];
+          // The ledger rows the `$lookup` hangs off this order, in the encoding the raw path returns.
+          // They ride on the same reply now, so the figure cannot be assembled from two reads that
+          // saw different rows.
+          const joined =
+            String(ledgerRow.orderId) === String(live.id)
+              ? [
+                  {
+                    orderId: { $oid: String(ledgerRow.orderId) },
+                    entryType: ledgerRow.entryType,
+                    direction: ledgerRow.direction,
+                    amountMinor: ledgerRow.amountMinor,
+                    availableAt: ledgerRow.availableAt
+                      ? { $date: new Date(ledgerRow.availableAt).toISOString() }
+                      : null,
+                  },
+                ]
+              : [];
+          return [{ ...kept, rows: joined }];
         }),
       },
-      // The hold reads the ledger on the raw path, because `shopId` is an `@db.ObjectId` column
-      // that holds the plain string as well. The double answers that pipeline with the same row.
       ledger_entries: {
         findMany: jest.fn(async () => [ledgerRow]),
-        aggregateRaw: jest.fn(async () => [
-          {
-            orderId: { $oid: String(ledgerRow.orderId) },
-            entryType: ledgerRow.entryType,
-            direction: ledgerRow.direction,
-            amountMinor: ledgerRow.amountMinor,
-            availableAt: ledgerRow.availableAt ? { $date: new Date(ledgerRow.availableAt).toISOString() } : null,
-          },
-        ]),
+        // The hold's ledger rows arrive inside the orders reply through the `$lookup` now. A second
+        // raw read of the ledger is a throw, so it cannot come back as a figure quietly assembled
+        // from two replies.
+        aggregateRaw: jest.fn(async () => {
+          throw new Error("the hold reads once; the ledger rows arrive in the orders reply");
+        }),
       },
     };
 

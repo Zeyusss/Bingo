@@ -29,10 +29,25 @@ const clientOf = (
   rows: Array<Record<string, unknown>>,
 ) => ({
   orders: {
-    // The hold reads the shop's order ids through the raw pipeline first (both id types) and then
-    // the orders by id, so this answers both halves: without aggregateRaw the hold is zero and
-    // every case here would pass over nothing.
-    aggregateRaw: jest.fn(async () => orders.map((row) => ({ _id: { $oid: String(row.id) } }))),
+    // The hold reads the shop's orders through one raw pipeline, and the ledger rows arrive inside
+    // that reply through the `$lookup`: this answers one call, with the rows hanging off the order
+    // whose id the join reaches. Without aggregateRaw the hold is zero and every case here would
+    // pass over nothing.
+    aggregateRaw: jest.fn(async () =>
+      orders.map((row) => ({
+        _id: { $oid: String(row.id) },
+        rows: rows
+          .filter((ledgerRow) => String(ledgerRow.orderId) === String(row.id))
+          .map((ledgerRow) => ({
+            orderId: { $oid: String(ledgerRow.orderId) },
+            entryType: ledgerRow.entryType,
+            direction: ledgerRow.direction,
+            ...("amountMinor" in ledgerRow ? { amountMinor: ledgerRow.amountMinor } : {}),
+            availableAt:
+              ledgerRow.availableAt instanceof Date ? { $date: ledgerRow.availableAt.toISOString() } : null,
+          })),
+      })),
+    ),
     findMany: jest.fn(async ({ where }: any = {}) => {
       const ids = where?.id?.in;
       if (!Array.isArray(ids)) return orders;
@@ -41,19 +56,12 @@ const clientOf = (
   },
   ledger_entries: {
     findMany: jest.fn(async () => rows),
-    // The reserved-refund hold reads on the raw path, because `shopId` is an `@db.ObjectId`
-    // column that holds the plain string too. This answers the pipeline with the same rows the
-    // typed read would have seen, in the encoding the raw path returns - including a row whose
-    // amount is missing, which is the shape one case below is about.
-    aggregateRaw: jest.fn(async () =>
-      rows.map((row) => ({
-        orderId: { $oid: String(row.orderId) },
-        entryType: row.entryType,
-        direction: row.direction,
-        ...("amountMinor" in row ? { amountMinor: row.amountMinor } : {}),
-        availableAt: row.availableAt instanceof Date ? { $date: row.availableAt.toISOString() } : null,
-      })),
-    ),
+    // The hold reads once now, and its ledger rows arrive inside the orders reply through the
+    // `$lookup` - where a row whose amount is missing is still the shape one case below is about.
+    // A second raw read of the ledger is a throw here rather than a quiet second answer.
+    aggregateRaw: jest.fn(async () => {
+      throw new Error("the hold reads once; the ledger rows arrive in the orders reply");
+    }),
   },
 });
 

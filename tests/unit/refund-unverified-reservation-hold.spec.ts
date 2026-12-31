@@ -71,6 +71,20 @@ const rows = [
   },
 ];
 
+// The ledger rows the `$lookup` hangs off one order. These seeds hold one shop and one id form each,
+// so the join is modelled by its text arm: a row whose `orderId` reads as the order's own id arrives
+// with that order, and the hold reads it from the same reply rather than from a second one.
+const joinedRowsFor = (stored: Record<string, any>) =>
+  rows
+    .filter((row) => String(row.orderId) === String(stored._id?.$oid ?? stored._id ?? stored.id))
+    .map((row) => ({
+      orderId: { $oid: row.orderId },
+      entryType: row.entryType,
+      direction: row.direction,
+      amountMinor: row.amountMinor,
+      availableAt: row.availableAt ? { $date: row.availableAt.toISOString() } : null,
+    }));
+
 const clientFor = (refundStatus: string) => {
   const orders = [order(refundStatus)];
   return {
@@ -85,9 +99,10 @@ const clientFor = (refundStatus: string) => {
         const states = pipeline?.[0]?.$match?.refundStatus?.$in;
         return orders
           .filter((row) => (Array.isArray(states) ? states.includes(row.refundStatus) : true))
-          // The row through the projection it was given, with the `_id` the collection adds: the
-          // function reads these columns from this reply rather than re-reading the collection.
-          .map((row) => projectRow(row, pipeline ?? []));
+          // The row through the projection it was given, with the `_id` the collection adds and the
+          // ledger rows the `$lookup` hangs off it: the function reads all of it from this one reply
+          // rather than re-reading the collection.
+          .map((row) => ({ ...projectRow(row, pipeline ?? []), rows: joinedRowsFor(row) }));
       },
       findMany: async ({ where }: any) => {
         const ids = where?.id?.in;
@@ -100,28 +115,12 @@ const clientFor = (refundStatus: string) => {
         });
       },
     },
-    // The hold reads the rows on the raw path, because `shopId` is an `@db.ObjectId` column that
-    // holds the plain string as well and a typed filter can only match one of the two forms.
-    // This double answers the pipeline it is given rather than the call the test imagined: the
-    // match is applied to the same rows the typed read would have seen.
+    // The hold reads once now: the ledger rows arrive inside the orders reply through the `$lookup`.
+    // A second raw read of the ledger is a throw here, so it cannot come back as a figure nobody
+    // noticed was assembled from two replies that could drift apart.
     ledger_entries: {
-      aggregateRaw: async ({ pipeline }: any) => {
-        const match = pipeline?.[0]?.$match ?? {};
-        return rows
-          .filter((row) => {
-            const shopMatch = match.shopId?.$in ?? [];
-            if (shopMatch.length > 0 && !shopMatch.some((form: any) => (form?.$oid ?? form) === row.shopId)) return false;
-            const orderMatch = match.orderId?.$in ?? [];
-            if (orderMatch.length > 0 && !orderMatch.some((form: any) => (form?.$oid ?? form) === row.orderId)) return false;
-            return true;
-          })
-          .map((row) => ({
-            orderId: { $oid: row.orderId },
-            entryType: row.entryType,
-            direction: row.direction,
-            amountMinor: row.amountMinor,
-            availableAt: row.availableAt ? { $date: row.availableAt.toISOString() } : null,
-          }));
+      aggregateRaw: async () => {
+        throw new Error("the hold reads once; the ledger rows arrive in the orders reply");
       },
     },
   };
@@ -170,19 +169,18 @@ describe("the hold, when the shop's rows hold the other id form", () => {
   it("counts the rows a typed read would miss, and holds the seller's share", async () => {
     const client = {
       orders: {
-        // The order ids now come from the raw pipeline, which is the whole point of this case: the
-        // typed read below it is handed those ids rather than the shop column.
-        // The row itself, because the pipeline now projects the columns and the hold reads them from
-        // this reply: an id alone would be a reply the client no longer makes.
-        aggregateRaw: async () => [order("pending")],
+        // The order comes from the one raw pipeline, with its ledger rows joined into the same reply:
+        // the point of this case is that the shop column holds the other form, and the row still
+        // arrives. A typed read below it is handed those ids rather than the shop column.
+        aggregateRaw: async () => [{ ...order("pending"), rows: joinedRowsFor(order("pending")) }],
         findMany: async () => [order("pending")],
       },
       ledger_entries: {
         // What the database answers a typed read whose filter was cast to the other type.
         findMany: async () => [],
-        aggregateRaw: async () => [
-          { orderId: { $oid: ORDER }, entryType: SELLER_ENTRY.earning, direction: "credit", amountMinor: 45000, availableAt: { $date: MATURED.toISOString() } },
-        ],
+        aggregateRaw: async () => {
+          throw new Error("the hold reads once; the ledger rows arrive in the orders reply");
+        },
       },
     };
 

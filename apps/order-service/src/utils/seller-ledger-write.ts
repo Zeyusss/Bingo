@@ -1336,21 +1336,31 @@ export const reservedRefundHoldMinorForShop = async (
   shopId: string,
   client: any = prisma,
 ): Promise<number> => {
-  // Both types on the shop as well, and for the same reason the ledger read below does it on
-  // its own column: `orders.shopId` is `@db.ObjectId` and live rows hold the plain string too.
-  // For one shop in the scratch database that is 40 refund-ish orders split 34 objectId-typed
-  // and 6 string-typed, so a typed read here sees one half of the shop - and since the ledger
-  // read below it is now correct over whatever orders this returns, the hold is computed
-  // correctly over the wrong population. Prisma cannot express `$in: [{ $oid }, string]`
-  // against an `@db.ObjectId` field, so the match is the raw pipeline `orderIdEitherType`
-  // builds, the idiom this service already uses on order_cases, order_events and the ledger
-  // rows below.
+  // One read for both halves of the figure. This used to be two raw aggregations: the shop's
+  // refund-populated orders, then their ledger rows, with the second match built in JavaScript from
+  // the ids the first one returned. Two reads on a money path are two chances to disagree - the
+  // second match was a list of ids assembled between the two replies, so the two reads could see
+  // different rows - and the server can run both matches itself, per order, in one pipeline.
   //
-  // The ids only. The orders themselves are then read through the typed select above, so this
-  // function keeps one projection list: a raw `$project` of ORDER_LEDGER_SELECT would be a
-  // second copy of it, and the comment on that list says why a column missing from it is the
-  // one direction that must never happen.
-  const rawOrderIds = await client.orders.aggregateRaw({
+  // Both types on both shop columns, and for the same reason: `orders.shopId` and
+  // `ledger_entries.shopId` are `@db.ObjectId` and live rows hold the plain string too. For one shop
+  // in the scratch database that is 40 refund-ish orders split 34 objectId-typed and 6 string-typed,
+  // so a typed read sees one half of the shop - and the hold is then computed correctly over the
+  // wrong population. Prisma cannot express `$in: [{ $oid }, string]` against an `@db.ObjectId`
+  // field, so both matches are the raw form `orderIdEitherType` builds, the idiom this service
+  // already uses on order_cases and order_events.
+  //
+  // The order's columns come from one list: the outer `$project` is `orderLedgerProjection()`,
+  // derived from ORDER_LEDGER_SELECT, so a column added to that list reaches the raw read without a
+  // second edit - the one direction that must never be missed. The ledger rows project the five
+  // fields the hold reads and nothing else.
+  //
+  // The join key is the order's own `_id`, matched against both forms a ledger row's `orderId` holds:
+  // the value itself, and its text form. Both arms are needed whichever way the order is keyed,
+  // because the read this replaces matched every id in both forms unconditionally - a row stored the
+  // other way from its order is the same two-form problem one level down, and the one a typed re-read
+  // lost (row 3396).
+  const rawOrders = await client.orders.aggregateRaw({
     pipeline: [
       {
         $match: {
@@ -1358,71 +1368,74 @@ export const reservedRefundHoldMinorForShop = async (
           refundStatus: { $in: [...RESERVATION_REFUND_STATES] },
         },
       },
-      // The columns the typed read used to fetch, derived from the one list that names them.
       { $project: orderLedgerProjection() },
+      {
+        $lookup: {
+          from: "ledger_entries",
+          let: { orderKey: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                account: SELLER_LEDGER_ACCOUNT,
+                shopId: orderIdEitherType(shopId),
+              },
+            },
+            {
+              $match: {
+                $expr: {
+                  $or: [
+                    // The row's `orderId` stored the same way the order's `_id` is.
+                    { $eq: ["$orderId", "$$orderKey"] },
+                    // The row's `orderId` stored the other way. The read this replaces matched every
+                    // id in both forms unconditionally, so a ledger row written as an ObjectId under
+                    // a string-keyed order - and the mirror - was reached; matching only the order's
+                    // own form would drop exactly the rows row 3396 is about. `$ifNull` because the
+                    // column is nullable: a withdrawal's debit belongs to no order, and `$toString`
+                    // of a missing value must answer "no match" rather than fail the read.
+                    {
+                      $eq: [
+                        { $toString: { $ifNull: ["$orderId", ""] } },
+                        { $toString: "$$orderKey" },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+            {
+              $project: {
+                orderId: 1,
+                entryType: 1,
+                direction: 1,
+                amountMinor: 1,
+                availableAt: 1,
+              },
+            },
+          ],
+          as: "rows",
+        },
+      },
     ],
   });
-  if (!Array.isArray(rawOrderIds)) {
+  if (!Array.isArray(rawOrders)) {
     throw new Error(`orders for shop ${shopId}: the database reply was not a list of rows`);
   }
-  // The rows come out of the reply the pipeline already made. Reading the collection a second time
-  // through a typed `findMany` cast the ids to ObjectId and dropped every row whose `_id` is stored as
-  // a plain string - found by the raw read, lost by the typed one, which is row 3396.
   // `orders.id` is `@map("_id")`, so a stored document carries `_id` and no `id`, and an inclusion
   // projection hands `_id` back by default. Renamed here, the way `order-case-rows.ts` does it, so
   // the rows below are `OrderForLedger` and not a second shape of order.
-  const orders = (rawOrderIds as any[])
+  const orders = (rawOrders as any[])
     .map((row) => {
       const parsed = parseMongoValue(row) as Record<string, any>;
       if (parsed && parsed._id !== undefined && parsed.id === undefined) parsed.id = parsed._id;
       return parsed;
     })
-    .filter((row) => String(row?.id ?? "")) as OrderForLedger[];
+    .filter((row) => String(row?.id ?? "")) as Array<Record<string, any>>;
   if (orders.length === 0) return 0;
 
-  // Both types, because `ledger_entries.shopId` is `@db.ObjectId` and live rows hold the plain
-  // string as well. A typed read casts the value to an ObjectId and answers "no rows" for the
-  // other form, which on this read does not make a guard stricter - it makes it permissive: the
-  // hold counts nothing, `recordedNet` is zero, the matured-net guard fires, and the seller's
-  // available figure reads as money nobody has reserved against a refund. Two orders in the
-  // scratch database have exactly that shape - a string `shopId` with ObjectId ledger rows,
-  // a matured earning of 7,200 among them - and the hold was blind to both.
-  //
-  // The match is the raw pipeline `orderIdEitherType` builds, which is the idiom this service
-  // already uses for the same two-type problem on order_cases and order_events: Prisma cannot
-  // express `$in: [{ $oid }, string]` against an `@db.ObjectId` field.
-  const rawRows = await client.ledger_entries.aggregateRaw({
-    pipeline: [
-      {
-        $match: {
-          account: SELLER_LEDGER_ACCOUNT,
-          shopId: orderIdEitherType(shopId),
-          orderId: { $in: orders.flatMap((order) => [{ $oid: String(order.id) }, String(order.id)]) },
-        },
-      },
-      { $project: { orderId: 1, entryType: 1, direction: 1, amountMinor: 1, availableAt: 1 } },
-    ],
-  });
-  if (!Array.isArray(rawRows)) {
-    throw new Error(`ledger rows for shop ${shopId}: the database reply was not a list of rows`);
-  }
-  const rows = (rawRows as any[]).map((row) => {
-    const decoded = parseMongoValue(row) as Record<string, any>;
-    return {
-      orderId: String(decoded.orderId ?? ""),
-      entryType: String(decoded.entryType ?? ""),
-      direction: String(decoded.direction ?? ""),
-      // The same reader the typed path used, so a row whose amount was never read still refuses
-      // here rather than counting as zero. That refusal is pinned by seller-held-netting.spec.ts,
-      // and a raw read is exactly where a missing column would otherwise become 0.
-      amountMinor: rowAmountMinor(decoded.amountMinor, "reservedRefundHoldMinorForShop"),
-      availableAt: (decoded.availableAt ?? null) as Date | null,
-    };
-  });
-
   const now = Date.now();
-  return orders.reduce((sum, order) => {
-    const mine = rows.filter((row) => String(row.orderId) === String(order.id));
+  return orders.reduce((sum, stored) => {
+    const order = stored as OrderForLedger;
+    const mine = ledgerRowsOf(stored, shopId);
     // What this order has already put in the wallet, which is what a reversal could take
     // back: its earning credits once their release has matured, less the reversals it
     // already carries. A credit still waiting for its release is not available money and
@@ -1452,6 +1465,41 @@ export const reservedRefundHoldMinorForShop = async (
     );
     return sum + (reversal ? reversal.amountMinor : 0);
   }, 0);
+};
+
+/**
+ * The ledger rows a `$lookup` hung off one order, decoded.
+ *
+ * A raw read is exactly where a missing column would otherwise become 0, so the amount goes through
+ * the same reader the typed path used: `rowAmountMinor` refuses a row whose amount was never read
+ * rather than counting it as zero, and `seller-held-netting.spec.ts` pins that refusal. A reply whose
+ * `rows` is not a list is a reply this function cannot read, which is a throw and not an empty hold -
+ * an empty hold is a figure a payout decision would spend.
+ */
+const ledgerRowsOf = (
+  stored: Record<string, any>,
+  shopId: string,
+): Array<{
+  orderId: string;
+  entryType: string;
+  direction: string;
+  amountMinor: number;
+  availableAt: Date | null;
+}> => {
+  const raw = stored?.rows;
+  if (!Array.isArray(raw)) {
+    throw new Error(`ledger rows for shop ${shopId}: the database reply was not a list of rows`);
+  }
+  return raw.map((row) => {
+    const decoded = parseMongoValue(row) as Record<string, any>;
+    return {
+      orderId: String(decoded.orderId ?? ""),
+      entryType: String(decoded.entryType ?? ""),
+      direction: String(decoded.direction ?? ""),
+      amountMinor: rowAmountMinor(decoded.amountMinor, "reservedRefundHoldMinorForShop"),
+      availableAt: (decoded.availableAt ?? null) as Date | null,
+    };
+  });
 };
 
 /**
