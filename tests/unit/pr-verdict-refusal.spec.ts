@@ -1133,3 +1133,49 @@ describe("the verdict gate and a mark in the signer's name", () => {
     expect(result.stdout).toContain("2 distinct reviewer(s) signed");
   });
 });
+
+// Row 4363. The normalised key that ships with #3113 has one edge that fails closed and one that is a
+// HOLE. The closed-failing one is a real assertion and it lives here: two lanes that meant to be two are
+// refused as one, which costs a round trip and never a false admission.
+describe("the verdict gate and the dedupe key's closed-failing edge", () => {
+  it("reads a parenthetical as a note, so a lane written with one is the same lane", () => {
+    // The safe direction: one key, so two lines are one signature and the cut is refused rather than
+    // forged. A parenthetical is a note about the line, not part of the name. Asserted by the count the
+    // gate prints, not by "the keys differ" - a comparison alone would stay green if the fold inverted.
+    const { dir } = repo();
+    const head = git(dir, ["rev-parse", "HEAD"]);
+    const result = runGate(
+      dir,
+      `Reviewed-by: money lane (second), head ${head}\n` + `Reviewed-by: money lane, head ${head}\n`,
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("fewer signatures than this cut requires");
+  });
+});
+
+// Row 4363, and this one is a HOLE rather than an accepted edge. `reviewer 2` and `reviewer2` are one
+// person written two ways, and the key reads them as two - so two spellings of one person satisfy a cut
+// that requires two signatures.
+//
+// This case pins the hole as it is today, and it says so: the admission is asserted, not the fix. It was
+// first written the other way round - as the behaviour we want, marked so it self-closes when the fold
+// lands - and that instrument was wrong, measurably: with the assertion broken to expect a status of 99
+// it stayed green, and with the gate pointed at a directory that does not exist it stayed green too. Any
+// failure at all read as "the hole is still open", so it could not tell the hole from a broken case.
+//
+// So: flip this case when the fold lands. The day `reviewer 2` and `reviewer2` are one key, the count
+// below drops to one signature and this reds - which is the signal, and a broken fixture reds it too.
+it("row 4363 hole: `reviewer 2` and `reviewer2` are admitted as two signatures, and must not be", () => {
+  const { dir } = repo();
+  const head = git(dir, ["rev-parse", "HEAD"]);
+  const result = runGate(
+    dir,
+    `Reviewed-by: reviewer 2, head ${head}\n` + `Reviewed-by: reviewer2, head ${head}\n`,
+  );
+
+  // Today's admission, pinned. When the fold lands this becomes status 1 and "fewer signatures than
+  // this cut requires", and the comment above comes out with it.
+  expect(result.status).toBe(0);
+  expect(result.stdout).toContain("2 distinct reviewer(s) signed");
+});
