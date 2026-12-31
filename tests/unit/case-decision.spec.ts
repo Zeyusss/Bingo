@@ -2717,6 +2717,102 @@ describe("a refunding decision refuses money that already moved outside the case
     expect(String(released[0].idempotencyKey)).toContain(":released:lost");
   });
 
+  it("refuses a lost-chargeback close while the provider may still be holding the refund", async () => {
+    // The row the settle sweep leaves when it could not read the provider: `unverified`. That is a
+    // reservation state, and it is not one of the statuses the gate above refuses - so before this
+    // arm the case could close on the loss, null the status, and let the refund the provider was
+    // already holding settle afterwards. That settlement writes "refunded" on a row whose status the
+    // close cleared, and the ledger's reversal is priced against the whole earning: one payment, two
+    // debits, and the buyer paid twice as well. The reconciliation close asks the provider before it
+    // records a loss; this route records the same loss, so it asks the same question in the same words.
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, decisionAmountMinor: 80_00 });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_live_refund",
+      total: 800,
+      refundedMinor: 80_00,
+      refundStatus: "unverified",
+      chargebackLostAt: new Date("2026-12-09T10:00:00Z"),
+      chargebackLostMinor: 80_00,
+    });
+    mockStripeRefundList.mockResolvedValueOnce({
+      data: [{ id: "re_live", status: "pending", amount: 80000 }],
+    });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "provider_refund_unsettled" });
+    expect(String(result.message)).toContain("still in flight at the payment provider");
+    // Nothing was decided and nothing moved: the refusal is before the transaction.
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+    expect(prisma.__tx.order_cases.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses the same close when the provider has already refunded it, and says the buyer has it twice", async () => {
+    // The same state after the fact. The sentence is the reconciliation close's, because it is the
+    // same situation and two vocabularies for one situation is how a person learns the wrong lesson
+    // on one of the two screens.
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, decisionAmountMinor: 80_00 });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_settled_refund",
+      total: 800,
+      refundedMinor: 80_00,
+      refundStatus: "unverified",
+      chargebackLostAt: new Date("2026-12-09T10:00:00Z"),
+      chargebackLostMinor: 80_00,
+    });
+    mockStripeRefundList.mockResolvedValueOnce({
+      data: [{ id: "re_settled", status: "succeeded", amount: 80000 }],
+    });
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: false, code: 409, reason: "provider_refund_unsettled" });
+    expect(String(result.message)).toContain("the buyer has the money twice");
+    expect(prisma.__tx.order_cases.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("closes a hand reservation on a lost chargeback even when the provider cannot be read", async () => {
+    // The state the arm above is deliberately scoped away from: `manual_pending` is the reservation
+    // this lane writes, and the money never left this platform, so the provider has nothing to say
+    // about it. Asking there would refuse a close over a question with no answer to give - which is
+    // what an unscoped arm did, and this case is what holds the scope.
+    prisma.order_cases.findUnique.mockResolvedValue({ ...openCase, decisionAmountMinor: 80_00 });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      paymentMethod: "Credit Card",
+      paymentIntentId: "pi_hand_refund",
+      total: 800,
+      refundedMinor: 80_00,
+      refundStatus: "manual_pending",
+      chargebackLostAt: new Date("2026-12-09T10:00:00Z"),
+      chargebackLostMinor: 80_00,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 80_00,
+      refundStatus: "manual_pending",
+      chargebackLostAt: new Date("2026-12-09T10:00:00Z"),
+      chargebackLostMinor: 80_00,
+      stateVersion: 0,
+    });
+    prisma.__tx.orders.updateMany.mockResolvedValue({ count: 1 });
+    // Unreadable, not absent: the arm this row must not reach.
+    mockStripeRefundList.mockRejectedValue(
+      Object.assign(new Error("rate limited"), { type: "StripeRateLimitError" }),
+    );
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+
+    expect(result).toMatchObject({ ok: true });
+    const release = prisma.__tx.orders.updateMany.mock.calls
+      .map(([arg]: any) => arg)
+      .find((arg: any) => "refundedMinor" in (arg?.data ?? {}) && arg.data.refundedMinor === 0);
+    expect(release).toBeTruthy();
+  });
+
   it("refuses when a refund on the order's payment could not be attributed to an order", async () => {
     // A partial refund at the provider on a payment covering several orders moves
     // money without saying whose. Deciding a refund on top would pay twice.

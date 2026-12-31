@@ -318,6 +318,33 @@ export const earningEntryFor = (
  *                       money the buyer got back. A count of the movements already
  *                       written only ever grows.
  */
+/**
+ * What the ledger's own rows say the seller still nets for one order: the credits, less every debit
+ * the order carries.
+ *
+ * The reversal is priced as the difference between this and what the order is worth now, so this
+ * figure has to be the net of everything that has already been taken - and it was not. It counted
+ * the earning and the refunds and left the bank's own debit out, so an order the bank had taken the
+ * money back on still read as fully earned, and the reversal a later settled refund wrote took the
+ * earning a second time: one payment, two debits, and a seller at minus their own sale.
+ *
+ * A won dispute is handed back here rather than at each caller: the credit the bank's reversal wrote
+ * is money the seller has again, and leaving it out would size the next reversal against a debt the
+ * bank has already repaid. Floored at zero because a win can never exceed the debit it answers.
+ *
+ * One function, because two callers subtract it - the reversal's price and the "what could not be
+ * written" diagnostic beside it - and a second spelling is how they come apart.
+ */
+export const recordedNetOf = (totals: {
+  credited: number;
+  reversed: number;
+  chargedBack: number;
+  chargebackReversed: number;
+}): number =>
+  totals.credited -
+  totals.reversed -
+  Math.max(0, totals.chargedBack - totals.chargebackReversed);
+
 export const reversalEntryFor = (
   order: OrderForLedger,
   recordedNetMinor: number,

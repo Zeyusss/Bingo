@@ -303,6 +303,36 @@ export const chargebackLossRecordedWhere = () => ({
 export const CHARGEBACK_LOSS_NO_REFUND_NOTE =
   "No refund is owed: this payment was already returned to the buyer when the chargeback was lost.";
 
+/**
+ * Why a lost chargeback may not be recorded while the provider could still be holding a refund.
+ *
+ * Two routes record the same loss - the reconciliation close, and a case decided on a chargeback
+ * the shop lost - and the fact that decides whether it is safe is the provider's, not the order's
+ * status word. The sentences live here so both routes answer one situation in one vocabulary
+ * instead of two that drift, which is the same reason `handPayoutBlockedByDispute` sits beside them.
+ *
+ * `inflight` is the one that costs money. The case route nulls the order's refund status when it
+ * closes on the loss, and a null status is not in `REFUND_SETTLED_ELSEWHERE`, so a refund the
+ * provider was already holding settles afterwards, writes `refunded`, and the ledger's reversal is
+ * priced against the whole earning - on top of the chargeback debit the close already wrote. One
+ * payment, two debits, and the buyer paid twice as well. `succeeded` is the same state after the
+ * fact, and `unknown` is a read that cannot say which it is.
+ *
+ * Null means "none": nothing is live at the provider, so the loss is the whole story and the caller
+ * carries on. A state this function does not know answers the `unknown` sentence rather than null,
+ * because the safe direction is to refuse a loss that may be wrong, not to write one off.
+ */
+export const lostChargebackProviderRefusal = (state: string): string | null => {
+  if (state === "inflight") {
+    return "A refund on this order is still in flight at the payment provider, so recording the loss now would write it off over money that may still reach the buyer. Nothing was changed. Let the refund settle, then record what the bank took.";
+  }
+  if (state === "succeeded") {
+    return "The payment provider shows this order's payment refunded and the bank has taken it back too, so the buyer has the money twice. Recording this as a lost chargeback would close the row over money that has to be recovered, not written off. Nothing was changed: the refund has to be recovered first.";
+  }
+  if (state === "none") return null;
+  return "The payment provider could not be read, so whether this order's pending refund is still live cannot be checked, and that is what decides whether the loss is the whole story. Nothing was changed. Try again, or check the refund in the provider first.";
+};
+
 export const handPayoutBlockedByDispute = (order: {
   needsReconciliationAt?: Date | string | null;
   // Read so the sentence can name the control that will actually take the row. The close below

@@ -15,7 +15,7 @@ import { writeAuditLog } from "@packages/libs/audit/audit-log";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { releaseExcessUnits } from "../../utils/stock-reservation";
 import { appendRefundSettledIn } from "../../utils/order-refund-record";
-import { chargebackLossIdsOf, chargebackLossIdsToName } from "@packages/utils/reconciliation-chargeback";
+import { chargebackLossIdsOf, chargebackLossIdsToName, lostChargebackProviderRefusal } from "@packages/utils/reconciliation-chargeback";
 import { recomputeChargebackLoss } from "../../utils/chargeback-loss-rollup";
 import {
   describeShortfalls,
@@ -904,27 +904,11 @@ export const closeLostChargeback = async (
         paymentIntentId: order.paymentIntentId ?? null,
         total: Number(order.total ?? 0),
       });
-      if (providerState === "inflight") {
-        return sendApiError(
-          res,
-          409,
-          "A refund on this order is still in flight at the payment provider, so recording the loss now would write it off over money that may still reach the buyer. Nothing was changed. Let the refund settle, then record what the bank took.",
-        );
-      }
-      if (providerState === "succeeded") {
-        return sendApiError(
-          res,
-          409,
-          "The payment provider shows this order's payment refunded and the bank has taken it back too, so the buyer has the money twice. Recording this as a lost chargeback would close the row over money that has to be recovered, not written off. Nothing was changed: the refund has to be recovered first.",
-        );
-      }
-      if (providerState === "unknown") {
-        return sendApiError(
-          res,
-          409,
-          "The payment provider could not be read, so whether this order's pending refund is still live cannot be checked, and that is what decides whether the loss is the whole story. Nothing was changed. Try again, or check the refund in the provider first.",
-        );
-      }
+      // The three refusals come from the shared module, because the case route records this same
+      // loss and has to refuse the same three states in the same words (case-decision.ts, the
+      // lost-chargeback arm). One situation, one vocabulary.
+      const providerRefusal = lostChargebackProviderRefusal(providerState);
+      if (providerRefusal) return sendApiError(res, 409, providerRefusal);
       // "none": nothing is live and nothing was ever paid. The refund is not owed -
       // the bank already returned the buyer's money - so the queued one is cancelled
       // here rather than left asking a person to send it.

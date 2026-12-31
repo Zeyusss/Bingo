@@ -44,6 +44,7 @@ import {
   legacyChargebackWonKeyOf,
   ledgerDirectionOf,
   reversalEntryFor,
+  recordedNetOf,
   rowAmountMinor,
   sellerEarningMinorOf,
   type OrderForLedger,
@@ -627,35 +628,6 @@ export const syncSellerLedgerForOrder = async (
   // is how a second hand-settled refund on one order lost its debit while the key was the
   // constant "case-settled". So an event id has to identify the movement, not the kind of
   // movement.
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const rows = await recordedRowsOf();
-    const totals = totalsOf(rows);
-    if (totals.credited <= 0) break;
-    const reversal = reversalEntryFor(settledViewOf(order), totals.credited - totals.reversed, {
-      reversalSeq: totals.reversals + 1,
-      refundEventId: options.refundEventId,
-    });
-    if (!reversal) break;
-    const outcome = await writePlanned(shopId, order.id, reversal, client);
-    if (outcome === "written") {
-      written.push(reversal.idempotencyKey);
-      break;
-    }
-    // "already" means another run took this number first. The next pass re-reads
-    // what it wrote; if its row already covers the money owed, nothing is left to
-    // write and the loop ends with no second debit.
-  }
-
-  // Whatever is still owed after the attempts is a movement this run could not
-  // write: named with the key and the amount so it can be repaired by hand.
-  const afterTotals = totalsOf(await recordedRowsOf());
-  const stillOwed =
-    afterTotals.credited - afterTotals.reversed - (sellerEarningMinorOf(settledViewOf(order)) ?? 0);
-  const dropped =
-    afterTotals.credited > 0 && stillOwed > 0
-      ? `reversal of ${stillOwed} minor units on order ${order.id} could not be written` +
-        `${options.refundEventId ? ` under order:${order.id}:reversal:${options.refundEventId}` : ""}`
-      : null;
 
   // A chargeback is not a refund and is written whether or not the order ever
   // earned: if the bank takes money the platform collected before delivery, the
@@ -972,6 +944,47 @@ export const syncSellerLedgerForOrder = async (
       }
     }
   }
+
+  // The reversal is priced HERE, after this sync's chargeback movements, and the position is the
+  // point. The net it is measured from is the credits less the bank's debits, and a won dispute is
+  // a credit: priced before the chargeback block, a win this same sync writes was missing from the
+  // net, so the reversal read as owed against a wallet that was about to hold more than it showed.
+  // That is the safe direction of the same error the netting fixed - the seller under-reversed for
+  // one pass and the next sweep corrected it - but a money figure that is right only after a second
+  // pass is a figure two screens can disagree about. After the movements, the net is the one the
+  // wallet will hold when this commit lands.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const rows = await recordedRowsOf();
+    const totals = totalsOf(rows);
+    if (totals.credited <= 0) break;
+    // The net of every debit the order already carries, the bank's included: a chargeback debit is
+    // not a refund, so it is not in `totals.reversed`, and pricing the reversal off the credits alone
+    // wrote a second debit for money the bank had already taken.
+    const reversal = reversalEntryFor(settledViewOf(order), recordedNetOf(totals), {
+      reversalSeq: totals.reversals + 1,
+      refundEventId: options.refundEventId,
+    });
+    if (!reversal) break;
+    const outcome = await writePlanned(shopId, order.id, reversal, client);
+    if (outcome === "written") {
+      written.push(reversal.idempotencyKey);
+      break;
+    }
+    // "already" means another run took this number first. The next pass re-reads
+    // what it wrote; if its row already covers the money owed, nothing is left to
+    // write and the loop ends with no second debit.
+  }
+
+  // Whatever is still owed after the attempts is a movement this run could not
+  // write: named with the key and the amount so it can be repaired by hand.
+  const afterTotals = totalsOf(await recordedRowsOf());
+  const stillOwed =
+    recordedNetOf(afterTotals) - (sellerEarningMinorOf(settledViewOf(order)) ?? 0);
+  const dropped =
+    afterTotals.credited > 0 && stillOwed > 0
+      ? `reversal of ${stillOwed} minor units on order ${order.id} could not be written` +
+        `${options.refundEventId ? ` under order:${order.id}:reversal:${options.refundEventId}` : ""}`
+      : null;
 
   // A loss this wallet never held, recorded where a person can read it.
   //

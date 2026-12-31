@@ -17,7 +17,12 @@
  *     tests/integration/lost-chargeback-close-rolls-back-the-dispute-row.spec.ts
  */
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
-  refundStateAtProvider: jest.fn(async () => ({ state: "none", refundIds: [] })),
+  // A bare state string, which is what `refundStateAtProvider` answers - `refundAtProvider` is the
+  // wrapper that carries the provider's refund ids. The object shape this stub used to answer
+  // matched none of the three strings the close compares against, so the close fell through to the
+  // "nothing is live" arm without the stub ever standing in for the function it replaces; the arm
+  // that treats an unreadable answer as "cannot tell" is what made the shape matter.
+  refundStateAtProvider: jest.fn(async () => "none"),
   // The record has not caught up with the bank: the dispute row below says "open" and the provider
   // says the bank kept the money, which is the one arm that writes the dispute record.
   disputeStateAtProvider: jest.fn(async () => "lost"),

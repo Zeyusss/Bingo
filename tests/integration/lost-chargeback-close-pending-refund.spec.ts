@@ -16,7 +16,14 @@
  *   MONGO_TEST_URL='mongodb://localhost:27017/bingo_test?replicaSet=rs0&directConnection=true' npm run test:integration
  */
 jest.mock("../../apps/order-service/src/utils/processRefund", () => ({
-  refundStateAtProvider: jest.fn(async () => ({ state: "none", refundIds: [] })),
+  // `refundStateAtProvider` answers a bare state string - it is `refundAtProvider` that wraps one
+  // with the provider's refund ids - and this stub used to answer the wrapper's shape. Nothing
+  // noticed while the close compared the answer with `===` against three strings: an object matched
+  // none of them and the close fell through to the "nothing is live" arm, which is what this file
+  // wants, so the case was green without the arm it names ever being read. The refusal that now
+  // treats an unreadable answer as "cannot tell" is what made the shape matter, so the stub answers
+  // what the function answers.
+  refundStateAtProvider: jest.fn(async () => "none"),
 }));
 
 process.env.DATABASE_URL = process.env.MONGO_TEST_URL;

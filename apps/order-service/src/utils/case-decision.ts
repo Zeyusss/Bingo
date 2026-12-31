@@ -22,7 +22,7 @@ import {
   caseChargebackRefundReference,
 } from "@packages/utils/case-refund-close-reason";
 import { LEDGER_DIRECTION } from "@packages/utils/seller-ledger";
-import { handPayoutBlockedByDispute } from "@packages/utils/reconciliation-chargeback";
+import { handPayoutBlockedByDispute, lostChargebackProviderRefusal } from "@packages/utils/reconciliation-chargeback";
 import { refundCapThisCancelQueues } from "./order-cancel";
 import { caseHandRefundPrice, refundOwedReading } from "@packages/utils/order-status";
 import {
@@ -2345,6 +2345,47 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           message:
             "The bank has taken this payment back through a chargeback and the payment provider has already refunded this order, so the buyer has the money twice. Nothing was sent: the refund has to be recovered first.",
         };
+      }
+      // The provider is the fact the status word is not - and `unverified` is the only state here
+      // where it can differ from what the row says. It is the status the settle sweep writes when it
+      // could not read the provider, so a refund may be live at the provider while the row says
+      // nothing about it. Closing the case on the loss nulls that status, and a null status is not
+      // in `REFUND_SETTLED_ELSEWHERE`, so the refund settles afterwards, the webhook writes
+      // "refunded", and the ledger's reversal is priced against the whole earning on top of the
+      // chargeback debit this close wrote: one payment, two debits, and the buyer paid twice as well.
+      //
+      // Scoped to that state on purpose, and the other states are why. `pending` and `manual` are
+      // refused above in their own words; `manual_pending` is deliberately allowed through, because
+      // it is the reservation this lane writes and the money never left this platform - the provider
+      // has nothing to say about a hand payout nobody sent, so asking it there would refuse a close
+      // over a question that has no answer to give. A row with no status at all has no refund
+      // recorded, so nothing can be live either.
+      //
+      // The reconciliation close asks the same question and refuses these three states in these
+      // words (packages/utils/reconciliation-chargeback.ts): the two routes record the same loss.
+      if (order.paymentIntentId && state === "unverified") {
+        let providerState = "unknown";
+        try {
+          // Required here rather than imported at the top: processRefund builds a Stripe client at
+          // module load, and a deployment with no card key must still be able to load this module.
+          // The same shape the hand-payout settle above uses.
+          // eslint-disable-next-line @typescript-eslint/no-var-requires
+          const { refundAtProvider } = require("./processRefund") as typeof import("./processRefund");
+          const reading = await refundAtProvider({
+            id: order.id,
+            paymentMethod: order.paymentMethod ?? null,
+            paymentIntentId: order.paymentIntentId,
+            total: order.total ?? 0,
+          });
+          providerState = reading.state;
+        } catch {
+          providerState = "unknown";
+        }
+        const providerRefusal = lostChargebackProviderRefusal(providerState);
+        if (providerRefusal) {
+          await release();
+          return { ok: false, code: 409, reason: "provider_refund_unsettled", message: providerRefusal };
+        }
       }
       lostChargeback = true;
     }

@@ -61,8 +61,8 @@
       "reason": "Count 11 -> 12 on 21 Dec for the no-intent arm (row 1301): an order that carries no payment intent is refused in its own sentence rather than with the never-taken one, which reported what a provider was never asked. The eleven that were here are unchanged. admin decision and reconciliation sentences; the reader is an operator"
     },
     "apps/order-service/src/controllers/order/reconciliation.ts::closeLostChargeback::phrase": {
-      "count": 9,
-      "reason": "admin decision and reconciliation sentences; the reader is an operator, and the close now refuses a loss smaller than the refund the order still owes (row 3449) instead of cancelling the whole queued refund - one refusal more, for the same reader"
+      "count": 6,
+      "reason": "admin decision and reconciliation sentences; the reader is an operator, and the close now refuses a loss smaller than the refund the order still owes (row 3449) instead of cancelling the whole queued refund - one refusal more, for the same reader. Count 9 -> 6 in the double-net cut: the three provider sentences (a refund still in flight, a provider that has already refunded the order, and a provider that could not be read) moved into packages/utils/reconciliation-chargeback.ts::lostChargebackProviderRefusal, because a case decided on a lost chargeback records the same loss and refuses the same three states, and two routes answering one situation in two vocabularies is how a person learns the wrong lesson on one of the two screens. The six that remain here are unchanged."
     },
     "apps/order-service/src/controllers/order/withdrawals.ts::adminDecideWithdrawal::phrase": {
       "count": 1,
@@ -187,6 +187,10 @@
     "apps/admin-ui/src/utils/write-outcome.ts::(top level)::phrase": {
       "count": 1,
       "reason": "the shared write-outcome sentence: it says the client could not confirm the write, which is the one claim every caller can support"
+    },
+    "packages/utils/reconciliation-chargeback.ts::lostChargebackProviderRefusal::phrase": {
+      "count": 3,
+      "reason": "The three refusals that stop a lost chargeback being recorded while the payment provider may still be holding a refund: a refund in flight, a provider that has already refunded the order (the buyer has the money twice), and a provider that could not be read. Written here rather than in either route because two record the same loss - the reconciliation close and a case decided on a chargeback the shop lost - and the reader of all three is an operator, who has to check the provider before either route can proceed."
     }
   }
 }
