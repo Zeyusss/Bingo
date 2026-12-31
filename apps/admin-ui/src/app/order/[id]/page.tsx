@@ -162,6 +162,8 @@ interface Order {
   // status in the same transaction, so this timestamp is the only field that separates a
   // loss from a dispute still in flight. Admin detail only.
   chargebackLostAt?: string | null;
+  /** The sentence a close wrote onto the row - where a closed chargeback loss keeps its figure. */
+  refundNote?: string | null;
   items: OrderItem[];
 }
 
@@ -1006,6 +1008,19 @@ const Page = () => {
                 // refused row that was settled since carries nothing.
                 <div className='mt-1 text-[11px] leading-snug text-amber-400'>
                   {order.paymentCaveat}
+                </div>
+              ) : null}
+              {order?.refundNote ? (
+                // The sentence the close itself wrote onto the row, and the only place a closed
+                // chargeback loss keeps its figure: the row leaves the work queue on the stamp, so a
+                // person meets this by opening the order, and the number has to be there when they
+                // do. Rendered as the server wrote it - the note is a historical fact about that
+                // close, and composing it here would be a second reading of figures that have moved.
+                <div
+                  data-testid='order-refund-note'
+                  className='mt-1 text-[11px] leading-snug text-gray-400'
+                >
+                  {order.refundNote}
                 </div>
               ) : null}
               <RefundRecordRefusals refusals={order?.refundRecordRefusals} />

@@ -3562,6 +3562,12 @@ export const clearRefundOwed = async (req: Request, res: Response) => {
       refundOwedMinor: null,
       refundSettledMinor: order.refundSettledMinor,
       refundSettledBaseMinor: order.refundSettledBaseMinor,
+      // A row a person closed on its chargeback loss owes nothing, and the row here is the whole
+      // record, so the reader is given the two facts it needs to say so. Without them this asked
+      // total-less-settled on a stamped row and the clear was refused with "This order's refund is
+      // still live", which is false on a row the close ended.
+      chargebackLossClosedAt: (order as { chargebackLossClosedAt?: Date | null }).chargebackLossClosedAt ?? null,
+      chargebackLostMinor: (order as { chargebackLostMinor?: number | null }).chargebackLostMinor ?? null,
     });
     if (wouldClaimMinor > 0) {
       return sendApiError(

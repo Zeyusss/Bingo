@@ -1,3 +1,4 @@
+import { chargebackCloseQueueSentence } from "@packages/utils/chargeback-close-copy";
 // The refund queue's one judgement: why this order is on it.
 //
 // The list of orders is the server's; this is only the sentence an operator
@@ -119,6 +120,8 @@ export interface RefundQueueRow {
    * the screen sends the number it was given rather than composing one.
    */
   chargebackLossMinor?: number | null;
+  /** The three figures the close will say, computed once on the server. */
+  chargebackCloseFigures?: { promisedMinor: number; lossMinor: number; notSentMinor: number } | null;
   /**
    * The order's own column for a chargeback loss, in minor units, carried onto this row with the
    * rest of the order (row 4328).
@@ -436,7 +439,17 @@ export function refundReason(order: RefundQueueRow): string {
   // says what happened; this says what to do about it, because until this control existed the answer
   // was nothing and the row sat in the queue for good.
   if (order.settleKind === "close_chargeback_loss") {
-    return `The bank took ${formatEgp(Number(order.chargebackLossMinor ?? 0) / 100)} of this payment back in a chargeback, so nothing is owed on this row and no refund is sent from here. Recording the loss closes it: the order keeps the loss named.`;
+    // The three figures, before the press. This sentence used to say "nothing is owed on this row"
+    // on a row where the bank took part of the payment and the rest will not be sent - a person read
+    // a denial of the debt and met the figure afterwards, in the close note. The decision is that
+    // the remainder stays visible so somebody who sees it is owed can decide, so the row says it in
+    // the queue's own voice: what the order promised, what the bank returned, what will not be sent.
+    // The sentence comes from the same module the close note does, with the figures the server
+    // computed for this row: one computation, two call sites, so the row and the note cannot print
+    // different numbers about the same close.
+    const figures = order.chargebackCloseFigures;
+    if (!figures || figures.lossMinor === 0) return order.handPayoutBlocked ?? "";
+    return chargebackCloseQueueSentence(figures);
   }
   // The clock the sweep keeps. It sits after the two refusals above on purpose: on a row
   // the bank has taken back, or one whose money the record cannot place, the answer is
