@@ -104,6 +104,7 @@ import {
   ORDER_REFUND_UNATTRIBUTED_MESSAGE,
   ORDER_REFUND_UNATTRIBUTED_MESSAGE_SEVERAL_CASES,
   ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE,
+  orderRefundUnattributedElsewhereCaseMessage,
 } from "../../apps/order-service/src/utils/case-decision";
 import { PROVIDER_REFUSED_REFUND_OPERATOR_LINE } from "@packages/utils/operator-refund-copy";
 import {
@@ -2247,8 +2248,61 @@ describe("which queue rows a person can settle", () => {
     // And the order that case belongs to, which is not the row's own.
     expect(row.openCaseOrderNumber).toBe("ORD-1013");
     // The sentence follows the same fact: there is a case to clear the mark on, so it names one.
-    expect(row.providerCheckNote).toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE);
+    // And it is not the shared sentence, because the shared one's exit says "on the order's case" -
+    // which on this row is an order the case is not on. The sentence names the order the case
+    // belongs to, the same one the control beside the field names, and it says the figure is
+    // measured against that order's total: the route derives its order from the case.
+    expect(row.providerCheckNote).toBe(orderRefundUnattributedElsewhereCaseMessage("ORD-1013"));
+    expect(row.providerCheckNote).toContain("another order on this payment");
+    expect(row.providerCheckNote).toContain("ORD-1013");
+    expect(row.providerCheckNote).toContain("measured against that order's total");
+    // The exit is an instruction, as the own-case, several-case and no-case arms' are. This arm is the
+    // one where the person has to act on an order that is not their row, so a sentence that only states
+    // the fact left them to work out that they were the one to act on it.
+    expect(row.providerCheckNote).toContain("Clear the unattributed refund on that order's case");
+    expect(row.providerCheckNote).toContain("which is what ends this state");
+    // The sentence this replaced pointed the person at their own order, four lines above a control
+    // that named a different one.
+    expect(row.providerCheckNote).not.toContain("on the order's case");
+    expect(row.providerCheckNote).not.toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE);
     expect(row.providerCheckNote).not.toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE);
+    expect(row.providerCheckNote).not.toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE_SEVERAL_CASES);
+  });
+
+  it("keeps the shared sentence on the row whose own order carries the case", async () => {
+    // The arm beside the sibling one, driven so the two can be told apart by a reader and by this
+    // file: here the case IS this order's, so "clear the unattributed refund on the order's case"
+    // is true, and the sentence names no other order because there is none to name.
+    db.payment_drifts.findMany
+      .mockImplementationOnce(() => Promise.resolve([{ paymentIntentId: "pi-drifted" }]))
+      .mockImplementationOnce(() => Promise.resolve([{ paymentIntentId: "pi-drifted" }]));
+    db.order_cases.findMany.mockResolvedValue([]);
+    db.orders.findMany
+      .mockImplementationOnce(() =>
+        Promise.resolve([
+          { id: "order-a", paymentIntentId: "pi-drifted", openCaseId: "case-a", orderNumber: "ORD-1021" },
+        ]),
+      )
+      .mockImplementationOnce(() =>
+        Promise.resolve([
+          queueRow({
+            refundStatus: "manual",
+            paymentIntentId: "pi-drifted",
+            refundUnattributedAt: new Date("2026-12-13T09:00:00Z"),
+            openCaseId: "case-a",
+            orderNumber: "ORD-1021",
+          }),
+        ]),
+      );
+    db.orders.count.mockResolvedValue(1);
+
+    const row = body(await call()).orders[0];
+
+    expect(row.openCaseId).toBe("case-a");
+    expect(row.openCaseOrderNumber).toBe("ORD-1021");
+    expect(row.providerCheckNote).toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE);
+    expect(row.providerCheckNote).toContain("on the order's case");
+    expect(row.providerCheckNote).not.toContain("another order on this payment");
   });
 
   it("says so when more than one order on the payment carries a case, instead of picking one", async () => {
@@ -2289,6 +2343,10 @@ describe("which queue rows a person can settle", () => {
     // And the sentence names the state rather than sending a person to a case it did not pick.
     expect(row.providerCheckNote).toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE_SEVERAL_CASES);
     expect(row.providerCheckNote).toContain("More than one order on this payment");
+    // And it says the thing that separates it from the sibling arm: both send the person to a case on
+    // another order, and only this one has to admit that it cannot say which.
+    expect(row.providerCheckNote).toContain("this row cannot tell you which of them the refund belongs to");
+    expect(row.providerCheckNote).not.toContain("another order on this payment");
     expect(row.providerCheckNote).not.toBe(ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE);
   });
 

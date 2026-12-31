@@ -612,10 +612,50 @@ export const ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE =
  * with the person who knows which order the money is about.
  */
 export const ORDER_REFUND_UNATTRIBUTED_MESSAGE_SEVERAL_CASES =
-  "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. More than one order on this payment carries an open case, so clear the unattributed refund on the order the refund belongs to, or settle it at the payment provider.";
+  "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. More than one order on this payment carries an open case, and this row cannot tell you which of them the refund belongs to, so clear the unattributed refund on the order it does belong to, or settle it at the payment provider.";
 
 export const orderRefundUnattributedMessage = (openCaseId?: string | null): string =>
   openCaseId ? ORDER_REFUND_UNATTRIBUTED_MESSAGE : ORDER_REFUND_UNATTRIBUTED_MESSAGE_WITHOUT_CASE;
+
+/**
+ * The same state on a payment whose only open case is on a sibling order.
+ *
+ * The refund queue's row is built from one order of a payment, and it hands over a case that can sit
+ * on another order on that payment - the clear route derives its order from the case, so the sibling's
+ * case is the door that ends this state. The shared sentence's exit says "clear the unattributed
+ * refund on the order's case", and on this row "the order's case" is the row's own order, which is
+ * the one the case is not on: a person reads a sentence pointing at their order and a control four
+ * lines below pointing at a different one, and the control is right.
+ *
+ * So this says what the control says. The figure is bounded by the total of the order the case
+ * belongs to (orders.ts, the queue row's own note on why the order number travels with the case),
+ * which is why the number is in the sentence rather than left to the label: the sentence's job here
+ * is to stop the two surfaces disagreeing, and an exit that names no order cannot do that.
+ *
+ * The number is an argument rather than a fourth constant. It is the row's fact, not this module's,
+ * and the two forms are one sentence: a row whose case row carries no number gets the same sentence
+ * without the identifier, because the alternative is an identifier-shaped hole in prose.
+ */
+export const orderRefundUnattributedElsewhereCaseMessage = (openCaseOrderNumber?: string | null): string => {
+  const named = String(openCaseOrderNumber ?? "").trim();
+  // Built by joining rather than by a template literal with a nested one inside it: this file is read
+  // by checks that mask string literals, and a nested template is the shape that turns the rest of a
+  // file into prose for them - which is how the movement census below went red on the first draft of
+  // this sentence.
+  const where = named
+    ? "Clear the unattributed refund on that order's case, which is what ends this state - " +
+      named +
+      ", and a figure recorded there is measured against that order's total rather than this one's -"
+    : "Clear the unattributed refund on that order's case, which is what ends this state - " +
+      "a figure recorded there is measured against that order's total rather than this one's -";
+  return (
+    "This order's payment has a refund on it that could not be attributed to an order, so the amount still owed cannot be worked out. " +
+    "A refund has been issued and nothing on this order says how much of it belongs here. Nothing was written. " +
+    "The case that ends this state is on another order on this payment: " +
+    where +
+    " or settle it at the payment provider."
+  );
+};
 
 
 /**

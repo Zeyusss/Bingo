@@ -23,6 +23,7 @@ import { refundOnRecordRefusal } from "../../utils/order-cancel-refund-on-record
 import { refundPromiseKey } from "@packages/utils/refund-promise-key";
 import {
   ORDER_REFUND_UNATTRIBUTED_MESSAGE_SEVERAL_CASES,
+  orderRefundUnattributedElsewhereCaseMessage,
   orderRefundUnattributedMessage,
 } from "../../utils/case-decision";
 import { orderReferenceOf } from "@packages/utils/order-number";
@@ -8976,7 +8977,9 @@ export const getRefundsNeedingAttention = async (
           driftUnattributed
             ? paymentCasesAreSeveral
               ? ORDER_REFUND_UNATTRIBUTED_MESSAGE_SEVERAL_CASES
-              : orderRefundUnattributedMessage(rowOpenCaseId)
+              : caseElsewhere
+                ? orderRefundUnattributedElsewhereCaseMessage(rowOpenCaseOrderNumber)
+                : orderRefundUnattributedMessage(rowOpenCaseId)
             : null,
           // Then the provider. One sentence for both refusals, and the row now says which one it
           // was: `refundRefusalKind` carries `refused_check` or `refused_send`, written by the two

@@ -258,21 +258,21 @@ describe("the refunded-minor census", () => {
     // swapping the two calls' declared movement is a finding that names the call, not the function.
     const entry = entryForFile("apps/order-service/src/utils/order-refund-record.ts", "recordRefundedMinor");
     const swapped = entry.money.map((pair: any) => {
-      if (pair.at.endsWith("decideCase:3044")) return { ...pair, moves: true };
-      if (pair.at.endsWith("decideCase:3605")) return { ...pair, moves: "status" };
+      if (pair.at.endsWith("decideCase:3084")) return { ...pair, moves: true };
+      if (pair.at.endsWith("decideCase:3645")) return { ...pair, moves: "status" };
       return pair;
     });
     const result = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money: swapped }] });
     expect(result.unstatedAppends).toHaveLength(2);
-    expect(result.unstatedAppends[0]).toContain("decideCase:3044");
+    expect(result.unstatedAppends[0]).toContain("decideCase:3084");
     expect(result.unstatedAppends[0]).toContain("that call passes");
-    expect(result.unstatedAppends[1]).toContain("decideCase:3605");
+    expect(result.unstatedAppends[1]).toContain("decideCase:3645");
     // And a pair naming a line no call sits on is a dead entry rather than a claim.
     const moved = entry.money.map((pair: any) =>
-      pair.at.endsWith("decideCase:3605") ? { ...pair, at: pair.at.replace(":3605", ":3606") } : pair,
+      pair.at.endsWith("decideCase:3645") ? { ...pair, at: pair.at.replace(":3645", ":3646") } : pair,
     );
     const gone = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money: moved }] });
-    expect(gone.unstatedAppends.some((message: string) => message.includes(":3605"))).toBe(true);
+    expect(gone.unstatedAppends.some((message: string) => message.includes(":3645"))).toBe(true);
     // Moving one pair leaves its own call unnamed, so that red is the missing-site sentence and it
     // says nothing about the dead line. The dead-entry sentence needs the state where every real call
     // is named and one pair sits on a line no call occupies - a fourth pair, not a moved one.
