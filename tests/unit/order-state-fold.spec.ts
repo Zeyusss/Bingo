@@ -30,6 +30,7 @@ import {
   type DerivedOrderState,
   type StoredOrderEvent,
 } from "@packages/utils/order-state";
+import { outstandingRefundMinor, refundSettledRefusesCancel } from "@packages/utils/cancel-refusal";
 
 const AT = new Date("2026-12-01T10:00:00.000Z");
 
@@ -383,7 +384,15 @@ describe("Part B - where the money axis and the problem axis disagree", () => {
   // settlement of zero, so the two conjuncts that separate "nothing was refundable" from "nothing
   // was refunded on an order that has a total" stood on no case at all. Removing either of them
   // left the whole suite green.
-  it("B5d a settlement that stated a zero on an order with a total is a part refund", () => {
+  // Rows 3371 and 4309, and this assertion CHANGED - split rather than amended in place, so a later
+  // reader can see that it moved and why. 3371 wrote the original reading: a settlement of zero on an
+  // order with a total was a part refund, because "the keep-state arm is for the order with nothing to
+  // refund, not for a zero movement". That sentence is about which branch the fold takes, and it was
+  // right about the branch. What it did not ask is whether the word that branch produces is true. 4309
+  // asked, and over a refunded figure of zero the word "partly refunded" tells a buyer a share came back
+  // when nothing did. The word is a money word, so it follows the money. The keep-state arm keeps its own
+  // pin in B5c, which is the shape its comment describes.
+  it("B5d a settlement that stated a zero on an order with a total leaves no refund word over a zero figure", () => {
     const zeroOnATotal = fold([
       ev(1, "order_placed", { data: { totalMinor: 50_000 } }),
       ev(2, "payment_settled"),
@@ -391,9 +400,10 @@ describe("Part B - where the money axis and the problem axis disagree", () => {
     ]);
     expect(zeroOnATotal.totalMinor).toBe(50_000);
     expect(zeroOnATotal.refundedMinor).toBe(0);
-    // Something settled and the order had money on it, so the buyer is told a share came back.
-    // The keep-state arm is for the order with nothing to refund, not for a zero movement.
-    expect(zeroOnATotal.moneyState).toBe("partly_refunded");
+    // The state it found, not `partly_refunded`: a share of nothing did not come back, and the figure is
+    // what the word has to agree with (row 4309).
+    expect(zeroOnATotal.moneyState).toBe("paid");
+    expect(zeroOnATotal.moneyState).not.toBe("partly_refunded");
 
     // And the same movement on the same total, with `full`, is the whole refund: the flag still
     // wins where the writer could answer it.
@@ -414,6 +424,73 @@ describe("Part B - where the money axis and the problem axis disagree", () => {
     ]);
     expect(movedOnAZeroTotal.refundedMinor).toBe(5_000);
     expect(movedOnAZeroTotal.moneyState).toBe("partly_refunded");
+  });
+
+  // Row 4309, the sequence the reviewer drove: THE UNSETTLE ARM LEAVES THE WORD BEHIND THE FIGURE.
+  // settle 500, unsettle 500, then a settlement of 0 - the figure is 0 and the word still read
+  // `partly_refunded`. Every leg asserts the state and the figure together, and the word is read off the
+  // fold's state rather than from the number that produced it.
+  it("B5e settle 500, unsettle 500 and a settlement of 0 leave no refund word over a figure of zero", () => {
+    const legs = [
+      ev(1, "order_placed", { data: { totalMinor: 50_000 } }),
+      ev(2, "payment_settled"),
+      ev(3, "refund_settled", { data: { amountMinor: 500, full: false } }),
+    ];
+    const afterSettle = fold(legs);
+    expect(afterSettle.refundedMinor).toBe(500);
+    expect(afterSettle.moneyState).toBe("partly_refunded");
+
+    const unsettled = [...legs, ev(4, "refund_unsettled", { data: { amountMinor: 500 } })];
+    const afterUnsettle = fold(unsettled);
+    expect(afterUnsettle.refundedMinor).toBe(0);
+    // The arm that knows the money came back must not leave the word saying it did not.
+    expect(afterUnsettle.moneyState).not.toBe("partly_refunded");
+    expect(afterUnsettle.moneyState).toBe("paid");
+
+    const afterZeroSettlement = fold([
+      ...unsettled,
+      ev(5, "refund_settled", { data: { amountMinor: 0, full: false } }),
+    ]);
+    expect(afterZeroSettlement.refundedMinor).toBe(0);
+    expect(afterZeroSettlement.moneyState).toBe(afterUnsettle.moneyState);
+    expect(afterZeroSettlement.moneyState).not.toBe("partly_refunded");
+  });
+
+  // Row 4309, one state over from B5e, and the reviewer measured it rather than the label: a full
+  // settlement whose whole movement is then unsettled left `refundedMinor` at 0 with the word
+  // `refunded`. That word is not only a label - `outstandingRefundMinor` answers 0 for it and
+  // `refundSettledRefusesCancel` refuses on it - so the buyer was told nothing was owed and the cancel
+  // door was shut, on a row where every penny had come back to the shop.
+  it("B5f a full settlement that is then wholly unsettled leaves no refund word and no closed door", () => {
+    const state = fold([
+      ev(1, "order_placed", { data: { totalMinor: 50_000 } }),
+      ev(2, "payment_settled"),
+      ev(3, "refund_settled", { data: { amountMinor: 50_000, full: true } }),
+      ev(4, "refund_unsettled", { data: { amountMinor: 50_000 } }),
+    ]);
+    expect(state.refundedMinor).toBe(0);
+    expect(state.moneyState).not.toBe("refunded");
+    expect(state.moneyState).not.toBe("partly_refunded");
+    expect(state.moneyState).toBe("paid");
+    // The two surfaces that read the word, asserted from the state rather than from the label.
+    expect(refundSettledRefusesCancel(state)).toBe(false);
+    expect(outstandingRefundMinor(state)).toBe(50_000);
+  });
+
+  // Row 4309, the guard on the clear, and the shape it must not touch: an unsettle LARGER than the
+  // figure. The clamp absorbs the extra, so the figure reaches zero for a reason that is not "the money
+  // came back" - the over-subtraction is its own problem - and the word must keep the reading it had
+  // before this cut rather than state the opposite of what happened.
+  it("B5g an unsettle larger than the figure keeps the word it had, because the clamp is not the money", () => {
+    const state = fold([
+      ev(1, "order_placed", { data: { totalMinor: 50_000 } }),
+      ev(2, "payment_settled"),
+      ev(3, "refund_settled", { data: { amountMinor: 500, full: false } }),
+      ev(4, "refund_unsettled", { data: { amountMinor: 900 } }),
+    ]);
+    expect(state.refundedMinor).toBe(0);
+    // The clear is guarded on the movement being covered by the figure: 900 was not covered by 500.
+    expect(state.moneyState).toBe("partly_refunded");
   });
 
   it("B6 a partial refund keeps the step as the status and carries both numbers", () => {

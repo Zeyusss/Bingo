@@ -146,9 +146,12 @@ it("leaves the fold agreeing with the column after a release, which is the findi
   const state = log.reduce((carried: any, event: any) => applyOrderEvent(carried, event), EMPTY_ORDER_STATE as any);
 
   expect(state.refundedMinor).toBe(0);
-  // And the word about the money's journey is left where the settled arm put it: this arm knows a
-  // movement was undone, not what became of the money.
-  expect(state.moneyState).toBe("partly_refunded");
+  // And the word follows the figure, which is row 4309's correction: this case asserted
+  // `partly_refunded` before it, on the reading that an unsettle knows only that a movement was
+  // undone. It knows one thing more when the figure reaches zero - nothing is refunded any more - and
+  // the word that says part of the money came back cannot stand over a figure of zero.
+  expect(state.moneyState).toBe("paid");
+  expect(state.moneyState).not.toBe("partly_refunded");
 });
 
 it("clamps at zero rather than stating money the log cannot support", () => {

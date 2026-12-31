@@ -1079,6 +1079,11 @@ export const applyOrderEvent = (
         //    order whose total is zero or unpriceable - so the state it found stands. This is the
         //    zero-total order the row was filed for: its writer can never answer `full`, because
         //    the writers' test is `totalMinor > 0 && markerAfter >= totalMinor`.
+        //  - a settlement that STATED a zero, on a row whose refunded figure is zero (row 4309): the
+        //    figure and the word have to agree, and a share of nothing did not come back. This is keyed
+        //    on a stated zero and never on a missing amount: a settlement that stated nothing at all is
+        //    a different fact, and the cancel refusal and the buyer's status line are built on it
+        //    landing in `partly_refunded` below.
         //  - everything else is a part refund, and that includes a total the log never stated. An
         //    unknown total answers `partly_refunded` - the reading this arm gave before this row,
         //    when the flag alone decided - and it is not the keep-state arm: an order nobody can
@@ -1089,7 +1094,9 @@ export const applyOrderEvent = (
           data.full === true
             ? "refunded"
             : refundedAfter <= 0 &&
-                (statedNegative || (state.totalMinor !== null && state.totalMinor <= 0))
+                (statedNegative ||
+                  statedMinor === 0 ||
+                  (state.totalMinor !== null && state.totalMinor <= 0))
               ? state.moneyState
               : "partly_refunded",
       });
@@ -1114,9 +1121,31 @@ export const applyOrderEvent = (
       const priced = typeof released === "number" && Number.isFinite(released);
       if (!priced) return next({});
       const movement = Math.max(0, Math.round(released));
+      const refundedAfter = Math.max(0, state.refundedMinor - movement);
       return next({
-        refundedMinor: Math.max(0, state.refundedMinor - movement),
+        refundedMinor: refundedAfter,
         refundedMinorSource: "events",
+        // Row 4309. The clamp above can bring the figure to zero while the word still says money came
+        // back, and this arm is where that word is left behind: settle 500, unsettle 500, and the row
+        // reads a figure of zero with `partly_refunded` still standing. The same shape one state over
+        // is worse, because `refunded` is not only a label: `outstandingRefundMinor` answers 0 for it
+        // and `refundSettledRefusesCancel` refuses on it, so a row whose whole refund came back to the
+        // shop told the buyer nothing was owed and refused the cancel. Both words clear here.
+        //
+        // A movement LARGER than the figure is a different problem - an over-subtraction the clamp
+        // hides - and this cut must not make it speak: clearing the word there would tell a buyer
+        // nothing came back when some of it did. The clear is therefore guarded on the movement being
+        // covered by the figure, and an over-subtraction keeps the reading it had before this cut.
+        // The arm's own rule
+        // is that the word belongs to the arm that knows the outcome, and an unsettle that takes the
+        // last of the money back knows one - nothing is refunded any more. `refund_released` above
+        // already clears a word this way when its commitment empties, and this follows that shape
+        // rather than inventing a second one.
+        ...(refundedAfter === 0 &&
+        movement <= state.refundedMinor &&
+        (state.moneyState === "partly_refunded" || state.moneyState === "refunded")
+          ? { moneyState: "paid" as const }
+          : {}),
       });
     }
     case "refund_failed":

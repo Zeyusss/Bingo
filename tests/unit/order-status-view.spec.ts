@@ -599,6 +599,33 @@ describe("the sentence under the status line", () => {
     ]);
   });
 
+  it("V15z-b a settlement that stated a zero on a row with NOTHING refunded yet leaves no refund sentence", () => {
+    // Row 4309, and the third shape of V15z split out rather than left beside the two that carry no
+    // figure. A settlement of zero on a priceable total leaves `refundedMinor` at 0, and the sentence
+    // V15z prints for a settlement with no figure - "Part of the 500.00 EGP you paid has been refunded" -
+    // would tell this buyer part of their money came back when the log says none did. The fold now
+    // answers `paid`, and the view prints no refund line at all.
+    //
+    // THIS CASE RUNS ON A BARE ROW AND ONLY ON A BARE ROW: `refundedMinor` is 0 before the settlement.
+    // A stated zero on a row that already holds a refunded figure is a different shape and is not
+    // covered here - the figure does not move, the total refunded is unchanged, and the buyer keeps
+    // their sentence (measured: 500 before, 500 after, `partly_refunded`, sentence unchanged). The
+    // branch is keyed on the RESULTING FIGURE being zero, not on the arm being priced: what it cannot
+    // reach is a row that already holds a refunded figure, because the figure it reads is the one the
+    // row carries and not the order's total. An order WITH a total is reachable - B5d is that shape,
+    // and it answers `paid` there - so "priced" is the wrong word for the boundary and this comment
+    // said it.
+    const view = orderStatusView(
+      fold([
+        ...PAID,
+        ev(4, "delivered"),
+        ev(5, "refund_settled", { data: { amountMinor: 0, full: false } }),
+      ]),
+      { totalMajor: 500 },
+    );
+    expect(view.lines).toEqual([]);
+  });
+
   it("V15z a settled partial with no amount says part came back, not zero", () => {
     // Three shapes reach this arm with no figure in either record, and all three are real:
     // `refund_settled` with `data: null` is every refund event the log already holds, the
@@ -607,10 +634,12 @@ describe("the sentence under the status line", () => {
     // been refunded", a figure the provider never reported. The guard is why this case exists: without it the sentence
     // is reachable. The arm returns the sentence alone - no note, because the window on a
     // row months old invites a buyer to wait - and that is what this asserts.
+    // The two shapes that carry NO figure. A stated zero is the third shape this case used to hold and
+    // it is now its own case below: row 4309 showed that a settlement which stated zero on a priceable
+    // total leaves a refunded figure of zero, and the sentence here says part of the money came back.
     const shapes = [
       ev(3, "refund_settled", { data: null }),
       ev(3, "refund_settled", { data: { full: false } }),
-      ev(3, "refund_settled", { data: { amountMinor: 0, full: false } }),
     ];
     for (const settled of shapes) {
       const view = orderStatusView(fold([...PAID, ev(4, "delivered"), settled]), {

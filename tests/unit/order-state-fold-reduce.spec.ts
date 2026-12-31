@@ -226,12 +226,17 @@ const EXPECTED: Record<string, Expectation> = {
     to: { ...PAID, refundedMinor: 25000, refundedMinorSource: "events", moneyState: "refunded" },
   },
   // The settled movement going back off, and the mirror of `refund_settled` above: the figure drops
-  // by what the event carries, the money word is left where it stands, and a movement larger than
-  // the figure clamps at zero rather than stating a negative the log cannot support.
+  // by what the event carries, and a movement larger than the figure clamps at zero rather than
+  // stating a negative the log cannot support.
+  //
+  // The word is NOT left where it stands when the unsettle takes the last of the money back - row
+  // 4309, and this row read `partly_refunded` before it. An arm that knows the money came back knows
+  // one thing about the journey, and a part-refund word over a refunded figure of zero tells a buyer a
+  // share came back when nothing did. It clears the way `refund_released` clears `manual_pending`.
   refund_unsettled: {
     from: { ...PAID, refundedMinor: 25000, refundedMinorSource: "events", moneyState: "partly_refunded" },
     data: { amountMinor: 25000, refundId: "re_1" },
-    to: { ...PAID, refundedMinor: 0, refundedMinorSource: "events", moneyState: "partly_refunded" },
+    to: { ...PAID, refundedMinor: 0, refundedMinorSource: "events", moneyState: "paid" },
   },
   refund_failed: { from: PAID, to: { ...PAID, moneyState: "refund_manual" } },
   refund_unverified: { from: PAID, to: { ...PAID, moneyState: "refund_unverified" } },
