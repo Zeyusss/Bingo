@@ -478,6 +478,59 @@ describe("the verdict gate and a refusal", () => {
     expect(result.stderr).toContain("refusal recorded, and it still blocks until superseded");
   });
 
+  it("clears the same refusal from a comment, because the record has two homes", () => {
+    // The twin of the case above, one line moved: the refusal is still in the body, the `Superseded:`
+    // line is in a comment instead. The gate reads both places - `readReviewLines(body)` and
+    // `readReviewLines(comment.body, ...)` - so a clearing line in a comment clears the refusal, and
+    // that is what happened live on #3169 before any case asserted it.
+    const { dir, patchId } = repo();
+    const other = patchId.replace(/.$/, (last) => (last === "0" ? "1" : "0"));
+    const comments = path.join(dir, "comments.json");
+    fs.writeFileSync(
+      comments,
+      JSON.stringify([
+        {
+          author: { login: "independent-reviewer" },
+          authorAssociation: "MEMBER",
+          body: `Superseded: patch-id ${other}\n`,
+        },
+      ]),
+    );
+    const result = runGate(
+      dir,
+      `${rangeLine(dir)}\n` + `Refused-by: independent-reviewer, patch-id ${other}, for: the money path is not covered\n`,
+      ["--require-signatures", "1", "--comments-file", comments],
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("pr verdict: OK");
+  });
+
+  it("tells a reader the clearing line can go in the body or in a comment, in that sentence", () => {
+    // The sentence was the defect: it said the record "belongs in the body" while the gate had read
+    // comments for two cuts, and a person worked the difference out by trying. Pinned by equality on
+    // the whole sentence rather than by a word, because a message that mentions comments anywhere
+    // would pass a looser test while still telling the reader to write in the wrong place.
+    const { dir, patchId } = repo();
+    const other = patchId.replace(/.$/, (last) => (last === "0" ? "1" : "0"));
+    const result = runGate(
+      dir,
+      `${rangeLine(dir)}\n` + `Refused-by: independent-reviewer, patch-id ${other}, for: the money path is not covered\n`,
+      ["--require-signatures", "1"],
+    );
+
+    expect(result.status).toBe(1);
+    const said = `${result.stdout}${result.stderr}`;
+    const sentence = said.split("\n").find((line) => line.includes("Superseded: patch-id <the id the refusal named>"));
+    expect(sentence).toBe(
+      "A refusal about a head or a diff this pull no longer carries belongs in the body or in a comment as the record, " +
+        "and it has to say so: write `Superseded: patch-id <the id the refusal named>` - or `Superseded: head <sha>` - " +
+        "under it, in the body or in a comment. Without that line the gate cannot tell a refusal that was answered " +
+        "from one that was dropped, and a dropped refusal is how a refused cut gets re-cut and signed with the " +
+        "objection still standing.",
+    );
+  });
+
   it("does not count a signature whose `for:` is prose, and names it as a signature", () => {
     // The mistake this has to survive: a `Reviewed-by:` that carries a `for:` sentence. Counting it
     // would let a line assert coverage without saying what it covers - and the mutation that reads the

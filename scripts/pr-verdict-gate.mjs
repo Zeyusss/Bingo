@@ -1096,7 +1096,7 @@ if (refusedPatch) {
       (forOf(refusedPatch) === "subject"
         ? `\nThis refusal is about the commit subject, and the head being merged carries the message it named: "${cutSubject()}".`
         : "\nThis refusal is about the diff, and the cut's patch-id is the one it names.") +
-      "\nA refusal blocks the patch-id it names however many signatures sit beside it. A cut that is refused and signed is refused: re-cut it, have the reviewer sign the new id, and leave the refusal in the body as the record."
+      "\nA refusal blocks the patch-id it names however many signatures sit beside it. A cut that is refused and signed is refused: re-cut it, have the reviewer sign the new id, and leave the refusal in the body or in a comment as the record."
   );
 }
 
@@ -1107,9 +1107,9 @@ if (refusedPatch) {
 // three refusals went up on 2026-12-26 and a refused head was re-cut within the hour, so the shape is
 // the ordinary one for a rework.
 //
-// So an unaccounted refusal stops the gate until the body says what happened to it. The clearing is a
+// So an unaccounted refusal stops the gate until the body or a comment says what happened to it. The clearing is a
 // companion line, `Superseded: patch-id <id>` or `Superseded: head <sha>`, naming what the refusal
-// named: the diff it objected to is gone and the refusal stays in the body as the record. A refusal
+// named: the diff it objected to is gone and the refusal stays in the body or in a comment as the record. A refusal
 // about the head being merged still blocks above, whatever clearing sits beside it, and a clearing
 // that names something else clears nothing.
 // The clearing names a field word AND a value, and it clears only a refusal that named that same
@@ -1141,7 +1141,7 @@ if (unreadableRefusals.length > 0) {
 }
 if (unaccounted.length > 0) {
   fail(
-    "a refusal names something that is not this cut, and the body does not say it was superseded",
+    "a refusal names something that is not this cut, and neither the body nor a comment says it was superseded",
     unaccounted
       .map((review) => {
         const named = review.fields.filter((field) => IDENTIFYING.has(field.field));
@@ -1153,12 +1153,12 @@ if (unaccounted.length > 0) {
         );
       })
       .join("\n\n") +
-      "\n\nA refusal about a head or a diff this pull no longer carries belongs in the body as the record, and it has to say so: write `Superseded: patch-id <the id the refusal named>` - or `Superseded: head <sha>` - under it. Without that line the gate cannot tell a refusal that was answered from one that was dropped, and a dropped refusal is how a refused cut gets re-cut and signed with the objection still standing."
+      "\n\nA refusal about a head or a diff this pull no longer carries belongs in the body or in a comment as the record, and it has to say so: write `Superseded: patch-id <the id the refusal named>` - or `Superseded: head <sha>` - under it, in the body or in a comment. Without that line the gate cannot tell a refusal that was answered from one that was dropped, and a dropped refusal is how a refused cut gets re-cut and signed with the objection still standing."
   );
 }
 
 // A refusal about the subject that has since been repaired is reported rather than silently dropped:
-// the line stays in the body as the record, and the reader of this log is told which message it named
+// the line stays in the body or in a comment as the record, and the reader of this log is told which message it named
 // and that the message being merged is no longer it. Printed before anything can pass, because a
 // cleared refusal is the whole point of the field and a log that says only "OK" hides it.
 for (const review of refusals) {
