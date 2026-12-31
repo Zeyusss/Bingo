@@ -40,6 +40,10 @@ const staleSnapshot: OrderStateProjection = {
   deliveryStatus: "Ordered",
   moneyState: "unpaid",
   paymentTerms: null,
+  // Row 3371: the total the placement event states. Null here because this literal's log carries
+  // no placement event with a figure, and null is the answer for a row nobody priced - the same
+  // fact the refund arm reads, not a zero standing in for one.
+  totalMinor: null,
   refundedMinor: 0,
   // A projection literal has to name every field the reader requires, provenance included. This
   // one names the fold's answer, because the order it describes was placed and nothing else: the

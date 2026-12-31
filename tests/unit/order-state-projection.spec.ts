@@ -174,6 +174,7 @@ describe("the state snapshot", () => {
         wasDelivered: true,
         wasCancelled: true,
         committedMinor: null,
+        totalMinor: null,
       }),
     );
     expect(db.order_events.findMany).toHaveBeenCalled();

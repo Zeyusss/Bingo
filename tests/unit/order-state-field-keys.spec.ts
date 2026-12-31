@@ -68,6 +68,23 @@ describe("the fields a heal carries over", () => {
     expect(carried.refundedMinorSource).toBeUndefined();
   });
 
+  it("carries the order's total, so a heal cannot reset it to nobody-can-price-this-row", () => {
+    // Row 3371. `totalMinor` is on the list rather than left to the compiler, and this is the case
+    // that says why: the refund arm reads it, so a heal that dropped it would turn an order with a
+    // total into one nobody can price, and the arm would fall back to the reading this row exists to
+    // remove - a settlement of nothing classified as a part refund, on a row that had the figure all
+    // along. The list is what `logSilentFields` walks, so the choice is the list's, not the type's.
+    const withTotal = logSilentFields({ ...snapshot, totalMinor: 50_000 }, {});
+    expect(withTotal.totalMinor).toBe(50_000);
+    // Null is a fact and it survives as one: the snapshot said nobody can price this row, and a heal
+    // has no better answer than the snapshot's.
+    expect(logSilentFields({ ...snapshot, totalMinor: null }, {}).totalMinor).toBeNull();
+    // And the log's own answer wins where the fold decided it, like every other field.
+    expect(
+      logSilentFields({ ...snapshot, totalMinor: 50_000 }, { totalMinor: true }).totalMinor,
+    ).toBeUndefined();
+  });
+
   it("takes the fold's answer for a field the log did decide, and the snapshot's for the rest", () => {
     const carried = logSilentFields(snapshot, { status: true });
 

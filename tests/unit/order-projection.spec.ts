@@ -466,6 +466,9 @@ const DERIVED_STATE_KEYS = [
   // cannot tell a folded figure from a column read.
   "refundedMinorSource",
   "status",
+  // Row 3371: the order's total, as the placement event stated it. Part of the state a reader is
+  // handed, so a payload that carries every fold field carries it too.
+  "totalMinor",
   "unknownKinds",
   "unattributedAt",
   "wasCancelled",

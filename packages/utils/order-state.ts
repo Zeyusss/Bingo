@@ -515,6 +515,8 @@ export type DerivedOrderState = {
    * an answer.
    */
   paymentTerms: "cod" | "prepaid" | null;
+  /** The order's total as the placement event stated it; null when the log does not say. */
+  totalMinor: number | null;
   problemOpen: boolean;
   /** A problem was reported and then resolved by a decision that did not cancel. */
   problemResolved: boolean;
@@ -658,6 +660,22 @@ export type OrderStateFields = {
   deliveryStatus: string | null;
   moneyState: OrderMoneyState;
   paymentTerms: "cod" | "prepaid" | null;
+  /**
+   * The order's total in piastres, as the placement event stated it; null when the log does not say.
+   *
+   * Row 3371 needs it in the FOLD's state, not only in the rendered one, because the refund arm has
+   * to tell "a settlement of nothing on an order with nothing to refund" from "a settlement of
+   * nothing on an order that has a total". The writers answer `full` with
+   * `totalMinor > 0 && markerAfter >= totalMinor`, so a zero-total order can never be full, and
+   * reading that flag alone called a settlement of nothing a part refund. The total is the other
+   * half of that question, and it is a fact the log already carried (`order_placed` writes
+   * `data: { shopId, totalMinor }`) and this fold was dropping.
+   *
+   * Null is not zero. A row that never came through the app has no placement event, and a cash
+   * order's `cod_placed` carries the method and not the figure; inventing a total for either would
+   * be pricing a row nobody can price, so the refund arm leaves its classification as it was.
+   */
+  totalMinor: number | null;
   refundedMinor: number;
   /**
    * Where `refundedMinor` came from. See DerivedOrderState: the log moves the figure, the order's
@@ -702,6 +720,7 @@ export const EMPTY_ORDER_STATE: OrderStateFields = {
   deliveryStatus: null,
   moneyState: "unpaid",
   paymentTerms: null,
+  totalMinor: null,
   refundedMinor: 0,
   refundedMinorSource: "none",
   committedMinor: null,
@@ -861,7 +880,18 @@ export const applyOrderEvent = (
   };
   switch (event.kind) {
     case "order_placed":
-      return next({ status: "pending_payment", deliveryStatus: "Ordered", paymentTerms: "prepaid" });
+      return next({
+        status: "pending_payment",
+        deliveryStatus: "Ordered",
+        paymentTerms: "prepaid",
+        // Row 3371: the writer puts the order's total on this event and the fold kept the status and
+        // dropped the figure. An event that carries no readable total leaves the field as it was,
+        // because a null here means nobody can price this row rather than that it is free.
+        totalMinor:
+          typeof data.totalMinor === "number" && Number.isFinite(data.totalMinor)
+            ? Math.round(data.totalMinor)
+            : state.totalMinor,
+      });
     case "cod_placed":
       // A cash order is placed without a card settling, so nothing has been
       // paid yet; the cash is collected at the door and confirmed later.
@@ -1022,14 +1052,48 @@ export const applyOrderEvent = (
           : {}),
       });
     }
-    case "refund_settled":
+    case "refund_settled": {
+      // Whether the log stated a figure at all, kept apart from the figure: a settlement that said
+      // nothing about the amount and one that said an amount which clamps to zero are both "no
+      // figure to show", and they are not the same fact.
+      const statedRaw =
+        data.amountMinor === undefined || data.amountMinor === null
+          ? null
+          : Number(data.amountMinor);
+      const statedMinor =
+        statedRaw === null || !Number.isFinite(statedRaw) ? null : Math.max(0, Math.round(statedRaw));
+      // A stated negative is not a refund at all: the arm clamps it to zero rather than subtracting
+      // money from the order, so it is a movement that settled nothing, not a share of anything.
+      const statedNegative = statedRaw !== null && Number.isFinite(statedRaw) && statedRaw < 0;
+      const refundedAfter = state.refundedMinor + (statedMinor ?? 0);
       return next({
-        refundedMinor: state.refundedMinor + Math.max(0, Math.round(Number(data.amountMinor ?? 0))),
+        refundedMinor: refundedAfter,
         // The log has spoken about the figure, so it is the log a reader is being given - whatever
         // the column says, and whether or not this arm moved it by zero.
         refundedMinorSource: "events",
-        moneyState: data.full === true ? "refunded" : "partly_refunded",
+        // Row 3371. Three branches, and the order's total is what separates the first from the
+        // others:
+        //  - `full`: the writer says this covers the order, so it is refunded.
+        //  - the movement settled nothing AND the settlement is one of the two shapes that settle
+        //    nothing on purpose - a stated negative, which is not a refund, or a settlement on an
+        //    order whose total is zero or unpriceable - so the state it found stands. This is the
+        //    zero-total order the row was filed for: its writer can never answer `full`, because
+        //    the writers' test is `totalMinor > 0 && markerAfter >= totalMinor`.
+        //  - everything else is a part refund, and that includes a total the log never stated. An
+        //    unknown total answers `partly_refunded` - the reading this arm gave before this row,
+        //    when the flag alone decided - and it is not the keep-state arm: an order nobody can
+        //    price is not an order with nothing to refund. A settlement that stated nothing about
+        //    its amount lands here too, which is what the cancel refusal and the buyer's status
+        //    line are built against.
+        moneyState:
+          data.full === true
+            ? "refunded"
+            : refundedAfter <= 0 &&
+                (statedNegative || (state.totalMinor !== null && state.totalMinor <= 0))
+              ? state.moneyState
+              : "partly_refunded",
       });
+    }
     case "refund_unsettled": {
       // The mirror of the arm above, and its own kind rather than a negative `refund_settled` for the
       // reason the two refusal kinds above give: a replay comparing two values against two facts
@@ -1129,6 +1193,7 @@ const derivedOf = (fields: OrderStateFields): DerivedOrderState => {
       problemOpen: fields.problemOpen,
     }),
     paymentTerms: fields.paymentTerms,
+    totalMinor: fields.totalMinor,
     problemOpen: fields.problemOpen,
     problemResolved: fields.problemResolved,
     caseOpen: fields.caseOpen,
@@ -1300,6 +1365,20 @@ export const readOrderStateProjection = (
   if (committedMinor !== null && (typeof committedMinor !== "number" || !Number.isFinite(committedMinor))) {
     return null;
   }
+  // Row 3371: unlike `committedMinor`, an absent `totalMinor` is read as null rather than refused.
+  // Null here means "the log never priced this order", and a snapshot written before this field
+  // existed cannot say whether it did - but both answers leave the refund arm on the reading it had
+  // before this cut, so refusing would send every stored row back to its log for a figure only this
+  // row's zero-total fix asks for. A value that IS there and is not a number is still refused.
+  const totalMinorRaw = (raw as Record<string, unknown>).totalMinor;
+  if (
+    totalMinorRaw !== undefined &&
+    totalMinorRaw !== null &&
+    (typeof totalMinorRaw !== "number" || !Number.isFinite(totalMinorRaw))
+  ) {
+    return null;
+  }
+  const totalMinor = totalMinorRaw === undefined ? null : (totalMinorRaw as number | null);
   for (const flag of ["problemOpen", "problemResolved", "caseOpen"] as const) {
     if (typeof raw[flag] !== "boolean") return null;
   }
@@ -1337,6 +1416,7 @@ export const readOrderStateProjection = (
     deliveryStatus: raw.deliveryStatus,
     moneyState: moneyState as OrderMoneyState,
     paymentTerms: raw.paymentTerms as "cod" | "prepaid" | null,
+    totalMinor: totalMinor as number | null,
     refundedMinor: raw.refundedMinor,
     refundedMinorSource: refundedMinorSource as "events" | "column" | "none",
     committedMinor: committedMinor as number | null,
@@ -1368,6 +1448,7 @@ export const ORDER_STATE_FIELD_KEYS: readonly (keyof OrderStateFields)[] = [
   "deliveryStatus",
   "moneyState",
   "paymentTerms",
+  "totalMinor",
   "refundedMinor",
   "refundedMinorSource",
   "committedMinor",

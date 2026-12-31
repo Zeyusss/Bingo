@@ -38,6 +38,10 @@ const stateWith = (moneyState: MoneyFactState): DerivedOrderState => ({
   axis: "confirmed",
   headline: "delivered",
   paymentTerms: "prepaid",
+  // Row 3371: the order's total as a placement event would state it. Null, not zero: this literal
+  // describes an order whose total no event in it named, and the refund arm reads null as "nobody
+  // can price this row" rather than as nothing owed.
+  totalMinor: null,
   problemOpen: false,
   problemResolved: false,
   caseOpen: false,

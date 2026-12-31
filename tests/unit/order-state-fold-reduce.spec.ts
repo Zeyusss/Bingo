@@ -146,6 +146,8 @@ const PAID: OrderStateFields = {
   deliveryStatus: "Ordered",
   moneyState: "paid",
   paymentTerms: "prepaid",
+  // Row 3371: no placement event priced this fixture, so its total is unknown rather than zero.
+  totalMinor: null,
   refundedMinor: 0,
   // A state whose figure came from nowhere: no event moved it and no column was consulted.
   refundedMinorSource: "none",
@@ -361,7 +363,11 @@ describe("what each kind means, written down rather than compared to itself", ()
       // The arm still spoke about the figure - it read an amount and clamped it - so the log is
       // where the 0 came from, not the absence of one.
       refundedMinorSource: "events",
-      moneyState: "partly_refunded",
+      // And it is still paid: a movement clamped to zero settled nothing, so it is not a part
+      // refund. This expectation moved with row 3371 - the same defect as the zero-total order,
+      // which the arm called `partly_refunded` off a flag that is false whenever there is nothing
+      // to be full about.
+      moneyState: "paid",
     });
   });
 

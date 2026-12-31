@@ -351,6 +351,71 @@ describe("Part B - where the money axis and the problem axis disagree", () => {
     expect(wonAfterPartial.refundedMinor).toBe(150000);
   });
 
+  // Row 3371. The writers answer `full` with `totalMinor > 0 && markerAfter >= totalMinor`, so a
+  // zero-total order can never be full: the flag is false on an order whose refund settled nothing
+  // because there was nothing to settle. The arm read that flag alone and classified the row
+  // `partly_refunded`, and the buyer's card said part of their payment had come back when none of
+  // it had. A settlement of zero is not a share of anything, so the state it found stands.
+  it("B5c a settlement of nothing leaves the state it found, on an order with nothing to refund", () => {
+    const zeroTotal = fold([
+      ev(1, "order_placed", { data: { totalMinor: 0 } }),
+      ev(2, "payment_settled"),
+      // What a zero-total order's refund writes: the movement is zero and `full` is false, because
+      // the writer's test is `totalMinor > 0 && markerAfter >= totalMinor` and a zero total can
+      // never pass it.
+      ev(3, "refund_settled", { data: { amountMinor: 0, full: false } }),
+    ]);
+    expect(zeroTotal.refundedMinor).toBe(0);
+    expect(zeroTotal.moneyState).not.toBe("partly_refunded");
+    expect(zeroTotal.moneyState).toBe("paid");
+
+    // The arm either side of it still moves: a settlement with money in it is a part refund.
+    const partPaid = fold([
+      ev(1, "order_placed"),
+      ev(2, "payment_settled"),
+      ev(3, "refund_committed", { data: { amountMinor: 150000 } }),
+      ev(4, "refund_settled", { data: { amountMinor: 150000, full: false } }),
+    ]);
+    expect(partPaid.moneyState).toBe("partly_refunded");
+  });
+
+  // Row 3371, the fixture the money lane found missing: no log paired a stated total with a
+  // settlement of zero, so the two conjuncts that separate "nothing was refundable" from "nothing
+  // was refunded on an order that has a total" stood on no case at all. Removing either of them
+  // left the whole suite green.
+  it("B5d a settlement that stated a zero on an order with a total is a part refund", () => {
+    const zeroOnATotal = fold([
+      ev(1, "order_placed", { data: { totalMinor: 50_000 } }),
+      ev(2, "payment_settled"),
+      ev(3, "refund_settled", { data: { amountMinor: 0, full: false } }),
+    ]);
+    expect(zeroOnATotal.totalMinor).toBe(50_000);
+    expect(zeroOnATotal.refundedMinor).toBe(0);
+    // Something settled and the order had money on it, so the buyer is told a share came back.
+    // The keep-state arm is for the order with nothing to refund, not for a zero movement.
+    expect(zeroOnATotal.moneyState).toBe("partly_refunded");
+
+    // And the same movement on the same total, with `full`, is the whole refund: the flag still
+    // wins where the writer could answer it.
+    const fullOnATotal = fold([
+      ev(1, "order_placed", { data: { totalMinor: 50_000 } }),
+      ev(2, "payment_settled"),
+      ev(3, "refund_settled", { data: { amountMinor: 0, full: true } }),
+    ]);
+    expect(fullOnATotal.moneyState).toBe("refunded");
+
+    // And the other conjunct: a zero total does not make a settlement that DID move money into
+    // "nothing happened". Without this fixture the `refundedAfter <= 0` half of the condition is
+    // decided by no case, and dropping it leaves the suite green.
+    const movedOnAZeroTotal = fold([
+      ev(1, "order_placed", { data: { totalMinor: 0 } }),
+      ev(2, "payment_settled"),
+      ev(3, "refund_settled", { data: { amountMinor: 5_000, full: false } }),
+    ]);
+    expect(movedOnAZeroTotal.refundedMinor).toBe(5_000);
+    expect(movedOnAZeroTotal.moneyState).toBe("partly_refunded");
+  });
+
   it("B6 a partial refund keeps the step as the status and carries both numbers", () => {
     const state = fold([
       ev(1, "order_placed"),
