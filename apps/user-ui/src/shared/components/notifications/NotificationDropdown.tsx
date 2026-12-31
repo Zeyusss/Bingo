@@ -5,6 +5,7 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import axiosInstance from "../../../utils/axiosInstance";
 import { formatDistanceToNow } from "date-fns";
 import { useRouter } from "next/navigation";
+import { NotificationMessage } from "./NotificationMessage";
 
 interface Notification {
   id: string;
@@ -284,9 +285,10 @@ const NotificationDropdown = () => {
                             {notification.title}
                           </h4>
                         </div>
-                        <p className="text-sm text-gray-600 line-clamp-2 mb-2 leading-relaxed">
-                          {notification.message}
-                        </p>
+                        <NotificationMessage
+                          message={notification.message}
+                          className="text-sm text-gray-600 line-clamp-2 mb-2 leading-relaxed"
+                        />
                         <p className="text-xs text-gray-500">
                           {formatDistanceToNow(new Date(notification.createdAt), { addSuffix: true })}
                         </p>

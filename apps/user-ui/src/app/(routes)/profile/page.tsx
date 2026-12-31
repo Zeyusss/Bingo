@@ -11,6 +11,7 @@ import  QuickActionCard  from 'apps/user-ui/src/shared/components/cards/quick-ac
 import  ChangePassword  from 'apps/user-ui/src/shared/components/change-password';
 import  ShippingAddressSection  from 'apps/user-ui/src/shared/components/shippingAddress';
 import  OrdersTable  from  'apps/user-ui/src/shared/components/tables/orders-table';
+import { NotificationMessage } from 'apps/user-ui/src/shared/components/notifications/NotificationMessage';
 import useUserOrders from 'apps/user-ui/src/hooks/useUserOrders';
 import { useStore } from 'apps/user-ui/src/store';
 
@@ -495,7 +496,10 @@ function ProfileContent() {
                           {notification.title}
                         </h3>
                       </div>
-                      <p className="text-sm text-gray-600 mb-2">{notification.message}</p>
+                      <NotificationMessage
+                        message={notification.message}
+                        className="text-sm text-gray-600 mb-2"
+                      />
                       <div className="flex items-center justify-between text-xs text-gray-500">
                         <span>{formatDate(notification.createdAt)}</span>
                         <span className={`px-2 py-1 rounded-full ${

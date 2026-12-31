@@ -608,8 +608,16 @@ describe("the lost chargeback close, on a hand refund still held as a reservatio
 
   it("tells the seller once, in the words the case decision already uses", async () => {
     await closeOnce(reservationOrder());
-    expect(prisma.notifications.create).toHaveBeenCalledTimes(1);
-    const data = (prisma.notifications.create as jest.Mock).mock.calls[0][0].data;
+    // By receiver, not by count. This case means "the seller is told once", and a count over every
+    // notification says "only one person in the world was told anything" - which stopped being true
+    // when the close began telling the buyer on the arm that clears a refund they were owed. Counting
+    // the seller's own calls keeps the thing this case exists for (a double notice to the seller still
+    // reds it) without breaking every time the product tells one more person something.
+    const toSeller = (prisma.notifications.create as jest.Mock).mock.calls.filter(
+      (call: any[]) => call[0]?.data?.receiverId === "seller-1",
+    );
+    expect(toSeller).toHaveLength(1);
+    const data = toSeller[0][0].data;
     expect(data.receiverId).toBe("seller-1");
     // The sentence is the one on case-decision's manual_settled arm, word for word.
     expect(data.message).toContain(

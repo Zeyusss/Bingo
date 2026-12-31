@@ -394,8 +394,15 @@ describe("the register in the tree", () => {
     // prints the order id for an OPERATOR to find the row with - it renders nothing a buyer reads -
     // and it stays open until an operator surface prints the number instead. A body that names the
     // order is what the count is for, whichever audience it serves.
-    expect(bodies.length).toBe(24);
-    expect(bodies.filter((body: any) => body.resolved).length).toBe(15);
+    //
+    // 25 with the buyer's notice that a chargeback loss closed their refund: a new body, and one
+    // that PRINTS the number rather than joining the register - the copy takes it as an argument and
+    // the two routes that send it read the column. That is why the register lost the entry it held
+    // for the hand-settle path's copy of the same sentence: fixing the builder fixed both callers,
+    // and an entry for a body that can print the number weakens the check that keeps this list
+    // honest.
+    expect(bodies.length).toBe(25);
+    expect(bodies.filter((body: any) => body.resolved).length).toBe(17);
   });
 
   it("is exactly the list of open bodies, with no stale entries", () => {
