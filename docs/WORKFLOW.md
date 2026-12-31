@@ -102,11 +102,45 @@ deleted, name the **patch-id alone**: it names content and no commit, so it surv
 id is compared whole to the one the check computes from the merge base, and the line itself needs no
 head, tree or base - the run does, because the workflow passes `--base` so the id has something to be
 computed over. Where the head will only gain commits, or the old head stays reachable, name **head and
-base**: it survives that move and a person can check it, which an id cannot offer. **Never a bare
-`tree`, and never a `head` with no base, on a cut that may still move.** And the patch-id must be
-computed over the merge base - `git diff $(git merge-base origin/master origin/pN)..origin/pN | git
-patch-id --stable` - never over the parent commit, or the comparison fails for the right reason and
-reads as the wrong one.
+base**: it survives that move and a person can check it, which an id cannot offer.
+
+**What the gate accepts, shape by shape**, each of these driven against `scripts/pr-verdict-gate.mjs`
+rather than read off it:
+
+- A line has to name the head, the head's tree, or the cut's patch-id. `base`, `merge-base` and
+  `range` are context for the replay, so a line carrying only one of those is refused by name: "a
+  review line names only a base or a range" - at any length, because a base on its own can never admit
+  a line.
+- Length: a `head` or a `tree` shorter than forty characters is refused as short, before anything is
+  compared; a `base` is refused by the base/range rule when it is the only field, and by the short-sha
+  rule when it rides with a head.
+- `head <sha>` on its own is admitted when it names the head being merged, and it needs no base. A
+  commit outside this pull named alone fails ("the verdict names neither the head nor its tree, and no
+  range whose content matches"), and an older commit of the cut named alone stops the run ("a verdict
+  line names a head and no base, so the signed diff cannot be reconstructed").
+- A bare `tree` is admitted only when it names the head's tree.
+- `head <sha>, base <sha>`, or the same line with `range <base>..<head>` in place of the base, is
+  admitted when the diff it names is the one being merged: same files, then the changed lines of each
+  file in order.
+- `patch-id <id>` is admitted when it is the id this gate computes from the merge base, compared whole
+  and never by prefix.
+- Two refusals those rules add, and a reader who has written either has written a line nothing will
+  count: a verdict line carrying `for:` ("a verdict line carries `for:`, which is a field of a
+  refusal"), and a head beside a tree that head does not have ("a verdict line names the head and a
+  tree that is not the head's").
+
+**What survives what, because the two moves are not the same move.** A **re-parent** changes the head
+and the tree, because the new base's files are in the tree. A **re-creation on push** - an amend that
+keeps the content - keeps the tree and changes the head. Driven on a re-parented cut:
+
+- a head-only line **dies with the head it named**: it fails "the verdict names neither the head nor
+  its tree, and no range whose content matches";
+- a bare tree line **dies when the tree changes**, which a re-parent always does and a re-creation on
+  push does not: the tree signed before a re-parent is not the tree being merged, and the same line
+  naming the tree the head has now is admitted;
+- a line naming the head with its base, or the patch-id alone, **survives a re-parent**: the base lets
+  the gate rebuild the diff that was signed, and the id is recomputed from the merge base rather than
+  compared to a commit.
 
 A comment counts only from an author GitHub reports as `OWNER`, `MEMBER` or `COLLABORATOR` - the
 write set, the same people who could have edited the body the check already reads - so nobody copies
