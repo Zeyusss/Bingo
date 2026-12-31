@@ -1002,7 +1002,7 @@ model orders {
   // its own - the same reason `refundSettledBaseMinor` is restated with every cap. Every writer
   // sets it from an answer the code already holds, and the next reading replaces it: the sweep's
   // day-long hand-over writes it from the `paidOut` its provider read returned
-  // (settle-pending-refund.ts:834-:844, the hand-over write at :1007-:1069), where before this column the
+  // (settle-pending-refund.ts:834-844, the hand-over write at :1007-1069), where before this column the
   // only place that answer reached the row was `refundNote`, a sentence the next failed attempt
   // overwrites. A sentence another writer rewrites cannot carry a fact.
   //

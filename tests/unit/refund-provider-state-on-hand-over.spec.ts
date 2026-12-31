@@ -4,7 +4,7 @@
 // or nothing is live and a person owes it. Before this column the only thing that separated the two
 // on the row was `refundNote` - a sentence the next failed attempt overwrites, which is why the
 // note could not carry the fact. The sweep has both reads in hand at the hand-over
-// (`settle-pending-refund.ts:801-:805`, the write at `:1015-:1055`) and this function turns them
+// (`settle-pending-refund.ts:801-805`, the write at `:1015-1055`) and this function turns them
 // into the column.
 //
 // The mapping is a case rather than a comment because each arm is a sentence a buyer reads: `none`

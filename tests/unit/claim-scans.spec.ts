@@ -77,6 +77,45 @@ describe("the range form", () => {
     expect(out).toContain("unparseable-range 1");
   });
 
+  it("refuses a span whose hyphen has nothing after it, rather than reading its start alone", () => {
+    // The digit-only test let this through: `:2-` matched the citation with no end, the hyphen was
+    // tested for a following digit, found none, and the citation was read as line 2 alone.
+    const { code, out } = run(["--pass", "citations", "--root", root("range-target.ts:2-")]);
+    expect(code).toBe(3);
+    expect(out).toContain("unparseable-range 1");
+    expect(out).toContain("cannot say which span is meant");
+  });
+
+  it("names the span it read in a finding, not the start of one", () => {
+    // 2-3 stops before the identifier on line 6, so this is a finding - and the finding must name
+    // the span the sentence wrote, not the number it starts at.
+    const { code, out } = run(["--pass", "citations", "--root", root("range-target.ts:2-3")]);
+    expect(code).toBe(1);
+    expect(out).toContain("range-target.ts:2-3");
+    expect(out).not.toContain('"range-target.ts:2" points at');
+  });
+
+  it("refuses a span written with an en dash rather than reading its start alone", () => {
+    const { code, out } = run(["--pass", "citations", "--root", root("range-target.ts:2\u20136")]);
+    expect(code).toBe(3);
+    expect(out).toContain("unparseable-range 1");
+    expect(out).toContain("cannot say which span is meant");
+  });
+
+  it("refuses a span written with an em dash rather than reading its start alone", () => {
+    const { code, out } = run(["--pass", "citations", "--root", root("range-target.ts:2\u20146")]);
+    expect(code).toBe(3);
+    expect(out).toContain("unparseable-range 1");
+    expect(out).toContain("cannot say which span is meant");
+  });
+
+  it("refuses a span whose hyphen has spaces around it rather than reading its start alone", () => {
+    const { code, out } = run(["--pass", "citations", "--root", root("range-target.ts:2 - 6")]);
+    expect(code).toBe(3);
+    expect(out).toContain("unparseable-range 1");
+    expect(out).toContain("cannot say which span is meant");
+  });
+
   it("refuses a span whose end is past the file", () => {
     const { code, out } = run(["--pass", "citations", "--root", root("range-target.ts:2-99")]);
     expect(code).toBe(3);

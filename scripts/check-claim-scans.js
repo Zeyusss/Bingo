@@ -178,12 +178,26 @@ const scanCitations = (window, root) => {
         const [, named, digits, endDigits] = match;
         const number = Number(digits);
         const end = endDigits === undefined ? number : Number(endDigits);
+        // The citation as the sentence wrote it, so a finding names the span it read rather than the
+        // start of one. A finding about a two-line span used to print only that span's start line,
+        // which reads as a claim about a single line in the one output whose subject is that the
+        // second number was read.
+        const citation = endDigits === undefined ? `${named}:${digits}` : `${named}:${digits}-${endDigits}`;
         sites += 1;
         const where = { file: rel(file), line: index + 1 };
-        // A range the grammar could not finish - a third segment, or a trailing hyphen - is refused
-        // rather than read as the first two numbers and dropped past the rest.
-        if (/^-\d/.test(line.slice(match.index + match[0].length))) {
-          refuse(where, "unparseable-range", `"${line.slice(match.index, match.index + match[0].length + 8).trim()}" carries a third range segment, so this pass cannot say which span is meant`);
+        // A range the grammar could not finish is refused rather than read as the first two numbers
+        // and dropped past the rest. Three shapes reach here: a third segment, a dash the grammar
+        // does not read as the separator at all - the en dash and the em dash people type, and a
+        // hyphen with spaces around it - and a hyphen with nothing after it. The digit-only test this
+        // replaces caught only a third segment that carried digits (`:2-6-8`) and missed both `:2-`
+        // and `:2-6-`. A citation that meant a span was then answered as whatever its start line
+        // alone is: a finding where that line carries no token, a clean site where it does, and the
+        // clean case is the silent degradation this pass exists to prevent.
+        const afterCitation = line.slice(match.index + match[0].length);
+        // The dash family rather than the ascii hyphen alone, and a space before it counts only when
+        // a number follows, so a dash and then ordinary prose after a citation is left alone.
+        if (/^(?:[-\u2013\u2014]|\s+[-\u2013\u2014]\s*(?=\d))/.test(afterCitation)) {
+          refuse(where, "unparseable-range", `"${line.slice(match.index, match.index + match[0].length + 8).trim()}" carries a third range segment, a dash this grammar does not read as a separator, or a hyphen with nothing after it, so this pass cannot say which span is meant`);
           continue;
         }
         if (end < number) {
@@ -243,7 +257,7 @@ const scanCitations = (window, root) => {
         // so a sentence naming something in the middle of a long range read as a finding.
         const cited = targetLines.slice(number - 1, end - 1 + window + 1).join("\n");
         if (tokens.some((token) => cited.includes(token))) clean += 1;
-        else findings.push({ ...where, why: `"${named}:${digits}" points at ${JSON.stringify(targetLines[number - 1].trim().slice(0, 120))}, which carries none of ${tokens.map((t) => `\`${t}\``).join(", ")}` });
+        else findings.push({ ...where, why: `"${citation}" points at ${JSON.stringify(targetLines[number - 1].trim().slice(0, 120))}, which carries none of ${tokens.map((t) => `\`${t}\``).join(", ")}` });
       }
     });
   }
