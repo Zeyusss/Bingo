@@ -395,8 +395,15 @@ describe("getRefundsNeedingAttention", () => {
     expect(row.canSettle).toBe(false);
     expect(row.chargebackLossMinor).toBeNull();
     // The sentence is the row, and it says the two facts a person needs: the loss is recorded, and
-    // nothing here can be pressed.
-    expect(row.noActionReason).toContain("nothing here can be pressed");
+    // there is nothing left to do on it here. What it must not say is that nothing can be pressed -
+    // that reads as a stuck row, and this row is a record rather than work: the phrase it replaced
+    // is asserted absent rather than left to be re-added, because it was the whole defect.
+    expect(row.noActionReason).toContain("nothing left to do here");
+    // The row is not on its way out and the sentence must not imply it is: the loss has no other
+    // list, and marking the row would delete the only place a person can see what the clear recorded.
+    expect(row.noActionReason).toContain("no other queue shows it");
+    expect(row.noActionReason).toContain("not because it is waiting on a person");
+    expect(row.noActionReason).not.toContain("can be pressed");
     // The loss is still named as the bank's, so the row reads as a chargeback rather than as an
     // ordinary cancellation.
     expect(row.handPayoutBlockedLost).toBe(true);

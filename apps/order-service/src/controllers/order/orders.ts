@@ -8193,7 +8193,7 @@ export const REFUND_QUEUE_LISTED_AFTER_LOSS_NOTE =
  * whole reason the display arm exists.
  */
 export const REFUND_QUEUE_LOSS_RECORDED_NO_ACTION_NOTE =
-  "The bank took this payment back and the loss is recorded on the order, so there is no refund to send and nothing here can be pressed. The row is listed so the loss can be seen.";
+  "The bank took this payment back and the loss is recorded on the order, so there is no refund to send and nothing left to do here. The row stays listed so the loss can be seen - no other queue shows it - and not because it is waiting on a person.";
 
 /**
  * What an order says when the provider answered the send itself and refused it.

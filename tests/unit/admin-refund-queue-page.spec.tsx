@@ -607,7 +607,7 @@ it("keeps the hand instruction on a manual_pending row that still owes money", a
 // loss" appears and this case fails on its absence, while the row itself is still listed either way.
 it("lists a row whose loss is recorded with no refund on it, and draws no control for it", async () => {
   const noActionReason =
-    "The bank took this payment back and the loss is recorded on the order, so there is no refund to send and nothing here can be pressed. The row is listed so the loss can be seen.";
+    "The bank took this payment back and the loss is recorded on the order, so there is no refund to send and nothing left to do here. The row stays listed so the loss can be seen - no other queue shows it - and not because it is waiting on a person.";
   get.mockResolvedValue(payload([
     row({
       orderNumber: "ORD-1015",
@@ -643,7 +643,7 @@ it("lists a row whose loss is recorded with no refund on it, and draws no contro
 // nothing rather than as no loss recorded.
 it("prints the loss the bank took on the row listed so the loss can be seen", async () => {
   const noActionReason =
-    "The bank took this payment back and the loss is recorded on the order, so there is no refund to send and nothing here can be pressed. The row is listed so the loss can be seen.";
+    "The bank took this payment back and the loss is recorded on the order, so there is no refund to send and nothing left to do here. The row stays listed so the loss can be seen - no other queue shows it - and not because it is waiting on a person.";
   const lossRow = (over: Record<string, any>) =>
     row({
       status: "Cancelled",

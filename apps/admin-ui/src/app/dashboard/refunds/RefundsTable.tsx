@@ -151,8 +151,9 @@ const RefundsTable = ({
                 <p className="mt-1 text-xs text-gray-500 break-words">{row.refundNote}</p>
               )}
               {/* Row 4311: a row whose loss is recorded and which has no refund to send. It carries no
-                  control at all, so the sentence is the row: it says the loss is on the order and that
-                  nothing here can be pressed, which is the whole reason it is listed. */}
+                  control at all, so the sentence is the row: it says the loss is on the order, that
+                  nothing is left to do here, and that the row is listed so the loss can be seen rather
+                  than because it is waiting on a person. */}
               {row.noActionReason && (
                 <p data-no-action-reason className="mt-1 text-xs text-gray-500 break-words">
                   {row.noActionReason}
