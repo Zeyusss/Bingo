@@ -1,0 +1,10 @@
+export const SELLER_SERVICE_INTERNAL_URL_ENV = "SELLER_SERVICE_INTERNAL_URL";
+export const SELLER_READ_TIMEOUT_ENV = "COMMENTED_READ_NAME";
+
+const endpoint = env[SELLER_SERVICE_INTERNAL_URL_ENV];
+const direct = process.env.LITERAL_NAME;
+const LOCAL_READ_ENV = "LOCAL_CONSTANT_NAME";
+const viaLocal = env[LOCAL_READ_ENV];
+// const timeout = env[SELLER_READ_TIMEOUT_ENV];
+// TODO: wire COMMENTED_ONLY_NAME before the release
+/* COMMENTED_BLOCK_NAME is read nowhere, whatever this comment says */

@@ -53,6 +53,39 @@ describe("the required-environment-variable check", () => {
     expect(findings).toHaveLength(0);
   });
 
+  it("reports an app-level example naming a variable the code never reads", () => {
+    // Row 4349: the check read the root `.env.example` and only that one, so `apps/user-ui/.env.example`
+    // could name a variable that appears nowhere else in the repository and every check stayed green.
+    // The fixture's app example carries one name the code reads and one it does not, so the case can see
+    // the difference rather than a reader that reports every line.
+    const { staleExamples } = run("stale-app-example");
+    expect(staleExamples).toHaveLength(1);
+    expect(staleExamples[0].name).toBe("GHOST_NAME");
+    expect(staleExamples[0].file).toBe("apps/web/.env.example");
+  });
+
+  it("follows an exported constant into a bracket read, and does not count a name a comment mentions", () => {
+    // Row 4349, v4. Counting a name as read when the source MENTIONED it also counts a comment, which
+    // would shorten the list while the variable was still read by nothing. The fixture holds both
+    // shapes: SELLER_SERVICE_INTERNAL_URL is read only as env[SELLER_SERVICE_INTERNAL_URL_ENV], where
+    // a constant carries the name - one exported, one local to the file - and three names are only ever
+    // mentioned in comments: a
+    // TODO line, a block comment, and a constant whose only bracket read is commented out. The walk must
+    // follow the first and still report the other three, which is what makes comment stripping
+    // load-bearing rather than decorative.
+    //
+    // The fixture's sources are named .ts.txt and the harness above renames them to .ts when it
+    // materialises the tree. That rename is what gives the scan a source file at all: a scan of the
+    // fixture directory in place reads nothing and looks like a clean pass, so do not remove it.
+    const { staleExamples } = run("constant-followed");
+    expect(staleExamples.map((item: any) => item.name).sort()).toEqual([
+      "COMMENTED_BLOCK_NAME",
+      "COMMENTED_ONLY_NAME",
+      "COMMENTED_READ_NAME",
+    ]);
+    expect(staleExamples.every((item: any) => item.file === "apps/web/.env.example")).toBe(true);
+  });
+
   it("leaves a read with a fallback out of the required set", () => {
     const { required } = run("fallback");
     expect(required).toHaveLength(0);

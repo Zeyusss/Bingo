@@ -467,7 +467,75 @@ function scan({ rootDir = process.cwd(), roots = ROOTS } = {}) {
     }
   }
 
-  return { required: variables, findings, undecided, silent, unrefused };
+  // An app-level example names variables nothing reads, and no check compared the two: this script
+  // read the root `.env.example` and only that one, so `apps/user-ui/.env.example` could document a
+  // variable that appears nowhere else in the repository and every check stayed green (row 4349). The
+  // walk below reads each app's example and reports every name the code never reads - a name a deploy
+  // would set for nothing, in the one file a deploy reads.
+  const staleExamples = [];
+  const readNames = new Set(reads.map((read) => read.name));
+  // A name is also read when it is the value of an exported constant that a bracket read uses: this
+  // walk models `process.env.NAME`, `process.env["NAME"]` and a destructure, and
+  // `apps/user-ui/src/utils/seller-read-endpoint.ts` reads none of those - it exports the string
+  // `SELLER_SERVICE_INTERNAL_URL` as a constant and reads `env[SELLER_SERVICE_INTERNAL_URL_ENV]`. A
+  // false positive here costs a deployment its documentation, which is worse than the silence this
+  // check was written to break, so the set is the reads UNION the constants followed this way.
+  //
+  // The constant does not have to be exported: a local constant read through a bracket is the same read
+  // one scope narrower, and counting only the exported ones would report a name that is read as a name
+  // nothing reads - the same false positive, in a smaller scope. Row 4369 carries this spelling as the
+  // first one to add.
+  //
+  // One level of indirection, resolved - not "the name appears somewhere in the file". A mention in a
+  // comment, a docblock, a `// TODO: wire X` or a string nothing compares to `env` is not a read, and
+  // counting one would print a shorter list while the variable was still read by nothing. Comments are
+  // stripped before either pattern runs, which is what keeps a commented-out read from counting.
+  const withoutComments = (text) =>
+    text.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[^:])\/\/[^\n]*/g, "$1");
+  const constantValues = new Map();
+  const bracketReads = new Set();
+  for (const root of roots) {
+    for (const file of walk(path.join(rootDir, root), [])) {
+      let text = "";
+      try {
+        text = withoutComments(fs.readFileSync(file, "utf8"));
+      } catch {
+        continue;
+      }
+      for (const match of text.matchAll(
+        /(?:export\s+)?const\s+([A-Za-z_$][\w$]*)\s*(?::\s*string\s*)?=\s*["'`]([A-Z][A-Z0-9_]*)["'`]/g,
+      )) {
+        constantValues.set(match[1], match[2]);
+      }
+      for (const match of text.matchAll(/\b(?:process\.)?env\s*\[\s*([A-Za-z_$][\w$]*)\s*\]/g)) {
+        bracketReads.add(match[1]);
+      }
+    }
+  }
+  const followed = new Set();
+  for (const identifier of bracketReads) {
+    const value = constantValues.get(identifier);
+    if (value !== undefined) followed.add(value);
+  }
+  let appDirs = [];
+  try {
+    appDirs = fs.readdirSync(path.join(rootDir, "apps"), { withFileTypes: true });
+  } catch {
+    appDirs = [];
+  }
+  for (const app of appDirs) {
+    if (!app.isDirectory()) continue;
+    const example = readFileIfPresent(path.join(rootDir, "apps", app.name, ".env.example"));
+    if (!example) continue;
+    for (const line of example.split("\n")) {
+      const match = /^\s*([A-Z][A-Z0-9_]*)\s*=/.exec(line);
+      if (!match) continue;
+      if (readNames.has(match[1]) || followed.has(match[1])) continue;
+      staleExamples.push({ name: match[1], file: `apps/${app.name}/.env.example` });
+    }
+  }
+
+  return { required: variables, findings, undecided, silent, unrefused, staleExamples };
 }
 
 function main() {
@@ -506,11 +574,23 @@ function main() {
         `      the app requires it and nothing refuses: ${item.link}. An unset NEXT_PUBLIC_ value is inlined as the literal string "undefined"`,
       );
     }
+    for (const item of result.staleExamples) {
+      console.log(`  STALE EXAMPLE ${item.name}  (${item.file})`);
+      console.log(
+        "      no static read found - a literal process.env read, a destructure, or a constant a bracket read uses - so nothing this scan can see reads it",
+      );
+    }
     console.log(
       `\ndocumented: ${result.required.length - result.findings.length} of ${result.required.length} required variable(s) in both files`,
     );
   }
 
+  // The stale examples are REPORTED and not refused: whether each one is a name a deploy should stop
+  // setting is a decision per line, and three of them are still documented in the root example
+  // (lines 54, 55 and 93), so failing here would block a landing on a judgement this check cannot
+  // make. None of the three is in DEPLOY.md - the fourth that was documented there was
+  // SELLER_SERVICE_INTERNAL_URL, which the constant follow took off the list. The list is
+  // printed so nobody has to find them again (row 4349).
   return result.findings.length > 0 || result.silent.length > 0 || result.unrefused.length > 0 ? 1 : 0;
 }
 
