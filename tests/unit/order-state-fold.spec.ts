@@ -405,14 +405,24 @@ describe("Part B - where the money axis and the problem axis disagree", () => {
     expect(zeroOnATotal.moneyState).toBe("paid");
     expect(zeroOnATotal.moneyState).not.toBe("partly_refunded");
 
-    // And the same movement on the same total, with `full`, is the whole refund: the flag still
-    // wins where the writer could answer it.
+    // And the same movement on the same total, with `full`: this leg CHANGED with row 4387. It used to
+    // assert `refunded`, on the reading that the flag wins where the writer could answer it - which is
+    // exactly the statement 4387 overturns, so it is the old reading of this invariant and not a second
+    // one. A full claim over a figure of zero keeps the state it found now.
+    //
+    // The shape is not one a writer produces: `refund_settled` writes `amountMinor: increment` beside
+    // `full: totalMinor > 0 && markerAfter >= totalMinor`, so a real writer reaching the total carries
+    // the increment that got it there. This leg is hand-written, and it says so rather than pretending
+    // to be a path.
     const fullOnATotal = fold([
       ev(1, "order_placed", { data: { totalMinor: 50_000 } }),
       ev(2, "payment_settled"),
       ev(3, "refund_settled", { data: { amountMinor: 0, full: true } }),
     ]);
-    expect(fullOnATotal.moneyState).toBe("refunded");
+    expect(fullOnATotal.refundedMinor).toBe(0);
+    expect(fullOnATotal.moneyState).toBe("paid");
+    expect(fullOnATotal.moneyState).not.toBe("refunded");
+    expect(fullOnATotal.moneyState).not.toBe("partly_refunded");
 
     // And the other conjunct: a zero total does not make a settlement that DID move money into
     // "nothing happened". Without this fixture the `refundedAfter <= 0` half of the condition is
@@ -424,6 +434,61 @@ describe("Part B - where the money axis and the problem axis disagree", () => {
     ]);
     expect(movedOnAZeroTotal.refundedMinor).toBe(5_000);
     expect(movedOnAZeroTotal.moneyState).toBe("partly_refunded");
+  });
+
+  // Row 4387: THE FLAG IS THE WRITER'S CLAIM ABOUT THE MARKER, NOT ABOUT THE FOLD'S FIGURE. The marker
+  // counts commitments; the fold's figure is the money that MOVED. A settlement carrying the increment
+  // that finished the marker therefore states less than the total, and the word said `refunded` over a
+  // figure below it - which is not only a label: `outstandingRefundMinor` short-circuits on that word and
+  // answered 0, and the cancel door reads the same word. The figure obeyed the word.
+  it("B5h a full claim below the total leaves the word behind the figure, and the outstanding money readable", () => {
+    const belowTheTotal = fold([
+      ev(1, "order_placed", { data: { totalMinor: 50_000 } }),
+      ev(2, "payment_settled"),
+      ev(3, "refund_settled", { data: { amountMinor: 20_000, full: true } }),
+    ]);
+    expect(belowTheTotal.refundedMinor).toBe(20_000);
+    expect(belowTheTotal.totalMinor).toBe(50_000);
+    expect(belowTheTotal.moneyState).not.toBe("refunded");
+    expect(belowTheTotal.moneyState).toBe("partly_refunded");
+    // The two surfaces that read the word: the money still owed is readable again, and the door is shut
+    // for the reason that is true (a refund is in flight), not for a word that said the money was back.
+    //
+    // `outstandingRefundMinor` takes the ORDER row, not the fold's state - it reads `refundSettledMinor`
+    // where the fold calls the same money `refundedMinor` - so the row is built from the state here
+    // rather than handed over whole. Passing the state directly would read a column the state does not
+    // carry and answer the total as outstanding on every row, which is a green assertion about nothing.
+    const asRow = (s: typeof belowTheTotal) => ({
+      totalMinor: s.totalMinor,
+      refundSettledMinor: s.refundedMinor,
+      moneyState: s.moneyState,
+    });
+    expect(outstandingRefundMinor(asRow(belowTheTotal))).toBe(30_000);
+    expect(refundSettledRefusesCancel(belowTheTotal)).toBe(true);
+
+    // The same claim with nothing stated at all: the figure is zero, so the word may not claim a refund
+    // either - it keeps the state it found rather than becoming `partly_refunded`.
+    const nothingStated = fold([
+      ev(1, "order_placed", { data: { totalMinor: 50_000 } }),
+      ev(2, "payment_settled"),
+      ev(3, "refund_settled", { data: { full: true } }),
+    ]);
+    expect(nothingStated.refundedMinor).toBe(0);
+    expect(nothingStated.moneyState).toBe("paid");
+    expect(nothingStated.moneyState).not.toBe("partly_refunded");
+    expect(outstandingRefundMinor(asRow(nothingStated))).toBe(50_000);
+
+    // And the clause that keeps a third direction from being invented: a figure that REACHES the total
+    // without a full claim stays `partly_refunded`. That label understates and no money figure is wrong
+    // for it - the money did come back, so 0 owed is correct there. The directions are not symmetric.
+    const reachesWithoutClaim = fold([
+      ev(1, "order_placed", { data: { totalMinor: 50_000 } }),
+      ev(2, "payment_settled"),
+      ev(3, "refund_settled", { data: { amountMinor: 50_000, full: false } }),
+    ]);
+    expect(reachesWithoutClaim.refundedMinor).toBe(50_000);
+    expect(reachesWithoutClaim.moneyState).toBe("partly_refunded");
+    expect(outstandingRefundMinor(asRow(reachesWithoutClaim))).toBe(0);
   });
 
   // Row 4309, the sequence the reviewer drove: THE UNSETTLE ARM LEAVES THE WORD BEHIND THE FIGURE.

@@ -1073,7 +1073,8 @@ export const applyOrderEvent = (
         refundedMinorSource: "events",
         // Row 3371. Three branches, and the order's total is what separates the first from the
         // others:
-        //  - `full`: the writer says this covers the order, so it is refunded.
+        //  - `full`: the writer says this covers the order AND the figure covers the total (row 4387),
+        //    so it is refunded.
         //  - the movement settled nothing AND the settlement is one of the two shapes that settle
         //    nothing on purpose - a stated negative, which is not a refund, or a settlement on an
         //    order whose total is zero or unpriceable - so the state it found stands. This is the
@@ -1090,15 +1091,40 @@ export const applyOrderEvent = (
         //    price is not an order with nothing to refund. A settlement that stated nothing about
         //    its amount lands here too, which is what the cancel refusal and the buyer's status
         //    line are built against.
-        moneyState:
-          data.full === true
-            ? "refunded"
-            : refundedAfter <= 0 &&
-                (statedNegative ||
-                  statedMinor === 0 ||
-                  (state.totalMinor !== null && state.totalMinor <= 0))
-              ? state.moneyState
-              : "partly_refunded",
+        // Row 4387. The flag alone is not the word: `full` is the writer's statement that the order's
+        // REFUNDED MARKER covers the total, and the marker counts commitments, while the fold's figure
+        // is the money that MOVED. A settlement that carries the increment which finished the marker can
+        // therefore state less than the total - `refund_settled` writes `amountMinor: increment` beside
+        // `full: input.totalMinor > 0 && markerAfter >= input.totalMinor` - so the word said "refunded"
+        // over a figure below the total, `outstandingRefundMinor` short-circuits on that word and
+        // answered 0, and the cancel door read the same word and refused. The figure obeyed the word.
+        //
+        // So `refunded` now needs both: the claim AND a figure that covers the total. A null total keeps
+        // the claim standing, because there is no figure for it to disagree with.
+        //
+        // A claim over a figure of zero keeps the state it found rather than falling through to
+        // `partly_refunded`: the fix must not trade one disagreement for the other, and a word saying a
+        // share came back over nothing is the same lie one branch over.
+        //
+        // Deliberately NOT the mirror: a figure that reaches the total WITHOUT a claim stays
+        // `partly_refunded`. That label understates and no money figure is wrong for it -
+        // `outstandingRefundMinor` answers 0 there, correctly, because the money did come back. The two
+        // directions are not symmetric, and only the one above makes a figure lie.
+        moneyState: (() => {
+          const claimsFull = data.full === true;
+          const coversTotal = state.totalMinor === null || refundedAfter >= state.totalMinor;
+          if (claimsFull && coversTotal) return "refunded";
+          if (claimsFull && refundedAfter <= 0) return state.moneyState;
+          if (
+            refundedAfter <= 0 &&
+            (statedNegative ||
+              statedMinor === 0 ||
+              (state.totalMinor !== null && state.totalMinor <= 0))
+          ) {
+            return state.moneyState;
+          }
+          return "partly_refunded";
+        })(),
       });
     }
     case "refund_unsettled": {
