@@ -48,6 +48,12 @@
       "match": "const message = rowNote ? `Order ${order.id} has a refund of ${amountLabel}",
       "needs": "read",
       "why": "An operator notice, not a buyer's copy: it names the order id so the person receiving it can find the row, and it renders nothing a buyer reads. The row is already in scope here - the function took it as its argument - so this body is in the register because it prints the id, and it stays open until an operator surface prints the number instead. Added with row 4378, which is the cut that introduced the sentence."
+    },
+    {
+      "file": "apps/order-service/src/controllers/order/orders.ts",
+      "match": "const closedCopy = chargebackLossClosedBuyerCopy(owedMinor);",
+      "needs": "helper",
+      "why": "The buyer's notice that a close sent nothing: the sentence comes from `chargebackLossClosedBuyerCopy(owedMinor)`, which takes the amount and no order, so the order is named only by the raw id in `redirect_link`. Naming it by number needs two things together - the builder takes the order (or its number) and prints it through `orderReferenceOf`, and the settle route's own read of the order gains `orderNumber: true`, which the refund and money fields it selects do not include. Added with the close cut that introduced the sentence."
     }
   ]
 }

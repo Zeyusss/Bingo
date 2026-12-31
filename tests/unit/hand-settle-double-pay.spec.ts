@@ -1411,9 +1411,24 @@ describe("a row whose chargeback loss is already recorded (row 1298)", () => {
     expect(claim.data.refundSettledBaseMinor).toBeNull();
     expect(String(claim.data.refundNote)).toContain("already returned");
     expect(claim.data).not.toHaveProperty("refundedMinor");
-    // Nothing was sent, so there is no payout to record and nothing to tell the buyer.
+    // Nothing was sent, so there is no payout to record. The buyer IS told, and that is the
+    // decision: the remainder is between them and their bank, and a decision nobody is told is not
+    // one the buyer can act on. This case used to assert the opposite, on the reasoning that a close
+    // has no money to describe - true of the copy that carries an amount, and the close now sends its
+    // own sentence instead of none.
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
-    expect(db.notifications.create).not.toHaveBeenCalled();
+    expect(db.notifications.create).toHaveBeenCalledTimes(1);
+    const told = db.notifications.create.mock.calls[0][0].data;
+    expect(String(told.message)).toContain("bank");
+    expect(String(told.message)).not.toMatch(/\d/);
+    // And it is the buyer's, which is the audience decision this sentence carries: the person who
+    // paid is told what their bank returned, and nobody else is. The seller hears about this money
+    // from their wallet as a chargeback, and the notice is addressed to the buyer the order names.
+    expect(told.receiverId).toBe("buyer-1");
+    expect(told.redirect_link).toBe(`/order/${ORDER_ID}`);
+    // One notice, and no second audience: a close that paid nobody must not announce anything to
+    // the shop, and the arm beside it (the payout copy) is the only other writer on this route.
+    expect(db.notifications.create).toHaveBeenCalledTimes(1);
   });
 
   // Row 1298's second limit, measured rather than assumed: the row's reopening said a COD or
@@ -1505,10 +1520,11 @@ describe("a row whose chargeback loss is already recorded (row 1298)", () => {
     expect(db.ledger_entries.create).not.toHaveBeenCalled();
   });
 
-  it("pays only what the loss does not cover, never the part the bank took", async () => {
-    // A partial chargeback: the bank took 200.00 of a 300.00 refund. The buyer already has the
-    // 200.00, so the payout is the remaining 100.00 - the confirmation names the loss, and the
-    // figure the person may send is the record less that loss.
+  it("closes on the loss instead of paying the part the loss does not cover", async () => {
+    // A partial chargeback: the bank took 200.00 of a 300.00 refund. This case used to assert that
+    // the route paid the remaining 100.00. It does not any more, and that is the decision: a lost
+    // chargeback closes on its loss and sends nothing, and the remainder is between the buyer and
+    // their bank. The remainder is still named - in the note, which is where a person reads it.
     db.orders.findUnique.mockResolvedValue({
       ...lostRow,
       refundOwedMinor: 30000,
@@ -1518,11 +1534,16 @@ describe("a row whose chargeback loss is already recorded (row 1298)", () => {
     const res = await settleWith({ chargebackLossMinor: 20000, reference: "vodafone-1" });
 
     expect(res.status).toHaveBeenCalledWith(200);
-    expect(res.json.mock.calls[0][0]).toMatchObject({ settled: true, amountMinor: 10000 });
-    const payout = db.ledger_entries.create.mock.calls
-      .map((call: any[]) => call[0]?.data)
-      .find((data: any) => data?.amountMinor !== undefined);
-    expect(payout?.amountMinor).toBe(10000);
+    expect(res.json.mock.calls[0][0]).toMatchObject({
+      settled: true,
+      amountMinor: 0,
+      closedAsChargebackLoss: true,
+    });
+    expect(db.ledger_entries.create).not.toHaveBeenCalled();
+    const claim = db.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => args?.data && "refundOwedMinor" in args.data);
+    expect(String(claim?.data?.refundNote)).toContain("is not being sent");
   });
 });
 

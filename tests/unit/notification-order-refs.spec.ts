@@ -394,7 +394,7 @@ describe("the register in the tree", () => {
     // prints the order id for an OPERATOR to find the row with - it renders nothing a buyer reads -
     // and it stays open until an operator surface prints the number instead. A body that names the
     // order is what the count is for, whichever audience it serves.
-    expect(bodies.length).toBe(23);
+    expect(bodies.length).toBe(24);
     expect(bodies.filter((body: any) => body.resolved).length).toBe(15);
   });
 

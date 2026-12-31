@@ -434,6 +434,86 @@ describe("getRefundsNeedingAttention", () => {
     expect(row.chargebackLossMinor).toBe(30000);
   });
 
+  it("prices the close's three figures onto the row, so the sentence comes from the server's numbers", async () => {
+    // The row's sentence is the point of the close arm: it says what the order promised, what the
+    // bank returned and what will not be sent, before anybody presses. The sentence case in the
+    // hand-settle family is handed its figures as a literal, so nothing there pins the server half -
+    // this listing computing them onto the row - and the screen's own fallback turns a missing field
+    // into a blank row rather than a wrong one, which ships silently and green. This case drives the
+    // listing payload and then the sentence built from it.
+    db.orders.findMany.mockResolvedValue([
+      {
+        id: "order-part",
+        status: "Cancelled",
+        paymentMethod: "Credit Card",
+        total: 300,
+        refundStatus: "pending",
+        refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS,
+        refundOwedMinor: 30000,
+        refundSettledMinor: 10000,
+        chargebackLostAt: new Date(),
+        chargebackLostMinor: 10000,
+      },
+    ]);
+
+    const res = await call();
+
+    const row = body(res).orders[0];
+    // Priced from the price, not from the commitment: 300 committed less 100 settled is the 200 the
+    // row still promised, and the bank returned 100 of it.
+    expect(row.chargebackCloseFigures).toEqual({
+      promisedMinor: 20000,
+      lossMinor: 10000,
+      notSentMinor: 10000,
+    });
+
+    const { refundReason } = require("../../apps/admin-ui/src/utils/refund-queue");
+    const sentence = refundReason(row);
+    expect(sentence).toContain("200.00 EGP");
+    expect(sentence).toContain("100.00 EGP");
+    expect(sentence).toContain("will not be sent");
+  });
+
+  it("offers no close on a row the provider has to be read on first, and says why instead", async () => {
+    // Both facts on one row: the bank took part of the payment, and the money moved where the record
+    // cannot place it. The route refuses the close on the drift mark before it reads the loss, so a
+    // button here is a press whose only outcome is a 409 - and the figures would name a close nobody
+    // can make. The warning governs, and the helper that suppresses the order's own note has to
+    // answer from what the reason printed rather than from the field.
+    db.orders.findMany.mockResolvedValue([
+      {
+        id: "order-drift-loss",
+        status: "Cancelled",
+        paymentMethod: "Credit Card",
+        total: 300,
+        refundStatus: "pending",
+        refundAttempts: REFUND_QUEUE_STUCK_ATTEMPTS,
+        refundOwedMinor: 30000,
+        refundSettledMinor: 10000,
+        chargebackLostAt: new Date(),
+        chargebackLostMinor: 10000,
+        refundUnattributedAt: new Date(),
+      },
+    ]);
+
+    const res = await call();
+    const row = body(res).orders[0];
+
+    // Still the close kind, and the figures are still priced onto the row: what changes is the
+    // control, which the route would refuse.
+    expect(row.settleKind).toBe("close_chargeback_loss");
+    expect(row.chargebackCloseFigures).toEqual({ promisedMinor: 20000, lossMinor: 10000, notSentMinor: 10000 });
+    expect(row.providerCheckNote).toBeTruthy();
+    expect(row.canSettle).toBe(false);
+
+    const { refundReason, reasonStatesTheProviderNote } = require("../../apps/admin-ui/src/utils/refund-queue");
+    const sentence = refundReason(row);
+    expect(sentence).toBe(row.providerCheckNote);
+    expect(sentence).not.toContain("Recording the loss closes");
+    // The helper answers what the reason printed, which is the sentence above.
+    expect(reasonStatesTheProviderNote(row)).toBe(true);
+  });
+
   // Row 1298's other half. The close existed for a `pending` row with its retries spent, and a loss
   // recorded on a `manual` or `manual_pending` refund was excluded by the first arm and listed by no
   // other one - so the row had an exit and nothing could reach it. This is the shape that was filed
@@ -1020,6 +1100,36 @@ import {
   settleActionLabel,
   waitedFor,
 } from "../../apps/admin-ui/src/utils/refund-queue";
+
+describe("whether the reason already says the provider fact", () => {
+  // The helper's caller suppresses the order's own note when it answers true, so a true it did not
+  // earn hides a warning. It answered the field's presence, which is a different question: on a row
+  // whose reason returns something else the sentence never prints, and the note was suppressed for a
+  // warning that appeared nowhere.
+  it("answers from what the reason printed, not from the field the row carries", () => {
+    const { refundReason, reasonStatesTheProviderNote } = require("../../apps/admin-ui/src/utils/refund-queue");
+
+    const blockedFirst = {
+      id: "o1",
+      settleKind: null,
+      refundStatus: "pending",
+      handPayoutBlocked: "The bank already took this payment back, so nothing is owed on this row.",
+      providerCheckNote: "The provider and the record disagree about this refund.",
+    };
+    expect(refundReason(blockedFirst)).toBe(blockedFirst.handPayoutBlocked);
+    expect(reasonStatesTheProviderNote(blockedFirst)).toBe(false);
+
+    const providerFirst = {
+      id: "o2",
+      settleKind: null,
+      refundStatus: "unverified",
+      handPayoutBlocked: null,
+      providerCheckNote: "The provider and the record disagree about this refund.",
+    };
+    expect(refundReason(providerFirst)).toBe(providerFirst.providerCheckNote);
+    expect(reasonStatesTheProviderNote(providerFirst)).toBe(true);
+  });
+});
 
 describe("refundReason", () => {
   it("does not describe a retry that has not run yet", () => {

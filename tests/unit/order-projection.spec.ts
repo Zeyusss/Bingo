@@ -481,6 +481,18 @@ const ADMIN_HAND_PAYOUT_KEYS = [
   "handPayoutUnrecordedNote",
 ] as const;
 
+/**
+ * The close note, and the admin is the only audience that gets it.
+ *
+ * A row closed on a recorded chargeback loss keeps the three figures in this column - what the order
+ * promised, what the bank returned, what will not be sent - and the admin's page prints it under the
+ * refund word. The buyer is told what happened in the notice the close sends, which names no figure;
+ * the seller is told nothing on the order, because the loss is already on their wallet as a
+ * chargeback. Named here rather than inlined so both comparisons subtract it by name, and so the
+ * case that pins the admin's response can assert the other two are not handed it.
+ */
+const ADMIN_CLOSE_NOTE_KEYS = ["refundNote"];
+
 describe("the order a buyer gets", () => {
   it("is exactly the fields the buyer's page renders", async () => {
     const order = await runDetail("user");
@@ -1013,9 +1025,32 @@ describe("the order an admin gets", () => {
       // answered and refused, and the row has not been settled since. The same sentence and the
       // same condition as the admin orders list, derived on the server so the two screens cannot
       // disagree - and admin-only, because it is an operator's fact about a door only they use.
-      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, ...STAFF_CLOSE_COD_KEYS, ...HEADLINE_KEY, ...ADMIN_HAND_PAYOUT_KEYS, "cancelHeldByCase", "paymentCaveat", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt", "refundRecordRefusals"].sort(),
+      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, ...STAFF_CLOSE_COD_KEYS, ...HEADLINE_KEY, ...ADMIN_HAND_PAYOUT_KEYS, ...ADMIN_CLOSE_NOTE_KEYS, "cancelHeldByCase", "paymentCaveat", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt", "refundRecordRefusals"].sort(),
     );
     expect(order.items[0]).not.toHaveProperty("personalizationData");
+  });
+});
+
+describe("the close note's audience", () => {
+  it("sends it to the admin's page and to nobody else's", async () => {
+    // The note was selected for this audience before it was sent: `orderDetailSelect` read the column
+    // and `orderResponse` builds the payload from `orderDetailLineView`, which did not carry it - so
+    // the admin page rendered nothing, and the key pins above were satisfied by a payload with no
+    // note in it. The positive case is the one that was missing, and the two negatives are what make
+    // it an audience rather than a field that happens to be sent.
+    db.orders.findUnique.mockResolvedValue({
+      ...fullOrderRow(),
+      refundNote: "Closed with nothing sent from here: the buyer's bank already returned money on this payment in a lost chargeback.",
+    });
+
+    const admin = await runDetail("admin");
+    expect(admin.refundNote).toContain("Closed with nothing sent from here");
+
+    const seller = await runDetail("seller");
+    expect(seller).not.toHaveProperty("refundNote");
+
+    const buyer = await runDetail("user");
+    expect(buyer).not.toHaveProperty("refundNote");
   });
 });
 
@@ -1279,7 +1314,7 @@ describe("the projection itself", () => {
     // The admin's own fields, taken out of the comparison rather than added to the seller's
     // shape: the shop's name, and the receipt-reminder pair the admin's page renders and the
     // seller's does not. Both are the admin's by audience, not by accident.
-    const adminOnly = new Set(["shop", ...ADMIN_RECEIPT_KEYS, ...ADMIN_HAND_PAYOUT_KEYS]);
+    const adminOnly = new Set(["shop", ...ADMIN_RECEIPT_KEYS, ...ADMIN_HAND_PAYOUT_KEYS, ...ADMIN_CLOSE_NOTE_KEYS]);
     const adminWithoutShop = Object.keys(admin).filter((key) => !adminOnly.has(key));
     expect(Object.keys(admin)).toContain("shop");
     for (const key of ADMIN_RECEIPT_KEYS) expect(Object.keys(admin)).toContain(key);
@@ -1287,6 +1322,13 @@ describe("the projection itself", () => {
     // ever widens into a shared view, the two comparisons would move by the same amount and
     // stay green, which is how internal bookkeeping ends up in a buyer's response.
     for (const key of ADMIN_RECEIPT_KEYS) {
+      expect(Object.keys(buyer)).not.toContain(key);
+      expect(Object.keys(seller)).not.toContain(key);
+    }
+    // The close note's pair of the same guard: the admin's query reads it and neither other
+    // audience's does, so the note cannot arrive on a page that was not meant to print it.
+    for (const key of ADMIN_CLOSE_NOTE_KEYS) {
+      expect(Object.keys(admin)).toContain(key);
       expect(Object.keys(buyer)).not.toContain(key);
       expect(Object.keys(seller)).not.toContain(key);
     }
