@@ -154,9 +154,11 @@ describe("the map of files specs read as text", () => {
     return root;
   };
   const SPEC = "tests/unit/probe.spec.ts";
-  // The fixture bodies are strings, and a `readFileSync(` spelled out in one would be a read site of
-  // this spec like any other - the scanner cannot tell a call inside a string from a call. So the
-  // name is built in two pieces, and this file holds no read site the tree does not have.
+  // The fixture bodies are strings, and a read call spelled out in one would be a read site of this
+  // spec like any other - the scanner cannot tell a call inside a string from a call. So the name is
+  // built in two pieces, and this file holds no read site the tree does not have. The call is not
+  // spelled in this comment either, for the same reason: spelling it made this file a site whose
+  // argument ran on into whatever followed, and the map recorded a reader that does not exist.
   const READ = "read" + "FileSync";
 
   it("follows a path named through six constants, which is where the old limit of three stopped", () => {
@@ -180,6 +182,48 @@ describe("the map of files specs read as text", () => {
     const { map, blind } = scanWithBlind(root);
     expect(map["scripts/probe.txt"]).toEqual([SPEC]);
     expect(blind).toEqual([]);
+  });
+
+  // The segments are assembled rather than written out, for the same reason READ is: this spec is
+  // scanned like any other, and a literal join written here would be a read site of this file - the
+  // scanner cannot tell a call inside a string from a call.
+  const SEGMENTS = ['"tests"', '"ui"', '"ui.mjs"'].join(", ");
+
+  it("composes one path.join whose every segment is written down", () => {
+    // Six segments in one path, and the literal loop read each of them on its own: "ui.mjs" alone is
+    // a file from neither the spec's directory nor the root, so the read resolved to nothing and was
+    // recorded blind while every segment of it was in the source. The real tree had exactly one site
+    // of this shape - the ui noise spec, whose harness path was joined segment by segment.
+    const root = fixture({
+      "tests/ui/ui.mjs": "// harness\n",
+      [SPEC]: [
+        `const text = fs.${READ}(path.join(__dirname, "..", "..", ${SEGMENTS}), "utf8");`,
+      ].join("\n"),
+    });
+    const { map, blind } = scanWithBlind(root);
+    expect(map["tests/ui/ui.mjs"]).toEqual([SPEC]);
+    expect(blind).toEqual([]);
+  });
+
+  it("does not compose a join with a name in it, because a partial path is a wrong path", () => {
+    // The fold stops at the first segment that is not written down. Composing around it would answer
+    // a path the source does not name - here it would drop the `name` segment and land on a file that
+    // exists - which is the confident wrong answer this scanner refuses everywhere else.
+    // The fixture holds the file a skipping fold would land on: dropping the `name` segment leaves
+    // "tests/ui.mjs", which exists here. Without it the case would pass on a fold that skipped the
+    // name and landed on nothing, which is the wrong reason to be green.
+    const root = fixture({
+      "tests/ui/ui.mjs": "// harness\n",
+      "tests/ui.mjs": "// the file a fold that skipped the name would land on\n",
+      [SPEC]: [
+        `const name = "ui";`,
+        `const text = fs.${READ}(path.join(__dirname, "..", "..", "tests", name, "ui.mjs"), "utf8");`,
+      ].join("\n"),
+    });
+    const { map, blind } = scanWithBlind(root);
+    expect(map["tests/ui/ui.mjs"]).toBeUndefined();
+    expect(map["tests/ui.mjs"]).toBeUndefined();
+    expect(blind.map((entry: { why: string }) => entry.why)).toEqual(["name-followed-to-nothing"]);
   });
 
   it("refuses a name assigned twice, because the declaration's value is a confident wrong answer", () => {

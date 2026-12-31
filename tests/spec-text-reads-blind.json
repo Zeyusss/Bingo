@@ -449,9 +449,6 @@
     "built-at-runtime": 1,
     "name-followed-to-nothing": 2
   },
-  "tests/unit/ui-noise-masks.spec.ts": {
-    "literal-names-no-file": 1
-  },
   "tests/unit/unit-suite-summary.spec.ts": {
     "name-followed-to-nothing": 2
   },

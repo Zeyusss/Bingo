@@ -253,6 +253,41 @@ const resolveTargets = (specAbs, argument, context, depth, seen) => {
       if (r && !r.split("/").includes("node_modules")) found.add(r);
     }
   }
+  // A path joined out of literals is one path, not a handful of fragments. The loop above reads each
+  // quoted segment on its own, so `path.join(__dirname, "..", "..", "tests", "ui", "ui.mjs")`
+  // resolves nothing: "ui.mjs" alone is a file from neither the spec's directory nor the root, and the
+  // site was recorded as blind while every segment of it was written down. Composing them is one fold
+  // past that loop and the only one this resolver can make without guessing - a segment that is a name
+  // or a call stops the composition, because a partial path is a wrong path dressed as a resolved one.
+  for (const call of argument.matchAll(/(?:\bpath\s*\.\s*)?\bjoin\s*\(([^()]*)\)/g)) {
+    const segments = call[1].split(",").map((segment) => segment.trim()).filter(Boolean);
+    if (segments.length < 2) continue;
+    const parts = [];
+    let anchored = false;
+    let composable = true;
+    for (const [index, segment] of segments.entries()) {
+      const quoted = /^(["'`])([^"'`$\n]*)\1$/.exec(segment);
+      if (quoted) {
+        parts.push(quoted[2]);
+        continue;
+      }
+      // `__dirname` anchors the join at the spec's own directory, and only as the first segment: a
+      // join that puts it later is joining two different things and is not this shape.
+      if (index === 0 && (segment === "__dirname" || segment === "import.meta.dirname")) {
+        anchored = true;
+        continue;
+      }
+      composable = false;
+      break;
+    }
+    if (!composable || parts.length === 0) continue;
+    for (const base of anchored ? [path.dirname(specAbs)] : [path.dirname(specAbs), context.root]) {
+      const resolved = path.resolve(base, ...parts);
+      if (!isFile(resolved)) continue;
+      const r = rel(resolved, context.root);
+      if (r && !r.split("/").includes("node_modules")) found.add(r);
+    }
+  }
   if (depth === 0) return [...found];
   for (const [name, expressions] of context.constants) {
     // A name whose binding is reassigned is not followed: its declaration holds one of two values,

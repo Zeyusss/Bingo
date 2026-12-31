@@ -4,6 +4,7 @@
   ],
   ".github/workflows/ci.yml": [
     "tests/unit/commit-identity-gate.spec.ts",
+    "tests/unit/redis-install-retry.spec.ts",
     "tests/unit/spec-text-reads.spec.ts",
     "tests/unit/typecheck-changed-apps.spec.ts",
     "tests/unit/typecheck-gate.spec.ts",
@@ -24,6 +25,7 @@
   ".github/workflows/ui-e2e.yml": [
     "tests/unit/click-flow-context-locale.spec.ts",
     "tests/unit/master-flows-alert.spec.ts",
+    "tests/unit/ui-e2e-mongo-readiness.spec.ts",
     "tests/unit/ui-flows-scope.spec.ts"
   ],
   "DEPLOY.md": [
@@ -53,6 +55,7 @@
     "tests/unit/cron-registry.spec.ts"
   ],
   "apps/admin-ui/src/app/dashboard/layout.tsx": [
+    "tests/unit/admin-refund-queue.spec.ts",
     "tests/unit/order-page-step-up-dialog.spec.tsx"
   ],
   "apps/admin-ui/src/app/dashboard/reconciliation/page.tsx": [
@@ -84,10 +87,14 @@
   "apps/admin-ui/src/app/order/[id]/page.tsx": [
     "tests/unit/delivery-progress-audience-explicit.spec.tsx"
   ],
+  "apps/admin-ui/src/app/shared/components/AdminShell.tsx": [
+    "tests/unit/admin-refund-queue.spec.ts"
+  ],
   "apps/admin-ui/src/app/shared/components/providers/QueryProvider.tsx": [
     "tests/unit/query-retry-429.spec.ts"
   ],
   "apps/admin-ui/src/utils/axiosInstance.tsx": [
+    "tests/unit/admin-refund-queue.spec.ts",
     "tests/unit/admin-ui-csrf-writes.spec.ts",
     "tests/unit/authorize-roles-status.spec.ts"
   ],
@@ -98,7 +105,8 @@
     "tests/unit/refund-status-list-wiring.spec.ts"
   ],
   "apps/admin-ui/src/utils/requestManager.ts": [
-    "tests/unit/admin-read-no-repeats-3878.spec.tsx"
+    "tests/unit/admin-read-no-repeats-3878.spec.tsx",
+    "tests/unit/admin-refund-queue.spec.ts"
   ],
   "apps/api-gateway/src/libs/initializeSiteConfig.ts": [
     "tests/unit/site-config-buckets-match-their-categories.spec.ts"
@@ -400,10 +408,12 @@
     "tests/unit/seller-withdrawals-payout-field-width.spec.ts"
   ],
   "apps/seller-ui/src/utils/axiosInstance.tsx": [
+    "tests/unit/seller-quiet-request.spec.ts",
     "tests/unit/seller-retry-behaviour.spec.ts",
     "tests/unit/session-recovery-notice.spec.tsx"
   ],
   "apps/seller-ui/src/utils/requestManager.ts": [
+    "tests/unit/seller-quiet-request.spec.ts",
     "tests/unit/seller-reads-keep-the-servers-answer.spec.ts",
     "tests/unit/seller-retry-behaviour.spec.ts",
     "tests/unit/seller-retry-policy.spec.ts"
@@ -489,6 +499,12 @@
   "package.json": [
     "tests/unit/typecheck-gate.spec.ts"
   ],
+  "packages/error-handler/error-middleware.ts": [
+    "tests/unit/seller-toast-generic-server-messages.spec.ts"
+  ],
+  "packages/error-handler/index.ts": [
+    "tests/unit/seller-toast-generic-server-messages.spec.ts"
+  ],
   "packages/libs/imagekit/index.ts": [
     "tests/unit/order-service-boot-env.spec.ts",
     "tests/unit/service-boot-env-names-imagekit.spec.ts"
@@ -564,9 +580,9 @@
     "tests/unit/csrf-callers.spec.ts"
   ],
   "scripts/check-objectid-columns.mjs": [
+    "tests/unit/aggregate-reply-is-not-empty.spec.ts",
     "tests/unit/objectid-guard-and-repair-agree.spec.ts",
-    "tests/unit/objectid-id-column-acceptance.spec.ts",
-    "tests/unit/spec-text-reads.spec.ts"
+    "tests/unit/objectid-id-column-acceptance.spec.ts"
   ],
   "scripts/check-open-cases-per-order.mjs": [
     "tests/unit/deploy-precheck-exit-codes.spec.ts"
@@ -575,6 +591,7 @@
     "tests/unit/route-guards.spec.ts"
   ],
   "scripts/check-shared-payout-references.mjs": [
+    "tests/unit/create-withdrawal-reference-index-refusal.spec.ts",
     "tests/unit/deploy-precheck-exit-codes.spec.ts"
   ],
   "scripts/check-unread-input-fields.js": [
@@ -583,10 +600,17 @@
   "scripts/count-guard-check.js": [
     "tests/unit/count-guard-check.spec.ts"
   ],
+  "scripts/create-open-case-index.mjs": [
+    "tests/unit/index-create-scripts-check-the-index-not-its-name.spec.ts"
+  ],
+  "scripts/create-order-case-help-request-index.mjs": [
+    "tests/unit/index-create-scripts-check-the-index-not-its-name.spec.ts"
+  ],
   "scripts/create-order-number-index.mjs": [
     "tests/unit/order-number-counter-raise.spec.ts"
   ],
   "scripts/create-withdrawal-reference-index.mjs": [
+    "tests/unit/create-withdrawal-reference-index-refusal.spec.ts",
     "tests/unit/create-withdrawal-reference-index-sentence.spec.ts",
     "tests/unit/withdrawal-reference-index.spec.ts"
   ],
@@ -679,7 +703,8 @@
     "tests/unit/click-flow-log-socket-waits-after-signin.spec.ts"
   ],
   "tests/ui/ui.mjs": [
-    "tests/unit/ui-harness-gateway-is-a-parameter.spec.ts"
+    "tests/unit/ui-harness-gateway-is-a-parameter.spec.ts",
+    "tests/unit/ui-noise-masks.spec.ts"
   ],
   "tests/unit/account-attempt-limiter.spec.ts": [
     "tests/unit/typecheck-changed-specs.spec.ts"
