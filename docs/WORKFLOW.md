@@ -28,10 +28,17 @@ Measured on 2026-12-12 in a scratch repository whose `user.name` is `Instinct Ag
 variables the commit ends correct in both fields; with `--reset-author` alone it ends `Instinct Agent`
 in both. `scripts/check-commit-identity.js` refuses the machine committer, and on 2026-12-12 it did.
 
-The patch-id is a fact for people, not a mechanism for the workflow: a verdict line has to name the
-head being merged, or its tree; the cut's patch-id may be named beside either, and on its own it is
-not enough - the gate stops rather than compare it, because the id drops where in a file the change
-landed. A replay changes that head even when the patch-id survives: #2635 was replayed from
+The patch-id is a fact for people and, since #3054, a mechanism for the gate: a verdict line has
+to name the head being merged, its tree, or the cut's patch-id. The id a line must name is the
+diff from the merge base to the head, so on a two-commit pull it is neither commit's own id -
+#3054's head commit alone was 7f099b8b where the line needed f6e2cdde - and the gate computes that
+id from the merge base and admits the line only when it equals it, whole and never by prefix. A
+line naming a different diff fails the run rather than being quietly dropped, so what a re-cut
+costs is the old line's withdrawal: it cannot stay in the body beside the new one, because a
+superseded verdict is a red check on a pull that is otherwise ready, and a `Superseded:` line
+clears a refusal and not a verdict. The id also drops where in a file the change landed, which is
+the limit the comparison inherits: two insertions in different functions of one file carry the
+same id. A replay changes that head even when the patch-id survives: #2635 was replayed from
 5051f2b9 onto ea4c3f3f on 2026-12-23 with patch-id 7c1ce51c unchanged, both lines carried it, and
 `pr-verdict` failed because the lines named the head that was no longer being merged. So a replay is
 a new landing in every way that costs time - new head, new tree, new verdict - and the patch-id buys

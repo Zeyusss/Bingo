@@ -1125,6 +1125,29 @@ try {
     `exit ${staleComment.status}: ${staleComment.output.trim().slice(0, 500)}`,
   );
 
+  // The same shape with the field the sentence in `docs/WORKFLOW.md` names, and asserted on the
+  // message rather than on the exit code. `staleComment` above asserts only `status === 1`, which
+  // passes on any refusal at all - so the sentence that says a patch-id line naming a different diff
+  // fails with this message had nothing that would notice if the refusal or its wording changed.
+  // The id it names is a commit sha, which is a well-formed field and cannot be the id the gate
+  // computes for this diff, so the comparison is what refuses it.
+  const wrongPatchId = run({
+    body: "## What\nA change whose review line names a patch-id that is not this diff.\n",
+    head: REPLAY_HEAD,
+    headTree: REPLAY_TREE,
+    commits: [MOVED_BASE, REPLAY_HEAD],
+    base: MOVED_BASE,
+    requireSignatures: 1,
+    cwd: repo,
+    comments: [{ author: { login: "zeyusss" }, authorAssociation: "OWNER", body: `Reviewed-by: reviewer-a, patch-id ${MOVED_BASE}\n` }],
+  });
+  check(
+    "a line naming a patch-id that is not the diff being merged is refused by name",
+    wrongPatchId.status === 1 &&
+      /a verdict line names a patch-id that is not the diff being merged/.test(wrongPatchId.output),
+    `exit ${wrongPatchId.status}: ${wrongPatchId.output.trim().slice(0, 500)}`,
+  );
+
   // The predicate, not the plumbing: anyone who can comment can comment, so a comment counts only
   // from the write set - the same people who could have edited the body the gate already trusts.
   const outsiderComment = run({
