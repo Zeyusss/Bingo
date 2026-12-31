@@ -31,7 +31,7 @@
  *   - `jest.restoreAllMocks()`, which is not a reset of a queue this check can see; a file that uses
  *     it is reported as having no reset, which is the conservative direction.
  *
- * The population is a count, not a list, and that is the decision: 94 files carry the shape today,
+ * The population is a count, not a list, and that is the decision: 95 files carry the shape today,
  * and a 94-line allow-list would be a list nobody reads. The broad count is PRINTED AND NEVER FAILS -
  * it is the ordinary thing to write here, and a gate on the ordinary thing becomes a register of
  * exemptions. `--strict` gates the SHARP shape only, a queue inside a `beforeEach`, at the five files
@@ -55,12 +55,18 @@ const BEFORE_EACH = /\b(beforeEach|beforeAll)\s*\(/;
 /**
  * The broad population when this check landed, on 2026-12-29: files that queue a one-shot answer and
  * offer no reset. It is PRINTED AND NEVER FAILED, and that is the decision rather than an omission.
- * 94 of the 122 files that queue carry the shape, so it is the ordinary thing to write in this repo;
+ * 95 of the 123 files that queue carry the shape, so it is the ordinary thing to write in this repo;
  * a gate on the ordinary thing fires routinely, gets raised routinely, and becomes a register of
  * exemptions nobody reads. The count stays here so the population is visible and can be watched
  * falling, and a reviewer can see it in one line.
+ *
+ * The entry added since that snapshot, read before the number moved: `tests/integration/
+ * lost-chargeback-close-pending-refund.spec.ts`, one queued answer, the provider stub that makes the
+ * close answer "in flight" on a cancelled row. It is consumed by the single provider call that case
+ * makes; a second call would take the module default ("none"), the close would go through, and the
+ * case's own 409 assertion would catch it. So the hazard is real and it cannot hide here.
  */
-const RECORDED_HAZARDS = 94;
+const RECORDED_HAZARDS = 95;
 
 /**
  * The SHARP shape, and the only thing --strict gates: a `...Once` queued inside a `beforeEach`, where

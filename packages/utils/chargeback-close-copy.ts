@@ -78,9 +78,29 @@ export const chargebackClosedOrderNote = (figures: ChargebackCloseFigures): stri
 };
 
 /** The queue's row, in the queue's voice, before anybody presses. */
-export const chargebackCloseQueueSentence = (figures: ChargebackCloseFigures): string => {
+export const chargebackCloseQueueSentence = (
+  figures: ChargebackCloseFigures,
+  options: {
+    /**
+     * The order's status, read for one thing only: a row that is not Paid is a row this close records
+     * a fact about rather than a row it completes, and the sentence says which it is so a person knows
+     * what the press does. Absent on callers that do not have it, and then the sentence keeps the shape
+     * it had.
+     */
+    orderStatus?: string | null;
+  } = {},
+): string => {
+  const status = String(options.orderStatus ?? "").trim();
+  // A cancelled, abandoned or never-paid order is where this sentence earns its second clause: the
+  // bank took money out of a payment, and what the press writes is that fact. It does not complete the
+  // order and it does not change its status, so a sentence that said only "closes it" left a person
+  // guessing what they had just done to an order that was already finished.
+  const stays =
+    status.length > 0 && status.toLowerCase() !== "paid"
+      ? ` The order stays ${status} and its stock and its refunded figure are left as they are: this records what the bank took, nothing else.`
+      : "";
   if (figures.notSentMinor > 0) {
-    return `The bank returned ${formatEgp(figures.lossMinor / 100)} of the ${formatEgp(figures.promisedMinor / 100)} this order promised in a chargeback, and the other ${formatEgp(figures.notSentMinor / 100)} will not be sent from here: it is between the buyer and their bank. Recording the loss closes the row and keeps the figure on the order.`;
+    return `The bank returned ${formatEgp(figures.lossMinor / 100)} of the ${formatEgp(figures.promisedMinor / 100)} this order promised in a chargeback, and the other ${formatEgp(figures.notSentMinor / 100)} will not be sent from here: it is between the buyer and their bank. Recording the loss closes the row and keeps the figure on the order.${stays}`;
   }
-  return `The bank took ${formatEgp(figures.lossMinor / 100)} of this payment back in a chargeback, which covers what this order promised, so no refund is sent from here. Recording the loss closes it: the order keeps the loss named.`;
+  return `The bank took ${formatEgp(figures.lossMinor / 100)} of this payment back in a chargeback, which covers what this order promised, so no refund is sent from here. Recording the loss closes it: the order keeps the loss named.${stays}`;
 };

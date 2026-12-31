@@ -54,9 +54,11 @@ describe("handPayoutBlockedByDispute", () => {
     // And it does not name the clear action either: that action's claim completes a stamped order
     // from the writer's statuses, and a cancelled order is in neither of them, so naming it here is
     // the same circle one layer down - the sentence would send a person to a refusal.
-    expect(check.reason).toMatch(/clear action does not take it either/);
-    expect(check.reason).toMatch(/needs a person/);
     expect(check.reason).not.toMatch(/the clear action completes it/);
+    // What it says instead is the money fact this row is missing. The fixture names no payment, and a
+    // loss is what the bank took out of a payment: without one there is nothing for this to record.
+    // The row that does name one is closable, which is the case beside this one.
+    expect(check.reason).toMatch(/names no payment/);
   });
 
   it("still names the clear action where the claim takes the status", () => {
@@ -170,6 +172,68 @@ describe("lostChargebackCloseable", () => {
     expect(check.reason).toContain("payment provider");
   });
 
+  // The row this was found on: a cancelled order whose payment the bank took back. Both controls
+  // refused it - the close on the status, the clear action on its own status list - so the stamp
+  // stayed for good and the queue could never shrink by it. What the close asks is a question about
+  // money, so the row answers it with the payment rather than with its status.
+  const cancelledStamped = () => ({
+    status: "Cancelled",
+    refundedMinor: 0,
+    refundStatus: null,
+    needsReconciliationAt: new Date(),
+    reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+    paymentIntentId: "pi_stub_cancelled",
+  });
+
+  it("closes a cancelled row whose payment the bank took back, because the money moved", () => {
+    expect(lostChargebackCloseable(cancelledStamped())).toEqual({ ok: true });
+  });
+
+  it("still asks the provider on a cancelled row whose refund is queued", () => {
+    // The arm this pins: the close's provider question is the work a cancelled row with a queued
+    // refund needs - ask, and cancel the queued refund only when nothing is live - and the status
+    // check used to return before the refund status was ever read, so the arm could never fire here.
+    const check = lostChargebackCloseable({ ...cancelledStamped(), refundStatus: "pending" });
+
+    expect(check.ok).toBe(false);
+    if (check.ok) throw new Error("unreachable");
+    expect(check.needsProviderCheck).toBe(true);
+  });
+
+  it("still refuses a cancelled row that names no payment", () => {
+    // The precondition said in money terms: a loss is what the bank took out of a payment, and a row
+    // that names none has no money for this to record - whatever its status says.
+    const check = lostChargebackCloseable({ ...cancelledStamped(), paymentIntentId: null });
+
+    expect(check.ok).toBe(false);
+    if (check.ok) throw new Error("unreachable");
+    expect(check.reason).toContain("names no payment");
+  });
+
+  it("still refuses a status the clear action takes, so the close is never the way around it", () => {
+    const check = lostChargebackCloseable({
+      ...cancelledStamped(),
+      status: "pending_payment",
+    });
+
+    expect(check.ok).toBe(false);
+    if (check.ok) throw new Error("unreachable");
+    expect(check.reason).toContain("the clear action completes it");
+  });
+
+  it("keeps the recorded-refund shape refused on a cancelled row", () => {
+    const check = lostChargebackCloseable({
+      ...cancelledStamped(),
+      refundStatus: "refunded",
+      refundedMinor: 90000,
+    });
+
+    expect(check.ok).toBe(false);
+    if (check.ok) throw new Error("unreachable");
+    expect(check.needsProviderCheck).toBeUndefined();
+    expect(check.reason).toContain("refund is already recorded");
+  });
+
   it("still refuses a refund that really moved, with no provider question", () => {
     const check = lostChargebackCloseable({
       ...paidStamped(),
@@ -181,5 +245,29 @@ describe("lostChargebackCloseable", () => {
     if (check.ok) throw new Error("unreachable");
     expect(check.needsProviderCheck).toBeUndefined();
     expect(check.reason).toContain("refund is already recorded");
+  });
+});
+
+describe("the queue sentence on a row that is not Paid", () => {
+  const { chargebackCloseQueueSentence } = require("@packages/utils/chargeback-close-copy");
+  const figures = { promisedMinor: 50000, lossMinor: 50000, notSentMinor: 0 };
+
+  it("says what the press does to an order that was already finished", () => {
+    // The sentence used to say only that recording the loss "closes it", which on a cancelled order
+    // left a person guessing what they had just done to an order that was already finished. What the
+    // press writes is a fact about money, and it leaves the order alone.
+    const said = chargebackCloseQueueSentence(figures, { orderStatus: "Cancelled" });
+    expect(said).toContain("The order stays Cancelled");
+    expect(said).toContain("its stock and its refunded figure are left as they are");
+    expect(said).toContain("records what the bank took");
+  });
+
+  it("says nothing of the kind on a paid row, where the close completes what the order promised", () => {
+    const said = chargebackCloseQueueSentence(figures, { orderStatus: "Paid" });
+    expect(said).not.toContain("The order stays");
+  });
+
+  it("keeps the sentence it had when the caller has no status to give", () => {
+    expect(chargebackCloseQueueSentence(figures)).not.toContain("The order stays");
   });
 });

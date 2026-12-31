@@ -35,6 +35,12 @@ export const lostChargebackCloseable = (order: {
   reconciliationReason?: string | null;
   reconciliationKind?: string | null;
   needsReconciliationAt?: Date | string | null;
+  /**
+   * The payment behind the dispute. Read on the one path where the status cannot answer for the
+   * money: a row whose order was cancelled, abandoned or never marked Paid, whose payment the bank
+   * still took money back on.
+   */
+  paymentIntentId?: string | null;
 }): LostChargebackCheck => {
   if (!isDisputeReconciliation(order)) {
     // The kind outlives the clear, so a row that WAS a dispute and has been closed answers false
@@ -67,16 +73,33 @@ export const lostChargebackCloseable = (order: {
   // paid order, and refusing it would put the row back in the queue it is trying
   // to leave.
   const status = String(order.status ?? "").trim();
-  if (status.toLowerCase() !== "paid") {
-    // Not Paid is not one shape. Where the clear action's claim takes the status, the clear is what
-    // takes the row; where it does not - a cancelled order under a dispute is the row this was found
-    // on - naming the clear sends a person to an action that refuses them, which is the circle the
-    // sentence was rewritten to break. So the question the claim answers is asked here too.
+  // What this arm asks is a question about money, not about fulfilment: did a payment go through and
+  // did the bank take some of it back. The status is a poor proxy for that and it was the wrong one
+  // on the row this was found on - a cancelled order whose payment the bank took back, which is a
+  // row no screen could clear, so the stamp stayed for good and the queue could never shrink by it.
+  //
+  // Two facts answer the money question, and neither is the status:
+  // - the stamp is a dispute's. `isDisputeReconciliation` has already answered that above, and the
+  //   dispute handler writes it only on a payment the provider disputed, which is a charge that
+  //   went through. That is the proof money moved.
+  // - the row names the payment. A stamped row with no payment intent is not a chargeback on
+  //   anything, and a loss recorded on it would be a figure with no money behind it.
+  //
+  // Where the clear action takes the row, the clear is still the way out and this is still refused:
+  // the close must never be the way around the completion, on any status the completion accepts.
+  // What is left is a row whose money the bank took and which nothing else can take: the close is
+  // the only route that records the loss, and refusing it left the row with no exit at all.
+  const paymentBehindStamp = String(order.paymentIntentId ?? "").trim().length > 0;
+  if (status.toLowerCase() !== "paid" && clearActionCompletes(order)) {
     return {
       ok: false,
-      reason: clearActionCompletes(order)
-        ? `This order is ${status || "in no status"}, not Paid, so a lost chargeback is not what it is waiting for: the clear action completes it, and it records what the payment provider shows rather than a loss. Nothing was changed.`
-        : `This order is ${status || "in no status"}, not Paid, so a lost chargeback is not what it is waiting for, and the clear action does not take it either: that action completes a stamped order only while it is still waiting to be paid or abandoned before payment. The queue cannot close this row, so it needs a person. Nothing was changed.`,
+      reason: `This order is ${status || "in no status"}, not Paid, so a lost chargeback is not what it is waiting for: the clear action completes it, and it records what the payment provider shows rather than a loss. Nothing was changed.`,
+    };
+  }
+  if (status.toLowerCase() !== "paid" && !paymentBehindStamp) {
+    return {
+      ok: false,
+      reason: `This order is ${status || "in no status"} and names no payment, so there is no chargeback money for this to record: a loss is what the bank took out of a payment, and nothing on this row shows one. Nothing was changed.`,
     };
   }
   // A recorded refund is only money that moved when the status says so. A case

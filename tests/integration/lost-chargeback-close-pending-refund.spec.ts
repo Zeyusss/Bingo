@@ -109,6 +109,41 @@ const makeOrder = async (shopId: string) => {
   return id;
 };
 
+/**
+ * A cancelled order the bank has taken back, whose refund was still in the refund path.
+ *
+ * The shape nothing could clear: the close refused it on the status, the clear action's list does
+ * not hold Cancelled, and a cancelled order has no case. Same money as the paid fixture above so the
+ * two can be read side by side.
+ */
+const makeCancelledOrder = async (shopId: string) => {
+  const id = hexId();
+  const now = new Date();
+  await insert("orders", {
+    _id: { $oid: id }, stateVersion: 0,
+    shopId: { $oid: shopId },
+    userId: { $oid: hexId() },
+    products: [],
+    total: 500,
+    status: "Cancelled",
+    paymentMethod: "Card",
+    paymentIntentId: `pi_${id}`,
+    platformFeeMinor: 5000,
+    platformFeeRecordedAt: { $date: now.toISOString() },
+    deliveryStatus: "Returned",
+    fundsHeldBy: "platform",
+    isDeleted: false,
+    refundStatus: "pending",
+    refundedMinor: 0,
+    refundOwedMinor: 20000,
+    needsReconciliationAt: { $date: "2026-12-06T08:00:00Z" },
+    reconciliationReason: DISPUTE_REASON,
+    createdAt: { $date: now.toISOString() },
+    updatedAt: { $date: now.toISOString() },
+  });
+  return id;
+};
+
 const response = () => {
   const res: any = {};
   res.status = (code: number) => {
@@ -220,4 +255,63 @@ it("writes no second debit when the same close runs again", async () => {
 
   const rows = await ledgerRowsFor(orderId);
   expect(rows.filter((row: any) => row.entryType === "chargeback_loss")).toHaveLength(1);
+}, 60000);
+
+it("closes a cancelled order whose payment the bank took back, after asking the provider", async () => {
+  // The row nothing could clear: not Paid, so the close refused it; Cancelled, so the clear action
+  // does not take it; and no case, so the case panel is not there either. The stamp stayed for good.
+  const { shopId } = await makeShop();
+  const orderId = await makeCancelledOrder(shopId);
+
+  const res = await close(orderId);
+  expect(res.code).toBe(200);
+
+  const order = await prisma.orders.findUnique({ where: { id: orderId } });
+  expect(order.chargebackLostMinor).toBe(50000);
+  expect(order.chargebackLostAt).toBeInstanceOf(Date);
+  expect(order.needsReconciliationAt).toBeNull();
+  expect(order.refundStatus).toBeNull();
+  expect(order.refundOwedMinor).toBeNull();
+  // The order is left as it was: this records what the bank took, and it does not complete,
+  // reopen or re-price an order that was already finished.
+  expect(order.status).toBe("Cancelled");
+  expect(order.total).toBe(500);
+
+  // What the wallet says is the money question, and the answer has to be that a seller who was
+  // never credited for this order is not debited for it.
+  const wallet = walletBalanceOf(await readShopLedger(shopId), {
+    now: new Date("2026-12-08T12:00:00Z"),
+    heldMinor: 0 /* stated zero: no hold in this fixture */,
+    pendingRequestMinor: 0 /* stated zero: no pending request in this fixture */,
+    refundReservedMinor: 0 /* stated zero: no reserved refund in this fixture */,
+  });
+  const rows = await ledgerRowsFor(orderId);
+  console.log(
+    `MEASURE cancelled close: available ${wallet.availableMinor} owed ${wallet.owedMinor} chargedBack ${wallet.chargedBackMinor} rows [${rows
+      .map((r: any) => `${r.entryType}:${r.amountMinor}`)
+      .join(", ")}]`,
+  );
+  expect(wallet.availableMinor).toBe(0);
+  expect(wallet.owedMinor).toBe(0);
+}, 60000);
+
+it("refuses a cancelled order whose provider refund is still live, and writes nothing", async () => {
+  // The arm this pins: the close's provider question is what a cancelled row with a queued refund
+  // needs, and the status check used to return before the refund status was ever read, so the arm
+  // could never fire here. Removing the provider arm turns this case green on a 200 it must not get.
+  const { refundStateAtProvider } = require("../../apps/order-service/src/utils/processRefund");
+  (refundStateAtProvider as jest.Mock).mockResolvedValueOnce("inflight");
+
+  const { shopId } = await makeShop();
+  const orderId = await makeCancelledOrder(shopId);
+
+  const res = await close(orderId);
+  expect(res.code).toBe(409);
+  expect(String(res.body?.message ?? "")).toContain("still in flight");
+
+  const order = await prisma.orders.findUnique({ where: { id: orderId } });
+  expect(order.chargebackLostAt ?? null).toBeNull();
+  expect(order.needsReconciliationAt).toBeInstanceOf(Date);
+  expect(order.refundStatus).toBe("pending");
+  expect(await ledgerRowsFor(orderId)).toHaveLength(0);
 }, 60000);

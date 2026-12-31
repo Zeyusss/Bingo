@@ -448,7 +448,10 @@ export function refundReason(order: RefundQueueRow): string {
     // lets the helper below answer honestly about whether it printed.
     if (order.providerCheckNote) return order.providerCheckNote;
     const figures = order.chargebackCloseFigures;
-    if (figures && figures.lossMinor > 0) return chargebackCloseQueueSentence(figures);
+    // The status goes with the figures, because on a row that is not Paid the press records a fact
+    // about money rather than completing the order, and the sentence says which it is.
+    if (figures && figures.lossMinor > 0)
+      return chargebackCloseQueueSentence(figures, { orderStatus: order.status });
     // No figures on a row whose only action is this close: an older payload, or a row whose loss
     // figure reads zero. Say what the blocked sentence says, or nothing - never fall through to a
     // price arm below, which would describe a payout this row does not have.
