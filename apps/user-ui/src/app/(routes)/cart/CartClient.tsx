@@ -1,6 +1,6 @@
 "use client";
 import { useQuery } from "@tanstack/react-query";
-import { Phone, Lock, ShieldCheck, Loader2, X } from "lucide-react";
+import { Phone, ShieldCheck, Loader2, X } from "lucide-react";
 import useDeviceTracking from "apps/user-ui/src/hooks/useDeviceTracking";
 import useLocationTracking from "apps/user-ui/src/hooks/useLocationTracking";
 import useUser from "apps/user-ui/src/hooks/useUser";
@@ -11,6 +11,7 @@ import { useRouter } from "next/navigation";
 import React, { useEffect, useRef, useState } from "react";
 import toast from "react-hot-toast";
 import PaymentMethodsPanel from "../../../shared/components/cart/PaymentMethodsPanel";
+import SecureCheckoutNote from "../../../shared/components/cart/secure-checkout-note";
 import InterestedInCard from "./InterestedInCard";
 import { LAYER } from "@packages/utils/layers";
 import ShippingAddressSection from "apps/user-ui/src/shared/components/shippingAddress";
@@ -726,19 +727,9 @@ const CartPage = ({ cashEnabled }: { cashEnabled: boolean }) => {
                   </p>
                 </div>
               </div>
-              <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 flex items-start gap-4 hover:shadow-md transition-shadow duration-200">
-                <div className="p-2 bg-orange-50 rounded-lg">
-                  <Lock className="text-orange-500 w-5 h-5" />
-                </div>
-                <div>
-                  <h4 className="font-semibold text-gray-900 mb-2">Secure Checkout</h4>
-                  <p className="text-sm text-gray-600 leading-relaxed">
-                    Card payments are processed by Stripe over an encrypted
-                    connection. Cash on delivery orders have no payment details
-                    to send.
-                  </p>
-                </div>
-              </div>
+              {/* Row 3403: the card's sentences are the deploy's switches, not a constant - see
+                  the component, which reads both flags from the layout's providers. */}
+              <SecureCheckoutNote />
               <div className="bg-white p-6 rounded-xl shadow-sm border border-gray-100 flex items-start gap-4 hover:shadow-md transition-shadow duration-200">
                 <div className="p-2 bg-orange-50 rounded-lg">
                   <ShieldCheck className="text-orange-500 w-5 h-5" />

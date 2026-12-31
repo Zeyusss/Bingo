@@ -1,5 +1,7 @@
+"use client";
 import React from "react";
 import { checkoutPaymentMethods } from "@packages/utils/payment-method";
+import { useCardEnabled } from "../homepage/cash-flag-context";
 
 // The cart's payment panel. It used to show a "payment methods" image with
 // PayPal, Apple Pay and Google Pay on it and the line "We accept PayPal, Visa,
@@ -7,10 +9,13 @@ import { checkoutPaymentMethods } from "@packages/utils/payment-method";
 // which takes a Stripe card or cash on delivery, and nothing else. The list now
 // comes from the same place the cash test lives, so the panel cannot advertise a
 // method checkout does not offer.
-// Row 325: the list this deploy takes, not the list checkout could take. The flag arrives as a
-// prop from the route's server component, which is the only place that can read it.
+// Row 325: the list this deploy takes, not the list checkout could take. The cash flag arrives as a
+// prop from the route's server component, which is the only place that can read it. Row 3403: the
+// card flag comes from the layout's provider instead of a second prop, because a page that forgets a
+// prop renders a method the order service refuses.
 const PaymentMethodsPanel: React.FC<{ cashEnabled: boolean }> = ({ cashEnabled }) => {
-  const methods = checkoutPaymentMethods(cashEnabled);
+  const cardEnabled = useCardEnabled();
+  const methods = checkoutPaymentMethods(cashEnabled, cardEnabled);
   return (
   <div className="bg-white p-6 shadow rounded-lg text-sm">
     <h4 className="font-semibold mb-3">Payment methods</h4>
@@ -23,10 +28,11 @@ const PaymentMethodsPanel: React.FC<{ cashEnabled: boolean }> = ({ cashEnabled }
     </ul>
 
     <p className="text-gray-600 mt-3">
-      Card payments are processed by Stripe.
       {/* Row 325: the cash half of this sentence is about a method this deploy may not take, and a
-          panel that explains a method it does not offer is the same drift as one that lists it. */}
-      {cashEnabled ? " Cash on delivery orders have no card details to protect." : ""}
+          panel that explains a method it does not offer is the same drift as one that lists it.
+          Row 3403: the card half is the same claim, so it moves with the card switch too. */}
+      {cardEnabled ? "Card payments are processed by Stripe." : ""}
+      {cashEnabled ? `${cardEnabled ? " " : ""}Cash on delivery orders have no card details to protect.` : ""}
     </p>
 
     {/* No window and no guarantee. This panel used to promise a "14 Days Money

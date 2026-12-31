@@ -448,7 +448,13 @@ Back to Cart
         ) : (
           (cardUnavailable || !stripePromise) && (
             <p className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
-              {cardUnavailableReason ?? "Card payment is not available for this order right now. Cash on delivery is still available."}{" "}
+              {/* Row 3403: the tail is the sentence printed when the server gave no reason, and it
+                  promised cash without asking whether this deploy takes cash. On a deploy with both
+                  halves off that promise is false, so the tail follows the same switch the cash
+                  button below follows. */}
+              {cardUnavailableReason ?? (cashEnabled
+                ? "Card payment is not available for this order right now. Cash on delivery is still available."
+                : "Card payment is not available for this order right now.")}{" "}
               {cardNotHeld && stripePromise && (
                 <button type="button" className="underline font-semibold" onClick={retryCardPayment}>
                   Try again

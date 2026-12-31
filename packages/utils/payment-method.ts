@@ -70,8 +70,15 @@ export const COD_METHOD_LABELS = [CHANNELS.COD, "Cash on Delivery"] as const;
 // Row 325: the list was a constant, and cash is a deploy switch - the order service refuses a cash
 // placement when ENABLE_COD is "false" (checkout.ts). A deploy that turned cash off still had three
 // screens advertising it, so a buyer picked it and was refused at the last step. The flag is read on
-// the server and passed down (apps/user-ui/src/shared/context/checkout-methods-context.tsx), and the
-// list is built from it here, so the screens and the door answer one question.
+// the server and passed down
+// (apps/user-ui/src/shared/components/homepage/cash-flag-context.tsx), and the list is built from it
+// here, so the screens and the door answer one question.
+//
+// Row 3403: card is a deploy switch in exactly the same way, and this list said so about neither
+// half. A deployment with card turned off still printed "Card payment (Stripe)" on the checkout,
+// the cart's panel, the footer and the policy page, and still placed a card order. Both switches
+// build this list now, and the order service refuses a card placement when CARD_PAYMENT_ENABLED is
+// "false" - the same shape as its cash refusal, at the doors that start a card payment.
 export const CARD_PAYMENT_METHOD = { id: "card", label: "Card payment (Stripe)" } as const;
 export const CASH_ON_DELIVERY_METHOD = { id: "cash", label: "Cash on delivery" } as const;
 
@@ -83,11 +90,22 @@ export type CheckoutPaymentMethod =
  * The methods a deploy's checkout takes, in the order the screens print them.
  *
  * Cash last, because it is the one that can be off.
+ *
+ * Both switches are required. A default here would be the defect this row exists to fix, one
+ * argument over: a call site that forgot the card switch would compile and would advertise a method
+ * the order service refuses. Required, forgetting it is a type error. A deployment takes nothing
+ * only if it says both are off, and then this list is empty rather than naming a method nobody can
+ * pick.
  */
 export const checkoutPaymentMethods = (
   cashEnabled: boolean,
-): readonly CheckoutPaymentMethod[] =>
-  cashEnabled ? [CARD_PAYMENT_METHOD, CASH_ON_DELIVERY_METHOD] : [CARD_PAYMENT_METHOD];
+  cardEnabled: boolean,
+): readonly CheckoutPaymentMethod[] => {
+  const methods: CheckoutPaymentMethod[] = [];
+  if (cardEnabled) methods.push(CARD_PAYMENT_METHOD);
+  if (cashEnabled) methods.push(CASH_ON_DELIVERY_METHOD);
+  return methods;
+};
 
 /**
  * The deploy's cash switch, as the order service reads it.
@@ -97,4 +115,16 @@ export const checkoutPaymentMethods = (
  * method checkout takes, and one that treated "false" as "on" advertises a method it refuses.
  */
 export const cashOnDeliveryEnabled = (value: string | undefined | null): boolean =>
+  value !== "false";
+
+/**
+ * The deploy's card switch, as the order service reads it.
+ *
+ * One comparison, in one place, and the same default as the cash switch: unset, empty or misspelled
+ * is ON. That direction is the one this switch has to default in. Every deployment that exists takes
+ * card today, so a value nobody set must not take a payment method away from any of them; a
+ * deployment that means it sets CARD_PAYMENT_ENABLED=false, and then the order service refuses a
+ * card placement before it reaches the provider.
+ */
+export const cardPaymentEnabled = (value: string | undefined | null): boolean =>
   value !== "false";

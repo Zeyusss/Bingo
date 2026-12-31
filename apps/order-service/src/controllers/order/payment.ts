@@ -8,6 +8,7 @@ import redis from "@packages/libs/redis";
 import { ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
+import { cardPaymentEnabled, cashOnDeliveryEnabled } from "@packages/utils/payment-method";
 
 import { PriceChangedError, PersonalizationRequiredAtConfirmError, revalidateSessionTotal, resolveCartFromDb, serializeCartForSessionCompare, sessionTotalFromSubtotal } from "../../utils/resolve-cart-pricing";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
@@ -410,6 +411,15 @@ export const createPaymentIntent = async (
   next: NextFunction
 ) => {
   try {
+    // Row 3403: the deploy's card switch. A card placement is refused at the door that asks the
+    // provider for the money, before any intent exists, whether the request comes from the checkout
+    // page or from anything else that knows this route - the same shape as the cash refusal at
+    // checkout.ts:108, and the same literal answer. Only "false" is off, so a deployment that never
+    // set CARD_PAYMENT_ENABLED keeps taking card exactly as it did.
+    if (!cardPaymentEnabled(process.env.CARD_PAYMENT_ENABLED)) {
+      return sendApiError(res, 403, "Card payment is not available.");
+    }
+
     // TODO: [PAYMOB MIGRATION] - When replacing Stripe with Paymob, redesign this to support
     // multi-seller checkout: split payment per seller based on their items in the cart session.
     // This single-seller-per-intent model will need rethinking for multi-seller carts.
@@ -928,6 +938,25 @@ export const createPaymentSession = async (
   next: NextFunction
 ) => {
   try {
+    // Row 3403, and the correction that came with it: this route is NOT the card door. It is
+    // payment-method agnostic, it is the only writer of the session key the cash door reads
+    // (`payment-session:<id>`, read by confirmCashOnDelivery), and the cart posts here before the
+    // buyer ever sees a payment method. Refusing it on the card switch alone took cash down with
+    // card: no session, no checkout page, no cash order - on exactly the deployment this row exists
+    // to serve. The card gate belongs on create-payment-intent, which is the route that mints card
+    // money; this one refuses only a deployment that takes nothing at all, where a session would
+    // reserve stock for an order nobody can pay for.
+    if (
+      !cardPaymentEnabled(process.env.CARD_PAYMENT_ENABLED) &&
+      !cashOnDeliveryEnabled(process.env.ENABLE_COD)
+    ) {
+      return sendApiError(
+        res,
+        403,
+        "This shop is not taking payments right now. Nothing was charged and no order was placed.",
+      );
+    }
+
     const { cart, selectedAddressId, coupon } = req.body;
     const userId = req.user.id;
     if (!cart || !Array.isArray(cart) || cart.length === 0) {

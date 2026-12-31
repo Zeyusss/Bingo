@@ -2,12 +2,15 @@
 "use client";
 import { PolicyContentsRail, POLICY_BODY_OFFSET } from "apps/user-ui/src/shared/components/policies/PolicyContentsRail";
 import { checkoutPaymentMethods } from "@packages/utils/payment-method";
+import { useCardEnabled } from "apps/user-ui/src/shared/components/homepage/cash-flag-context";
 import { CASE_WINDOW_DAYS, REFUND_LIMIT_DAYS } from "@packages/utils/return-window";
 import { REVIEW_WINDOW_DAYS } from "@packages/utils/review-window";
 
 export default function Home({ cashEnabled }: { cashEnabled: boolean }) {
-  // Row 325: the deploy's cash switch, from the route's server component.
-  const checkoutMethods = checkoutPaymentMethods(cashEnabled);
+  // Row 325: the deploy's cash switch, from the route's server component. Row 3403: the card switch,
+  // from the layout's provider.
+  const cardEnabled = useCardEnabled();
+  const checkoutMethods = checkoutPaymentMethods(cashEnabled, cardEnabled);
   const sections = [
    { id: "section1", title: "Marketplace Limitations" },
 { id: "section2", title: "Member Communication" },
@@ -113,7 +116,7 @@ As a member of the community, you have the opportunity to flag an item or a shop
         {/* This pointed at a "Bingo Gift Card, Credits & Coupons Policy" that has never existed as a
             page, and at gift cards and credits that have never existed as products. */}
         <p className="text-gray-500 ml-2">You also agree to comply with the coupon terms described in this policy when you redeem a Bingo coupon.
-When purchasing from a seller on Bingo, buyers may pay with: {checkoutMethods.map((method) => method.label).join(" or ")}. Card payments are processed by Stripe, a third-party service, and your use of it may be subject to an agreement with Stripe.
+When purchasing from a seller on Bingo, buyers may pay with: {checkoutMethods.map((method) => method.label).join(" or ")}. {cardEnabled ? "Card payments are processed by Stripe, a third-party service, and your use of it may be subject to an agreement with Stripe." : ""}
 Bingo may share your personal or transactional information with the payment provider for purposes related to payments processing. The provider and processing time for your payment will vary based on the country in which you’re located. If there are insufficient funds in your bank account when our provider processes the payment for your purchase, Bingo reserves the right to contact you directly and to seek payment.
 For the safety of our community, and to avoid scams and fraud, all transactions must take place through the Bingo checkout system, and only transactions that take place through the Bingo checkout system are eligible for our case system.
 It is prohibited to share contact information or QR codes for the purposes of making an off-platform transaction. If you need to discuss the details of your order with your seller, please keep your communication on the Bingo platform (via Messages).

@@ -3,15 +3,17 @@ import { Facebook, Instagram, Youtube, X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { checkoutPaymentMethods } from "@packages/utils/payment-method";
-import { useCashEnabled } from "./cash-flag-context";
+import { useCardEnabled, useCashEnabled } from "./cash-flag-context";
 import axiosInstance from "../../../utils/axiosInstance";
 
 // Row 325: the deploy's cash switch, from the context the root layout provides. A client component
 // cannot read ENABLE_COD itself - Next inlines only NEXT_PUBLIC_ values into a client bundle - so
-// the footer lists what the server said this deploy takes, not what it could take.
+// the footer lists what the server said this deploy takes, not what it could take. Row 3403: the
+// card switch comes from the same place, for the same reason.
 const Footer = () => {
   const cashEnabled = useCashEnabled();
-  const paymentMethods = checkoutPaymentMethods(cashEnabled);
+  const cardEnabled = useCardEnabled();
+  const paymentMethods = checkoutPaymentMethods(cashEnabled, cardEnabled);
   const [categories, setCategories] = useState<string[]>([]);
   const hasCategories = categories.length > 0;
 

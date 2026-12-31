@@ -36,7 +36,7 @@ const withFlag = (cashEnabled: boolean) => (
 const html = renderToStaticMarkup(withFlag(true));
 
 it("lists every method checkout offers", () => {
-  for (const method of checkoutPaymentMethods(true)) {
+  for (const method of checkoutPaymentMethods(true, true)) {
     expect(html).toContain(method.label);
   }
 });

@@ -152,6 +152,26 @@ beforeEach(() => {
 });
 
 describe("createPaymentIntent", () => {
+  // Row 3403: the second card door. The intent is the request that asks the provider for the money,
+  // so a deployment whose card half is off refuses it before the session is read - no intent exists,
+  // nothing was charged, and the checkout page shows the sentence in its card-unavailable box.
+  it("refuses to mint a card intent when the deploy says card is off", async () => {
+    process.env.CARD_PAYMENT_ENABLED = "false";
+    try {
+      const { res, next } = await call(validBody);
+
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "Card payment is not available." }),
+      );
+      expect(mockedRedis.get).not.toHaveBeenCalled();
+      expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+      expect(next).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.CARD_PAYMENT_ENABLED;
+    }
+  });
+
   // The two refusals a buyer can meet before any money moves, in the words they are sent
   // with. "Session ID is required." and "Forbidden" were the route's own names for its own
   // objects: a buyer whose tab lost the checkout, and a buyer signed into the wrong account,

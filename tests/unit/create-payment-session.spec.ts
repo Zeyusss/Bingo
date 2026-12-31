@@ -80,7 +80,19 @@ jest.mock("@packages/libs/prisma", () => ({
       count: jest.fn().mockResolvedValue(1),
       findFirst: jest.fn(),
     },
-    products: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    // Row 3403: the cash door reads these, and this spec now drives it against the session this
+    // route wrote. Additive only - no existing case reaches them.
+    products: {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findUnique: jest.fn(),
+      findMany: jest.fn(),
+      update: jest.fn(),
+    },
+    users: { findFirst: jest.fn() },
+    notifications: { create: jest.fn() },
+    userAnalytics: { findUnique: jest.fn(), create: jest.fn() },
+    cart_items: { findMany: jest.fn().mockResolvedValue([]), deleteMany: jest.fn(), delete: jest.fn(), update: jest.fn() },
+    productAnalytics: { upsert: jest.fn() },
     // The sequence behind orders.orderNumber: one row moved by one increment inside the same
     // transaction, answering the number it landed on (utils/order-number.ts). The answer
     // follows the increment, so a two-shop cart is handed 1001 and 1002 rather than one number
@@ -133,6 +145,7 @@ guardSharedDouble("create-payment-session client", prisma as any, [], { expectNo
 (prisma as any).$transaction.mockImplementation(async (fn: any) => fn(transactionView(prisma)));
 import redis from "@packages/libs/redis";
 import { createPaymentSession } from "../../apps/order-service/src/controllers/order";
+import { confirmCashOnDelivery } from "../../apps/order-service/src/controllers/order/checkout";
 import * as stockReservation from "../../apps/order-service/src/utils/stock-reservation";
 import { resolveCartFromDb } from "../../apps/order-service/src/utils/resolve-cart-pricing";
 import { resolveCouponFromDb } from "../../apps/order-service/src/utils/resolve-coupon";
@@ -228,6 +241,119 @@ const releaseCommands = (db: any) =>
     .filter((command: any) => command?.update === "products");
 
 describe("createPaymentSession", () => {
+  // Row 3403, the correction. This route is not the card door: it is the only writer of the session
+  // key the cash door reads, and the cart posts here before a buyer ever picks a payment method. So a
+  // deployment with the card half off must still write the session, and a cash order must still be
+  // placeable from it - through the real handlers, which is what this case does rather than asserting
+  // that the gate "looks right".
+  it("writes the session the cash door reads when only the card half is off, and a cash order places from it", async () => {
+    process.env.CARD_PAYMENT_ENABLED = "false";
+    delete process.env.ENABLE_COD;
+    try {
+      const { res, next } = await call();
+
+      expect(res.status).not.toHaveBeenCalledWith(403);
+      expect(next).not.toHaveBeenCalled();
+      expect(mockedResolveCart).toHaveBeenCalled();
+
+      // The key this route wrote is the literal the cash door reads (`payment-session:<id>`).
+      const written = mockedRedis.setex.mock.calls
+        .map((args: any[]) => args)
+        .filter((args: any[]) => String(args[0]).startsWith("payment-session:"));
+      expect(written).toHaveLength(1);
+      const [key, , value] = written[0];
+      const sessionId = String(key).slice("payment-session:".length);
+
+      // The cash placement, through the real handler, against the session this route just wrote.
+      // The pending order the session route just created, in the shape the cash door reads.
+      mockedRedis.get.mockResolvedValue(value);
+      db.orders.findMany.mockResolvedValue([
+        {
+          id: "order-1",
+          shopId: "shop-a",
+          sessionId,
+          userId: "user-1",
+          total: 130,
+          discountAmount: 0,
+          couponCode: null,
+          shippingAddressSnapshot: {
+            name: "Zeyad",
+            street: "1 Nile St",
+            city: "Cairo",
+            country: "Egypt",
+            zip: "11311",
+          },
+          items: [{ productId: "product-a", quantity: 2, price: 50, selectedOptions: {} }],
+        },
+      ]);
+      db.orders.findFirst.mockResolvedValue(null);
+      db.products.findUnique.mockResolvedValue({ stock: 5, title: "Mug" });
+      db.products.findMany.mockResolvedValue([{ id: "product-a", stock: 5, title: "Mug" }]);
+      db.users.findFirst.mockResolvedValue({ id: "admin-1" });
+      db.notifications.create.mockResolvedValue({});
+      db.userAnalytics.findUnique.mockResolvedValue(null);
+      db.userAnalytics.create.mockResolvedValue({});
+      const codRes: any = {
+        status: jest.fn().mockReturnThis(),
+        json: jest.fn().mockReturnThis(),
+        send: jest.fn().mockReturnThis(),
+      };
+      const codNext = jest.fn();
+      await confirmCashOnDelivery(
+        { body: { sessionId }, user: { id: "user-1", name: "Zeyad", email: "z@example.com" } } as any,
+        codRes,
+        codNext,
+      );
+
+      // It found the checkout (no 404 for a session that is not there) and it was not refused for
+      // taking no payment method (no 403): the deploy that took only cash still takes cash.
+      // Placed, not merely not-refused: the cash door answered 201 with the order it committed.
+      expect(codNext).not.toHaveBeenCalled();
+      expect(codRes.status).toHaveBeenCalledWith(201);
+      expect(codRes.json).toHaveBeenCalledWith(
+        expect.objectContaining({ success: true, orderId: "order-1" }),
+      );
+    } finally {
+      delete process.env.CARD_PAYMENT_ENABLED;
+      // This case drives a second handler, so it puts back every double it set: `clearAllMocks`
+      // keeps implementations, and a mock left answering this case's order would be read by the
+      // cases below as their own.
+      mockedRedis.get.mockResolvedValue(null);
+      db.orders.findMany.mockResolvedValue([]);
+      db.orders.findFirst.mockReset();
+      db.products.findUnique.mockReset();
+      db.products.findMany.mockReset();
+      db.users.findFirst.mockReset();
+      db.notifications.create.mockReset();
+      db.userAnalytics.findUnique.mockReset();
+      db.userAnalytics.create.mockReset();
+    }
+  });
+
+  // A deploy that takes nothing at all is the one case this route refuses: a session would reserve
+  // stock for an order nobody can pay for.
+  it("refuses a checkout when the deploy takes no payment method at all", async () => {
+    process.env.CARD_PAYMENT_ENABLED = "false";
+    process.env.ENABLE_COD = "false";
+    try {
+      const { res, next } = await call();
+
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message:
+            "This shop is not taking payments right now. Nothing was charged and no order was placed.",
+        }),
+      );
+      expect(mockedResolveCart).not.toHaveBeenCalled();
+      expect(mockedRedis.setex).not.toHaveBeenCalled();
+      expect(next).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.CARD_PAYMENT_ENABLED;
+      delete process.env.ENABLE_COD;
+    }
+  });
+
   it("reserves the stock and creates every shop's order in one transaction", async () => {
     const { res, next } = await call();
 

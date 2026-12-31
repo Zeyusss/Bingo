@@ -60,10 +60,19 @@ describe("policy pages match what the code does", () => {
   });
 
   it("lists the payment methods checkout takes, from the same list the cart panel reads", () => {
-    expect(checkoutPaymentMethods(true).map((method) => method.id)).toEqual(["card", "cash"]);
+    expect(checkoutPaymentMethods(true, true).map((method) => method.id)).toEqual(["card", "cash"]);
     // The page names the list the deploy builds, not a constant: with cash off the sentence names
     // the card alone, which is what the same list gives the panel and the footer.
-    expect(buyer).toContain("checkoutPaymentMethods(cashEnabled)");
+    //
+    // Asserted as the list the sentence is built from, not as the call's spelling. Row 3403 made the
+    // call two arguments, and a case pinning `checkoutPaymentMethods(cashEnabled)` red a correct cut
+    // over a comma - the page agreeing with the code is the claim, not how the call is written.
+    expect(buyer).toContain('{checkoutMethods.map((method) => method.label).join(" or ")}');
+    // Neither label is written into the page: the sentence is built from the list, so a deploy that
+    // takes one method cannot print the other. ("Cash on delivery" does appear in the policy's own
+    // case paragraph, which is why the labels are checked as the method's label and not the words.)
+    expect(buyer).not.toContain("Card payment (Stripe)");
+    expect(buyer).not.toContain('label: "Cash on delivery"');
     for (const gone of ["PayPal", "Apple Pay", "Google Pay", "Vodafone", "bank transfer", "authorize a payment with"]) {
       expect(buyer).not.toContain(gone);
     }

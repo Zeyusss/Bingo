@@ -22,11 +22,11 @@ const html = renderToStaticMarkup(React.createElement(PaymentMethodsPanel, { cas
 const NOT_OFFERED = ["PayPal", "Apple Pay", "Google Pay", "Amazon Pay"];
 
 it("names every method checkout offers", () => {
-  for (const method of checkoutPaymentMethods(true)) {
+  for (const method of checkoutPaymentMethods(true, true)) {
     expect(html).toContain(method.label);
   }
   // Both paths are named: card and cash.
-  expect(checkoutPaymentMethods(true).map((method) => method.id)).toEqual([
+  expect(checkoutPaymentMethods(true, true).map((method) => method.id)).toEqual([
     "card",
     "cash",
   ]);
