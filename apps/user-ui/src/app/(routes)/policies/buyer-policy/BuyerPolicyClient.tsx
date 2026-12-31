@@ -6,7 +6,11 @@ import { useCardEnabled } from "apps/user-ui/src/shared/components/homepage/cash
 import { CASE_WINDOW_DAYS, REFUND_LIMIT_DAYS } from "@packages/utils/return-window";
 import { REVIEW_WINDOW_DAYS } from "@packages/utils/review-window";
 
-export default function Home({ cashEnabled }: { cashEnabled: boolean }) {
+// Named for the file and for the route, not "Home": row 4319 was filed as "nothing renders
+// BuyerPolicyClient", and a name-based search for it found nothing because this function was the only
+// place the page's name could have appeared. The default export is what the route imports, so the
+// name is documentation rather than an interface.
+export default function BuyerPolicyClient({ cashEnabled }: { cashEnabled: boolean }) {
   // Row 325: the deploy's cash switch, from the route's server component. Row 3403: the card switch,
   // from the layout's provider.
   const cardEnabled = useCardEnabled();
