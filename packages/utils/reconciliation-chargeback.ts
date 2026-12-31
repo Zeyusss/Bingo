@@ -26,6 +26,13 @@ export type LostChargebackCheck =
        * a sentence that can never change.
        */
       needsProviderCheck?: boolean;
+      /**
+       * True on the one refusal that is not a dead end: the order's refund already went back and
+       * the order carries the money the bank took as a figure nobody has written. The route records
+       * it beside the refund - the loss named, the refund left exactly as it is - rather than
+       * refusing a person out of the row.
+       */
+      besideRefund?: boolean;
     };
 
 export const lostChargebackCloseable = (order: {
@@ -35,6 +42,16 @@ export const lostChargebackCloseable = (order: {
   reconciliationReason?: string | null;
   reconciliationKind?: string | null;
   needsReconciliationAt?: Date | string | null;
+  /**
+   * The dispute this order's loss is about. Read on the settled-refund arm: the figure written
+   * beside a refund is the provider's own for that dispute, apportioned to this order and capped at
+   * what it earned, so a row naming none has no stated figure to record.
+   */
+  chargebackDisputeId?: string | null;
+  /** Whether a loss figure is already on the order, which is what makes this arm the ordinary one. */
+  chargebackLostMinor?: number | null;
+  chargebackLostAt?: Date | string | null;
+  chargebackLossIds?: string[] | null;
   /**
    * The payment behind the dispute. Read on the one path where the status cannot answer for the
    * money: a row whose order was cancelled, abandoned or never marked Paid, whose payment the bank
@@ -112,10 +129,30 @@ export const lostChargebackCloseable = (order: {
   const refunded = Math.max(0, Math.round(Number(order.refundedMinor ?? 0)));
   const refundStatus = String(order.refundStatus ?? "").trim();
   if (refunded > 0 && refundStatus === "refunded") {
+    // The shape is a state, not a status word: a stamp, a dispute named on the order, and no figure
+    // written for it. The status says how the refund was paid; the figure is what says whether the
+    // loss has been recorded, and on a refunded order nothing writes it - the dispute handler skips a
+    // refunded order's wallet sync, so the roll-up finds no debit for the id it named and leaves the
+    // column alone by its own rule. That is the row this arm exists for.
+    if (chargebackLossRecorded(order)) {
+      return {
+        ok: false,
+        reason:
+          "A refund is already recorded on this order and so is the bank's loss, so there is nothing here to write: closing it again would re-record a figure that is already on the row and put a refund that really happened back through the close. Nothing was changed.",
+      };
+    }
+    if (String(order.chargebackDisputeId ?? "").trim().length === 0) {
+      return {
+        ok: false,
+        reason:
+          "This order's refund already went back, and its stamp names no dispute, so there is no provider figure to record beside the refund: a loss written without one would be a number this order made up. Nothing was changed.",
+      };
+    }
     return {
       ok: false,
+      besideRefund: true,
       reason:
-        "A refund is already recorded on this order, so the money did not only go to the bank: closing it as a chargeback loss would hide a refund that really happened. Nothing was changed.",
+        "This order's refund already went back and the bank's loss on it is not recorded. The close writes the loss beside the refund - the figure the provider states for this dispute, apportioned to this order and never more than it earned - and leaves the refund, the refunded figure and the settled marker exactly as they are. Nothing is sent from here.",
     };
   }
   // "manual" is not a reservation. The sweep flips an unconfirmed pending refund to
@@ -575,8 +612,12 @@ export const chargebackWinClearWhere = (paymentIntentId: string, disputeId: stri
  * stops being owed, so the label is keyed to the same question the route asks and cannot
  * drift from the behaviour. `chargebackCloseAsksProvider` is that question on the screen.
  */
-export const chargebackCloseLabel = (asksProvider: boolean): string =>
-  asksProvider ? "Record loss, cancel refund" : "Record chargeback loss";
+export const chargebackCloseLabel = (asksProvider: boolean, besideRefund = false): string =>
+  besideRefund
+    ? "Record what the bank took, beside the refund"
+    : asksProvider
+      ? "Record loss, cancel refund"
+      : "Record chargeback loss";
 
 /**
  * The sentence under that control, keyed the same way.

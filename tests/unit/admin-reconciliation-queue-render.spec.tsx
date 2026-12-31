@@ -337,6 +337,30 @@ needsReconciliationAt: hoursAgo(24 * 8) }),
     expect(screen.queryByText("Complete order")).toBeNull();
   });
 
+  it("offers the beside-refund close on a row whose refund went back and whose loss is not recorded", async () => {
+    // The shape: a refund that really moved, a dispute named on the order, and no figure for it. The
+    // route can record the bank's loss without touching the refund, and the row has to say so in words
+    // that match what the press does - a person pressing "Record chargeback loss" here would expect the
+    // refund to go with it.
+    respondWith([
+      row({
+        status: "Paid",
+        refundStatus: "refunded",
+        refundedMinor: 48700,
+        refundSettledMinor: 48700,
+        chargebackDisputeId: "dp_stub_beside",
+        reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+      }),
+    ]);
+    render(<ReconciliationQueuePage />);
+
+    await waitFor(() =>
+      expect(screen.getByText("Record what the bank took, beside the refund")).toBeTruthy(),
+    );
+    expect(screen.queryByText("Record chargeback loss")).toBeNull();
+    expect(screen.queryByText("Refund on record")).toBeNull();
+  });
+
   // Row 1077: the amount and the reason are collected in one confirmation that prints the
   // order and the shop, instead of the two prompts these cases used to drive. The two
   // assertions are the ones they always made - the figure goes on the wire in minor units,

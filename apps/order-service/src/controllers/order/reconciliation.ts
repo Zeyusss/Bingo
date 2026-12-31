@@ -16,6 +16,8 @@ import { createLogger } from "@packages/libs/logs/structured-logger";
 import { releaseExcessUnits } from "../../utils/stock-reservation";
 import { appendRefundSettledIn } from "../../utils/order-refund-record";
 import { chargebackLossIdsOf, chargebackLossIdsToName, lostChargebackProviderRefusal } from "@packages/utils/reconciliation-chargeback";
+import { chargebackShareMinorOf } from "@packages/utils/seller-ledger";
+import { orderMoneyOf } from "@packages/utils/order-money";
 import { recomputeChargebackLoss } from "../../utils/chargeback-loss-rollup";
 import {
   describeShortfalls,
@@ -921,7 +923,9 @@ export const closeLostChargeback = async (
         // refunded as a refund this close abandoned.
         owedMinor: refundStillOwedMinor(order),
       };
-    } else if (!closeable.ok) {
+    } else if (!closeable.ok && closeable.besideRefund !== true) {
+      // The beside-refund answer is a refusal only of the ordinary write: its own arm below records
+      // the loss without touching the refund, so it must not be answered here.
       return sendApiError(res, 409, closeable.reason);
     }
 
@@ -979,6 +983,227 @@ export const closeLostChargeback = async (
         // key. A second open from here would be the same dispute counted twice.
         recordDisputeLoss = true;
       }
+    }
+
+    // The settled-refund shape, which is the predicate's third answer: the refund already returned the
+    // buyer's money, the stamp names a dispute, and no figure for that dispute is on the order. The
+    // dispute handler skips a refunded order's wallet sync, so the roll-up finds no debit under the id
+    // it named and leaves the column alone by its own rule - nothing writes this figure today, and the
+    // row has no other exit.
+    //
+    // What it writes: the loss figure, its date and the dispute's id; the stamp cleared; the dispute
+    // record marked lost with the same figure. What it does not: `refundStatus`, `refundedMinor` and the
+    // settled marker, because the refund is the fact this write exists to keep, and the seller's sync,
+    // because the refund's own reversal already took the seller's share of this earning and a debit on
+    // top would charge one payment twice.
+    if (!closeable.ok && closeable.besideRefund === true) {
+      const disputeRecord = await prisma.chargeback_disputes.findFirst({
+        where: { orderId: order.id, disputeId: String(disputeId) },
+        select: { providerAmountMinor: true },
+      });
+      const providerAmountMinor = disputeRecord?.providerAmountMinor ?? null;
+      if (providerAmountMinor === null || providerAmountMinor === undefined) {
+        return sendApiError(
+          res,
+          409,
+          "The payment provider's dispute carries no amount, so there is no stated figure to record beside this refund. A loss this order made up would be a second opinion about money the provider has already answered. Nothing was changed.",
+        );
+      }
+      // The ledger's own apportionment and cap rather than a second derivation: one dispute covers a
+      // payment, a payment can carry several orders, and the bank can take more than this order earned -
+      // which is the platform's share of it, not this seller's.
+      const paymentOrders = await prisma.orders.findMany({
+        where: { paymentIntentId: order.paymentIntentId },
+        select: { id: true, total: true, isDeleted: true },
+      });
+      const shareMinor = chargebackShareMinorOf({
+        orderId: order.id,
+        orderTotal: order.total,
+        providerAmountMinor,
+        orderChargebackLostMinor: null,
+        paymentOrders,
+      });
+      // What this arm is for: the `refunded` row where the refund already went back to the buyer, no figure
+      // was recorded for it, and a dispute is named on the order - so the close records the bank's loss
+      // BESIDE a refund that was kept, without touching the refund columns.
+      //
+      // The cap is the order's earning after its refund, and `sellerEarningMinorOf` is that same number:
+      // it is `Math.round(orderMoneyOf(order).sellerEarning * 100)` (seller-ledger.ts:172), so the wrapper
+      // and this line cannot disagree, and this reads the pricing function the wrapper reads. On a
+      // `refunded` row - the only row this arm is taken on - the earning is the after-refund figure: 72.00
+      // on a 500.00 order with a 50.00 fee and a 420.00 refund, measured. A fully refunded order prices at
+      // nothing, which is why the arm refuses that row rather than recording a zero: the money the bank
+      // took on it is the platform's, and that row is 4,437.
+      //
+      // The sentence this replaces claimed the opposite: that `sellerEarningMinorOf` nets the refunded
+      // figure while this does not. It does net it, both do, and the claim was withdrawn from the
+      // description when a mutation showed the swap reds nothing. It had no business surviving here: a
+      // withdrawn claim left standing in a comment is the same defect as a declaration that outruns its
+      // script, and worse in one way - the description and the code then disagree about the same line.
+      const pricedEarning = orderMoneyOf(order as any).sellerEarning;
+      const earningMinor = pricedEarning === null ? null : Math.round(pricedEarning * 100);
+      if (earningMinor === null || earningMinor <= 0) {
+        return sendApiError(
+          res,
+          409,
+          "This order earned the seller nothing, so there is no loss of theirs for this to record: the bank's money came out of a payment this order never paid out on. Nothing was changed.",
+        );
+      }
+      const besideMinor = Math.min(earningMinor, shareMinor === null ? earningMinor : Math.max(0, Math.round(shareMinor)));
+      if (besideMinor <= 0) {
+        return sendApiError(
+          res,
+          409,
+          "The provider's dispute and this order's earning price this loss at nothing, so there is no figure to record beside the refund. Nothing was changed.",
+        );
+      }
+
+      const besideNow = new Date();
+      await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        // One compare-and-set, guarded on the row this read: the status it carried, the stamp, and the
+        // dispute stamp's own clause - so a clear, a win or a second decision in between matches nothing
+        // and the caller is told to reload rather than writing a loss over a decision someone else made.
+        //
+        // Its own name rather than the `closed` the ordinary close uses, because it is a different claim:
+        // that one is the write the route's own transaction ends on, and this one is the first write of a
+        // second transaction that then records the loss beside the refund. Two arms in one file sharing a
+        // condition name is a site the transaction-miss register cannot tell apart, which is why that
+        // register names them separately and why the two variables are separate here.
+        //
+        // The refund state this arm was taken on is pinned too, and so are both terms the price reads.
+        // The figure is the earning after the refund, and that earning prices from `refundedMinor` and
+        // from the row's own settled fold - `netRevenueOf`'s `refunded` arm takes the larger of the
+        // column and `settledRefundOfStoredRow`, so a movement that raises one and not the other moves
+        // the price. A refund recorded on this row between the read outside this transaction and this
+        // claim leaves the status, the stamp and the dispute's own terms unchanged - `refunded` is
+        // deliberately not a state that holds a refund (orders.ts), so a later refund on the same
+        // payment is a write this tree allows - and a settlement appends a `refund_settled` movement and
+        // rewrites the row's snapshot, which moves `stateVersion` and leaves the column and the status
+        // exactly where they were. So the two pins are the two readings of the fold: a snapshot that is
+        // current is only current for the version it was written at, and a snapshot that is not current
+        // falls back to the column. Without both, the guard proves the row is still stamped and says
+        // nothing about the figure it is about to price.
+        //
+        // The neighbouring claim above is the same shape and not the same terms, which is worth saying
+        // because reading it as "the same two terms" is how this one came to be missing a term: its
+        // abandoned branch pins `refundStatus` with the settled marker, because the figure that branch
+        // writes is the marker, and this one pins `refundStatus` with the committed figure and the
+        // version, because the figure this one writes prices from those. Each is the state its own write
+        // is priced from. Both sit in an AND array because a pin on an absent column answers with an OR,
+        // and a second OR key in this object would replace the stamp's own arms.
+        const besideClosed = await tx.orders.updateMany({
+          where: {
+            id: order.id,
+            status: order.status,
+            needsReconciliationAt: { not: null },
+            ...disputeStampWhere(),
+            refundStatus: order.refundStatus,
+            AND: [
+              sameNumberAsRead("refundedMinor", order.refundedMinor ?? null),
+              sameNumberAsRead("stateVersion", (order as { stateVersion?: number | null }).stateVersion ?? null),
+            ],
+          },
+          data: {
+            needsReconciliationAt: null,
+            reconciliationClearedAt: besideNow,
+            reconciliationClearedBy: req.user.id,
+            reconciliationClearedReason: reason.slice(0, 500),
+            chargebackLostAt: besideNow,
+            chargebackLostMinor: besideMinor,
+            ...(disputeId ? { chargebackLossIds: { push: [String(disputeId)] } } : {}),
+          },
+        });
+        if (besideClosed.count !== 1) {
+          throw new ChargebackCloseMovedOn(
+            `order ${order.id} moved while the bank's loss was being recorded beside its refund, so nothing was written`,
+          );
+        }
+        await tx.chargeback_disputes.upsert({
+          where: { orderId_disputeId: { orderId: order.id, disputeId: String(disputeId) } },
+          create: {
+            orderId: order.id,
+            disputeId: String(disputeId),
+            paymentIntentId: String(order.paymentIntentId ?? ""),
+            state: "lost",
+            decidedAt: besideNow,
+            lostMinor: besideMinor,
+            lostAt: besideNow,
+            recordedBy: req.user.id,
+          },
+          update: {
+            state: "lost",
+            decidedAt: besideNow,
+            lostMinor: besideMinor,
+            lostAt: besideNow,
+            recordedBy: req.user.id,
+          },
+        });
+        const lossEvent = await recordOrderEvent(
+          tx,
+          {
+            orderId: order.id,
+            kind: "chargeback_lost",
+            actorType: "admin",
+            actorId: req.user.id,
+            discriminator: `dispute:${String(disputeId)}`,
+            data: { disputeId, amountMinor: besideMinor, recordedBesideRefund: true },
+          },
+          { where: { id: order.id, needsReconciliationAt: null }, data: {} },
+        );
+        if (lossEvent.count !== 1 && lossEvent.seq === null) {
+          throw new Error(
+            `the log claim for the loss recorded beside the refund on order ${order.id} matched nothing, so nothing was written`,
+          );
+        }
+      });
+
+      await writeAuditLog({
+        actorType: "admin",
+        actorId: req.user.id,
+        shopId: order.shopId,
+        action: "order.reconciliation_chargeback_lost",
+        targetType: "order",
+        targetId: order.id,
+        metadata: {
+          status: order.status,
+          completed: false,
+          refunded: true,
+          chargebackLostMinor: besideMinor,
+          moneyMoved: false,
+          // The two facts a reader needs to see why this write is right: a refund was deliberately
+          // kept, and the figure came from the provider's dispute record rather than from a ledger
+          // row this order does not have.
+          refundKept: true,
+          refundKeptMinor: Number(order.refundedMinor ?? 0),
+          // The same fact in words, because an audit line is read by a person: a bare boolean beside a
+          // number tells them a refund was kept without telling them what that means for this write.
+          refundKeptSentence: `The refund of ${formatEgp(Number(order.refundedMinor ?? 0) / 100)} on this order was kept: it went back to the buyer before the bank took the payment, so this records the bank's loss beside it and leaves the refund exactly as it was.`,
+          figureFrom: "dispute_record",
+          providerAmountMinor,
+          providerAsked: false,
+        },
+      });
+
+      logger.warning(
+        `Reconciliation recorded the bank's loss beside a settled refund for order ${order.id} by admin ${req.user.id}: ${formatEgp(besideMinor / 100)} recorded, refund of ${formatEgp(Number(order.refundedMinor ?? 0) / 100)} kept, status left ${order.status}. Reason: ${reason.slice(0, 200)}`,
+      );
+
+      return res.status(200).json({
+        success: true,
+        message: chargebackCloseReceipt({
+          lost: formatEgp(besideMinor / 100),
+          total: formatEgp(Number(order.total ?? 0)),
+          cancelledRefund: null,
+        }),
+        // The fact as a field, so a caller does not have to parse the sentence: the refund on this
+        // order was kept, and for how much.
+        refundKept: { amountMinor: Number(order.refundedMinor ?? 0), status: order.refundStatus ?? null },
+        order: {
+          id: order.id,
+          status: order.status,
+          chargebackLostMinor: besideMinor,
+        },
+      });
     }
 
     // The amount cannot exceed what the order charged: a larger figure means

@@ -15,7 +15,7 @@ jest.mock("@packages/libs/prisma", () => {
   const db: any = {
     // The close asks its guard as a read before it releases anything; these fixtures are the
     // row the close is for, so it answers one.
-    orders: { findUnique: jest.fn(), updateMany: jest.fn(), count: jest.fn().mockResolvedValue(1) },
+    orders: { findUnique: jest.fn(), findMany: jest.fn(async () => []), updateMany: jest.fn(), count: jest.fn().mockResolvedValue(1) },
     // The close names the dispute it records and the figure is recomputed from the seller ledger
     // (row 2054), so the ledger read has to answer. Empty by default: a case that wants a figure
     // supplies its own debits.
@@ -255,14 +255,62 @@ describe("closing a lost chargeback", () => {
     expect(db.orders.updateMany).not.toHaveBeenCalled();
   });
 
-  it("refuses an order whose refund really moved", async () => {
-    // The money went back to the buyer as well as to the bank; a loss close would
-    // hide a refund that really happened. Only "refunded" says the money moved.
+  it("refuses a refunded row whose stamp names no dispute, because there is no stated figure", async () => {
+    // A refund that really moved, on a stamp that carries no dispute id: there is no provider figure
+    // for this close to record beside it, and the figure it writes is the dispute's own rather than one
+    // this order invents. The row it closes instead is the one that names its dispute - the multi-order
+    // case in tests/integration/lost-chargeback-close-pending-refund.spec.ts. This case is the other
+    // side of the same arm, and it used to pin a sentence that refused every refunded row; that
+    // sentence is gone with the arm that made this one closable.
     const { res } = await call(undefined, lostChargebackOrder({ refundedMinor: 10000, refundStatus: "refunded" }));
 
     expect(statusOf(res)).toBe(409);
-    expect(refusal(res)).toContain("refund is already recorded");
+    expect(refusal(res)).toContain("names no dispute");
     expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("pins the refund figure the beside write prices from, so a refund landing in between matches nothing", async () => {
+    // The figure this arm writes is the earning after the refund, and the earning is a function of
+    // `refundedMinor`. `refunded` is deliberately not a state that holds a refund (orders.ts: a later
+    // refund on the same payment still has to be recorded there), so a refund can be written onto this
+    // row between the read outside the transaction and the claim inside it - and every other term of
+    // the where would still match. Without the pin the write lands capped against the older, higher
+    // earning: the row is still stamped, so the guard would have called that unchanged.
+    // Both reads answer from this one record: the dispute's state, which the route checks before it
+    // prices anything, and the provider's figure for it.
+    db.chargeback_disputes.findFirst.mockResolvedValue({ state: "lost", providerAmountMinor: 60000 });
+    db.orders.findMany.mockResolvedValue([{ id: ORDER_ID, total: 500, isDeleted: false }]);
+    db.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    const { res } = await call(
+      undefined,
+      lostChargebackOrder({
+        total: 500,
+        platformFeeMinor: 5000,
+        platformFeeRecordedAt: new Date("2026-11-20T10:00:00Z"),
+        refundStatus: "refunded",
+        refundedMinor: 20000,
+        // The version the snapshot is written at. A settlement appends a `refund_settled` movement and
+        // rewrites the snapshot, which moves this and leaves the column and the status where they were,
+        // so this is the term that carries the settled half of the price.
+        stateVersion: 4,
+        chargebackDisputeId: "dp_beside_1",
+      }),
+    );
+
+    // The claim carries the figure the read saw, not only the row's identity, its status and the stamp.
+    const where = db.orders.updateMany.mock.calls.at(-1)[0].where;
+    expect(where.refundStatus).toBe("refunded");
+    // Both terms the price reads, not just the committed figure: `netRevenueOf` floors the refund at
+    // the row's own settled fold, and the fold is the snapshot plus the version it was written at.
+    expect(JSON.stringify(where)).toContain('"refundedMinor":20000');
+    expect(JSON.stringify(where)).toContain('"stateVersion":4');
+    // And a claim that misses is the reload sentence, with nothing written beside it: the dispute record
+    // the arm would mark lost and the event it would append are both inside this transaction.
+    expect(statusOf(res)).toBe(409);
+    expect(refusal(res)).toContain("moved");
+    expect(db.chargeback_disputes.upsert).not.toHaveBeenCalled();
+    expect(db.order_events.create).not.toHaveBeenCalled();
   });
 
   it("closes an order whose refund is only a reservation", async () => {

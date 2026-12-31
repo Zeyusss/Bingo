@@ -389,7 +389,14 @@ const LOST_CLAIM_ROW_SENTENCE =
 // can move (row 1102).
 const offersChargebackClose = (row: ReconciliationQueueRow) => {
   const close = lostChargebackCloseable(row);
-  return close.ok || close.needsProviderCheck === true;
+  // The beside-refund answer is a control too: the route records the bank's loss and keeps the
+  // refund, and a route with no control is work nobody can reach.
+  return close.ok || close.needsProviderCheck === true || close.besideRefund === true;
+};
+
+const chargebackCloseKeepsRefund = (row: ReconciliationQueueRow) => {
+  const close = lostChargebackCloseable(row);
+  return close.ok === false && close.besideRefund === true;
 };
 
 const chargebackCloseAsksProvider = (row: ReconciliationQueueRow) => {
@@ -1031,7 +1038,10 @@ const ReconciliationQueuePage = () => {
                               <AlertTriangle size={14} />
                               {clearing === row.id
                                 ? "Recording..."
-                                : chargebackCloseLabel(chargebackCloseAsksProvider(row))}
+                                : chargebackCloseLabel(
+                                    chargebackCloseAsksProvider(row),
+                                    chargebackCloseKeepsRefund(row),
+                                  )}
                             </button>
                             <p
                               id={`action-why-${row.id}`}

@@ -221,7 +221,43 @@ describe("lostChargebackCloseable", () => {
     expect(check.reason).toContain("the clear action completes it");
   });
 
-  it("keeps the recorded-refund shape refused on a cancelled row", () => {
+  it("offers the beside-refund write on a settled refund whose loss is not recorded", () => {
+    // The shape is a state, not a status word: a stamp, a dispute named on the order, and no figure
+    // written for it. The dispute handler skips a refunded order's wallet sync, so the roll-up finds no
+    // debit for the id it named and leaves the column alone - nothing writes this figure today.
+    const check = lostChargebackCloseable({
+      ...cancelledStamped(),
+      refundStatus: "refunded",
+      refundedMinor: 90000,
+      chargebackDisputeId: "dp_stub_settled",
+    });
+
+    expect(check.ok).toBe(false);
+    if (check.ok) throw new Error("unreachable");
+    expect(check.besideRefund).toBe(true);
+    expect(check.needsProviderCheck).toBeUndefined();
+    // The three facts a person needs before pressing: what is written, what is left alone, what is not sent.
+    expect(check.reason).toContain("beside the refund");
+    expect(check.reason).toContain("leaves the refund, the refunded figure and the settled marker exactly as they are");
+    expect(check.reason).toContain("Nothing is sent from here");
+  });
+
+  it("refuses the beside-refund write when the loss is already on the row", () => {
+    const check = lostChargebackCloseable({
+      ...cancelledStamped(),
+      refundStatus: "refunded",
+      refundedMinor: 90000,
+      chargebackDisputeId: "dp_stub_settled",
+      chargebackLostMinor: 50000,
+    });
+
+    expect(check.ok).toBe(false);
+    if (check.ok) throw new Error("unreachable");
+    expect(check.besideRefund).toBeUndefined();
+    expect(check.reason).toContain("so is the bank's loss");
+  });
+
+  it("still refuses a settled refund that names no dispute, because there is no stated figure", () => {
     const check = lostChargebackCloseable({
       ...cancelledStamped(),
       refundStatus: "refunded",
@@ -230,8 +266,9 @@ describe("lostChargebackCloseable", () => {
 
     expect(check.ok).toBe(false);
     if (check.ok) throw new Error("unreachable");
+    expect(check.besideRefund).toBeUndefined();
     expect(check.needsProviderCheck).toBeUndefined();
-    expect(check.reason).toContain("refund is already recorded");
+    expect(check.reason).toContain("names no dispute");
   });
 
   it("still refuses a refund that really moved, with no provider question", () => {
@@ -244,7 +281,9 @@ describe("lostChargebackCloseable", () => {
     expect(check.ok).toBe(false);
     if (check.ok) throw new Error("unreachable");
     expect(check.needsProviderCheck).toBeUndefined();
-    expect(check.reason).toContain("refund is already recorded");
+    // The sentence moved with the arm: a recorded refund is no longer the end of the row. With no
+    // dispute named there is no provider figure to write beside it, and that is what it says now.
+    expect(check.reason).toContain("names no dispute");
   });
 });
 

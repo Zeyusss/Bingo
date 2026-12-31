@@ -1,4 +1,4 @@
-// Six transactions write money or stock and then abort on a compare-and-set miss, and the rollback
+// Seven transactions write money or stock and then abort on a compare-and-set miss, and the rollback
 // is what protects them. That protection was trusted because it was written, not because it had
 // been observed. This file pins the shape that makes it true, per site, so an edit that turns a
 // throw into a return - which commits the transaction in Prisma - reds here instead of shipping.
@@ -6,10 +6,10 @@
 // What is measured rather than read: reconciliation.ts's close-lost-chargeback arm is driven for
 // real by tests/unit/lost-chargeback-miss-rolls-back.spec.ts, which forces the miss through a
 // transaction double and asserts nothing it wrote before the miss survived. That case is the
-// measurement for the class; the five other sites below are pinned by shape, not by a case each,
-// and this header says so rather than implying six cases exist.
+// measurement for the class; the six other sites below are pinned by shape, not by a case each,
+// and this header says so rather than implying seven cases exist.
 //
-// Why shape is enough for the other five: Prisma commits an interactive transaction when the
+// Why shape is enough for the other six: Prisma commits an interactive transaction when the
 // callback returns and discards it when the callback throws. So on a miss the question is only
 // which of those two the miss arm does, and that is a property of the source.
 //
@@ -28,7 +28,7 @@
 //
 // Helpers are resolved through HELPER_WRITES below, declared once so that a helper growing a write
 // is a one-line change a reviewer sees, and asserted against the helper's own body so the map
-// cannot drift from the code. Three of the six write through helpers that never name the client
+// cannot drift from the code. Three of the seven write through helpers that never name the client
 // `tx` at the call site - releaseRefundedMinor takes it in an object, bumpWalletLock and
 // recordOrderEvent take it positionally - so a scan that only read `tx.<model>.<verb>` in the
 // callback would report empty at two sites and under-count at a third.
@@ -240,6 +240,15 @@ const SITES: Site[] = [
       "Four writes run before the miss. The dispute record comes first, and it is here because row 2301 moved it: it used to be written on the module client before the transaction opened, so a close that failed after it left a row saying the bank kept the money over an order that still read as unresolved. It is inside this commit now, which makes it one more thing a return from this arm would commit. Then three orders.updateMany writes: the close re-arms the hand-refund notice - conditionally, only while the row still reads manual_pending - releases the reservation through releaseRefundedMinor, and then writes the loss, which is the claim. They share a model and a verb, which is why the set is counted by instance and not by name: a return here would commit the cleared notice and the release on a row that still holds the refund. This is the arm the drive case measures: tests/unit/lost-chargeback-miss-rolls-back.spec.ts, named in this file's header, which forces the miss through a transaction double and asserts nothing it wrote before the miss survived.",
   },
   {
+    file: "apps/order-service/src/controllers/order/reconciliation.ts",
+    condition: "besideClosed.count !== 1",
+    expected: "throws",
+    beforeClaim: [],
+    throughClaim: ["orders.updateMany#1"],
+    reason:
+      "The beside-refund close is a second transaction in the same file and a claim of its own: the row's status, the stamp, and the dispute stamp's clause, in the one update that also writes the loss figure beside a refund it does not touch. It is the first statement of its commit, so the set before the miss is empty and the claim is the whole of it - the dispute record marked lost and the chargeback_lost event are written after it, and a throw discards both. The condition carries its own variable name because two arms in one file under one name is a site this register cannot tell apart, which is the case it fails on rather than folding one into the other.",
+  },
+  {
     file: "apps/order-service/src/utils/withdrawal-decide.ts",
     condition: "claimed?.count !== 1",
     expected: "returns",
@@ -366,10 +375,10 @@ const findArms = (site: Site): Found[] => {
 const identityOf = (site: Site) => `${site.file} :: ${site.condition}`;
 
 describe("a compare-and-set miss inside a money transaction", () => {
-  it("names six sites, and each one is found exactly once", () => {
+  it("names seven sites, and each one is found exactly once", () => {
     // A duplicated condition is a site this file cannot name, so it fails here rather than being
     // folded into its neighbour: the count is the assertion, not merely that something was found.
-    expect(SITES).toHaveLength(6);
+    expect(SITES).toHaveLength(7);
     expect(SITES.map((site) => ({ site: identityOf(site), arms: findArms(site).length }))).toEqual(
       SITES.map((site) => ({ site: identityOf(site), arms: 1 })),
     );

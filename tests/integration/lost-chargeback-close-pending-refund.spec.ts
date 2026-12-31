@@ -144,6 +144,68 @@ const makeCancelledOrder = async (shopId: string) => {
   return id;
 };
 
+/**
+ * A refunded order the bank has taken money back on: the shape nothing writes the loss for.
+ *
+ * The dispute handler skips a refunded order's wallet sync, so the roll-up finds no debit under the id
+ * it named and leaves the figure alone - the row keeps a stamp, a named dispute and no figure.
+ */
+const makeSettledRefundOrder = async (
+  shopId: string,
+  options: { total?: number; disputeId?: string; refundedMinor?: number; paymentIntentId?: string } = {},
+) => {
+  const id = hexId();
+  const now = new Date();
+  const disputeId = options.disputeId ?? `dp_${id}`;
+  await insert("orders", {
+    _id: { $oid: id }, stateVersion: 0,
+    shopId: { $oid: shopId },
+    userId: { $oid: hexId() },
+    products: [],
+    total: options.total ?? 500,
+    status: "Paid",
+    paymentMethod: "Card",
+    paymentIntentId: options.paymentIntentId ?? `pi_${id}`,
+    platformFeeMinor: 5000,
+    platformFeeRecordedAt: { $date: now.toISOString() },
+    deliveryStatus: "Delivered",
+    deliveredAt: { $date: "2026-11-25T10:00:00Z" },
+    fundsHeldBy: "platform",
+    isDeleted: false,
+    refundStatus: "refunded",
+    // A PARTIAL refund by default, because the cap this arm applies is the order's earning after the
+    // refund: a fully refunded order earns nothing and there is no loss of the seller's left to record
+    // on it (that money is the platform's, and it is the row filed for it).
+    refundedMinor: options.refundedMinor ?? 20000,
+    refundSettledMinor: options.refundedMinor ?? 20000,
+    refundSettledBaseMinor: options.refundedMinor ?? 20000,
+    chargebackDisputeId: disputeId,
+    needsReconciliationAt: { $date: "2026-12-06T08:00:00Z" },
+    reconciliationReason: DISPUTE_REASON,
+    createdAt: { $date: now.toISOString() },
+    updatedAt: { $date: now.toISOString() },
+  });
+  return { id, disputeId };
+};
+
+const insertDispute = async (
+  orderId: string,
+  disputeId: string,
+  paymentIntentId: string,
+  providerAmountMinor: number | null,
+) => {
+  await insert("chargeback_disputes", {
+    _id: { $oid: hexId() },
+    orderId: { $oid: orderId },
+    disputeId,
+    paymentIntentId,
+    state: "lost",
+    providerAmountMinor,
+    openedAt: { $date: "2026-12-05T08:00:00Z" },
+    decidedAt: { $date: "2026-12-06T08:00:00Z" },
+  });
+};
+
 const response = () => {
   const res: any = {};
   res.status = (code: number) => {
@@ -315,3 +377,75 @@ it("refuses a cancelled order whose provider refund is still live, and writes no
   expect(order.refundStatus).toBe("pending");
   expect(await ledgerRowsFor(orderId)).toHaveLength(0);
 }, 60000);
+
+describe("a refund that really went back, and a bank that took the payment back", () => {
+  it("records the loss beside the refund, apportioned to this order and capped at what it earned", async () => {
+    // One payment, two orders, one dispute larger than either order's earning. Writing the provider's
+    // total onto this order would over-record the loss here and under-record it on the sibling, which is
+    // the mistake the raw figure makes and the reason the share comes from the ledger's own arithmetic.
+    const { shopId } = await makeShop();
+    const paymentIntentId = `pi_shared_${hexId()}`;
+    const disputeId = `dp_shared_${hexId()}`;
+    const mine = await makeSettledRefundOrder(shopId, { total: 500, disputeId, paymentIntentId });
+    await makeSettledRefundOrder(shopId, { total: 300, disputeId, paymentIntentId, refundedMinor: 0 });
+    await insertDispute(mine.id, disputeId, paymentIntentId, 60000);
+
+    const before = await prisma.orders.findUnique({ where: { id: mine.id } });
+    const res = await close(mine.id);
+    expect(res.code).toBe(200);
+
+    const after = await prisma.orders.findUnique({ where: { id: mine.id } });
+    // The share is this order's part of the disputed payment - 600.00 of 800.00 across two orders whose
+    // totals are 500 and 300 puts 375.00 on this one - and the cap is what the order still earned after
+    // its 200.00 refund: the fee is taken on what is left, 300.00, so 10% of it leaves 270.00. The
+    // smaller of the two is what is recorded, and the raw dispute total would have written 600.00 here.
+    expect(after.chargebackLostMinor).toBe(27000);
+    expect(after.chargebackLostAt).toBeInstanceOf(Date);
+    expect(after.needsReconciliationAt).toBeNull();
+    // The three refund columns are read back rather than assumed: this write exists to keep them.
+    expect(after.refundStatus).toBe("refunded");
+    expect(after.refundedMinor).toBe(before.refundedMinor);
+    expect(after.refundSettledMinor).toBe(before.refundSettledMinor);
+    expect(after.refundSettledBaseMinor).toBe(before.refundSettledBaseMinor);
+    // And nothing moved in the wallet: the refund's own reversal already took the seller's share.
+    expect(await ledgerRowsFor(mine.id)).toHaveLength(0);
+  }, 60000);
+
+  it("refuses when the provider's dispute carries no amount, and writes nothing", async () => {
+    const { shopId } = await makeShop();
+    const paymentIntentId = `pi_nofigure_${hexId()}`;
+    const disputeId = `dp_nofigure_${hexId()}`;
+    const order = await makeSettledRefundOrder(shopId, { disputeId, paymentIntentId });
+    await insertDispute(order.id, disputeId, paymentIntentId, null);
+
+    const res = await close(order.id);
+    expect(res.code).toBe(409);
+    expect(String(res.body?.message ?? "")).toContain("carries no amount");
+
+    const after = await prisma.orders.findUnique({ where: { id: order.id } });
+    expect(after.chargebackLostMinor ?? null).toBeNull();
+    expect(after.needsReconciliationAt).toBeInstanceOf(Date);
+  }, 60000);
+
+  it("refuses a fully refunded order, because there is no earning of the seller's left to lose", async () => {
+    // The boundary this arm has: a fully refunded order earns nothing, so the money the bank took out of
+    // it is the platform's rather than the seller's. Recording it here would put a figure on the seller's
+    // column for a loss they had already given back through the refund's own reversal.
+    const { shopId } = await makeShop();
+    const paymentIntentId = `pi_full_${hexId()}`;
+    const disputeId = `dp_full_${hexId()}`;
+    const order = await makeSettledRefundOrder(shopId, {
+      total: 500,
+      disputeId,
+      paymentIntentId,
+      refundedMinor: 50000,
+    });
+    await insertDispute(order.id, disputeId, paymentIntentId, 50000);
+
+    const res = await close(order.id);
+    expect(res.code).toBe(409);
+    expect(String(res.body?.message ?? "")).toContain("earned the seller nothing");
+    const after = await prisma.orders.findUnique({ where: { id: order.id } });
+    expect(after.chargebackLostMinor ?? null).toBeNull();
+  }, 60000);
+});
