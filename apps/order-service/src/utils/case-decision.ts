@@ -3382,11 +3382,17 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
           // `min(committedMinorRaw, remaining)`, so on a partly settled row the decision states more
           // than the column took, and an event carrying the larger figure would count the same money
           // twice in the fold.
+          // A movement of zero appends nothing. On `already_counted` the row already carried this
+          // money, so the writer's increment is 0 - and an event saying "reserved 0" is a log entry
+          // that says something happened when nothing did, on the one column a reader trusts to
+          // answer what moved. The fold reads it as nothing either way; a person reading the log
+          // cannot tell that from here, which is why the gate is on the append and not on the fold.
           if (
             check.refunds &&
             !lostChargeback &&
             released?.count === 1 &&
-            refundStatus === "unverified"
+            refundStatus === "unverified" &&
+            refundMovementAfterDecision > 0
           ) {
             await recordOrderEventIn(
               tx,
@@ -3407,7 +3413,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               },
             );
           }
-                    if (
+          if (
             check.refunds &&
             !lostChargeback &&
             released?.count === 1 &&
@@ -3781,7 +3787,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                     `the refund event for case ${input.caseId} could not be appended to order ${existing.orderId} on the recovery path: the row was not the one this recovery wrote, so nothing was committed`,
                   );
                 }
-                            } else if (refundStatus === "pending" || refundStatus === "manual_pending") {
+              } else if (refundStatus === "pending" || refundStatus === "manual_pending") {
                 await recordOrderEventIn(
                   tx,
                   {
