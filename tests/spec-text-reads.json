@@ -590,6 +590,7 @@
   "scripts/guard-manifest.json": [
     "tests/unit/guard-manifest.spec.ts",
     "tests/unit/objectid-guard-and-repair-agree.spec.ts",
+    "tests/unit/order-number-counter-raise.spec.ts",
     "tests/unit/spec-text-reads.spec.ts"
   ],
   "scripts/jest-node-floor.js": [
@@ -604,7 +605,11 @@
   "scripts/lib/create-admin.js": [
     "tests/unit/email-normalisation.spec.ts"
   ],
+  "scripts/lib/order-number-counter.d.ts": [
+    "tests/unit/order-number-counter-raise.spec.ts"
+  ],
   "scripts/lib/order-number-counter.js": [
+    "tests/unit/order-number-counter-raise.spec.ts",
     "tests/unit/order-number-script-constants.spec.ts"
   ],
   "scripts/migrate-string-objectids.mjs": [

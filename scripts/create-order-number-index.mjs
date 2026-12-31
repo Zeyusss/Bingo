@@ -274,8 +274,8 @@ const create = async () => {
       // writeErrors entry and a count of zero, and the line below used to report a raise that
       // never happened over exactly the state that refuses every checkout. The claim is the one
       // the boot check makes (order-number-index.ts:304-312), where a miss is read rather than
-      // assumed - and a miss here has two causes, so the row decides between them: another run
-      // raised the counter between the read and this write, or the write did not land.
+      // assumed - and a miss here has two causes, so the row decides between them: another
+      // writer moved the counter between the read and this write, or the write did not land.
       const raised = await prisma.$runCommandRaw({
         update: COUNTER_COLLECTION,
         updates: [{ q: { _id: COUNTER_ID, seq: { $lt: highest } }, u: { $set: { seq: highest } } }],
@@ -297,7 +297,7 @@ const create = async () => {
         return verify();
       }
       // The sentence comes from the outcome, not from reaching this point: `raised` is work this
-      // run did and `already-raised` is work another run did between the read and the write, and
+      // writer did and `already-raised` is work another writer did between the read and the
       // one line for both told the deploy it had raised a counter it found already raised (row
       // 4327). The helper holds both sentences so a case can drive each one without a database.
       const line = raiseLine({

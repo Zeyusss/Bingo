@@ -669,7 +669,7 @@
     },
     "lib/order-number-counter.js": {
       "kind": "library",
-      "why": "The decision a raise of order_number_counter has to make, so it can be driven without a database. A refused raw update does not throw - Mongo answers ok: 1 with a writeErrors entry and a count of zero - and a count of zero is not a failure on its own, because the filter carries `seq: { $lt: highest }` and a counter another run already raised matches nothing. `refusalOf` reads the refusal, `raiseOutcome` separates a raise from a miss that another run made, and `counterIsBehind` is the comparison verify() makes. Imported by scripts/create-order-number-index.mjs, which used to discard the reply and report a raise that never happened."
+      "why": "The decision a raise of order_number_counter has to make, so it can be driven without a database. A refused raw update does not throw - Mongo answers ok: 1 with a writeErrors entry and a count of zero - and a count of zero is not a failure on its own, because the filter carries `seq: { $lt: highest }` and a counter another writer already moved matches nothing. `refusalOf` reads the refusal, `raiseOutcome` separates a raise from a miss that another writer made, and `counterIsBehind` is the comparison verify() makes. Imported by scripts/create-order-number-index.mjs, which used to discard the reply and report a raise that never happened."
     },
     "lib/order-number-counter.d.ts": {
       "kind": "library",

@@ -18,7 +18,7 @@ export type CounterRaiseOutcome = {
 /** The first refusal on a raw update reply, or null when the server refused nothing. */
 export declare const refusalOf: (reply: unknown) => CounterWriteRefusal | null;
 
-/** Whether the raise landed, was another run's, or did not land at all. */
+/** Whether the raise landed, was another writer's move, or did not land at all. */
 export declare const raiseOutcome: (input: {
   moved: number;
   highest: number;
@@ -30,7 +30,7 @@ export declare const counterIsBehind: (seq: unknown, highest: number | null | un
 
 /**
  * The line a deploy reads for the raise it decided: one sentence for a raise this run made and a
- * different one for a counter another run had already raised, or null for an outcome with no line.
+ * different one for a counter another writer had already moved, or null for an outcome with no line.
  */
 export declare const raiseLine: (input: {
   outcome: CounterRaiseOutcome["outcome"];

@@ -5,7 +5,7 @@
 // happened - over exactly the state that refuses every checkout. Two facts have to be read, and
 // neither is enough alone. The refusal says the server rejected the write. The count says
 // whether the claim matched, and a zero is not a failure on its own: the filter carries
-// `seq: { $lt: highest }`, so a counter another run already raised matches nothing. That is why
+// `seq: { $lt: highest }`, so a counter another writer already moved matches nothing. That is why
 // the caller reads the counter back before a miss is called a miss, and why the decision lives
 // here rather than in a chain of conditions inside the script.
 
@@ -20,7 +20,10 @@ const refusalOf = (reply) => {
  *
  *   raised          this call moved the counter to the high-water.
  *   already-raised  the claim matched nothing and the counter is at or above the high-water,
- *                   which is another run having raised it between the read and the write.
+ *                   which is another writer having moved it between the read and the write. A
+ *                   writer rather than a deploy run: a raise from a second deploy, the backfill's `$set` and
+ *                   checkouts' own allocation all move this row, and the helper is handed a count
+ *                   and a read-back, so it never learns which of them did it (row 4337).
  *   not-landed      the counter is below the high-water, or could not be read back at all. A
  *                   read that did not happen is not a raise: the same rule the rest of the tree
  *                   states about a reply without a batch.
@@ -51,7 +54,7 @@ const counterIsBehind = (seq, highest) => {
  * The line the deploy reads once the raise has been decided.
  *
  * Two outcomes, two sentences. `raised` is work this run did; `already-raised` is work another
- * run did between this run's read and its write, and printing one sentence for both told the
+ * writer did between this run's read and its write, and printing one sentence for both told the
  * person reading the deploy that this run raised a counter it found already raised (row 4327).
  * `not-landed` has no line here: the script answers it with an error before this is reached.
  */
@@ -61,10 +64,10 @@ const raiseLine = ({ outcome, collection, id, before, landedAt, prefix }) => {
   }
   if (outcome === "already-raised") {
     // `before` is the counter as THIS run read it, and it is always below `highest` - the raise is
-    // only entered when the counter is behind. So the other run's raise happened between this
+    // only entered when the counter is behind. So the move happened between this
     // run's read and its write, not before the run started: a line saying "was already at
     // <landedAt> before this run" would contradict this run's own read of `before`.
-    return `${collection}/${id} read ${before} when this run read it and reads ${landedAt} now, so another run raised it and this raise moved nothing; the next order is ${prefix}-${landedAt + 1}.`;
+    return `${collection}/${id} read ${before} when this run read it and reads ${landedAt} now, so another writer moved it and this raise moved nothing; the next order is ${prefix}-${landedAt + 1}.`;
   }
   return null;
 };

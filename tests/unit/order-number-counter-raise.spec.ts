@@ -47,7 +47,7 @@ describe("what the raise left behind", () => {
     });
   });
 
-  it("reads a miss with the counter at or above the high-water as another run's raise", () => {
+  it("reads a miss with the counter at or above the high-water as another writer's move", () => {
     expect(raiseOutcome({ moved: 0, highest: 1050, readBackSeq: 1050 })).toEqual({
       outcome: "already-raised",
       seq: 1050,
@@ -94,7 +94,7 @@ describe("the line the deploy reads says whose raise it was", () => {
     );
   });
 
-  it("does not tell the person this run raised it when another run already had", () => {
+  it("does not tell the person this run raised it when another writer already had", () => {
     // Row 4327. The already-raised path fell through to the raised sentence, so a run whose raise
     // moved nothing reported work it did not do. The counter and the exit code were right; the
     // one line a person reads was not.
@@ -103,13 +103,104 @@ describe("the line the deploy reads says whose raise it was", () => {
     // run read it, and reads 1050 now. The raise happened between those two reads, so the line
     // must not place it before the run started - that would contradict this run's own read.
     expect(already).toBe(
-      "order_number_counter/order-number read 1000 when this run read it and reads 1050 now, so another run raised it and this raise moved nothing; the next order is ORD-1051.",
+      "order_number_counter/order-number read 1000 when this run read it and reads 1050 now, so another writer moved it and this raise moved nothing; the next order is ORD-1051.",
     );
     expect(already).not.toMatch(/has been raised/);
     expect(already).not.toMatch(/was behind the orders/);
     expect(already).not.toMatch(/before this run/);
     // And the two outcomes cannot collapse back into one sentence: they are different strings.
     expect(already).not.toBe(line("raised"));
+  });
+
+  it("names a class of writer, because the helper is never told which writer moved the counter", () => {
+    // Row 4337. `raiseOutcome` is handed a count and a read-back; it never learns who moved the row,
+    // so the sentence cannot name one. The state this case drives is the deletion window: this run
+    // read 1000 and a high-water of 1050, the order that set that high-water was deleted, and a
+    // checkout's own allocation then carried the counter to 1200 - no raise anywhere - so the
+    // read-back sits above a high-water that no longer reflects the data.
+    const staleHighWater = raiseOutcome({ moved: 0, highest: 1050, readBackSeq: 1200 });
+    expect(staleHighWater).toEqual({ outcome: "already-raised", seq: 1200 });
+
+    // `seq` is `number | null` on the declared type - the not-landed answer carries null - so the
+    // case narrows it rather than asserting the type away, and the narrowing is the assertion.
+    const landedAt = staleHighWater.seq;
+    if (landedAt === null) throw new Error("already-raised carries the read-back figure, not null");
+    const staleLine = raiseLine({
+      outcome: staleHighWater.outcome,
+      collection: "order_number_counter",
+      id: "order-number",
+      before: 1000,
+      landedAt,
+      prefix: "ORD",
+    });
+    expect(staleLine).toBe(
+      "order_number_counter/order-number read 1000 when this run read it and reads 1200 now, so another writer moved it and this raise moved nothing; the next order is ORD-1201.",
+    );
+    // The word it must not use: the same state is produced by a raise from another run and by an
+    // allocation after a deletion, and the answer carries nothing that tells them apart.
+    expect(staleLine).not.toMatch(/another run/);
+    expect(Object.keys(staleHighWater).sort()).toEqual(["outcome", "seq"]);
+  });
+
+  it("says the same thing in the helper, the declaration, the script and the manifest's why", () => {
+    // Row 4337, and the reviewer's two findings on the earlier cuts of this guard. The first version
+    // matched /another run/ over the raw text, and `raiseLine`'s own docblock carried "work another"
+    // at the end of one line and "run did" at the start of the next. The second stripped JSDoc `*`
+    // markers only, and the helper's header is written in `//`, so "another" at the end of one
+    // header line and "// run did" at the start of the next still read as "another // run did" after
+    // the collapse. So both comment styles are stripped before the whitespace is.
+    //
+    // Four files carry the claim, and each path is written out at its own read: a path built from a
+    // loop variable resolves to nothing in scripts/spec-text-reads.js, and a read that resolves to
+    // nothing is the shape the reviewer refused on #3104. The manifest is read by the one `why` that
+    // carries the sentence rather than whole, because its other entries say "a run" about runs of a
+    // different kind.
+    const prose = (text: string): string =>
+      text
+        // A wrapped comment line puts its own marker between two words of a phrase: `*` in a JSDoc
+        // block, `//` in a line comment. The marker goes before the whitespace does, or a phrase test
+        // never sees the phrase it is looking for.
+        .replace(/\n\s*(?:\/\/|\*)\s?/g, " ")
+        .replace(/\s+/g, " ");
+
+    const manifest: { scripts: Record<string, { why?: string }> } = JSON.parse(
+      fs.readFileSync(path.join(ROOT, "scripts/guard-manifest.json"), "utf8"),
+    );
+
+    const carries = [
+      {
+        where: "the helper",
+        // The whole file is prose about this one decision, so a bare "a run" is refused here.
+        text: prose(fs.readFileSync(path.join(ROOT, "scripts/lib/order-number-counter.js"), "utf8")),
+        wholeProse: true,
+      },
+      {
+        where: "its declaration",
+        text: prose(fs.readFileSync(path.join(ROOT, "scripts/lib/order-number-counter.d.ts"), "utf8")),
+        wholeProse: true,
+      },
+      {
+        where: "the script's comment",
+        // Read whole rather than by line: the rest of this file says "a run" about a deploy run,
+        // which is not the claim, so only the two phrases this row is about are refused here.
+        text: prose(fs.readFileSync(path.join(ROOT, "scripts/create-order-number-index.mjs"), "utf8")),
+        wholeProse: false,
+      },
+      {
+        where: "the manifest's why",
+        text: prose(manifest.scripts["lib/order-number-counter.js"]?.why ?? ""),
+        wholeProse: true,
+      },
+    ];
+
+    for (const { where, text, wholeProse } of carries) {
+      expect({
+        where,
+        saysWriter: text.includes("another writer"),
+        saysAnotherRun: /another run|other run/.test(text),
+        saysARun: wholeProse && /\ba run\b/.test(text),
+      }).toEqual({ where, saysWriter: true, saysAnotherRun: false, saysARun: false });
+    }
   });
 
   it("has no success line for a raise that did not land", () => {
@@ -151,7 +242,7 @@ describe("the script reads the reply and compares the counter, rather than loggi
     expect(code).toContain("outcome,");
     expect(code).toContain("if (line) console.log(line);");
     // The old line, in its own words, is gone: this is the sentence that told a deploy it had
-    // raised a counter another run raised.
+    // raised a counter another writer raised.
     expect(code).not.toContain("was behind the orders at ${Number(counter.seq)} and has been raised to");
   });
 
