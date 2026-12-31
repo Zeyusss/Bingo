@@ -579,6 +579,9 @@
   "scripts/check-csrf-callers.js": [
     "tests/unit/csrf-callers.spec.ts"
   ],
+  "scripts/check-jsx-text-comments.js": [
+    "tests/unit/jsx-text-comments-guard.spec.ts"
+  ],
   "scripts/check-objectid-columns.mjs": [
     "tests/unit/aggregate-reply-is-not-empty.spec.ts",
     "tests/unit/objectid-guard-and-repair-agree.spec.ts",
