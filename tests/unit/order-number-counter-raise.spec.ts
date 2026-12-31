@@ -8,7 +8,7 @@
 // pinned below, because a helper nothing calls would leave the script as it was.
 import fs from "node:fs";
 import path from "node:path";
-import { counterIsBehind, raiseOutcome, refusalOf } from "../../scripts/lib/order-number-counter";
+import { counterIsBehind, raiseLine, raiseOutcome, refusalOf } from "../../scripts/lib/order-number-counter";
 
 const ROOT = path.join(__dirname, "..", "..");
 // The path is written out rather than built from a variable: scripts/spec-text-reads.js records a
@@ -77,6 +77,48 @@ describe("what the raise left behind", () => {
   });
 });
 
+describe("the line the deploy reads says whose raise it was", () => {
+  const line = (outcome: "raised" | "already-raised" | "not-landed", landedAt = 1050) =>
+    raiseLine({
+      outcome,
+      collection: "order_number_counter",
+      id: "order-number",
+      before: 1000,
+      landedAt,
+      prefix: "ORD",
+    });
+
+  it("tells the person this run raised it when this run did", () => {
+    expect(line("raised")).toBe(
+      "order_number_counter/order-number was behind the orders at 1000 and has been raised to 1050; the next order is ORD-1051.",
+    );
+  });
+
+  it("does not tell the person this run raised it when another run already had", () => {
+    // Row 4327. The already-raised path fell through to the raised sentence, so a run whose raise
+    // moved nothing reported work it did not do. The counter and the exit code were right; the
+    // one line a person reads was not.
+    const already = line("already-raised");
+    // Both figures this run holds, in the order it learned them: the counter read 1000 when this
+    // run read it, and reads 1050 now. The raise happened between those two reads, so the line
+    // must not place it before the run started - that would contradict this run's own read.
+    expect(already).toBe(
+      "order_number_counter/order-number read 1000 when this run read it and reads 1050 now, so another run raised it and this raise moved nothing; the next order is ORD-1051.",
+    );
+    expect(already).not.toMatch(/has been raised/);
+    expect(already).not.toMatch(/was behind the orders/);
+    expect(already).not.toMatch(/before this run/);
+    // And the two outcomes cannot collapse back into one sentence: they are different strings.
+    expect(already).not.toBe(line("raised"));
+  });
+
+  it("has no success line for a raise that did not land", () => {
+    // That path answers with an error before the line is reached, so a line here would be a
+    // second place claiming something happened.
+    expect(line("not-landed")).toBeNull();
+  });
+});
+
 describe("whether the counter is behind the orders", () => {
   it("is behind below the high-water and not at or above it", () => {
     expect(counterIsBehind(1000, 1050)).toBe(true);
@@ -99,6 +141,18 @@ describe("the script reads the reply and compares the counter, rather than loggi
     expect(code).toContain("refusalOf(raised)");
     expect(code).toContain("raiseOutcome({ moved, highest, readBackSeq: after?.seq })");
     expect(code).toContain("counterIsBehind(seq, highest)");
+  });
+
+  it("prints the sentence the outcome gives it, rather than one line for both outcomes", () => {
+    // Row 4327: the script reads `outcome` and hands it to `raiseLine`, so the already-raised path
+    // cannot print the raised sentence again. A script that went back to a single literal here
+    // reds this line even though the helper would still hold both sentences.
+    expect(code).toContain("raiseLine({");
+    expect(code).toContain("outcome,");
+    expect(code).toContain("if (line) console.log(line);");
+    // The old line, in its own words, is gone: this is the sentence that told a deploy it had
+    // raised a counter another run raised.
+    expect(code).not.toContain("was behind the orders at ${Number(counter.seq)} and has been raised to");
   });
 
   it("no longer discards the reply to the raise", () => {

@@ -31,7 +31,7 @@
 // create twice is safe: an identical index is reported as existing, and the counter is only
 // seeded when the row is absent.
 import { PrismaClient } from "@prisma/client";
-import { counterIsBehind, raiseOutcome, refusalOf } from "./lib/order-number-counter.js";
+import { counterIsBehind, raiseLine, raiseOutcome, refusalOf } from "./lib/order-number-counter.js";
 
 const COLLECTION = "orders";
 const INDEX_NAME = "orders_one_number_per_order";
@@ -295,9 +295,19 @@ const recoverSequence = async ({ onlyReadable = false } = {}) => {
         );
         return verify();
       }
-      console.log(
-        `${COUNTER_COLLECTION}/${COUNTER_ID} was behind the orders at ${Number(counter.seq)} and has been raised to ${landedAt}; the next order is ${ORDER_NUMBER_PREFIX}-${landedAt + 1}.`,
-      );
+      // The sentence comes from the outcome, not from reaching this point: `raised` is work this
+      // run did and `already-raised` is work another run did between the read and the write, and
+      // one line for both told the deploy it had raised a counter it found already raised (row
+      // 4327). The helper holds both sentences so a case can drive each one without a database.
+      const line = raiseLine({
+        outcome,
+        collection: COUNTER_COLLECTION,
+        id: COUNTER_ID,
+        before: Number(counter.seq),
+        landedAt,
+        prefix: ORDER_NUMBER_PREFIX,
+      });
+      if (line) console.log(line);
     } else {
       console.log(`${COUNTER_COLLECTION}/${COUNTER_ID} already exists at ${Number(counter.seq)}; left alone.`);
     }

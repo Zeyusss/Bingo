@@ -27,3 +27,16 @@ export declare const raiseOutcome: (input: {
 
 /** Whether a counter sits below the highest number already on an order. */
 export declare const counterIsBehind: (seq: unknown, highest: number | null | undefined) => boolean;
+
+/**
+ * The line a deploy reads for the raise it decided: one sentence for a raise this run made and a
+ * different one for a counter another run had already raised, or null for an outcome with no line.
+ */
+export declare const raiseLine: (input: {
+  outcome: CounterRaiseOutcome["outcome"];
+  collection: string;
+  id: string;
+  before: number;
+  landedAt: number;
+  prefix: string;
+}) => string | null;

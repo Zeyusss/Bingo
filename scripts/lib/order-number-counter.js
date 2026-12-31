@@ -47,4 +47,26 @@ const counterIsBehind = (seq, highest) => {
   return value < Number(highest);
 };
 
-module.exports = { refusalOf, raiseOutcome, counterIsBehind };
+/**
+ * The line the deploy reads once the raise has been decided.
+ *
+ * Two outcomes, two sentences. `raised` is work this run did; `already-raised` is work another
+ * run did between this run's read and its write, and printing one sentence for both told the
+ * person reading the deploy that this run raised a counter it found already raised (row 4327).
+ * `not-landed` has no line here: the script answers it with an error before this is reached.
+ */
+const raiseLine = ({ outcome, collection, id, before, landedAt, prefix }) => {
+  if (outcome === "raised") {
+    return `${collection}/${id} was behind the orders at ${before} and has been raised to ${landedAt}; the next order is ${prefix}-${landedAt + 1}.`;
+  }
+  if (outcome === "already-raised") {
+    // `before` is the counter as THIS run read it, and it is always below `highest` - the raise is
+    // only entered when the counter is behind. So the other run's raise happened between this
+    // run's read and its write, not before the run started: a line saying "was already at
+    // <landedAt> before this run" would contradict this run's own read of `before`.
+    return `${collection}/${id} read ${before} when this run read it and reads ${landedAt} now, so another run raised it and this raise moved nothing; the next order is ${prefix}-${landedAt + 1}.`;
+  }
+  return null;
+};
+
+module.exports = { refusalOf, raiseOutcome, counterIsBehind, raiseLine };

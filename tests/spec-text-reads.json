@@ -597,6 +597,9 @@
   "scripts/lib/create-admin.js": [
     "tests/unit/email-normalisation.spec.ts"
   ],
+  "scripts/lib/order-number-counter.js": [
+    "tests/unit/order-number-script-constants.spec.ts"
+  ],
   "scripts/migrate-string-objectids.mjs": [
     "tests/unit/objectid-guard-and-repair-agree.spec.ts"
   ],

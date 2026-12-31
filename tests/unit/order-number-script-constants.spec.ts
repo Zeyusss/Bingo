@@ -16,6 +16,14 @@ const read = (file: string) => fs.readFileSync(path.join(ROOT, "scripts", file),
 
 const SCRIPTS = ["create-order-number-index.mjs", "backfill-order-numbers.mjs"];
 
+// Row 4327: the raise's sentence lives in the helper now, so this spec reads that file as text
+// too. Written as one literal path so scripts/spec-text-reads.js can resolve it and select this
+// spec when the helper changes - a path built from variables is a read nothing can follow.
+const HELPER_SOURCE = fs.readFileSync(
+  path.join(ROOT, "scripts/lib/order-number-counter.js"),
+  "utf8",
+);
+
 it.each(SCRIPTS)("%s agrees with the app on the prefix, the start and the counter", (file) => {
   const source = read(file);
   expect(source).toContain(`const ORDER_NUMBER_PREFIX = "${ORDER_NUMBER_PREFIX}"`);
@@ -65,5 +73,10 @@ it("checks the whole label, and catches a counter up to the orders rather than l
   // high-water instead of left alone when it is behind the data.
   expect(source).toContain("^ORD-[1-9][0-9]*$");
   expect(source).toContain("seq: { $lt: highest }");
-  expect(source).toContain("raised to");
+  // Row 4327: the raise's sentence moved into the helper, because it is two sentences now - one
+  // for a raise this run made and one for a counter another run had already raised - and a case
+  // drives both there. The script still has to reach it, so the pin follows the sentence and the
+  // script is pinned to the import that gets it.
+  expect(source).toContain("raiseLine");
+  expect(HELPER_SOURCE).toContain("has been raised to");
 });
