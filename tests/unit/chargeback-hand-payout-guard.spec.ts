@@ -45,6 +45,8 @@ describe("handPayoutBlockedByDispute", () => {
       status: "Cancelled",
       reconciliationReason: DISPUTE_RECONCILIATION_REASON,
       reconciliationKind: "dispute",
+      // A live queue row: the stamp is what makes it one, and row 4312's predicates ask for it.
+      needsReconciliationAt: new Date(),
     });
     expect(check.ok).toBe(false);
     if (check.ok) throw new Error("unreachable");
@@ -64,6 +66,8 @@ describe("handPayoutBlockedByDispute", () => {
       status: "pending_payment",
       reconciliationReason: DISPUTE_RECONCILIATION_REASON,
       reconciliationKind: "dispute",
+      // A live queue row: the stamp is what makes it one, and row 4312's predicates ask for it.
+      needsReconciliationAt: new Date(),
     });
     expect(check.ok).toBe(false);
     if (check.ok) throw new Error("unreachable");

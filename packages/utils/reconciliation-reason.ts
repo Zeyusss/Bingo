@@ -206,18 +206,41 @@ export const reconciliationKindOf = (
   return KIND_BY_SENTENCE.get(sentence) ?? null;
 };
 
-export const isDisputeReconciliation = (stamp?: ReconciliationStamp | null): boolean =>
-  reconciliationKindOf(stamp) === "dispute";
+/**
+ * The row a kind question is asked of: the stamp, and whether the stamp is still standing.
+ *
+ * Both fields, because the stamp is two halves. `reconciliationKind` and `reconciliationReason` are
+ * left on the row when a person completes it - the clear writes `needsReconciliationAt: null` and
+ * touches neither - so the kind alone answers "this is a dispute row" for a row that no queue holds
+ * and nothing waits on. A reader that could answer from one half while the other contradicted it was
+ * the defect row 4312 was filed on: the guard that asks both fields, `handPayoutBlockedByDispute`,
+ * was the only correct one, and it is the model these predicates now follow.
+ *
+ * The kind is still what says WHICH fact a row was reconciled for, and `reconciliationKindOf` is how
+ * a reader asks that about a closed row. What is gone is the middle question - "is this a dispute
+ * row" - which had two answers depending on the reader.
+ */
+export type ReconciliationRow = ReconciliationStamp & {
+  needsReconciliationAt?: Date | string | null;
+};
 
-export const isLostClaimReconciliation = (stamp?: ReconciliationStamp | null): boolean =>
-  reconciliationKindOf(stamp) === "lost_claim";
+/** Whether this row is waiting on a reconciliation of this kind: the stamp stands, and the kind is it. */
+export const isWaitingOnReconciliation = (
+  row?: ReconciliationRow | null,
+  kind?: ReconciliationKind,
+): boolean => Boolean(row?.needsReconciliationAt) && reconciliationKindOf(row) === kind;
 
-export const isCompletionRefusedReconciliation = (
-  stamp?: ReconciliationStamp | null,
-): boolean => reconciliationKindOf(stamp) === "completion_refused";
+export const isDisputeReconciliation = (row?: ReconciliationRow | null): boolean =>
+  isWaitingOnReconciliation(row, "dispute");
 
-export const isStrandedPaymentReconciliation = (stamp?: ReconciliationStamp | null): boolean =>
-  reconciliationKindOf(stamp) === "stranded_payment";
+export const isLostClaimReconciliation = (row?: ReconciliationRow | null): boolean =>
+  isWaitingOnReconciliation(row, "lost_claim");
+
+export const isCompletionRefusedReconciliation = (row?: ReconciliationRow | null): boolean =>
+  isWaitingOnReconciliation(row, "completion_refused");
+
+export const isStrandedPaymentReconciliation = (row?: ReconciliationRow | null): boolean =>
+  isWaitingOnReconciliation(row, "stranded_payment");
 
 /**
  * Whether a stamp says the buyer's money is with us on an order that was cancelled.
@@ -226,9 +249,8 @@ export const isStrandedPaymentReconciliation = (stamp?: ReconciliationStamp | nu
  * from "cancelled after the card was charged, and a person owes you an answer". A dispute is
  * not this: the bank has the money, and its own sentence says so.
  */
-export const isCancelledAfterPaymentReconciliation = (
-  stamp?: ReconciliationStamp | null,
-): boolean => reconciliationKindOf(stamp) === "cancelled_after_payment";
+export const isCancelledAfterPaymentReconciliation = (row?: ReconciliationRow | null): boolean =>
+  isWaitingOnReconciliation(row, "cancelled_after_payment");
 
 /** The two fields that say whether an order's refund is on its record. */
 export type RefundRecordFacts = { refundStatus?: string | null; refundedMinor?: number | null };

@@ -169,8 +169,8 @@
       "reason": "deferred to cut B: \"Forbidden\" as a whole sentence, swept with the other sites in the follow-up cut"
     },
     "packages/utils/reconciliation-chargeback.ts::lostChargebackCloseable::phrase": {
-      "count": 4,
-      "reason": "shared builder for the admin chargeback close; the reader is an operator, and the non-Paid reason now branches on clearActionCompletes, so a row the clear action's claim does not take gets the person shape instead of the clear-action sentence (one phrase more, not a new reader)"
+      "count": 5,
+      "reason": "shared builder for the admin chargeback close; the reader is an operator, and the non-Paid reason now branches on clearActionCompletes, so a row the clear action's claim does not take gets the person shape instead of the clear-action sentence. The fifth phrase is row 4312's: the predicate now asks the stamp as well as the kind, so a cleared dispute row is refused with a sentence that says so instead of 'this stamp was not written by a chargeback', which is false about a row whose kind still reads dispute. It carries no claim about a prior loss or about who cleared the row: two of the three clears on that route write no loss and neither pins the kind, and a won chargeback is cleared by the provider's own event with nobody involved (one phrase more, not a new reader)"
     },
     "packages/utils/seller-withdrawal-decision.ts::decideWithdrawal::phrase": {
       "count": 11,

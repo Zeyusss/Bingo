@@ -19,6 +19,7 @@ import {
   isDisputeReconciliation,
   isLostClaimReconciliation,
   isStrandedPaymentReconciliation,
+  isWaitingOnReconciliation,
   reconciliationKindOf,
 } from "@packages/utils/reconciliation-reason";
 import { lostChargebackCloseable } from "@packages/utils/reconciliation-chargeback";
@@ -117,11 +118,15 @@ describe("the kind a stamp carries", () => {
   });
 
   it("puts each predicate on its own kind and no other", () => {
+    // The stamp as a live row carries it: the kind, and the `needsReconciliationAt` that says the row
+    // is still waiting. A predicate that answered on the kind alone is row 4312's defect, and the case
+    // after this one is what pins the other half.
+    const at = new Date("2026-12-30T23:33:26Z");
     const stamps = [
-      { reconciliationKind: "stranded_payment" },
-      { reconciliationKind: "lost_claim" },
-      { reconciliationKind: "dispute" },
-      { reconciliationKind: "completion_refused" },
+      { reconciliationKind: "stranded_payment", needsReconciliationAt: at },
+      { reconciliationKind: "lost_claim", needsReconciliationAt: at },
+      { reconciliationKind: "dispute", needsReconciliationAt: at },
+      { reconciliationKind: "completion_refused", needsReconciliationAt: at },
     ];
     const checks = [
       isStrandedPaymentReconciliation,
@@ -137,6 +142,31 @@ describe("the kind a stamp carries", () => {
       [false, false, true, false],
       [false, false, false, true],
     ]);
+  });
+
+  it("answers no for every kind once the stamp has been cleared", () => {
+    // Row 4312. The clear writes `needsReconciliationAt: null` and leaves the kind and the sentence
+    // where they were, so a row a person has closed still names the fact it was closed for. What it is
+    // not is a row anything is waiting on - and a predicate that said otherwise is how a cleared
+    // dispute row went on answering "this is a chargeback row" to every reader that asked the kind
+    // alone, while the one reader that asked both was the only one telling the truth.
+    const cleared = {
+      reconciliationKind: "dispute",
+      reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+      needsReconciliationAt: null,
+    };
+    expect(reconciliationKindOf(cleared)).toBe("dispute");
+    expect(isDisputeReconciliation(cleared)).toBe(false);
+    expect(isLostClaimReconciliation(cleared)).toBe(false);
+    expect(isCompletionRefusedReconciliation(cleared)).toBe(false);
+    expect(isStrandedPaymentReconciliation(cleared)).toBe(false);
+    expect(isWaitingOnReconciliation(cleared, "dispute")).toBe(false);
+    // The same row before the clear, so the case is about the stamp and not about the row.
+    expect(isDisputeReconciliation({ ...cleared, needsReconciliationAt: new Date() })).toBe(true);
+    // And the classification is still answerable, because a closed row's history is a real question.
+    expect(
+      isWaitingOnReconciliation({ reconciliationKind: "lost_claim", needsReconciliationAt: new Date() }, "dispute"),
+    ).toBe(false);
   });
 });
 
@@ -181,6 +211,7 @@ describe("a dispute reader with a kind", () => {
       ...paid,
       reconciliationKind: "dispute",
       reconciliationReason: "An older wording of the chargeback sentence.",
+      needsReconciliationAt: new Date(),
     });
     expect(check.ok).toBe(true);
   });
@@ -192,6 +223,7 @@ describe("a dispute reader with a kind", () => {
       ...paid,
       reconciliationKind: "stranded_payment",
       reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+      needsReconciliationAt: new Date(),
     });
     expect(check.ok).toBe(false);
     if (check.ok) throw new Error("unreachable");
@@ -199,8 +231,52 @@ describe("a dispute reader with a kind", () => {
   });
 
   it("still closes a row stamped before the kind existed, on its sentence", () => {
-    expect(lostChargebackCloseable({ ...paid, reconciliationReason: DISPUTE_RECONCILIATION_REASON }).ok).toBe(
-      true,
-    );
+    expect(
+      lostChargebackCloseable({
+        ...paid,
+        reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+        needsReconciliationAt: new Date(),
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("refuses a cleared dispute row with the one thing that is true of all of them", () => {
+    // The close asks the same question the predicates now answer, so a row that is no longer waiting is
+    // refused here - and the refusal says that, rather than "this stamp was not written by a
+    // chargeback", which is false about a row whose kind still says dispute.
+    //
+    // It says only that. Three clears can produce this row and only one of them writes a loss: the
+    // lost-chargeback close records the loss in the same update that clears, while
+    // cancel-without-completion and complete clear the stamp and write none - and neither of those two
+    // pins the kind in its where, so a dispute-kind row can reach either. A sentence claiming a loss
+    // was already recorded would then stop a person recording a real one. And a won chargeback is
+    // cleared by the provider's own event with nobody involved, so the sentence may not say a person
+    // cleared it either.
+    const cleared = {
+      status: "Paid",
+      refundStatus: null,
+      refundedMinor: 0,
+      reconciliationKind: "dispute",
+      needsReconciliationAt: null,
+    };
+
+    for (const row of [
+      cleared,
+      { ...cleared, chargebackLostMinor: 39000 },
+      { ...cleared, chargebackLossIds: ["dp_stub_1"] },
+      { ...cleared, chargebackLostAt: new Date() },
+    ]) {
+      const check = lostChargebackCloseable(row);
+      expect(check.ok).toBe(false);
+      if (check.ok) throw new Error("unreachable");
+      expect(check.reason).toContain("no longer waiting on a reconciliation");
+      expect(check.reason).toContain("the stamp was cleared");
+      expect(check.reason).not.toContain("was not written by a chargeback");
+      // No claim about a prior loss, because two of the three clears write none.
+      expect(check.reason).not.toContain("a loss is already recorded");
+      expect(check.reason).not.toContain("write a second");
+      // And no claim about who cleared it, because the provider's own event clears one.
+      expect(check.reason).not.toContain("a person closed it");
+    }
   });
 });

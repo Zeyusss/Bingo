@@ -562,7 +562,7 @@ export const caseEligibility = (input: {
   // The bank taking the payment back, on an order that kept its own refund state: the
   // dispute handler stamps those rather than overwriting them, and the stamp is the only
   // record that a chargeback is running.
-  if (order?.needsReconciliationAt && isDisputeReconciliation(order)) {
+  if (isDisputeReconciliation(order)) {
     return { allowed: false, reason: "order_disputed" };
   }
   // The state is named rather than left to the general refusal below, because the

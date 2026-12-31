@@ -11,7 +11,7 @@
 // out - the clear action completes one whose units are back, and closes one whose
 // money already went back in full - and this must never be the way around either.
 import { unset } from "../libs/mongo/unset";
-import { disputeStampWhere, isDisputeReconciliation } from "./reconciliation-reason";
+import { disputeStampWhere, isDisputeReconciliation, reconciliationKindOf } from "./reconciliation-reason";
 import { STAMPED_ORDER_STATUSES } from "./reconciliation-statuses";
 
 export type LostChargebackCheck =
@@ -34,12 +34,32 @@ export const lostChargebackCloseable = (order: {
   refundedMinor?: number | null;
   reconciliationReason?: string | null;
   reconciliationKind?: string | null;
+  needsReconciliationAt?: Date | string | null;
 }): LostChargebackCheck => {
   if (!isDisputeReconciliation(order)) {
+    // The kind outlives the clear, so a row that WAS a dispute and has been closed answers false
+    // here. It gets its own sentence: "not written by a chargeback" is false about that row, and a
+    // person reading it would go looking for a different one.
+    //
+    // The sentence claims one thing, because one thing is true of every cleared dispute row: nothing
+    // is waiting on it. Two things that are true of SOME of them were measured and are not in it.
+    // - Who cleared it. The reconciliation close is a person's action, but a won chargeback is
+    //   cleared by `chargebackWinClearData` on the provider's own event with nobody involved, and
+    //   that write leaves the kind where it was. So the sentence says the stamp was cleared and not
+    //   by whom.
+    // - That a loss is already on the row. Only one of the three clears on that route writes a loss
+    //   (`reconciliation.ts`, the lost-chargeback close, which clears and records in the same
+    //   update). The other two - cancel-without-completion and complete - clear the stamp and write
+    //   no loss, and neither pins the kind in its where, so a dispute-kind row can reach either. A
+    //   refusal that said a loss was already recorded would then stop a person recording a real one,
+    //   which is a money consequence rather than a wording one. So the refusal makes no claim about a
+    //   prior loss at all.
     return {
       ok: false,
       reason:
-        "This order's stamp was not written by a chargeback, so a lost chargeback is not what it is waiting for. Nothing was changed.",
+        reconciliationKindOf(order) === "dispute"
+          ? "This order is no longer waiting on a reconciliation: the stamp was cleared, so there is no lost chargeback for this to close. Nothing was changed."
+          : "This order's stamp was not written by a chargeback, so a lost chargeback is not what it is waiting for. Nothing was changed.",
     };
   }
   // Compared case-insensitively because the row is written by several paths, and
@@ -312,7 +332,7 @@ export const handPayoutBlockedByDispute = (order: {
         "This payment was taken back through a chargeback, so the buyer already has the money. Recording a hand payout would pay them twice, so nothing was written and nothing should be sent by hand on this order.",
     };
   }
-  if (order.needsReconciliationAt && isDisputeReconciliation(order)) {
+  if (isDisputeReconciliation(order)) {
     return {
       blocked: true,
       lost: false,

@@ -90,7 +90,7 @@ export const helpRequestRefusal = (order: ReconciliationStamp & {
   if (order?.refundStatus === "disputed") return BUYER_REASON_SENTENCES.order_disputed;
   // A chargeback on an order that kept its own refund state carries the stamp instead
   // (row 1104), and it is the same event for the buyer.
-  if (order?.needsReconciliationAt && isDisputeReconciliation(order)) {
+  if (isDisputeReconciliation(order)) {
     return BUYER_REASON_SENTENCES.order_disputed;
   }
   // The hand payout that is owed has its own sentence here too, from the one place

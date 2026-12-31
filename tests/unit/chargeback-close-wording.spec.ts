@@ -23,6 +23,8 @@ const pendingRow = {
   refundStatus: "pending",
   refundedMinor: 0,
   reconciliationReason: DISPUTE_RECONCILIATION_REASON,
+  // A live queue row: the stamp is what makes it one, and row 4312's predicates ask for it.
+  needsReconciliationAt: new Date(),
 };
 
 describe("the lost-chargeback close that cancels a queued refund", () => {
