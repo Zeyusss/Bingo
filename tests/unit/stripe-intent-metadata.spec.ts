@@ -5,7 +5,19 @@
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
-  default: { get: jest.fn(), del: jest.fn(), set: jest.fn() },
+  // The reconciliation queue reads its own key and writes its own record, so a mock that stops at
+  // get/set makes `cache.hget(...)` a call on undefined - a TypeError the queue's read guard turns
+  // into a refusal, which the handler hands on. The record is not what these cases are about; the
+  // guard in front of the order reads is. Answer the read with "no record yet" and let the write land.
+  default: {
+    get: jest.fn(),
+    del: jest.fn(),
+    set: jest.fn(),
+    eval: jest.fn().mockResolvedValue(1),
+    ttl: jest.fn().mockResolvedValue(58),
+    hget: jest.fn().mockResolvedValue(null),
+    hset: jest.fn().mockResolvedValue(1),
+  },
 }));
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,

@@ -11,7 +11,18 @@ jest.mock("stripe", () => {
 
 jest.mock("@packages/libs/redis", () => ({
   __esModule: true,
-  default: { get: jest.fn(), del: jest.fn(), eval: jest.fn().mockResolvedValue(1), set: jest.fn(), ttl: jest.fn().mockResolvedValue(58) },
+  // The reconciliation queue reads its own key and writes its own record: without hget/hset the
+  // record throws on its first read and the handler hands the error on, which is a fact about this
+  // mock rather than about the branch the case is testing. "No record yet" is the honest default.
+  default: {
+    get: jest.fn(),
+    del: jest.fn(),
+    eval: jest.fn().mockResolvedValue(1),
+    set: jest.fn(),
+    ttl: jest.fn().mockResolvedValue(58),
+    hget: jest.fn().mockResolvedValue(null),
+    hset: jest.fn().mockResolvedValue(1),
+  },
 }));
 
 jest.mock("@packages/libs/prisma", () => ({
