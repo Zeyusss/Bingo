@@ -16,6 +16,8 @@
 
 import { toast } from "react-hot-toast";
 import { isGenericServerMessage } from "@packages/error-handler/generic-messages";
+import { RECORD_UNREADABLE_MESSAGE } from "@packages/error-handler/unreadable-record";
+import { DEAD_END_CODES } from "apps/seller-ui/src/utils/refusal";
 
 /** The property the interceptor sets on an answer it has toasted. */
 const TOASTED = "__sellerToastShown";
@@ -45,9 +47,22 @@ export const toastAlreadyShown = (error: unknown): boolean =>
 export const errorToastText = (error: any, fallback: string): string | null => {
   if (toastAlreadyShown(error)) return null;
   const message = error?.response?.data?.message;
-  if (typeof message !== "string") return fallback;
-  const sentence = message.trim();
-  return sentence && !isGenericServerMessage(sentence) ? sentence : fallback;
+  if (typeof message === "string") {
+    const sentence = message.trim();
+    if (sentence && !isGenericServerMessage(sentence)) return sentence;
+  }
+  // A DEAD END MUST NOT FALL BACK TO A RETRY PROMPT. Every money surface's fallback says "Try again
+  // in a moment", and a retry is the one action a dead end cannot clear - the code says the data
+  // behind the request is what is broken. So a refusal that named a dead end but carried no usable
+  // sentence answers with the package's sentence instead of the caller's fallback. The server's own
+  // sentence still wins above this: this branch only decides what happens when there is none.
+  //
+  // The branch sits below the message check rather than inside it because a body with no message at
+  // all is exactly the shape it exists for, and an early return on `typeof message !== "string"`
+  // would answer that shape with the fallback before reaching here.
+  const code = error?.response?.data?.code;
+  if (typeof code === "string" && DEAD_END_CODES.has(code.trim())) return RECORD_UNREADABLE_MESSAGE;
+  return fallback;
 };
 
 /**

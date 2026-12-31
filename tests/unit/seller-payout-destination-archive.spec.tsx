@@ -29,6 +29,7 @@ import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import { reauthWasDeclined } from "apps/seller-ui/src/utils/reauth-prompt";
 import { PayoutDestinationArchive } from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/PayoutDestinationArchive";
 import { destinationNameOf } from "../../apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page";
+import { RECORD_UNREADABLE_MESSAGE } from "@packages/error-handler/unreadable-record";
 
 const http = axiosInstance as any;
 const declined = reauthWasDeclined as any;
@@ -239,4 +240,47 @@ describe("archiving a payout destination", () => {
     // And once it has landed the panel is gone, so there is no state left to dismiss into.
     expect(screen.queryByRole("button", { name: /keep it/i })).toBeNull();
   });
+});
+
+// Row: DEAD_END_CODES drift. The catch used to read `caught?.response?.data?.message ?? "This
+// destination could not be archived."`, so a dead end that arrived without words printed a line that
+// says nothing about a retry. The control now shares the reading the rest of the app uses, and these
+// two cases are the wiring the source scan cannot see: one drives the dead end, the other the route's
+// own sentence.
+const mount = () =>
+  render(
+    <PayoutDestinationArchive
+      destinationId="dest-1"
+      label="Vodafone Cash · •••• 4750"
+      railName="Vodafone Cash"
+      leftBehind="unpayable"
+      onArchived={jest.fn()}
+    />,
+  );
+
+it("prints the package's sentence when the archive is refused as a dead end with no words", async () => {
+  http.delete.mockRejectedValue({ response: { status: 409, data: { code: "RECORD_UNREADABLE" } } });
+  mount();
+
+  fireEvent.click(screen.getByRole("button", { name: /Archive Vodafone Cash · •••• 4750/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Archive Vodafone Cash$/ }));
+
+  await waitFor(() => expect(screen.getByText(new RegExp(RECORD_UNREADABLE_MESSAGE.slice(0, 40)))).toBeTruthy());
+  // And not the fallback: the assertion above would pass on a body that carried the sentence itself,
+  // so the control's own line has to be absent.
+  expect(screen.queryByText("This destination could not be archived.")).toBeNull();
+});
+
+it("still shows the route's own refusal when it wrote one", async () => {
+  http.delete.mockRejectedValue({
+    response: { status: 409, data: { message: "This destination has a withdrawal still on its way." } },
+  });
+  mount();
+
+  fireEvent.click(screen.getByRole("button", { name: /Archive Vodafone Cash · •••• 4750/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Archive Vodafone Cash$/ }));
+
+  await waitFor(() =>
+    expect(screen.getByText("This destination has a withdrawal still on its way.")).toBeTruthy(),
+  );
 });

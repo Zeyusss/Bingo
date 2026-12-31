@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { readStateIsStale, readStateOf } from "@packages/utils/query-read-state";
 import { toast } from "react-hot-toast";
 import { errorToastText } from "apps/seller-ui/src/utils/error-toast";
+import { deadEndReasonOf, readRefusal, waitSecondsOf } from "apps/seller-ui/src/utils/refusal";
 import { reauthWasDeclined } from "apps/seller-ui/src/utils/reauth-prompt";
 import { PayoutDestinationForm } from "./PayoutDestinationForm";
 import { PayoutDestinationArchive } from "./PayoutDestinationArchive";
@@ -884,48 +885,6 @@ const when = (value?: string) => pageDayOf(value) || "—";
 // than a person would sit there: measured, a date-form "Mon, 01 Jan 2035" rendered "Try again in
 // 253987990 seconds" with the button disabled for eight years, and reloading the page was the only
 // way out. Ten minutes is longer than any limiter window this gateway sets, and a click after it
-// is answered with a fresh refusal rather than with the thing the seller wanted.
-const MAX_RETRY_WAIT_SECONDS = 600;
-
-const retryDeadlineOf = (header: unknown, at: number): number | null => {
-  const raw = typeof header === "number" ? String(header) : typeof header === "string" ? header.trim() : "";
-  if (!raw) return null;
-  // Delta-seconds: the whole string has to be the number. "2" is two seconds; "2, 3" is not.
-  if (/^\d+$/.test(raw)) {
-    const seconds = Number(raw);
-    if (seconds <= 0) return null;
-    return at + Math.min(seconds, MAX_RETRY_WAIT_SECONDS) * 1000;
-  }
-  const parsed = Date.parse(raw);
-  if (!Number.isFinite(parsed)) return null;
-  return Math.min(parsed, at + MAX_RETRY_WAIT_SECONDS * 1000);
-};
-
-// Codes whose failure a retry cannot clear, because the data behind them is what is broken.
-const DEAD_END_CODES = new Set(["WALLET_FIGURES_UNREADABLE", "RECORD_UNREADABLE"]);
-
-
-/**
- * What the seller should tell support, per dead-end code.
- *
- * The sentence used to be one fixed line naming the balance, and the refusal can come from any of
- * the three reads on this page - the wallet, the destinations, the requests. A corrupt destinations
- * row therefore told the seller their balance could not be priced, which was false and sent them to
- * support with the wrong fault. The reason travels with the code now.
- */
-const deadEndReasonOf = (code: string | null): string => {
-  switch (code) {
-    case "WALLET_FIGURES_UNREADABLE":
-      return "your balance could not be priced";
-    case "RECORD_UNREADABLE":
-      // The middleware's own wording, and true of all three reads: something on our side could not
-      // be read. It deliberately does not name the balance, because the balance may be fine.
-      return "something on our side could not be read";
-    default:
-      return "something on our side could not be read";
-  }
-};
-
 /**
  * Whether a refusal's own sentence already carries both things the line under it says: that a retry
  * cannot clear this, and that support is the way out.
@@ -966,57 +925,11 @@ const saysBothFacts = (body: string): boolean =>
 // "the server could not send" arm is the honest thing to print while nothing is answering.
 const REFUSAL_BEARING_QUERY = { retry: false as const };
 
-const readRefusalOf = (
-  error: unknown,
-  // When the failure happened, from the query that holds it. The deadline is a property of the
-  // failure, not of the render: measured, a page that printed "Try again in 30 seconds" printed
-  // 27 three seconds later and then 30 again after an unmount and remount with the same cached
-  // error, because the deadline was re-derived from the clock on each mount.
-  failedAt: number,
-): {
-  message: string;
-  retryDeadline: number | null;
-  code: string | null;
-  deadEnd: boolean;
-  // Whether the refusal carried a sentence of its own, which decides who writes the sentence the
-  // panel prints: the server, or the package for a dead end that arrived without one.
-  hasOwnMessage: boolean;
-} | null => {
-  if (!error) return null;
-  const response = (error as any)?.response;
-  const body = response?.data ?? {};
-  // Kept apart from the sentence this file falls back to, because the two are different facts: a
-  // refusal that named its own fault, and one that said nothing at all. The panel prints the
-  // package's sentence for a dead-end code in the second case, so testing a defaulted string would
-  // be testing this file's own fallback rather than the server's silence - the branch could never
-  // fire, and a dead end that arrives without a sentence would print the generic line instead.
-  const ownMessage =
-    typeof body?.message === "string" && body.message.trim() ? body.message.trim() : null;
-  // Empty rather than a sentence of this file's own: the card is gated on whether the words came
-  // from the server or from the package's dead-end constant, so a fallback here was a string nothing
-  // printed - and a comment claiming it printed for both states was how that stayed invisible.
-  const message = ownMessage ?? "";
-  const code = typeof body?.code === "string" && body.code.trim() ? body.code.trim() : null;
-  const headers = response?.headers;
-  const header =
-    headers?.["retry-after"] ??
-    headers?.["Retry-After"] ??
-    (typeof headers?.get === "function" ? headers.get("retry-after") : null);
-  return {
-    message,
-    retryDeadline: retryDeadlineOf(header, failedAt),
-    code,
-    // A refusal a retry cannot clear. Both codes below mean a stored row could not be read, so the
-    // same request fails the same way until the data is repaired: telling the seller to try again in
-    // a moment asks for the one action that cannot work. The panel is shared with genuinely
-    // transient failures, so this is decided per code rather than for the screen.
-    //
-    // `WALLET_FIGURES_UNREADABLE` comes from the balance's own guard; `RECORD_UNREADABLE` comes from
-    // the shared error middleware's Prisma P2023 branch, which is what a corrupt ledger row raises.
-    deadEnd: code !== null && DEAD_END_CODES.has(code),
-    hasOwnMessage: ownMessage !== null,
-  };
-};
+// The reading of a refusal and the words a dead end prints now live in
+// `apps/seller-ui/src/utils/refusal.ts`: four other surfaces needed the same answer and each had its
+// own raw read, and a raw reader answers a dead end with "Try again in a moment", which is the one
+// action that cannot work. What stays here is this panel's own logic - the line under the sentence,
+// the support link, and the facts that decide whether the refusal already says both things.
 
 const WithdrawalsPage = () => {
   const queryClient = useQueryClient();
@@ -1463,11 +1376,11 @@ const WithdrawalsPage = () => {
   // Memoised on the errors themselves: the deadline is an instant worked out once per failure,
   // and re-deriving it on every render would move it forward with the clock, which is the same
   // never-counting-down snapshot in a new place.
-  const readRefusal = useMemo(
+  const pageRefusal = useMemo(
     () =>
-      readRefusalOf(wallet.error, wallet.errorUpdatedAt) ??
-      readRefusalOf(destinations.error, destinations.errorUpdatedAt) ??
-      readRefusalOf(requests.error, requests.errorUpdatedAt),
+      readRefusal(wallet.error, wallet.errorUpdatedAt) ??
+      readRefusal(destinations.error, destinations.errorUpdatedAt) ??
+      readRefusal(requests.error, requests.errorUpdatedAt),
     [
       wallet.error,
       wallet.errorUpdatedAt,
@@ -1510,7 +1423,7 @@ const WithdrawalsPage = () => {
   // names a wait that has passed. A deadline that is absent or unparseable is not a zero: the
   // page says "in a moment" and leaves the control live, because a wrong number is worse than
   // no number.
-  const retryDeadline = readRefusal?.retryDeadline ?? null;
+  const retryDeadline = pageRefusal?.retryDeadline ?? null;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (retryDeadline === null) return;
@@ -1522,14 +1435,13 @@ const WithdrawalsPage = () => {
     }, 1000);
     return () => clearInterval(tick);
   }, [retryDeadline]);
-  const waitSeconds =
-    retryDeadline === null ? null : Math.max(0, Math.ceil((retryDeadline - now) / 1000));
+  const waitSeconds = waitSecondsOf(retryDeadline, now);
   const waiting = waitSeconds !== null && waitSeconds > 0;
   // Read once at render: the variable is inlined at build time, and a test that changes it between
   // renders would otherwise be reading a different value from the one the branch used.
   const supportHref = supportLinkFor(process.env.NEXT_PUBLIC_USER_UI_LINK);
 
-  if (readRefusal || anyReadFailed) {
+  if (pageRefusal || anyReadFailed) {
     // A read failed and no refusal could be read out of it, which is a different state from a server
     // that answered in words: this is the absence of any answer. `hasOwnMessage` is false for it for
     // the same reason it is false for a code with no message - the field asks whether the server sent
@@ -1539,7 +1451,7 @@ const WithdrawalsPage = () => {
     // them. It is deliberately not `true` to quiet that paragraph - that would be a lie about where
     // the sentence came from, and it would be told to the reader as a fact about the server.
     const refusal =
-      readRefusal ?? {
+      pageRefusal ?? {
         message: "",
         retryDeadline: null,
         code: null,

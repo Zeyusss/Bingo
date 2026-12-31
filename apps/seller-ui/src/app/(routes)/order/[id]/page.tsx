@@ -8,6 +8,7 @@ import Link from "next/link";
 import { formatEgp } from "@packages/utils/currency";
 import { updateStatusMessage } from "apps/seller-ui/src/shared/utils/update-status-message";
 import { RECORD_UNREADABLE_MESSAGE } from "@packages/error-handler/unreadable-record";
+import { isDeadEnd, refusalSentenceOf } from "apps/seller-ui/src/utils/refusal";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 import { orderPaymentSummary, type OrderPaymentRow } from "apps/seller-ui/src/shared/utils/order-payment-summary";
 import { DELIVERY_STEPS, deliveryProgressOf } from "@packages/utils/delivery-status";
@@ -150,24 +151,15 @@ type CaseRead =
   | { kind: "none" }
   | { kind: "unreadable"; deadEnd: boolean };
 
-/** The codes whose failure a retry cannot clear, from the two the server sends. */
-const DEAD_END_CODES = new Set(["WALLET_FIGURES_UNREADABLE", "RECORD_UNREADABLE"]);
-
 /**
- * What to say when a request failed.
+ * What to say when a request failed, from the shared reader.
  *
- * The server's own sentence wins when it sent one. When it did not - a body lost in transport, or a
- * refusal that wrote none - the code still decides: a dead end prints the package's sentence, which
- * says the request may have gone through and that retrying will not clear it, rather than the retry
- * prompt this screen used to print for every failure.
+ * Re-exported under this name because `seller-order-page-dead-end-says-so.spec.tsx` imports it from
+ * here, and because a page that answered its own failures with its own copy is how five surfaces came
+ * to print "Try again in a moment" over a dead end. The rule itself lives in
+ * `apps/seller-ui/src/utils/refusal.ts`.
  */
-export const refusalSentenceOf = (err: any, fallback: string): string => {
-  const body = err?.response?.data ?? {};
-  const own = typeof body?.message === "string" && body.message.trim() ? body.message.trim() : null;
-  if (own) return own;
-  const code = typeof body?.code === "string" && body.code.trim() ? body.code.trim() : null;
-  return code && DEAD_END_CODES.has(code) ? RECORD_UNREADABLE_MESSAGE : fallback;
-};
+export { refusalSentenceOf };
 
 
 /**
@@ -358,8 +350,7 @@ const Page = () => {
       // arrived in another tab), so it is shown as it was written. A request that never answered
       // keeps a plain sentence rather than telling the seller the server said something it did not.
       setToast({
-        message:
-          err?.response?.data?.message || "Could not close the order. Try again in a moment.",
+        message: refusalSentenceOf(err, "Could not close the order. Try again in a moment."),
         type: "error",
       });
     } finally {
@@ -379,7 +370,7 @@ const Page = () => {
       setCaseRead(
         err?.response?.status === 404
           ? { kind: "none" }
-          : { kind: "unreadable", deadEnd: typeof code === "string" && DEAD_END_CODES.has(code.trim()) },
+          : { kind: "unreadable", deadEnd: isDeadEnd(typeof code === "string" ? code.trim() : null) },
       );
     }
   };

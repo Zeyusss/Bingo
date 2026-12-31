@@ -12,7 +12,7 @@
 // The withdrawals panel has made this distinction since it was written (`readRefusalOf`, its
 // `deadEnd` and `hasOwnMessage` flags). This page did not, and it is the only one of the four money
 // screens whose handlers can actually receive either code - the case controller is what emits them.
-import { render, screen, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 import { RECORD_UNREADABLE_MESSAGE } from "@packages/error-handler/unreadable-record";
 
 jest.mock("next/navigation", () => ({
@@ -96,9 +96,40 @@ it("does not call an ordinary failed read a dead end", async () => {
   expect(line.textContent).not.toContain(RECORD_UNREADABLE_MESSAGE);
 });
 
+it("routes the close-order catch through the shared sentence, not a raw read", async () => {
+  // The handler the row is about: a delivered cash order whose cash never came, closed through the
+  // card, with the route answering a dead end and no sentence. Before this cut it toasted
+  // `err?.response?.data?.message || "Could not close the order. Try again in a moment."` - a retry
+  // prompt over a refusal that says the data behind the request is what is broken.
+  sellerGetMock.mockImplementation(async (url: string) => {
+    if (String(url).includes("/cases/")) return { data: { case: null } };
+    return { data: { order: order({ uncollectedCodClose: { kind: "available" } }) } };
+  });
+  const postMock = (require("apps/seller-ui/src/utils/axiosInstance").default as any).post as jest.Mock;
+  postMock.mockRejectedValue({ response: { status: 409, data: { code: "RECORD_UNREADABLE" } } });
+
+  render(<SellerOrderPage />);
+
+  const reason = await screen.findByLabelText(/why are you closing it/i);
+  fireEvent.change(reason, { target: { value: "The courier brought the cash back." } });
+  fireEvent.click(screen.getByRole("button", { name: /close this order/i }));
+
+  await waitFor(() => expect(screen.getByText(RECORD_UNREADABLE_MESSAGE)).toBeTruthy());
+  expect(screen.queryByText(/Could not close the order\. Try again in a moment\./)).toBeNull();
+});
+
 describe("refusalSentenceOf", () => {
   // The decision itself, driven directly: the three answers this page can give, and the one it used
   // to give for all three.
+  it("is the shared reading, not a copy of it", () => {
+    // The page re-exports the sentence it used to own, because this spec imports it from here. A copy
+    // would pass every case below and drift the first time either side changed, which is how five
+    // surfaces came to answer a dead end with "Try again in a moment" in the first place.
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const shared = require("../../apps/seller-ui/src/utils/refusal").refusalSentenceOf;
+    expect(refusalSentenceOf).toBe(shared);
+  });
+
   it("prefers the server's own sentence", () => {
     expect(refusalSentenceOf({ response: { data: { code: "RECORD_UNREADABLE", message: "Repair this row." } } }, "fallback"))
       .toBe("Repair this row.");

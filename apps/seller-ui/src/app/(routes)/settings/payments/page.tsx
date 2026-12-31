@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { refusalSentenceOf } from "apps/seller-ui/src/utils/refusal";
 import { useSearchParams } from "next/navigation";
 import axios from "axios";
 import { withCsrfRetry } from "@packages/libs/auth/csrf-client";
@@ -42,10 +43,7 @@ const PaymentsSettingsPage = () => {
       });
       setStatus(res.data?.stripe ?? null);
     } catch (err: any) {
-      setError(
-        err?.response?.data?.message ||
-          "Could not read the Stripe status for this shop. Try again in a moment.",
-      );
+      setError(refusalSentenceOf(err, "Could not read the Stripe status for this shop. Try again in a moment."));
     } finally {
       setLoading(false);
     }
@@ -76,10 +74,7 @@ const PaymentsSettingsPage = () => {
       }
       setError("Stripe did not return a setup link. Try again in a moment.");
     } catch (err: any) {
-      setError(
-        err?.response?.data?.message ||
-          "Could not open the Stripe setup. Try again in a moment.",
-      );
+      setError(refusalSentenceOf(err, "Could not open the Stripe setup. Try again in a moment."));
     } finally {
       setStarting(false);
     }

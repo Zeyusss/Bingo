@@ -11,9 +11,10 @@
 // withdrawal that has not finished on this destination freezes it (destinationEditRefusal).
 // The confirmation says what archiving does and does not do, so the refusal is not the first
 // time the seller hears about unfinished withdrawals.
-import React, { useState } from "react";
+import { useState } from "react";
 import axiosInstance from "../../../../utils/axiosInstance";
 import { reauthWasDeclined } from "../../../../utils/reauth-prompt";
+import { refusalSentenceOf } from "../../../../utils/refusal";
 
 export type PayoutDestinationArchiveProps = {
   /** The row being archived. `label` is what the seller reads, built by the page. */
@@ -73,7 +74,7 @@ export const PayoutDestinationArchive = ({ destinationId, label, railName, leftB
           "Nothing was archived: the password prompt was dismissed. Archive it again when you can enter the password.",
         );
       } else {
-        setError(caught?.response?.data?.message ?? "This destination could not be archived.");
+        setError(refusalSentenceOf(caught, "This destination could not be archived."));
       }
     } finally {
       setBusy(false);
