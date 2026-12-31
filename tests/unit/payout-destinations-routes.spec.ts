@@ -478,6 +478,10 @@ describe("saving a destination", () => {
 });
 
 describe("reading destinations", () => {
+  // The one case that freezes the clock gives it back here, so every case after it reads the real
+  // one: a frozen clock left in place makes the cases below it pass for the wrong reason.
+  afterEach(() => jest.useRealTimers());
+
   it("returns the mask and the rail table, and nothing that opens a value", async () => {
     methods.findMany.mockResolvedValue([
       rowFor(),
@@ -540,6 +544,13 @@ describe("reading destinations", () => {
     // payout mid-day took it out of the sum, the remainder went back to a full day, the screen
     // offered it, the route accepted it and the rail refused it at send. A settled payout is
     // money the rail has already counted today, so it stays spent.
+    // The month this case measures is the marketplace's, `Africa/Cairo` (day-window.ts:28), and
+    // the route reads the process clock for it (withdrawal-caps.ts:118). Seeding from
+    // `Date.now()` therefore made the case depend on when it ran: for the hours between Cairo's
+    // midnight and UTC's, the row settled "two days ago" falls outside the
+    // month sum and the remainder reads one million high. Frozen here to a mid-month Cairo
+    // instant, so the case measures the month rule rather than the calendar.
+    jest.useFakeTimers({ now: new Date("2026-06-15T09:00:00Z"), doNotFake: ["nextTick", "setImmediate", "setTimeout", "setInterval", "queueMicrotask"] });
     methods.findMany.mockResolvedValue([rowFor()]);
     const dayAgo = (days: number) => new Date(Date.now() - days * 24 * 60 * 60 * 1000);
     seedWithdrawals([
@@ -548,6 +559,8 @@ describe("reading destinations", () => {
       { amountMinor: 4_000_000, status: "paid", methodIdentifierHash: "hash", requestedAt: dayAgo(3), settledAt: new Date() },
       // Settled two days ago, so it took that day's room and still counts against the month.
       { amountMinor: 1_000_000, status: "paid", methodIdentifierHash: "hash", requestedAt: dayAgo(2), settledAt: dayAgo(2) },
+      // Settled last month in Cairo, so it took that month's room and must not count here.
+      { amountMinor: 7_000_000, status: "paid", methodIdentifierHash: "hash", requestedAt: new Date("2026-05-20T09:00:00Z"), settledAt: new Date("2026-05-20T09:00:00Z") },
     ]);
     const res = response();
     await listPayoutDestinations(req(), res, jest.fn());
