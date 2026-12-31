@@ -541,7 +541,12 @@ try {
 
 // A review line names a reviewer and then one or more fields, in any order and separated by commas
 // or by nothing but spaces: `head`, `tree`, `patch-id`, and the three that identify a range and are
-// accepted and ignored - `base`, `merge-base`, `range`. A line is a signature when at least one of
+// accepted and ignored - `base`, `merge-base`, `range`. The separator between the reviewer's name and
+// the first field is not part of the name: a comma, a semicolon, a dash, a colon, a pipe, a slash, a
+// plus or a full stop all end it, because a name that keeps the character is a different name and the
+// count is made of names (rows 4345 and 4358). Two labels are one lane when their words are: the
+// dedupe and the identity rule both compare `laneKey`, which lowercases, reads `&` and `+` as `and`,
+// splits on everything that is not a letter or a digit and drops the `and` tokens. A line is a signature when at least one of
 // `head`, `tree`, `patch-id` is on it; a line carrying only range fields is refused by name below
 // rather than counted, because a base is not something this gate can match a cut against.
 //
@@ -597,7 +602,15 @@ const parseReviewLine = (line) => {
   VERDICT_FIELDS.lastIndex = 0;
   const first = VERDICT_FIELDS.exec(tail);
   if (!first) return { kind, bad: true, raw: line, badFor };
-  const reviewer = tail.slice(0, first.index).replace(/[,\s]+$/, "").trim();
+  // The name is everything before the first field, with the separator between them taken off - and a
+  // separator is not only a comma. `lane-a; head <sha>` and `lane-a, head <sha>` are one reviewer;
+  // until this trimmed only `[,\s]+`, a semicolon, a dash, a colon, a pipe, a slash or a plus
+  // survived into the label, the dedupe read one lane as two, and a cut passed on a count it did not
+  // have (row 4345). The count is made of label text, which is why the label is what is normalised.
+  // The dash sits last in the class, where it is a literal: escaped in the middle it held back a range
+  // from `+` to the en dash, and a range there would trim letters and digits off the end of a name -
+  // `reviewer 2` would become `reviewer` and share its key with a different lane.
+  const reviewer = tail.slice(0, first.index).replace(/[\s,;:|+/–—.-]+$/, "").trim();
   if (!reviewer) return { kind, bad: true, raw: line, badFor };
   const fields = [];
   // The first field's preceding text is the reviewer's name, which is why the walk starts at it
@@ -609,14 +622,15 @@ const parseReviewLine = (line) => {
     const between = tail.slice(cursor, match.index).replace(/[,\s]+/g, "");
     // Anything between two field pairs that is not a comma or whitespace makes this a line this
     // gate cannot read, and an unreadable line is not a signature.
-    if (between !== "") return { kind, bad: true, raw: line, badFor };
+    if (between !== "") return { kind, bad: true, raw: line, badFor, separator: between };
     const spelled = match[1].toLowerCase();
     const field = /^patch/.test(spelled) ? "patch-id" : /^merge/.test(spelled) ? "merge-base" : spelled;
     fields.push({ field, sha: match[2].toLowerCase() });
     cursor = match.index + match[0].length;
     match = VERDICT_FIELDS.exec(tail);
   }
-  if (tail.slice(cursor).replace(/[,\s]+/g, "") !== "") return { kind, bad: true, raw: line, badFor };
+  const residue = tail.slice(cursor).replace(/[,\s]+/g, "");
+  if (residue !== "") return { kind, bad: true, raw: line, badFor, separator: residue };
   // A readable line whose `for:` is prose is still a readable line, returned as itself with the value
   // recorded. What the value disqualifies depends on the kind: a signature makes a coverage claim and
   // this one says nothing about what it covers, while a refusal makes no such claim at all, so its
@@ -646,6 +660,34 @@ const isFullSha = (sha) => /^[0-9a-f]{40}$/.test(sha);
 // them as no refusal at all - the gate saw a signature beside a refusal and no refusal. The clause is
 // allowed here and only here; a signature with a clause after it is a signature with a reservation
 // attached, which is not what "Reviewed-by" says.
+/**
+ * The key two spellings of one lane share (rows 4345 and 4358).
+ *
+ * The count is made of label text, and a lane's name arrives here the way a person typed it:
+ * `Doe, John` and `Doe,John`, `third independent reviewer` and `third  independent reviewer`,
+ * `non-money lane` and `non money lane`, `independent reviewer, second line, non-money lane` and the
+ * same words with the first comma dropped - each pair is one lane, and each pair was two reviewers
+ * while the comparison was the string. The order matters and is the rule: lowercase, take a
+ * parenthetical out, split on everything that is not a letter or a digit, drop every token that is
+ * exactly `and`, join what is left. The split alone makes `&`, `+` and the word `and` one key - a
+ * symbol becomes a boundary and the word becomes a token that is dropped - so no mapping from a
+ * symbol to the word is needed, and adding one would be a step that changes nothing. The drop is on
+ * the token, not on the substring: `Sand` is one token and stays. A name is its words, so two
+ * genuinely different lanes cannot share a key, and the only error left is a lane that writes
+ * different words for itself, which no normalisation can see.
+ */
+const laneKey = (reviewer) =>
+  reviewer
+    .toLowerCase()
+    // A parenthetical is a note about the line - the gate reads one as a reservation on a signature
+    // and as the reason on a refusal - and it is not part of the name. `gate fixture (second)` is the
+    // author with a note beside it, and `lane-a (second line)` and `lane-a` are one lane with two
+    // notes, so the note comes out of the key rather than into it.
+    .replace(/\([^()]*\)/g, " ")
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token && token !== "and")
+    .join(" ");
+
 const REFUSAL = /^\s*refused-by\s*:\s*(.+?)\s*,?\s*(head|tree|patch[- ]?id)\s+([0-9a-fA-F]{7,64})(?:\s*\((.*)\))?\s*$/i;
 // The companion line that answers a refusal about a head or a diff this pull no longer carries:
 // `Superseded: patch-id <id>` or `Superseded: head <sha>`, naming the thing the refusal named. It is
@@ -725,7 +767,7 @@ const readReviewLines = (text, source = "the body") => {
       // cleared, because a clearing names the thing the refusal named and this one names nothing, so it
       // is collected here and answered by writing the field rather than by a `Superseded:` line.
       if (/^\s*refused-by\s*:/i.test(line)) unreadableRefusals.push(line.trim());
-      unreadable.push(line.trim());
+      unreadable.push({ line: line.trim(), separator: parsed.separator ?? "" });
       continue;
     }
     // A readable line whose `for:` is prose. A signature is disqualified from counting, because it makes
@@ -919,7 +961,7 @@ if (verdicts.length === 0) {
     // their signature is missing while it is sitting in the body, unreadable, one field away.
     fail(
       "a verdict line starts with the label and carries nothing this gate can read",
-      unreadable.map((line) => `Line: ${line}`).join("\n") +
+      unreadable.map((entry) => `Line: ${entry.line}`).join("\n") +
         "\nA verdict line reads `Reviewed-by: <name>, head <sha>` - the label, the reviewer, then at least one of head, tree or patch-id with a sha after it. The line above starts with the label and names no field this gate can parse, so it is not a signature; fix it or remove it."
     );
   }
@@ -1203,6 +1245,26 @@ const movedHeadSentence = () => {
   );
 };
 
+/**
+ * The lines that start with a review label and never became fields, named at the count (row 4358).
+ *
+ * A separator the gate does not read - a semicolon, the word `and`, a pipe between two fields - drops
+ * the line before it is a signature, and the warning that names it printed only on a green run,
+ * beside the OK line. On a red run the one message a refused lane needs was the one it never saw, so
+ * it re-signed the same way and met the same red. The count refusal carries them now, with the
+ * separator each line wrote, because the fix is a character rather than a re-sign.
+ */
+const unreadableSentence = () => {
+  if (unreadable.length === 0) return "";
+  return (
+    "\nThese line(s) start with the review label and did not become fields, so they are not counted: " +
+    unreadable
+      .map((entry) => `${entry.line}${entry.separator ? ` - the fields are separated by ${JSON.stringify(entry.separator)}` : ""}`)
+      .join("; ") +
+    ". A review line separates its fields with a comma or a space."
+  );
+};
+
 const matching = [];
 const selfSigned = [];
 const landingBase = cutPatchId() ? patchIdRange.split("..")[0] : "";
@@ -1225,7 +1287,7 @@ const landingBase = cutPatchId() ? patchIdRange.split("..")[0] : "";
 // `Zeyad Ali` with one - so a set built from the commits and a label typed by a person matched
 // nothing, and the rule was inert on exactly the line it was filed for. Both sides are collapsed to
 // single spaces and lowercased before they are compared.
-const identityOf = (name) => name.trim().replace(/\s+/g, " ").toLowerCase();
+const identityOf = (name) => laneKey(name);
 
 const pullIdentities = (() => {
   const names = new Map();
@@ -1295,7 +1357,7 @@ for (const review of verdicts) {
     selfSigned.push({ reviewer: review.reviewer, commit: authorOfThisPull });
     continue;
   }
-  if (matching.some((seen) => seen.reviewer.toLowerCase() === review.reviewer.toLowerCase())) continue;
+  if (matching.some((seen) => laneKey(seen.reviewer) === laneKey(review.reviewer))) continue;
   matching.push({
     reviewer: review.reviewer,
     field: patchIdOnly ? "patch-id" : contentOk ? "content" : treeOk ? "tree" : "head",
@@ -1413,7 +1475,8 @@ if (matching.length >= requiredSignatures) {
     console.error(
       `pr verdict: ${unreadable.length} line(s) start with a review label and did not parse, so they are not counted as signatures:`
     );
-    for (const line of unreadable) console.error(`  ${line}`);
+    for (const entry of unreadable)
+      console.error(`  ${entry.line}${entry.separator ? ` (the fields are separated by ${JSON.stringify(entry.separator)})` : ""}`);
     console.error(
       "A trailer is bare - the label, the reviewer, then head, tree, patch-id or range with a sha after it, and nothing else. A note or a scope belongs in the body above it."
     );
@@ -1427,7 +1490,8 @@ if (matching.length > 0 && matching.length < requiredSignatures) {
     `Matching: ${matching.map((v) => `${v.reviewer} (${v.field} ${v.sha})`).join(", ")}` +
       `\nThis cut was checked with --require-signatures ${requiredSignatures} and the body carries ${matching.length} distinct reviewer(s).` +
       "\nA money cut needs the lanes it is supposed to have rather than any one verdict line: the count is declared by the caller, because nothing in the tree decides which cuts are money cuts." +
-      movedHeadSentence()
+      movedHeadSentence() +
+      unreadableSentence()
   );
 }
 

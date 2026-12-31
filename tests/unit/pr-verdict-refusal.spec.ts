@@ -773,3 +773,185 @@ describe("the verdict gate and a head-only line it cannot reconstruct", () => {
     expect(rangeAlone.stderr).toContain("a review line names only a base or a range");
   });
 });
+
+describe("the verdict gate and the separator a lane writes", () => {
+  // Rows 4345 and 4358. 4338 closed one way a single lane could count itself; these are two more,
+  // twelve lines away in the same parser. One spelling of a separator made a lane two reviewers, and
+  // another made a reviewer no one: the label was everything before the first field with only
+  // `[,\s]+` trimmed, so `lane-a;` was a different name from `lane-a`, and a separator between two
+  // fields dropped the line where the refusal could not name it.
+  it("still reads two lines from one lane as one reviewer", () => {
+    // The dedupe that already worked, kept as the control: the fix must not make a lane's second line
+    // count, and it must not stop the first one counting either.
+    const r = repo();
+    const result = runGate(r.dir, `Reviewed-by: lane-a, head ${r.head}\nReviewed-by: lane-a, head ${r.head}\n`);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("fewer signatures than this cut requires");
+    expect(result.stderr).toContain("1 distinct reviewer(s)");
+  });
+
+  it("reads a name followed by any separator as the same reviewer, so one lane cannot be two", () => {
+    // Driven through every separator a lane might type between its name and the first field. Each of
+    // these was a second signature before this cut: the label text differed by one character.
+    for (const separator of [";", " -", ":", "|", "/", "+", "."]) {
+      const r = repo();
+      const result = runGate(
+        r.dir,
+        `Reviewed-by: lane-a, head ${r.head}\nReviewed-by: lane-a${separator} head ${r.head}\n`,
+      );
+      expect({ separator, status: result.status }).toEqual({ separator, status: 1 });
+      expect({ separator, countedTwo: result.stderr.includes("2 distinct reviewer(s)") }).toEqual({
+        separator,
+        countedTwo: false,
+      });
+    }
+  });
+
+  it("passes on the second lane rather than on the separator", () => {
+    // The other direction: a lane's two spellings must not carry the count, and a genuinely different
+    // second lane must. The OK line names the two lanes, not three names.
+    const r = repo();
+    const result = runGate(
+      r.dir,
+      `Reviewed-by: lane-a, head ${r.head}\n` +
+        `Reviewed-by: lane-a; head ${r.head}\n` +
+        `Reviewed-by: lane-b, head ${r.head}\n`,
+    );
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("lane-a, lane-b reviewed");
+    expect(result.stdout).toContain("2 distinct reviewer(s)");
+  });
+
+  it("names a line whose fields are separated by something it cannot read", () => {
+    // Row 4358. The line is not a signature, and the count refusal used to say only that the count was
+    // short: a lane reading that re-signs, or writes the same line again, instead of fixing one
+    // character. The separator is named with the line.
+    const r = repo();
+    const result = runGate(
+      r.dir,
+      `Reviewed-by: lane-a, head ${r.head}; base ${r.base}\n` + `Reviewed-by: lane-b, head ${r.head}\n`,
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("fewer signatures than this cut requires");
+    expect(result.stderr).toContain("did not become fields");
+    expect(result.stderr).toContain('the fields are separated by ";"');
+    expect(result.stderr).toContain("A review line separates its fields with a comma or a space.");
+  });
+
+  it("reads every spelling of one lane's name as that lane", () => {
+    // The label text a lane types for itself, pair by pair: punctuation between words, the connector
+    // word against its symbol, doubled and single spaces, casing, a comma inside a person's name. Each
+    // pair is one lane, and each pair was two reviewers while the count compared the strings.
+    const pairs: Array<[string, string]> = [
+      ["independent reviewer, second line, non-money lane", "independent reviewer second line, non-money lane"],
+      ["money and security reviewer 2", "money & security reviewer 2"],
+      ["money and security reviewer 2", "money + security reviewer 2"],
+      ["third independent reviewer", "third  independent reviewer"],
+      ["non-money lane", "non money lane"],
+      ["Doe, John", "Doe,John"],
+      ["Lane-A", "lane-a"],
+      ["lane-a", "lane-a;"],
+      ["lane-a", "lane-a -"],
+      ["lane-a", "lane-a &"],
+      ["lane-a", "lane-a \u00b7"],
+      ["lane-a", "lane-a ->"],
+      ["lane-a (second line)", "lane-a"],
+    ];
+    for (const [one, two] of pairs) {
+      const r = repo();
+      const result = runGate(r.dir, `Reviewed-by: ${one}, head ${r.head}\nReviewed-by: ${two}, head ${r.head}\n`);
+      expect({ pair: `${one} / ${two}`, status: result.status }).toEqual({ pair: `${one} / ${two}`, status: 1 });
+      expect({ pair: `${one} / ${two}`, one: result.stderr.includes("1 distinct reviewer(s)") }).toEqual({
+        pair: `${one} / ${two}`,
+        one: true,
+      });
+    }
+  });
+
+  it("drops the connector word and only the connector word", () => {
+    // `and` is dropped as a token, so `&` and `+` read the same as the word; a name that merely
+    // contains those letters is one token and stays, which is the way this rule is easy to get wrong.
+    const r = repo();
+    const sand = runGate(r.dir, `Reviewed-by: Sand, head ${r.head}\nReviewed-by: S, head ${r.head}\n`);
+    expect(sand.status).toBe(0);
+    expect(sand.stdout).toContain("2 distinct reviewer(s)");
+
+    // The connector is read as the word it stands for, with and without the spaces around it: the
+    // glued spelling is the one that needs the mapping, because without it `money&security` is one
+    // token and no token-drop can reach it.
+    for (const connected of ["money + security reviewer 2", "money & security reviewer 2", "money&security reviewer 2", "money+security reviewer 2"]) {
+      const r = repo();
+      const result = runGate(
+        r.dir,
+        `Reviewed-by: ${connected}, head ${r.head}\n` +
+          `Reviewed-by: money and security reviewer 2, head ${r.head}\n`,
+      );
+      expect({ connected, status: result.status }).toEqual({ connected, status: 1 });
+      expect({ connected, one: result.stderr.includes("1 distinct reviewer(s)") }).toEqual({ connected, one: true });
+    }
+  });
+
+  it("refuses the author's own name whatever separator follows it", () => {
+    // Row 4338's rule held for the comma and for nothing else: the label was everything before the
+    // first field, so `gate;`, `gate -`, `gate |` and `gate (second)` were all names the identity rule
+    // had never seen, and each one signed as an independent reviewer beside a genuine lane. The name
+    // is now compared as its words, so every spelling is the author and none of them is a signature.
+    const separators = [
+      ",",
+      ";",
+      " -",
+      " \u2013",
+      " \u2014",
+      ":",
+      "|",
+      "/",
+      "+",
+      ".",
+      " &",
+      " \u00b7",
+      " ->",
+      " ;",
+      "  ",
+      "\t",
+      " (second)",
+      ",,",
+      " ::",
+      " | ",
+      " +",
+    ];
+    for (const separator of separators) {
+      const r = repo();
+      const result = runGate(
+        r.dir,
+        `Reviewed-by: gate${separator} head ${r.head}\nReviewed-by: lane-b, head ${r.head}\n`,
+      );
+      expect({ separator, status: result.status }).toEqual({ separator, status: 1 });
+      expect({ separator, named: result.stdout.includes("name an author or committer of this pull") }).toEqual({
+        separator,
+        named: true,
+      });
+    }
+  });
+
+  it("trims a hyphen off the end of a name, and keeps a digit that is part of it", () => {
+    // The class the trim is written with is easy to get wrong in a way no reading shows, so this case
+    // reads the name back out of the OK line rather than counting reviewers - the dedupe key normalises
+    // punctuation on its own, and a count cannot see the difference. Two assertions, each for a
+    // different way to get the class wrong: with the dash dropped from it a name ending in a hyphen
+    // keeps the hyphen and the line is reported under a name the lane did not write, and with the dash
+    // written as a range the range swallows letters and digits and `reviewer 2` loses its `2`.
+    const hyphen = repo();
+    const trimmed = runGate(hyphen.dir, `Reviewed-by: lane-a-, head ${hyphen.head}\n`, ["--require-signatures", "1"]);
+    expect(trimmed.status).toBe(0);
+    expect(trimmed.stdout).toContain("pr verdict: OK - lane-a reviewed");
+    expect(trimmed.stdout).not.toContain("lane-a- reviewed");
+
+    const digits = repo();
+    const kept = runGate(digits.dir, `Reviewed-by: reviewer 2, head ${digits.head}\n`, ["--require-signatures", "1"]);
+    expect(kept.status).toBe(0);
+    expect(kept.stdout).toContain("pr verdict: OK - reviewer 2 reviewed");
+  });
+});
