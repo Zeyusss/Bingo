@@ -65,8 +65,13 @@ instruments with their own commands, and this tool does not replace them:
 
 - `npx jest -c jest.unit.config.js <files>` for the specs a cut touches, plus every suite that
   imports the changed module;
-- `node --max-old-space-size=3072 scripts/typecheck-changed-specs.js --base <sha>` and
-  `scripts/typecheck-changed-tests.js --base <sha>`;
+- `node scripts/lane-typecheck.mjs` (`npm run typecheck:lane`) for the type gates the `typecheck` job runs on a diff: the changed specs,
+  the changed files under `tests/`, the app and package projects the diff touches, and the TypeScript
+  under `scripts/`. One command rather than four, because a list of four commands is a list a lane runs
+  three of, and the check that goes missing is the one nobody noticed was a list item. It prints one
+  line per arm, so an arm that measured nothing reads as a skip and never as a green, and it exits 1 on
+  the first diff that does not type-check. It is also what a lane in a fleet that hands bundles needs
+  instead of a pre-push hook: a lane that does not push never runs the hook;
 - `node --max-old-space-size=3072 node_modules/typescript/bin/tsc -p <app>/tsconfig.app.json --noEmit`
   for the service the cut touches;
 - ESLint itself. Its step is `SKIP` here, and a green from this tool is not a lint that happened.
