@@ -243,6 +243,7 @@
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { acceptedComments } from "./lib/review-comments.js";
+import { REVIEW_LINE, indentColumns } from "./lib/body-shas.js";
 
 const args = process.argv.slice(2);
 const value = (name) => {
@@ -558,7 +559,7 @@ const VERDICT_FIELDS = /\b(head|tree|patch[- ]?id|base|merge[- ]?base|range)\s+(
 
 /** One review line, or null when the line is not one. */
 const parseReviewLine = (line) => {
-  const head = /^\s*(reviewed-by|refused-by)\s*:\s*(.*)$/i.exec(line);
+  const head = REVIEW_LINE.exec(line);
   if (!head) return null;
   const kind = head[1].toLowerCase() === "reviewed-by" ? "verdict" : "refusal";
   let tail = head[2];
@@ -727,15 +728,9 @@ const SUPERSEDED = /^\s*superseded\s*:\s*(head|tree|patch[- ]?id)\s+([0-9a-fA-F]
 // four - because counting whitespace characters reads " \t" and "  \t" as two and three characters
 // while the page renders both as code. One rule then covers all three shapes, where the fence rule
 // only knew ``` and ~~~.
-const indentColumns = (line) => {
-  let columns = 0;
-  for (const character of line) {
-    if (character === " ") columns += 1;
-    else if (character === "\t") columns += 4 - (columns % 4);
-    else break;
-  }
-  return columns;
-};
+// `indentColumns` and the line's own shape come from scripts/lib/body-shas.js: one definition, used
+// here, by `verdictLines` there, and by the selection in review-comments.js. Three rules in three
+// places is how a line came to be a signature to one reader and invisible to another.
 const verdicts = [];
 const refusals = [];
 const superseded = [];

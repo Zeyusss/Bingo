@@ -53,7 +53,33 @@
 const SHA_TOKEN = /\b[0-9a-f]{7,40}\b/g;
 // A reviewer's verdict opens a block: the signature and the paragraphs under it are one piece of
 // evidence, and the shas in that evidence are not claims about the head being merged.
-const VERDICT_LINE = /^(Reviewed-by|Refused-by):/i;
+/**
+ * A review line, as the gate reads one: the label at under four columns of indentation, with
+ * whitespace allowed before the colon. This is the ONE definition - `reviewLines` in
+ * scripts/lib/review-comments.js, `verdictLines` below, and the gate's own parser all call it, so a
+ * line cannot be a signature to one reader and invisible to another. It was three rules in three
+ * places, and each of the last three refusals on this pull was a site that had not been converted.
+ */
+const REVIEW_LINE = /^\s*(reviewed-by|refused-by)\s*:\s*(.*)$/i;
+
+/** Columns of indentation, a tab advancing to the next multiple of four. */
+const indentColumns = (line) => {
+  let columns = 0;
+  for (const character of line) {
+    if (character === " ") columns += 1;
+    else if (character === "\t") columns += 4 - (columns % 4);
+    else break;
+  }
+  return columns;
+};
+
+/** Whether a line is a review line: the label, under four columns of indentation. */
+const isReviewLine = (line) => REVIEW_LINE.test(line) && indentColumns(line) < 4;
+
+/** A clearing line, held to the same indentation rule as a verdict. */
+const isSupersededLine = (line) => /^\s*superseded\s*:/i.test(line) && indentColumns(line) < 4;
+
+const VERDICT_LINE = REVIEW_LINE;
 // `Superseded:` is the line that answers a refusal about a head or a diff this pull no longer
 // carries, so it necessarily names a sha that is not the head being merged - that is the whole point
 // of it. Without this, the one body shape the verdict gate asks for is the one shape this check
@@ -101,12 +127,12 @@ const verdictLines = (body) => {
   const out = new Set();
   let inVerdict = false;
   lines.forEach((line, index) => {
-    if (SUPERSEDED_LINE.test(line)) {
+    if (isSupersededLine(line)) {
       out.add(index);
       inVerdict = false;
       return;
     }
-    if (VERDICT_LINE.test(line)) {
+    if (isReviewLine(line)) {
       out.add(index);
       inVerdict = true;
       return;
@@ -133,7 +159,7 @@ const verdictFields = (body) => {
   const lines = String(body ?? "").split("\n");
   const out = [];
   lines.forEach((line, index) => {
-    if (!ANY_VERDICT_LINE.test(line)) return;
+    if (!isReviewLine(line) && !isSupersededLine(line)) return;
     const fields = { line: index + 1, text: line };
     VERDICT_FIELD.lastIndex = 0;
     let match;
@@ -337,4 +363,17 @@ const checkBodyShas = (body, known, options = {}) => {
   return { problems, ok: problems.length === 0, tokens: shaTokens(body, options.pull), ranges };
 };
 
-module.exports = { shaTokens, fileListRanges, checkBodyShas, verdictLines, verdictFields, verdictFieldProblems, quotedFences, looksLikeSha };
+module.exports = {
+  shaTokens,
+  fileListRanges,
+  checkBodyShas,
+  verdictLines,
+  verdictFields,
+  verdictFieldProblems,
+  quotedFences,
+  looksLikeSha,
+  REVIEW_LINE,
+  indentColumns,
+  isReviewLine,
+  isSupersededLine,
+};

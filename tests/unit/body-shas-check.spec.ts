@@ -19,7 +19,11 @@
 // signature - and counts the problems so that excusing the note's own line and excusing the paragraph
 // are both pinned rather than one standing in for the other.
 const { checkBodyShas, shaTokens, fileListRanges, quotedFences } = require("../../scripts/lib/body-shas.js");
-const { acceptedComments } = require("../../scripts/lib/review-comments.js");
+const { acceptedComments, reviewComments } = require("../../scripts/lib/review-comments.js");
+const { spawnSync } = require("child_process");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
 
 const HEAD = "1125a21475928d977ea11d6f0bf95ff686f1db98";
 const BASE = "ab0b2a49cabc2fa46c86d70f150623da52c3a82e";
@@ -360,5 +364,274 @@ describe("the head a reviewer signed in a comment", () => {
   it("answers null for a payload that is not a list, so the caller refuses it rather than reading no comments", () => {
     expect(acceptedComments({ nope: 1 })).toBeNull();
     expect(acceptedComments("nope")).toBeNull();
+  });
+});
+
+describe("a comment's shas are a claim only when the comment opens a verdict block", () => {
+  // #3154's first version checked every accepted comment, and on master that refused #3151 for its own
+  // landing note: 19 problems across a body and nine comments, none of them about the head. A landing
+  // note reads back a dozen blob shas path by path, and that is a person writing English. The rule is
+  // the gate's own test - a review line under four columns of indentation, with the colon allowed a
+  // space before it, opens a block; anything else is prose - and it is applied where the comments are
+  // selected rather than at each reader, so no caller can check a comment's shas without answering it.
+  // It was column-zero while the gate accepted two leading spaces and `Reviewed-by :`, which made a
+  // comment in either shape a signature to one reader and invisible to the other.
+  const blob = (n: number) => (`a${n.toString(16)}`).padEnd(7, "0") + "f".repeat(33);
+
+  const LANDING_NOTE = [
+    `**Landed** at ${BASE.slice(0, 7)} on master, tree ${TREE.slice(0, 7)}.`,
+    "",
+    "Read back path by path:",
+    "",
+    ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => `- \`scripts/one-${n}.js\` ${blob(n)}`),
+  ].join("\n");
+  const STRAY = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+
+  it("does not read a landing note's blob shas, because a note opens no verdict block", () => {
+    // The note on its own reds - twelve shas, none of them this head's change - so the case proves the
+    // selection is what keeps it out of the run rather than an excuse inside the checker. Restore the
+    // per-comment check without the review-line test and this is #3151 again.
+    expect(checkBodyShas(LANDING_NOTE, known).problems).toHaveLength(12);
+    expect(reviewComments([{ who: "the lane", body: LANDING_NOTE }])).toEqual([]);
+  });
+
+  it("still checks a comment that opens a verdict block, and names a sha that is not this cut", () => {
+    // The narrowing must not blind the arm it was built for: a reviewer's comment is read, and a sha
+    // in its prose - above the verdict line, so no block excuses it - still fails by name.
+    const comment = {
+      who: "a reviewer",
+      body: `the diff also touched ${STRAY}\n\nReviewed-by: a reviewer, head ${HEAD}, tree ${TREE}, patch-id ${PATCH}`,
+    };
+    expect(reviewComments([comment])).toHaveLength(1);
+    const { ok, problems } = checkBodyShas(comment.body, known, { signedValues: [HEAD, TREE, PATCH] });
+    expect(ok).toBe(false);
+    expect(problems.map((problem: { message: string }) => problem.message).join(" ")).toContain(STRAY);
+  });
+});
+
+describe("the wiring, driven the way the command line drives it", () => {
+  // A case that calls `reviewComments` proves the selection; it cannot see whether the selection is
+  // what the script runs. That is how #3154 shipped a gate that refused #3151 for its landing note:
+  // 31 of 31 cases were green with the per-comment check restored, because every one of them called a
+  // library function and nothing ran the script. So this case runs the script, in a throwaway clone,
+  // with no token and no network - `--body-file` and `--base` exist for it.
+  const git = (dir: string, args: string[]) =>
+    spawnSync("git", args, { cwd: dir, encoding: "utf8" }).stdout.trim();
+
+  const repo = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "body-shas-wiring-"));
+    git(dir, ["init", "-q", "."]);
+    git(dir, ["config", "user.email", "gate@example.test"]);
+    git(dir, ["config", "user.name", "gate"]);
+    fs.writeFileSync(path.join(dir, "a.txt"), "one\n");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-qm", "base"]);
+    fs.writeFileSync(path.join(dir, "b.txt"), "two\n");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-qm", "mid"]);
+    const mid = git(dir, ["rev-parse", "HEAD"]);
+    const midTree = git(dir, ["rev-parse", "HEAD^{tree}"]);
+    const midPatchId = spawnSync("bash", ["-lc", `git diff HEAD~1..HEAD | git patch-id --stable | awk '{print $1}'`], {
+      cwd: dir,
+      encoding: "utf8",
+    }).stdout.trim();
+    fs.writeFileSync(path.join(dir, "c.txt"), "three\n");
+    git(dir, ["add", "."]);
+    git(dir, ["commit", "-qm", "head"]);
+    const head = git(dir, ["rev-parse", "HEAD"]);
+    const base = git(dir, ["rev-parse", "HEAD~1"]);
+    const tree = git(dir, ["rev-parse", "HEAD^{tree}"]);
+    const patchId = spawnSync("bash", ["-lc", `git diff ${base}..${head} | git patch-id --stable | awk '{print $1}'`], {
+      cwd: dir,
+      encoding: "utf8",
+    }).stdout.trim();
+    return { dir, head, base, tree, patchId, mid, midTree, midPatchId };
+  };
+
+  const blob = (n: number) => (`a${n.toString(16)}`).padEnd(7, "0") + "f".repeat(33);
+
+  // The script, driven the way CI drives it: no token, no network, every input a file.
+  const runScript = (dir: string, body: string, comments: string, pull: string | null = "1") => {
+    const { head, base } = repoShas(dir);
+    return spawnSync(
+      process.execPath,
+      [
+        path.join(__dirname, "../../scripts/check-body-shas.mjs"),
+        ...(pull === null ? [] : ["--pull", pull]),
+        "--body-file",
+        path.join(dir, body),
+        "--head",
+        head,
+        "--base",
+        base,
+        "--comments-file",
+        path.join(dir, comments),
+      ],
+      { cwd: dir, encoding: "utf8", env: { ...process.env, GITHUB_TOKEN: "", GH_TOKEN: "" } },
+    );
+  };
+  const repoShas = (dir: string) => ({
+    head: git(dir, ["rev-parse", "HEAD"]),
+    base: git(dir, ["rev-parse", "HEAD~1"]),
+  });
+
+  it("reads the landing note as prose and says how many comments it read as review lines", () => {
+    // Mutated, this case reds: set `const reviewing = reviewComments(comments.accepted)` back to
+    // `comments.accepted` and the run exits 1 with 14 problems, twelve of them the landing note's blob
+    // prefixes - which is #3151 on master, measured. Restoring the wiring is what turns it green.
+    const built = repo();
+    fs.writeFileSync(
+      path.join(built.dir, "body.txt"),
+      `Provenance: head ${built.head}, tree ${built.tree}, patch-id ${built.patchId}, range ${built.base}..${built.head}, 1 file changed, 1 insertion.\n`,
+    );
+    const landingNote = [
+      "**Landed** at ab0b2a4 on master, tree 6556ca7.",
+      "",
+      "Read back path by path:",
+      "",
+      ...[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => `- \`scripts/one-${n}.js\` ${blob(n)}`),
+    ].join("\n");
+    fs.writeFileSync(
+      path.join(built.dir, "comments.json"),
+      JSON.stringify([
+        { author: { login: "the lane" }, authorAssociation: "MEMBER", body: landingNote },
+        {
+          author: { login: "a reviewer" },
+          authorAssociation: "MEMBER",
+          body: `Reviewed-by: a reviewer, head ${built.head}, tree ${built.tree}, patch-id ${built.patchId}`,
+        },
+      ]),
+    );
+    const result = spawnSync(
+      process.execPath,
+      [
+        path.join(__dirname, "../../scripts/check-body-shas.mjs"),
+        "--pull",
+        "1",
+        "--body-file",
+        path.join(built.dir, "body.txt"),
+        "--head",
+        built.head,
+        "--base",
+        built.base,
+        "--comments-file",
+        path.join(built.dir, "comments.json"),
+      ],
+      // Scrubbed, because the whole point of the file flags is that this needs no token.
+      { cwd: built.dir, encoding: "utf8", env: { ...process.env, GITHUB_TOKEN: "", GH_TOKEN: "" } },
+    );
+
+    expect(result.status).toBe(0);
+    // The whole line, not the clause: a clause is the shape that let today's other overclaims through.
+    expect(String(result.stderr)).toMatch(
+      /^check-body-shas: pull #1, head [0-9a-f]{7}, base [0-9a-f]{7} - \d+ sha token\(s\) in the body, every one of them the head, the base, the tree, the patch-id, a value a reviewer signed or in a verdict block; 1 of 2 comment\(s\) read as review lines, 0 outside the write set; no file-list range to check\.$/m,
+    );
+    // And nothing from the landing note reached the report, which is the half the library case could
+    // only assert about a function nobody was running.
+    expect(String(result.stderr)).not.toContain("the lane:");
+  });
+
+  // The two shapes the selection and the gate disagreed about. The gate reads a review line under four
+  // columns of indentation and allows a space before the colon; `verdictFields` reads column zero with
+  // no space. A comment written in either shape was a signature to the gate and invisible here.
+  const indented = (fields: string) => `  Reviewed-by: a reviewer, ${fields}`;
+
+  it("reads an indented signature, and fails a dead sha in its prose", () => {
+    // Mutated by putting the selection back to the column-zero test, the comment is dropped, the run
+    // exits 0, and this case reds - which is the wiring, not the predicate, being the thing that broke.
+    const built = repo();
+    fs.writeFileSync(path.join(built.dir, "body.txt"), `Provenance: head ${built.head}, tree ${built.tree}, patch-id ${built.patchId}, 1 file changed.\n`);
+    fs.writeFileSync(
+      path.join(built.dir, "comments.json"),
+      JSON.stringify([
+        {
+          author: { login: "a reviewer" },
+          authorAssociation: "MEMBER",
+          body: `the diff also touched deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n\n${indented(`head ${built.head}, tree ${built.tree}, patch-id ${built.patchId}`)}`,
+        },
+      ]),
+    );
+    const result = runScript(built.dir, "body.txt", "comments.json");
+    expect(result.status).toBe(1);
+    expect(String(result.stderr)).toContain("1 review comment(s)");
+    expect(String(result.stderr)).toContain("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
+  });
+
+  it("excuses the head an indented signature names, so a body naming it is not refused", () => {
+    // The other direction, and the one that needed the second half of the fix: `signedValues` was built
+    // from `verdictFields`, so an indented signature excused nothing and a body naming the head it
+    // signed was refused for a reason a reviewer had answered. Mutated by putting `signedValues` back
+    // to `verdictFields`, this case reds with STALE_SHA.
+    const built = repo();
+    fs.writeFileSync(path.join(built.dir, "body.txt"), `Provenance: head ${built.mid}, tree ${built.midTree}, patch-id ${built.midPatchId}, 1 file changed.\n`);
+    fs.writeFileSync(
+      path.join(built.dir, "comments.json"),
+      JSON.stringify([
+        {
+          author: { login: "a reviewer" },
+          authorAssociation: "MEMBER",
+          body: indented(`head ${built.mid}, tree ${built.midTree}, patch-id ${built.midPatchId}`),
+        },
+      ]),
+    );
+    const result = runScript(built.dir, "body.txt", "comments.json");
+    expect(result.status).toBe(0);
+    expect(String(result.stderr)).toContain("1 of 1 comment(s) read as review lines");
+  });
+
+  it("does not excuse a fence when the offline form was given no pull", () => {
+    // The offline form first handed the check `pull ?? "local"`, and `quotedFences` refuses an empty
+    // pull for a reason it states: a checker that does not know which pull it is checking cannot call
+    // any fence "about another pull", so with no pull no fence is quoted evidence. `"local"` is not
+    // empty, so the guard was satisfied and defeated - every fence was excused and a fence's stray sha
+    // was never read. Mutated back to the label, this case reds: exit 0 and `pull #null`.
+    const built = repo();
+    const fenced = (named: string) =>
+      [
+        `Provenance: head ${built.head}, tree ${built.tree}, patch-id ${built.patchId}, 1 file changed.`,
+        "",
+        "```",
+        `$ node scripts/check-body-shas.mjs --pull ${named}`,
+        "check-body-shas: pull #" + named + " - it printed 1234567abcdef0123456789abcdef012345678",
+        "```",
+      ].join("\n");
+    fs.writeFileSync(path.join(built.dir, "no-comments.json"), "[]");
+
+    // No pull given: the fence is not quoted evidence, so its sha is this body's claim.
+    fs.writeFileSync(path.join(built.dir, "body-fence.txt"), fenced("1"));
+    const withoutPull = runScript(built.dir, "body-fence.txt", "no-comments.json", null);
+    expect(withoutPull.status).toBe(1);
+    expect(String(withoutPull.stderr)).toContain("PULL_REQUIRED");
+    expect(String(withoutPull.stderr)).toContain("1234567abcdef0123456789abcdef012345678");
+
+    // The same fence, naming a different pull than the one being checked, is quoted evidence.
+    fs.writeFileSync(path.join(built.dir, "body-fence2.txt"), fenced("9999"));
+    const withPull = runScript(built.dir, "body-fence2.txt", "no-comments.json", "1");
+    expect(withPull.status).toBe(0);
+  });
+
+  it("does not open a block for a signature indented four columns, which is a quotation", () => {
+    // The other side of the boundary the rule is about. Two columns is a signature and four is a
+    // quotation, and a boundary with only one side tested is not a boundary: delete
+    // `indentColumns(line) < 4` from `isReviewLine` and the two-column cases still pass, because a
+    // two-column line is a review line either way. This case is the one that reds when the boundary
+    // goes - the four-column line opens no block, so the sha in its prose is a finding rather than an
+    // excused value.
+    const built = repo();
+    fs.writeFileSync(
+      path.join(built.dir, "body.txt"),
+      [
+        `Provenance: head ${built.head}, tree ${built.tree}, patch-id ${built.patchId}, 1 file changed.`,
+        "",
+        `    Reviewed-by: a reviewer, head ${built.head}`,
+        "",
+        "and also deadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+      ].join("\n"),
+    );
+    fs.writeFileSync(path.join(built.dir, "no-comments.json"), "[]");
+    const result = runScript(built.dir, "body.txt", "no-comments.json");
+    expect(result.status).toBe(1);
+    expect(String(result.stderr)).toContain("STALE_SHA");
+    expect(String(result.stderr)).toContain("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
   });
 });

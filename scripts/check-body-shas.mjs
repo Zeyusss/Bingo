@@ -2,6 +2,12 @@
 // Do the shas in a pull request body still mean something?
 //
 //   GITHUB_TOKEN=... node scripts/check-body-shas.mjs --pull 2779 [--head <sha>]
+//   node scripts/check-body-shas.mjs --pull 2779 --body-file b.txt --head <sha> --base <sha> \
+//        [--comments-file c.json]
+//
+// The second form needs no token and no network: with the body, the head and the base all given, the
+// pull request is not read at all. It exists so a case can run this script end to end - the wiring is
+// the thing that went wrong in #3154, and a case that calls the library cannot see it.
 //
 // Two stale shas got into a body on 25 Dec: `git diff --name-status 2e4ce511..610b38c` in the
 // file-list header, and `Provenance: head 610b38c0..., patch-id 3df2fac3..., 58 insertions` in
@@ -23,8 +29,8 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "module";
 
 const require = createRequire(import.meta.url);
-const { checkBodyShas, verdictFields } = require("./lib/body-shas.js");
-const { acceptedComments } = require("./lib/review-comments.js");
+const { checkBodyShas } = require("./lib/body-shas.js");
+const { acceptedComments, reviewComments, reviewFields } = require("./lib/review-comments.js");
 
 const args = process.argv.slice(2);
 const value = (name) => {
@@ -34,6 +40,12 @@ const value = (name) => {
 const repo = value("--repo") ?? "Zeyusss/Bingo";
 const pull = value("--pull");
 const headOverride = value("--head");
+// The base and the body as files, so a case can run this script end to end in a throwaway clone with
+// no token and no network. The script's own wiring is the thing most worth testing and the thing a
+// case cannot reach through the library: a case that calls `checkBodyShas` proves the rules, not that
+// the rules are the ones this command line runs.
+const baseOverride = value("--base");
+const bodyFile = value("--body-file");
 // The same file the verdict gate takes, so a lane can run both against one payload. Without it the
 // comments are fetched, which is what CI does.
 const commentsFile = value("--comments-file") ?? process.env.PR_COMMENTS_FILE ?? "";
@@ -53,8 +65,13 @@ const git = (gitArgs) => {
   }
 };
 
-if (!pull) stop(2, "check-body-shas: --pull <number> is required.");
-if (!token) stop(2, "check-body-shas: no GITHUB_TOKEN/GH_TOKEN in the environment, so the body cannot be read.");
+const offline = Boolean(bodyFile && headOverride && baseOverride);
+if (!pull && !offline) {
+  stop(2, "check-body-shas: --pull <number> is required, unless --body-file, --head and --base are all given.");
+}
+if (!token && !offline) {
+  stop(2, "check-body-shas: no GITHUB_TOKEN/GH_TOKEN in the environment, so the body cannot be read.");
+}
 
 const api = async (path) => {
   let res;
@@ -69,9 +86,11 @@ const api = async (path) => {
   return res.json();
 };
 
-const pullRequest = await api(`/pulls/${pull}`);
+const pullRequest = offline ? null : await api(`/pulls/${pull}`);
 const head = headOverride ?? pullRequest.head.sha;
-const base = pullRequest.base.sha;
+const base = baseOverride ?? pullRequest.base.sha;
+const bodyText = bodyFile ? readFileSync(bodyFile, "utf8") : pullRequest.body;
+const label = pull ?? "local";
 
 // The tree and the patch-id are read from the clone: a body that names them is only right about
 // the change if the change is the one the head holds. A head the clone does not have is exit 2,
@@ -120,15 +139,25 @@ if (!comments) {
 
 // Every value a verdict line in an accepted comment names. Read from the line only, never its block: a
 // reviewer's later paragraph can name a superseded head, and that is not a claim about this pull.
+// Read with the same predicate the selection uses, not with the column-zero one: a reviewer who
+// indented their line two spaces has signed for the gate, and a body naming the head they signed has
+// to be excused by it. `verdictFields` reads column zero only, which left both directions broken -
+// the comment was not selected and the head it signed excused nothing.
 const signedValues = comments.accepted.flatMap((comment) =>
-  verdictFields(comment.body).flatMap((fields) => [fields.head, fields.tree, fields.patchId]).filter(Boolean)
+  reviewFields(comment.body).flatMap((fields) => [fields.head, fields.tree, fields.patchId]).filter(Boolean)
 );
 
-const { ok, problems, tokens, ranges } = checkBodyShas(pullRequest.body, known, { resolves, pull, signedValues });
+// `pull`, not `label`: a caller that gives no pull must not have every fence excused as "about another
+// pull". The guard in `quotedFences` refuses an empty pull for exactly this, and `"local"` is not
+// empty - so handing it the label defeated the guard while looking like it satisfied it. The label is
+// for printing; the value the check reasons with is the pull the caller named, or nothing.
+const { ok, problems, tokens, ranges } = checkBodyShas(bodyText, known, { resolves, pull, signedValues });
 
 // A comment is checked too, on its own: the shas in it must be the same values, and its verdict lines
-// are shape-checked like the body's. A comment from outside the write set was never read.
-const commentProblems = comments.accepted.flatMap((comment) =>
+// are shape-checked like the body's. A comment from outside the write set was never read, and neither
+// is one that opens no verdict block - its shas are prose, which is what #3151's landing note is.
+const reviewing = reviewComments(comments.accepted);
+const commentProblems = reviewing.flatMap((comment) =>
   checkBodyShas(comment.body, known, { resolves, pull, signedValues }).problems.map((problem) => ({
     ...problem,
     kind: `COMMENT_${problem.kind}`,
@@ -138,13 +167,13 @@ const commentProblems = comments.accepted.flatMap((comment) =>
 
 if (!ok || commentProblems.length > 0) {
   for (const problem of [...problems, ...commentProblems]) say(`check-body-shas: ${problem.kind} at line ${problem.line}: ${problem.message}`);
-  say(`check-body-shas: pull #${pull} head ${head.slice(0, 7)} - ${problems.length + commentProblems.length} problem(s) across the body and ${comments.accepted.length} comment(s); a sha is not this head's change and no reviewer's line accounts for it.`);
+  say(`check-body-shas: pull #${label} head ${head.slice(0, 7)} - ${problems.length + commentProblems.length} problem(s) across the body and ${reviewing.length} review comment(s); a sha is not this head's change and no reviewer's line accounts for it.`);
   process.exit(1);
 }
 
 say(
   `check-body-shas: pull #${pull}, head ${head.slice(0, 7)}, base ${base.slice(0, 7)} - ` +
     `${tokens.length} sha token(s) in the body, every one of them the head, the base, the tree, the patch-id, a value a reviewer signed or in a verdict block` +
-    `; ${comments.accepted.length} comment(s) read, ${comments.skipped} outside the write set` +
+    `; ${reviewing.length} of ${comments.accepted.length} comment(s) read as review lines, ${comments.skipped} outside the write set` +
     `${ranges.length ? `; ${ranges.length} file-list range(s), each ending at ${ranges[ranges.length - 1].head}` : "; no file-list range to check"}.`,
 );
