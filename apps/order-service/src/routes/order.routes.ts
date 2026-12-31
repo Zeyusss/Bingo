@@ -64,6 +64,7 @@ import {
   clearRefundOwed,
   clearReconciliation,
   closeLostChargeback,
+  reduceRefundToBankFigure,
   getReconciliationWorkItems,
   takeReconciliationWorkItem,
   decideReconciliationWorkItem,
@@ -1414,6 +1415,12 @@ router.post(
   isAuthenticatedFresh,
   isAdmin, adminCsrf,
   lostChargebackAdminRateLimiter, requireRecentAdminMfa, closeLostChargeback
+);
+router.post(
+  "/admin-reduce-refund-to-bank-figure/:orderId",
+  isAuthenticatedFresh,
+  isAdmin, adminCsrf,
+  lostChargebackAdminRateLimiter, requireRecentAdminMfa, reduceRefundToBankFigure
 );
 router.get("/analytics/seller-abandonment", isAuthenticated, isSeller, getSellerAbandonmentAnalytics);
 router.get("/analytics/admin-abandonment", isAuthenticated, isAdmin, getAdminAbandonmentAnalytics);

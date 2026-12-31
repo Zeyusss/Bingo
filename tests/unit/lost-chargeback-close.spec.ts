@@ -555,13 +555,13 @@ describe("closing a lost chargeback", () => {
     expect(refusal(res)).toContain("owes the buyer 100.00 EGP");
     expect(refusal(res)).toContain("leave 50.00 EGP owed to the buyer");
     expect(refusal(res)).toContain("Nothing was changed");
-    // And it does not send a person to a control that is not there. The only route that writes
-    // `refundOwedMinor` is the unattributed-refund route, which refuses a queued refund on a
-    // dispute row, and the refunds queue pays a queued refund rather than reducing it - so the
-    // sentence says the refund has to come down and that no screen here can do it yet.
-    expect(refusal(res)).toContain("no screen here can do that yet");
-    expect(refusal(res)).toContain("it needs a person who can");
-    expect(refusal(res)).not.toMatch(/Bring the queued refund down/);
+    // And it sends a person to the control that now exists. The sentence used to end "no screen here
+    // can do that yet: it needs a person who can" - true until the reduce route landed, and a lie
+    // after it, which is why the wording moved with the route rather than staying as a note about a
+    // gap that had been closed.
+    expect(refusal(res)).toContain("this screen can do that");
+    expect(refusal(res)).toContain("bring the refund down to the bank's figure");
+    expect(refusal(res)).not.toContain("no screen here can do that yet");
     // The refusal branch was reached, and nothing was written: the assert on the notice is only worth
     // reading beside that, because a `not.toHaveBeenCalled()` on a path that never ran passes for the
     // wrong reason.

@@ -27,7 +27,7 @@ export {
   listedAfterLossWhere,
 } from "./orders";
 export { cancelOrder, adminCancelOrder, closeUncollectedCodOrder } from "./orders";
-export { clearReconciliation, closeLostChargeback } from "./reconciliation";
+export { clearReconciliation, closeLostChargeback, reduceRefundToBankFigure } from "./reconciliation";
 export {
   getReconciliationWorkItems,
   takeReconciliationWorkItem,

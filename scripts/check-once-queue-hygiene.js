@@ -65,8 +65,15 @@ const BEFORE_EACH = /\b(beforeEach|beforeAll)\s*\(/;
  * close answer "in flight" on a cancelled row. It is consumed by the single provider call that case
  * makes; a second call would take the module default ("none"), the close would go through, and the
  * case's own 409 assertion would catch it. So the hazard is real and it cannot hide here.
+ *
+ * The entry added with the reduce control, read before the number moved: `tests/unit/
+ * reduce-refund-to-bank-figure.spec.ts`, one queued rejection, the notice write that has to fail so
+ * the route's best-effort wrapper is exercised. It is consumed by the single notice that case makes;
+ * a second write would take the module default, the notice would succeed, and the case would pass
+ * without the wrapper being proved - which is the shape the case exists for, so it is recorded rather
+ * than left to hide.
  */
-const RECORDED_HAZARDS = 95;
+const RECORDED_HAZARDS = 96;
 
 /**
  * The SHARP shape, and the only thing --strict gates: a `...Once` queued inside a `beforeEach`, where

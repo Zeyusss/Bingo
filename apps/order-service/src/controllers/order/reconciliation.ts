@@ -19,7 +19,10 @@ import { chargebackLossIdsOf, chargebackLossIdsToName, lostChargebackProviderRef
 import { chargebackShareMinorOf } from "@packages/utils/seller-ledger";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { recomputeChargebackLoss } from "../../utils/chargeback-loss-rollup";
-import { chargebackLossClosedBuyerCopy } from "../../utils/chargeback-buyer-copy";
+import {
+  chargebackLossClosedBuyerCopy,
+  chargebackRefundReducedBuyerCopy,
+} from "../../utils/chargeback-buyer-copy";
 import {
   describeShortfalls,
   shortfallsAtClear,
@@ -31,6 +34,7 @@ import { stampedOrderStatuses } from "../../utils/reconciliation-statuses";
 import {
   disputeStampWhere,
   isCompletionRefusedReconciliation,
+  isDisputeReconciliation,
   isPaymentUnconfirmedAtExpiry,
   isProviderUnreachableAtExpiry,
 } from "@packages/utils/reconciliation-reason";
@@ -39,6 +43,7 @@ import {
   chargebackCloseReceipt,
   CHARGEBACK_LOSS_NO_REFUND_NOTE,
   lostChargebackCloseable,
+  refundReducibleByOperator,
 } from "@packages/utils/reconciliation-chargeback";
 import {
   describeRefundReading,
@@ -1245,7 +1250,7 @@ export const closeLostChargeback = async (
       return sendApiError(
         res,
         409,
-        `The bank took ${formatEgp(amountMinor / 100)} and this order still owes the buyer ${formatEgp(abandonedRefund.owedMinor / 100)} in a refund that is queued. Recording the loss now would cancel that whole refund and leave ${formatEgp((abandonedRefund.owedMinor - amountMinor) / 100)} owed to the buyer with nothing on the order saying so. Nothing was changed. The queued refund has to come down to what the bank took before this loss can be recorded, and no screen here can do that yet: it needs a person who can.`,
+        `The bank took ${formatEgp(amountMinor / 100)} and this order still owes the buyer ${formatEgp(abandonedRefund.owedMinor / 100)} in a refund that is queued. Recording the loss now would cancel that whole refund and leave ${formatEgp((abandonedRefund.owedMinor - amountMinor) / 100)} owed to the buyer with nothing on the order saying so. Nothing was changed. The queued refund has to come down to what the bank took before this loss can be recorded, and this screen can do that: bring the refund down to the bank's figure, then record the loss.`,
       );
     }
 
@@ -1889,6 +1894,191 @@ export const closeLostChargeback = async (
     if (isWriteConflict(error)) {
       return sendApiError(res, 409, MONEY_REFUSALS.chargebackCloseWriteConflict);
     }
+    return next(error);
+  }
+};
+
+/**
+ * Bring a queued refund down to what the bank took, so the loss can be recorded against it.
+ *
+ * The close refuses a row whose queued refund is larger than the bank's figure, because recording the
+ * loss cancels the whole refund and leaves the remainder owed to the buyer with nothing on the order
+ * saying so. This is that remainder's own step, and it is a step rather than part of the close for a
+ * reason the sweep decides: recording a loss kills the refund's payer (`chargebackLossAbsentWhere`,
+ * applied by the sweep), so the refund has to come down to the figure the sweep will pay BEFORE
+ * anything records the loss. The person then closes the row on the close's own action, once the two
+ * figures agree.
+ *
+ * It writes one column and it prices that write on the state the person read: the figure, where the
+ * figure came from, the refund's status and the dispute the loss is about all go in the where clause,
+ * so a decision that landed between the read and this write matches nothing rather than overwriting
+ * it. Nothing else is written - no loss, no status, no refunded amount - and the money still moves
+ * where it always moved: the sweep, on its own rules.
+ */
+/**
+ * A nullable column pinned to what the person's read saw, in both spellings a Mongo row can carry.
+ *
+ * A row that never had the column written has the field absent, not null, and `{ column: null }`
+ * matches an explicit null and nothing else - the shape `order-refund-record.ts` already states for the
+ * columns it pins. Written here once so the four terms of this claim cannot drift apart, and so a
+ * clause that answers nothing on the population it is for is not the way a money guard is spelled.
+ */
+const pinnedNullable = (column: string, value: string | Date | null): Prisma.ordersWhereInput =>
+  value === null
+    ? { OR: [{ [column]: null }, { [column]: { isSet: false } }] }
+    : { [column]: value };
+
+export const reduceRefundToBankFigure = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    if (req.user?.role !== "admin") {
+      return res.status(403).json({ success: false, message: MONEY_REFUSALS.operatorOnlyAction });
+    }
+
+    const orderId = pathParam(req, "orderId");
+    if (!orderId) {
+      return next(new ValidationError("Order ID is required."));
+    }
+    if (!/^[0-9a-fA-F]{24}$/.test(orderId)) {
+      return next(new NotFoundError("Invalid order ID format."));
+    }
+
+    // Same rule as the close: a person says what changed, and the sentence stays on the order.
+    const reason = String(req.body?.reason ?? "").trim();
+    if (reason.length < 5) {
+      return sendApiError(
+        res,
+        400,
+        "A reason is required: say what the bank took and what you checked, and it will be kept on the order.",
+      );
+    }
+
+    const amountMinor = chargebackAmountMinorOf(req.body?.amountMinor);
+    if (amountMinor === null || amountMinor <= 0) {
+      return sendApiError(
+        res,
+        400,
+        "The amount the bank took is required, in minor units (piastres), as a whole number above zero. Read it from the dispute in the payment provider.",
+      );
+    }
+
+    const order = await prisma.orders.findUnique({ where: { id: orderId } });
+    if (!order || order.isDeleted) {
+      return next(new NotFoundError("Order not found."));
+    }
+    if (!order.needsReconciliationAt || !isDisputeReconciliation(order)) {
+      return sendApiError(
+        res,
+        409,
+        "This order is not waiting on a lost chargeback, so there is no queued refund here to bring down to a bank's figure. Nothing was changed.",
+      );
+    }
+
+    // The figure the person read, and the one they are bringing it down to. A refund already at or
+    // below the bank's figure is the close's own row: there is nothing to reduce, and saying so is
+    // better than a write that changes nothing and a notice about a change that did not happen.
+    // The same predicate the panel offers the control on, so a row the screen does not offer it on
+    // cannot be reduced through the route either.
+    if (!refundReducibleByOperator(order)) {
+      return sendApiError(
+        res,
+        409,
+        "This refund is not one this action can bring down: it moves the queued figure and lets the sweep pay it, which is true of a pending or a manual refund. A refund a case holds is priced from the case's own decision, so its figure is changed by reopening the case and deciding the smaller one; a disputed or unverified refund reaches neither. Nothing was changed.",
+      );
+    }
+    const queuedMinor = refundStillOwedMinor(order);
+    if (queuedMinor <= amountMinor) {
+      return sendApiError(
+        res,
+        409,
+        `The refund queued on this order is ${formatEgp(queuedMinor / 100)} and the bank took ${formatEgp(amountMinor / 100)}, so there is nothing here to bring down. Record the loss on this row instead.`,
+      );
+    }
+
+    const updated = await prisma.orders.updateMany({
+      where: {
+        id: order.id,
+        // Every nullable term the decision was priced on, pinned in the shape the rest of the tree
+        // states it: a Mongo row that never carried a column is ABSENT, and `{ column: null }` matches
+        // an explicit null and nothing else - so a pin written the bare way matches nothing on exactly
+        // the rows this control is for, and every press would answer "the refund moved" over a row that
+        // did not move. `pinnedNullable` says both spellings, and the figure goes through the guard the
+        // other claims use.
+        AND: [
+          sameNumberAsRead("refundOwedMinor", order.refundOwedMinor ?? null),
+          pinnedNullable("refundStatus", order.refundStatus ?? null),
+          pinnedNullable("refundOwedSource", order.refundOwedSource ?? null),
+          pinnedNullable("chargebackDisputeId", order.chargebackDisputeId ?? null),
+          // No loss recorded yet, which is what makes this a step before the close rather than after it.
+          pinnedNullable("chargebackLostAt", order.chargebackLostAt ?? null),
+        ],
+      },
+      data: {
+        refundOwedMinor: amountMinor,
+        // The figure is the person's, so the row records that - the same vocabulary the queue writes
+        // when it prices a cap from the row ("cap") or from someone's decision ("person"). A figure
+        // that cannot say where it came from is the shape this column exists to stop.
+        refundOwedSource: "person",
+        refundNote: `The queued refund was brought down to the bank's figure: ${formatEgp(amountMinor / 100)} of ${formatEgp(queuedMinor / 100)}, by admin ${req.user.id}. ${reason}`.slice(0, 500),
+      },
+    });
+    if (updated.count === 0) {
+      return sendApiError(
+        res,
+        409,
+        "This order's refund moved while you were deciding - the figure, where it came from, its status or the dispute it belongs to is not what you read - so nothing was changed. Reload the row and read it again.",
+      );
+    }
+
+    // After the write, best effort, for the close's own reasons: a change that has been made must not
+    // be turned into an error by a notice, and a retry would find the figure already reduced.
+    if (order.userId) {
+      const reducedCopy = chargebackRefundReducedBuyerCopy(order.orderNumber);
+      try {
+        await prisma.notifications.create({
+          data: {
+            title: reducedCopy.title,
+            message: reducedCopy.message,
+            creatorId: order.userId,
+            receiverId: order.userId,
+            redirect_link: `/order/${order.id}`,
+          },
+        });
+      } catch (error: any) {
+        logger.warning(
+          `Could not tell the buyer of order ${order.id} that the queued refund was brought down to the bank's figure: ${error?.message || error}`,
+        );
+      }
+    }
+
+    await writeAuditLog({
+      actorType: "admin",
+      actorId: req.user.id,
+      shopId: order.shopId,
+      action: "order.reconciliation_refund_reduced_to_bank_figure",
+      targetType: "order",
+      targetId: order.id,
+      metadata: {
+        fromMinor: queuedMinor,
+        toMinor: amountMinor,
+        refundStatus: order.refundStatus ?? null,
+      },
+      requestId: req.requestId ?? null,
+    });
+
+    logger.info(
+      `Reconciliation brought the queued refund on order ${order.id} down to the bank's figure by admin ${req.user.id}: ${formatEgp(queuedMinor / 100)} to ${formatEgp(amountMinor / 100)}. Reason: ${reason.slice(0, 200)}`,
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: `The queued refund is now ${formatEgp(amountMinor / 100)}. The sweep pays it on its own rules; record the loss once it has been paid.`,
+      previousRefundOwedMinor: queuedMinor,
+    });
+  } catch (error) {
     return next(error);
   }
 };

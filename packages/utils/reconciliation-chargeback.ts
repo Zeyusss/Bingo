@@ -35,6 +35,24 @@ export type LostChargebackCheck =
       besideRefund?: boolean;
     };
 
+/**
+ * Whether a person's reduction can move this row's money at all.
+ *
+ * The reduction writes the queued figure and stops; the sweep pays what it finds. That is true of a
+ * `pending` refund and of a `manual` one, which is the same shape a day later. It is NOT true of a
+ * `manual_pending` refund, where a case prices the hand refund from its own decision amount and the
+ * order-level settle route refuses the row outright - reducing the order's cap there moves what the
+ * close releases and leaves the decision amount recorded as refunded money that never went back. And
+ * it is not true of `unverified` or `disputed`, which reach neither arm.
+ *
+ * One predicate, used by the route that refuses and the panel that offers, so the two surfaces cannot
+ * disagree about the same state.
+ */
+export const refundReducibleByOperator = (order: { refundStatus?: string | null }): boolean => {
+  const status = String(order.refundStatus ?? "").trim().toLowerCase();
+  return status === "pending" || status === "manual";
+};
+
 export const lostChargebackCloseable = (order: {
   status?: string | null;
   refundStatus?: string | null;

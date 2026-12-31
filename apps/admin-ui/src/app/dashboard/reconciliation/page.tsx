@@ -20,7 +20,8 @@ import Link from "next/link";
 import { clampPage } from "@packages/utils/list-page";
 import { formatEgp } from "@packages/utils/currency";
 import { CHARGEBACK_AMOUNT_HINT, chargebackAmountOf } from "@/utils/chargeback-amount";
-import { REFUND_DECIDED_STATES } from "@packages/utils/order-status";
+import { REFUND_DECIDED_STATES, refundStillOwedMinor } from "@packages/utils/order-status";
+import { refundReducibleByOperator } from "@packages/utils/reconciliation-chargeback";
 import { isRefundState } from "@packages/utils/refund-in-flight";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { orderReferenceOf } from "@packages/utils/order-number";
@@ -571,6 +572,45 @@ const ReconciliationQueuePage = () => {
     }
     return `This figure is what will be recorded: ${parsed.recorded} EGP.`;
   })();
+  // What the queue still owes on this row, by the arithmetic the route prices the reduction against:
+  // the cap less what has gone back, and zero on a refunded or disputed row. A screen comparing the
+  // raw cap would offer the reduction on rows the route refuses, which is the shape that makes a
+  // control look broken.
+  const queuedMinor = chargeback ? refundStillOwedMinor(chargeback.row as any) : 0;
+  const parsedAmount = chargeback ? chargebackAmountOf(chargeback.amount) : null;
+  // The close's own refusal, said before the click rather than after it: a loss recorded on a row
+  // whose queued refund is larger cancels the whole refund and leaves the remainder owed to the
+  // buyer with nothing on the order saying so. So the loss button waits until the two figures agree,
+  // and the reduction is offered beside it.
+  // A refund a case owns is priced from the case's own decision, not from this order's cap: the case
+  // hand refund is priced from `decisionMinor`, the order-level settle route refuses a `manual_pending`
+  // row outright, and the close releases the reservation at what this order still owes - so a
+  // reduction here would move the release and leave the decision amount recorded as refunded money
+  // that never went back. The path that works on that arm is the case's: reopen it and decide the
+  // smaller figure, which nulls the queued refund and writes the new one.
+  // The route's own predicate, imported rather than restated: the panel offers the control on exactly
+  // the rows the route will act on, and the sentence below says where the figure IS decided on the
+  // rows it will not. Two surfaces spelling the same state two ways is the defect this replaces.
+  const reducible = Boolean(chargeback && refundReducibleByOperator(chargeback.row as any));
+  const belowWhatIsOwed = Boolean(
+    parsedAmount?.ok && parsedAmount.minor > 0 && parsedAmount.minor < queuedMinor
+  );
+  const offersReduction = Boolean(chargeback && reducible && belowWhatIsOwed);
+  // The arm this screen cannot reduce gets a different sentence, not a suppressed one. It is read
+  // from the STATUS and not from the figure, because it exists to explain why the reduction is
+  // absent: a person who has typed nothing is exactly the person who needs to read it, and on a
+  // disputed row the queued figure is zero by the sweep's own arithmetic, so a condition that also
+  // asked for a typed figure below it could never be true there. The three states below are the ones
+  // the sentence names - a refund a case holds, and the two that have to be read at the bank or the
+  // provider first.
+  const refundStatusOf = String(chargeback?.row?.refundStatus ?? "").trim().toLowerCase();
+  const caseOwnsRefund = refundStatusOf === "manual_pending";
+  const armExplainsWhy = Boolean(
+    chargeback &&
+      !reducible &&
+      (caseOwnsRefund || refundStatusOf === "disputed" || refundStatusOf === "unverified"),
+  );
+
   const [announcedAmount, setAnnouncedAmount] = useState("");
   useEffect(() => {
     if (!amountSentence) {
@@ -583,6 +623,15 @@ const ReconciliationQueuePage = () => {
 
   const recordChargebackLoss = async () => {
     if (!chargeback) return;
+    // The button carries `aria-disabled` so it stays reachable, which means the refusal has to be
+    // here as well as on the attribute: a control that is reachable and does nothing is worse than one
+    // that is out of the tab order.
+    if (offersReduction) {
+      setChargebackError(
+        "The queued refund is larger than the bank's figure. Bring the refund down first; the sweep pays the reduced figure, and you record the loss once it has been paid."
+      );
+      return;
+    }
     const row = chargeback.row;
     // The shape is strict and it is stated, rather than cleaned up: this used to strip commas
     // and round to the nearest piastre, so "1,2,3" recorded 123 and "487.999" recorded 488.00 -
@@ -647,6 +696,51 @@ const ReconciliationQueuePage = () => {
     // Same split as the clear above, for the same reason: a failed refresh after a recorded loss is
     // a refresh failure, not an unrecorded write.
     if (recorded) await load(page);
+  };
+
+  // The step before the close on a row whose queued refund is larger than the bank's figure. It
+  // writes one column - the figure the sweep will pay - and stops: recording a loss kills the
+  // refund's payer, so the refund has to come down before anything records the loss, and the person
+  // closes the row afterwards on the close's own action.
+  const reduceRefundToTheBankFigure = async () => {
+    if (!chargeback) return;
+    const row = chargeback.row;
+    const parsed = chargebackAmountOf(chargeback.amount);
+    if (!parsed.ok) {
+      setChargebackError(parsed.reason);
+      return;
+    }
+    if (!chargeback.reason.trim()) {
+      setChargebackError("A reason is required: the route records it against the order.");
+      return;
+    }
+    setClearing(row.id);
+    setChargebackError("");
+    setClearError("");
+    setNotice("");
+    let reduced = false;
+    try {
+      const res = await withStepUp(stepUp.ensure, () =>
+        axiosInstance.post(
+          `/order/api/admin-reduce-refund-to-bank-figure/${row.id}`,
+          { amountMinor: parsed.minor, reason: chargeback.reason.trim() },
+          { requestOptions: { quiet: true } }
+        )
+      );
+      setNotice(
+        res.data?.message ||
+          "The queued refund was brought down to the bank's figure. The sweep pays it on its own rules; record the loss once it has been paid."
+      );
+      setChargeback(null);
+      reduced = true;
+    } catch (err: any) {
+      // The panel stays open with the figure in the field, so the route's own words can be answered
+      // rather than the whole thing retyped.
+      setChargebackError(err?.response?.data?.message || CONFIRM_UNKNOWN_MESSAGE);
+    } finally {
+      setClearing("");
+    }
+    if (reduced) await load(page);
   };
 
   // The id is what an admin needs to paste into another system; six characters is
@@ -1233,13 +1327,24 @@ const ReconciliationQueuePage = () => {
           here, so a wrong figure is corrected in front of the person who typed it.
           Cancelling closes the panel and sends nothing. */}
       {chargeback && (
-        <div className="fixed inset-0 flex items-center justify-center bg-gray-900/60 p-4" style={{ zIndex: LAYER.modal }}>
+        <div
+          className="fixed inset-0 flex items-center justify-center overflow-y-auto bg-gray-900/60 p-4"
+          style={{ zIndex: LAYER.modal }}
+        >
+          {/* Two regions, not one scrolling column. This panel grew past a phone when the sentence
+              explaining the order of the two actions was added, and a panel whose actions are below
+              the fold reads as broken on the majority device - scrolling to reach them is not
+              "reachable" for a money decision where the person has to weigh a refund against a loss.
+              So the body scrolls and the actions sit in a footer that does not: they are always at
+              the dialog's bottom edge, inside its height cap, at every width. The explanation keeps
+              its whole length; the footer is what closes the gap. */}
           <div
             role="dialog"
             aria-modal="true"
             aria-labelledby="chargeback-confirm-heading"
-            className="w-full max-w-lg rounded-xl bg-white p-6 shadow-xl"
+            className="my-auto flex max-h-[calc(100vh-2rem)] w-full max-w-lg flex-col rounded-xl bg-white shadow-xl"
           >
+            <div className="min-h-0 flex-1 overflow-y-auto p-6">
             <h2 id="chargeback-confirm-heading" className="text-lg font-semibold text-gray-900">
               Record a lost chargeback
             </h2>
@@ -1297,6 +1402,24 @@ const ReconciliationQueuePage = () => {
               This is recorded on the order and is what the bank's loss is written at.
             </p>
 
+            {/* What the figure just typed means on this row, before the reason is asked for: the
+                reading order is what the bank took, what that means here, why the reason is being
+                recorded, then the figure that will be written. It sits here rather than at the end
+                of the body because the end of the body is below the fold on a phone - the sentence
+                explaining why a refund belongs to a case is the one thing on this screen a person
+                cannot act without, and it measured 19px past the bottom of a 390x844 viewport where
+                it used to sit. Position, not length: the sentence keeps its whole length. */}
+            {armExplainsWhy && (
+              <p
+                id="chargeback-reduce-why"
+                className="mt-4 rounded-lg border border-gray-300 bg-gray-50 p-3 text-xs leading-snug text-gray-700"
+              >
+                {caseOwnsRefund
+                  ? "This refund is held by a case, and its figure is the case's decision rather than this order's. Bringing it down here would not move the money: the case prices the hand refund from its own decision amount, and the close releases what this order owes - so the decision amount would stay recorded as refunded money that never went back. Change it where it was decided: reopen the case and decide the smaller figure, which clears the queued refund and writes the new one. The loss can then be recorded here."
+                  : "This refund is not in a state this screen brings down: the reduction moves the queued figure and lets the sweep pay it, which is true of a pending or a manual refund. A disputed refund is the bank's, and an unverified one has to be read at the provider first. The loss can still be recorded here."}
+              </p>
+            )}
+
             <label htmlFor="chargeback-reason" className="mt-4 block text-sm font-semibold text-gray-800">
               Why is this order being closed as a lost chargeback?
             </label>
@@ -1338,7 +1461,20 @@ const ReconciliationQueuePage = () => {
               {announcedAmount}
             </span>
 
-            <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
+            {offersReduction && parsedAmount?.ok && (
+              <p
+                id="chargeback-reduce-why"
+                className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs leading-snug text-amber-900"
+              >
+                This order still has {money(queuedMinor / 100)} queued as a refund, and the bank took{" "}
+                {parsedAmount.recorded} EGP. Recording the loss now would cancel that whole refund and
+                leave {money((queuedMinor - parsedAmount.minor) / 100)} owed to the buyer with nothing on
+                the order saying so, so the loss waits: bring the refund down to the bank's figure first,
+                the sweep pays it on its own rules, and you record the loss once it has been paid.
+              </p>
+            )}
+            </div>
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-3 rounded-b-xl border-t border-gray-200 bg-white p-4">
               <button
                 type="button"
                 onClick={cancelChargeback}
@@ -1347,11 +1483,28 @@ const ReconciliationQueuePage = () => {
               >
                 Cancel, send nothing
               </button>
+              {offersReduction && parsedAmount?.ok && (
+                <button
+                  type="button"
+                  onClick={() => void reduceRefundToTheBankFigure()}
+                  disabled={clearing === chargeback.row.id}
+                  className="rounded-lg border border-amber-500 bg-amber-50 px-4 py-2 text-sm font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50"
+                >
+                  {clearing === chargeback.row.id
+                    ? "Reducing..."
+                    : `Bring the refund down to ${parsedAmount.recorded} EGP`}
+                </button>
+              )}
+              {/* `aria-disabled` rather than `disabled`: a disabled button is out of the tab order, so a
+                  reader tabbing the panel never lands on it and never hears the sentence that says why
+                  the loss is waiting. It stays focusable and it answers when pressed. */}
               <button
                 type="button"
                 onClick={() => void recordChargebackLoss()}
+                aria-disabled={offersReduction}
+                aria-describedby={offersReduction || armExplainsWhy ? "chargeback-reduce-why" : undefined}
                 disabled={clearing === chargeback.row.id}
-                className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+                className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white hover:bg-red-700 disabled:opacity-50 aria-disabled:opacity-50"
               >
                 <AlertTriangle size={14} />
                 {clearing === chargeback.row.id ? "Recording..." : "Record the loss"}

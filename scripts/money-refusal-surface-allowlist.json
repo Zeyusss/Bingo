@@ -191,6 +191,10 @@
     "packages/utils/reconciliation-chargeback.ts::lostChargebackProviderRefusal::phrase": {
       "count": 3,
       "reason": "The three refusals that stop a lost chargeback being recorded while the payment provider may still be holding a refund: a refund in flight, a provider that has already refunded the order (the buyer has the money twice), and a provider that could not be read. Written here rather than in either route because two record the same loss - the reconciliation close and a case decided on a chargeback the shop lost - and the reader of all three is an operator, who has to check the provider before either route can proceed."
+    },
+    "apps/order-service/src/controllers/order/reconciliation.ts::reduceRefundToBankFigure::phrase": {
+      "count": 3,
+      "reason": "admin decision sentences on the control the close's refusal asks for. The reader is an operator who does see the request, the order and the provider, so a sentence may name them: one refusal for a row that is not waiting on a lost chargeback, and one for a row whose queued refund is already at or below the bank's figure, which sends the person to the close instead. The write's own pin is answered by a reload sentence in the same voice. Count 2 -> 3 when the control was gated to the arms it can move: the third sentence refuses a refund whose status the reduction cannot move - a case-held one, a disputed one, an unverified one - and sends the person to the path that works on that arm, which is reopening the case and deciding the smaller figure."
     }
   }
 }

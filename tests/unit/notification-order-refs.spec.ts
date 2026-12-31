@@ -401,8 +401,11 @@ describe("the register in the tree", () => {
     // for the hand-settle path's copy of the same sentence: fixing the builder fixed both callers,
     // and an entry for a body that can print the number weakens the check that keeps this list
     // honest.
-    expect(bodies.length).toBe(25);
-    expect(bodies.filter((body: any) => body.resolved).length).toBe(17);
+    // 26 with the buyer's notice that a queued refund was brought down to the bank's figure: a new
+    // body, and one that PRINTS the number - it is the same copy module the close's notice uses, so it
+    // takes the order's number as an argument and the register does not gain an entry for it.
+    expect(bodies.length).toBe(26);
+    expect(bodies.filter((body: any) => body.resolved).length).toBe(18);
   });
 
   it("is exactly the list of open bodies, with no stale entries", () => {
