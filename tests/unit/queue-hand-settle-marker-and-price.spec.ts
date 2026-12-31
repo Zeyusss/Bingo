@@ -596,6 +596,24 @@ describe("a close on a loss that did not cover the order", () => {
     expect(state.row.refundedMinor).toBe(30000);
   });
 
+  it("tells the buyer on the hand path with the copy the close uses, so the two paths cannot drift", async () => {
+    // The positive control for the close's own buyer notice. The close and this path say the same
+    // thing from one function; if that function is renamed, or this path stops calling it, the
+    // close's case still passes while proving nothing - which is why the seam is pinned here too.
+    const { chargebackLossClosedBuyerCopy } = require("../../apps/order-service/src/utils/chargeback-buyer-copy");
+    const { refundStillOwedMinor } = require("../../packages/utils/order-status");
+    const state = drive(partCoveredRow());
+    const owed = refundStillOwedMinor(state.row);
+
+    await press({ chargebackLossMinor: 10000 });
+
+    const notices = db.notifications.create.mock.calls.map((call: any) => call[0].data);
+    const closed = notices.find((notice: any) => notice.title === chargebackLossClosedBuyerCopy(owed).title);
+    expect(closed).toBeDefined();
+    expect(closed.message).toBe(chargebackLossClosedBuyerCopy(owed).message);
+    expect(closed.receiverId).toBe(state.row.userId);
+  });
+
   it("leaves both readers answering nothing owed while the loss stands, and the remainder again when it is handed back", async () => {
     const { outstandingRefundMinor } = require("../../packages/utils/cancel-refusal");
     const { refundStillOwedMinor } = require("../../packages/utils/order-status");

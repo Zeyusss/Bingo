@@ -19,6 +19,7 @@ import { chargebackLossIdsOf, chargebackLossIdsToName, lostChargebackProviderRef
 import { chargebackShareMinorOf } from "@packages/utils/seller-ledger";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { recomputeChargebackLoss } from "../../utils/chargeback-loss-rollup";
+import { chargebackLossClosedBuyerCopy } from "../../utils/chargeback-buyer-copy";
 import {
   describeShortfalls,
   shortfallsAtClear,
@@ -1786,6 +1787,43 @@ export const closeLostChargeback = async (
     // row closed and change nothing, so the seller would never hear either. Once only: the
     // close's own stamp guard means this write matched once for this row.
     await tellSellerChargebackClosedOrder({ id: order.id, shopId: order.shopId });
+    // The buyer hears it too, and on this arm that is the whole point: this close records the bank's
+    // loss at the bank's figure and nulls the refund, so the refund the buyer was owed is not sent and
+    // nothing else tells them. The hand-settle path says this in the same words, from the same
+    // function, because one decision spoken in two voices is two decisions to the person reading them.
+    //
+    // After the commit, best effort, for the seller notice's own reasons: a close that has committed
+    // must not be turned into an error by a notice, and a retry would find the row closed and send
+    // nothing at all. Only on the arm that clears a refund somebody was owed: the abandoned arm already
+    // cancelled one and reports it in the receipt, and the ordinary arm closes a row that was never
+    // waiting on a payout. The figure is the refund the buyer was promised, not the bank's - the
+    // sentence is about the refund that is not being sent.
+    const closedARefundTheBuyerWasOwed =
+      !abandonedRefund && String(order.refundStatus ?? "").trim() === "manual_pending";
+    if (closedARefundTheBuyerWasOwed && order.userId) {
+      const closedCopy = chargebackLossClosedBuyerCopy(refundStillOwedMinor(order));
+      // Wrapped, because "best effort" has to mean it: an unwrapped await here throws out of a route
+      // whose transaction has already committed, and the route's classifier answers a write conflict -
+      // `MONEY_REFUSALS.chargebackCloseWriteConflict`, which says the close wrote nothing - over a row
+      // where the loss is recorded and the refund is already nulled. That is a false sentence about
+      // money, which is worse than the missing notice this write exists to fix. The seller notice
+      // beside it is wrapped for the same reason and answers false; this one answers 200 and logs.
+      try {
+        await prisma.notifications.create({
+          data: {
+            title: closedCopy.title,
+            message: closedCopy.message,
+            creatorId: order.userId,
+            receiverId: order.userId,
+            redirect_link: `/order/${order.id}`,
+          },
+        });
+      } catch (error: any) {
+        logger.warning(
+          `Could not tell the buyer of order ${order.id} that a chargeback loss closed their refund: ${error?.message || error}`,
+        );
+      }
+    }
 
     logger.warning(
       `Reconciliation closed as a lost chargeback for order ${order.id} by admin ${req.user.id}: ${formatEgp(amountMinor / 100)} of ${formatEgp(totalMinor / 100)} taken, status left ${order.status}. Reason: ${reason.slice(0, 200)}`,

@@ -9253,25 +9253,12 @@ export const chargebackLossClosedNote = (
 ): string => chargebackClosedOrderNote({ promisedMinor, lossMinor, notSentMinor });
 
 
-/**
- * What the buyer is told when a chargeback loss closes their refund (row: the close pays nobody).
- *
- * Zeyad's decision was that the remainder is between the buyer and their bank rather than ours to
- * send, and that decision only holds if the buyer is told. No figure and no date: we are not
- * promising anything and nothing is coming from us.
- */
-export const chargebackLossClosedBuyerCopy = (owedMinor: number): { title: string; message: string } =>
-  Math.max(0, Math.round(Number(owedMinor ?? 0))) > 0
-    ? {
-        title: "Your refund was closed",
-        message:
-          "The bank returned part of your payment for this order directly, and we have closed the refund here without sending one. The rest is between you and your bank: nothing further will be sent from here.",
-      }
-    : {
-        title: "Your refund was closed",
-        message:
-          "The bank returned your payment for this order directly through a chargeback, so we have closed the refund here without sending one. Nothing further will be sent from here.",
-      };
+// The copy moved to its own module when the close began telling the buyer the same thing the
+// hand-settle path does: two controllers need one sentence, and a controller importing another
+// controller to get it would pull the whole of orders.ts into the close's load path.
+import { chargebackLossClosedBuyerCopy } from "../../utils/chargeback-buyer-copy";
+export { chargebackLossClosedBuyerCopy };
+
 
 export const settleManualOrderRefund = async (
   req: any,

@@ -46,6 +46,9 @@ jest.mock("@packages/libs/prisma", () => {
     // The close asks how many of the order's cases hold money, through the both-types
     // reader. Each case below sets the store it is about.
     order_cases: { aggregateRaw: jest.fn(), count: jest.fn().mockResolvedValue(0) },
+    // The close now tells the buyer on the arm that clears a refund they were owed; the hand path
+    // already does, from the same copy function. Cases below assert the call, not its absence.
+    notifications: { create: jest.fn().mockResolvedValue({}) },
   };
   db.$transaction = jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").transactionView(db)));
   return { __esModule: true, default: db };
@@ -79,6 +82,7 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 import prisma from "@packages/libs/prisma";
 import { DISPUTE_RECONCILIATION_REASON, disputeStampWhere} from "@packages/utils/reconciliation-reason";
 import { closeLostChargeback } from "../../apps/order-service/src/controllers/order/reconciliation";
+import { chargebackLossClosedBuyerCopy } from "../../apps/order-service/src/utils/chargeback-buyer-copy";
 import {
   chargebackLossStampWhere,
   chargebackWinClearData,
@@ -319,10 +323,8 @@ describe("closing a lost chargeback", () => {
     // Reading that figure as a refund that happened refused this close on the one row
     // it exists for, so the loss was never stamped and the case had no way out. The
     // case lane's lost arm releases the reservation once the loss is on the order.
-    const { res } = await call(
-      undefined,
-      lostChargebackOrder({ refundedMinor: 10000, refundStatus: "manual_pending" }),
-    );
+    const order = lostChargebackOrder({ refundedMinor: 10000, refundStatus: "manual_pending" });
+    const { res } = await call(undefined, order);
 
     expect(statusOf(res)).toBe(200);
     // Three writes now: the notice stamp off the entry into manual_pending, the loss on
@@ -334,6 +336,32 @@ describe("closing a lost chargeback", () => {
       .find((args: any) => args?.data?.chargebackLostAt instanceof Date);
     expect(loss).toBeDefined();
     expect(loss.data.chargebackLostAt).toBeInstanceOf(Date);
+    // And the buyer is told, in the words the hand-settle path uses. This arm closes a refund they
+    // were owed and sends nothing: the notice is the only thing that says so.
+    expect(db.notifications.create).toHaveBeenCalledTimes(1);
+    const notice = db.notifications.create.mock.calls[0][0].data;
+    expect(notice.title).toBe(chargebackLossClosedBuyerCopy(10000).title);
+    expect(notice.message).toBe(chargebackLossClosedBuyerCopy(10000).message);
+    expect(notice.receiverId).toBe(order.userId);
+  });
+
+  it("answers 200 when the buyer's notice cannot be written, because the close already committed", async () => {
+    // The difference between best effort and a claim of best effort. The close has committed by the
+    // time the notice is attempted: the loss is on the order and the refund is nulled. An unwrapped
+    // await would throw out of the route, and the classifier answers a write conflict - a sentence
+    // saying the close wrote nothing - over a row where it wrote everything. So the notice is
+    // swallowed with a warning and the caller still gets the receipt.
+    db.notifications.create.mockRejectedValueOnce(new Error("notifications are down"));
+    const order = lostChargebackOrder({ refundedMinor: 10000, refundStatus: "manual_pending" });
+
+    const { res, next } = await call(undefined, order);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(statusOf(res)).toBe(200);
+    const loss = db.orders.updateMany.mock.calls
+      .map((call: any[]) => call[0])
+      .find((args: any) => args?.data?.chargebackLostAt instanceof Date);
+    expect(loss).toBeDefined();
   });
 
   it("releases the reservation it cancels, and the row keeps only money that moved", async () => {
@@ -487,6 +515,11 @@ describe("closing a lost chargeback", () => {
     expect(refusal(res)).toContain("no screen here can do that yet");
     expect(refusal(res)).toContain("it needs a person who can");
     expect(refusal(res)).not.toMatch(/Bring the queued refund down/);
+    // The refusal branch was reached, and nothing was written: the assert on the notice is only worth
+    // reading beside that, because a `not.toHaveBeenCalled()` on a path that never ran passes for the
+    // wrong reason.
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.notifications.create).not.toHaveBeenCalled();
     // Nothing written at all: no loss, no cancelled refund, no audit row.
     expect(db.orders.updateMany).not.toHaveBeenCalled();
     expect(db.audit_logs.create).not.toHaveBeenCalled();
