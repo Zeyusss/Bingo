@@ -1442,27 +1442,6 @@ if (selfSigned.length > 0) {
     "A signature is a second person's line. Sign with the lane you are, not with the account that posted it."
   );
 }
-if (matching.length === 0 && selfSigned.length > 0) {
-  fail(
-    "the verdict line names an author of this pull, so this pull carries no signature",
-    selfSigned.map((entry) => `Line: Reviewed-by: ${entry.reviewer} (an identity on ${entry.commit})`).join("\n") +
-      `\nThe diff being merged is ${patchIdRange || `${landingBase}..${head}`}.` +
-      `\nThis cut requires ${requiredSignatures} signature(s) and the body carries 0 distinct reviewer(s): a label that matches a git author or committer name on the pull is not a second reviewer.` +
-      "\nThe rule is an identity, not a shape - a lane name that happens to be an author's name is refused the same way - so sign with the lane you are, and have the second line written by the lane that read it."
-  );
-}
-
-if (matching.length > 0 && matching.length < requiredSignatures) {
-  fail(
-    "fewer signatures than this cut requires",
-    `Matching: ${matching.map((v) => `${v.reviewer} (${v.field} ${v.sha})`).join(", ")}` +
-      `\nThis cut was checked with --require-signatures ${requiredSignatures} and the body carries ${matching.length} distinct reviewer(s).` +
-      "\nA money cut needs the lanes it is supposed to have rather than any one verdict line: the count is declared by the caller, because nothing in the tree decides which cuts are money cuts." +
-      movedHeadSentence() +
-      unreadableSentence()
-  );
-}
-
 // A line whose only identifying field is a patch-id names no diff: the id is a hash of the change and
 // not a pair of trees, so there is nothing for the gate to reconstruct and nothing to compare. It
 // stops rather than refuses, for the same reason a head without a base does - the line is not wrong,
@@ -1505,9 +1484,30 @@ if (patchOnly.length > 0) {
         )
         .join("\n") +
         `\nThe diff being merged has patch-id ${computed}. A patch-id names the change itself, so this line is about a different change - the one it signed has moved, or it was written for another cut.` +
-        "\nWithdraw it: delete the comment that carries it, or take it out of the body, so the only patch-id lines left name the diff being merged. This check runs before the signature count is reported, so a pull that has its two matching lines and still carries a stale one is red until the stale line is gone."
+        "\nWithdraw it: delete the comment that carries it, or take it out of the body, so the only patch-id lines left name the diff being merged. This check runs before either signature check is reported - before the identity arm and before the count - so a pull is told about a stale line whatever its signature count is, rather than learning it one run after it adds the signature that hid it."
     );
   }
+}
+
+if (matching.length === 0 && selfSigned.length > 0) {
+  fail(
+    "the verdict line names an author of this pull, so this pull carries no signature",
+    selfSigned.map((entry) => `Line: Reviewed-by: ${entry.reviewer} (an identity on ${entry.commit})`).join("\n") +
+      `\nThe diff being merged is ${patchIdRange || `${landingBase}..${head}`}.` +
+      `\nThis cut requires ${requiredSignatures} signature(s) and the body carries 0 distinct reviewer(s): a label that matches a git author or committer name on the pull is not a second reviewer.` +
+      "\nThe rule is an identity, not a shape - a lane name that happens to be an author's name is refused the same way - so sign with the lane you are, and have the second line written by the lane that read it."
+  );
+}
+
+if (matching.length > 0 && matching.length < requiredSignatures) {
+  fail(
+    "fewer signatures than this cut requires",
+    `Matching: ${matching.map((v) => `${v.reviewer} (${v.field} ${v.sha})`).join(", ")}` +
+      `\nThis cut was checked with --require-signatures ${requiredSignatures} and the body carries ${matching.length} distinct reviewer(s).` +
+      "\nA money cut needs the lanes it is supposed to have rather than any one verdict line: the count is declared by the caller, because nothing in the tree decides which cuts are money cuts." +
+      movedHeadSentence() +
+      unreadableSentence()
+  );
 }
 
 if (matching.length >= requiredSignatures) {

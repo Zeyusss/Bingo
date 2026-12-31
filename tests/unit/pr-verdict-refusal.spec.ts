@@ -600,6 +600,48 @@ describe("the verdict gate and a refusal", () => {
     expect(said).toContain("Withdraw it");
   });
 
+  it("names the stale line when the pull carries no matching signature at all", () => {
+    // The arm the old order already got right, kept so the move cannot take it away: with nothing
+    // matching, the count check never fired (it requires `matching.length > 0`) and the run reached
+    // the patch-id comparison. It is the same defect this cut reports first at every other count.
+    const { dir, patchId } = repo();
+    const other = patchId.replace(/.$/, (last) => (last === "0" ? "1" : "0"));
+    const result = runGate(dir, `Reviewed-by: reviewer-c, patch-id ${other}\n`, [
+      "--require-signatures",
+      "2",
+    ]);
+
+    expect(result.status).toBe(1);
+    const said = `${result.stdout}${result.stderr}`;
+    expect(said).toContain("a verdict line names a patch-id that is not the diff being merged");
+    expect(said).toContain(other);
+  });
+
+  it("names the stale line when the pull is one signature short of its count", () => {
+    // The arm the old order hid, and the reason this cut exists: one matching line of the two a money
+    // cut requires, beside a stranded line from an earlier cut. The count check used to fire first and
+    // the stranded line was not mentioned until the next run - after the person had added the
+    // signature, which is the one thing they could have worked out without being told. Measured on
+    // #3188 at 2026-12-31: the first run said "fewer signatures", the second said "delete this line".
+    //
+    // Flip the order back and this case reds on "fewer signatures than this cut requires" while the
+    // zero-signature case above still passes, which is what makes the pair evidence rather than one
+    // assertion written twice.
+    const { dir, patchId } = repo();
+    const other = patchId.replace(/.$/, (last) => (last === "0" ? "1" : "0"));
+    const result = runGate(
+      dir,
+      `Reviewed-by: reviewer-a, patch-id ${patchId}\nReviewed-by: reviewer-c, patch-id ${other}\n`,
+      ["--require-signatures", "2"],
+    );
+
+    expect(result.status).toBe(1);
+    const said = `${result.stdout}${result.stderr}`;
+    expect(said).toContain("a verdict line names a patch-id that is not the diff being merged");
+    expect(said).toContain(other);
+    expect(said).not.toContain("fewer signatures than this cut requires");
+  });
+
   it("does not count a signature whose `for:` is prose, and names it as a signature", () => {
     // The mistake this has to survive: a `Reviewed-by:` that carries a `for:` sentence. Counting it
     // would let a line assert coverage without saying what it covers - and the mutation that reads the
@@ -780,7 +822,11 @@ describe("the verdict gate and a line a re-parent dropped", () => {
     );
 
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("fewer signatures than this cut requires");
+    // The line fell for naming another change, and since 2026-12-31 that is the reason reported first:
+    // the patch-id comparison now runs before the count, so the answer names the line to delete instead
+    // of the signature the pull is short of. What this case is for is unchanged - the sentence that
+    // tells every lane to re-sign must not appear for a line that fell for a different reason.
+    expect(result.stderr).toContain("a verdict line names a patch-id that is not the diff being merged");
     expect(result.stderr).not.toContain("named a commit that is not the head being merged");
   });
 });
