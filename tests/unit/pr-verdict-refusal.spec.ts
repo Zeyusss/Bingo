@@ -506,6 +506,39 @@ describe("the verdict gate and a refusal", () => {
     expect(result.stdout).toContain("pr verdict: OK");
   });
 
+  it("clears a refusal that was itself posted as a comment, which is the shape a lane produced", () => {
+    // The live instance: on #3169 the refusal was a comment and the clearing was another comment, both
+    // read through the same call. The case above moves the clearing only; this one moves the whole
+    // document, so the shape that actually happened is the one that is pinned.
+    const { dir, patchId } = repo();
+    const other = patchId.replace(/.$/, (last) => (last === "0" ? "1" : "0"));
+    const comments = path.join(dir, "comments.json");
+    fs.writeFileSync(
+      comments,
+      JSON.stringify([
+        {
+          author: { login: "independent-reviewer" },
+          authorAssociation: "MEMBER",
+          body: `Refused-by: independent-reviewer, patch-id ${other}, for: the money path is not covered\n`,
+        },
+        {
+          author: { login: "landing hand" },
+          authorAssociation: "MEMBER",
+          body: `Superseded: patch-id ${other}\n`,
+        },
+      ]),
+    );
+    const result = runGate(dir, `${rangeLine(dir)}\n`, ["--require-signatures", "1", "--comments-file", comments]);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("pr verdict: OK");
+    // The refusal has to have been read for this case to mean anything: without this line the case
+    // passes with comments ignored entirely, because a gate that reads no refusal has nothing to
+    // clear and also exits 0. Measured - with the comment read disabled the other case redded and
+    // this one stayed green until this assertion was added.
+    expect(result.stderr).toContain("refusal recorded, and it still blocks until superseded");
+  });
+
   it("tells a reader the clearing line can go in the body or in a comment, in that sentence", () => {
     // The sentence was the defect: it said the record "belongs in the body" while the gate had read
     // comments for two cuts, and a person worked the difference out by trying. Pinned by equality on
