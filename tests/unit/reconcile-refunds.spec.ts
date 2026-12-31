@@ -780,6 +780,87 @@ describe("settlePendingRefund", () => {
     expect(deps.processRefund).toHaveBeenCalledTimes(1);
   });
 
+  // Row 4223. The sweep retried an `unverified` row every half hour and wrote nothing at all: on the
+  // arm where the row is already unverified and the provider still cannot be read, the transition is
+  // skipped by design and the escalation writes nothing until its band, so the pass left zero writes
+  // and the queue read "last attempt not attempted yet". The stamp is the attempt, on the row the
+  // guard protects and on no other state.
+  //
+  // Drive: remove either stamp and its own assertion fails; widen or drop either guard and the where
+  // assertion fails, which is the assertion that carries the guard; add the counter and the "carries no
+  // counter" assertion fails. The neighbouring-state drives record that neither a `pending` nor a
+  // `manual` row reaches these arms at all - they are gating evidence, not guard evidence.
+  it("stamps the attempt on the unverified row it cannot read, and on no other state", async () => {
+    // A double that honours the where. The first version of this case answered on `data`, so it could
+    // not tell the unverified row from any other row it was handed - the reviewer ran it against
+    // `unverified`, `pending` and `manual` and it passed identically all three times.
+    const drive = async (refundStatus: string) => {
+      const deps = makeDeps({
+        refundAlreadyIssued: jest.fn().mockResolvedValue("provider-unreadable"),
+      });
+      deps.prisma.orders.updateMany.mockImplementation(async (arg: any) =>
+        (arg?.where?.refundStatus ?? null) === refundStatus ? { count: 1 } : { count: 0 },
+      );
+      const result = await settlePendingRefund(makeOrder({ refundStatus }), deps);
+      const writes = deps.prisma.orders.updateMany.mock.calls.map((call: any[]) => call[0]);
+      // Tolerant of the filter's shape on purpose: this is the "a stamp exists on this row" assertion,
+      // and it must not be the one that reds when the guard is widened - that is the neighbour
+      // assertion's job, one line below the positive case.
+      const stamp = writes.find(
+        (w: any) => w?.data?.refundLastAttemptAt && JSON.stringify(w?.where ?? {}).includes('"unverified"'),
+      );
+      return { result, writes, stamp };
+    };
+
+    const unverified = await drive("unverified");
+    expect(unverified.result.state).toBe("pending");
+    expect(unverified.stamp).toBeTruthy();
+    // Nothing about the row moves but the stamp: no state, no note, no counter.
+    expect(unverified.stamp.data.refundStatus).toBeUndefined();
+    expect(unverified.stamp.data.refundNote).toBeUndefined();
+    expect(unverified.stamp.data.refundAttempts).toBeUndefined();
+
+    // The guard is the flag, exactly: not a broader filter that would let a row another writer owns
+    // take this write, and not a narrower one that would drop the row this arm is about.
+    expect(unverified.stamp.where).toEqual({ id: "order-1", refundStatus: "unverified" });
+
+    // And the arm is not reached from a neighbouring state at all: a `pending` row takes the mark
+    // above it and a `manual` row is refused before the send, so neither can pick this stamp up. This
+    // records the gating rather than the guard's width - the guard is pinned one line up.
+    for (const other of ["pending", "manual"]) {
+      const neighbour = await drive(other);
+      expect(neighbour.writes.some((w: any) => w?.data?.refundLastAttemptAt)).toBe(false);
+    }
+  });
+
+  it("stamps the unverified row whose retry throws, on the arm the mark cannot reach", async () => {
+    // The other population. `claimAttempt()` is skipped for a row that is already unverified, so this
+    // row reaches the catch with its send thrown, and the mark's where is pinned to `pending` - it
+    // cannot land here. Without the stamp this pass wrote nothing at all for the row the sweep asks
+    // every fifteen minutes, which is the state row 4223 exists to end.
+    const deps = makeDeps({ processRefund: jest.fn().mockRejectedValue(new Error("stripe down")) });
+    deps.prisma.orders.updateMany.mockImplementation(async (arg: any) => {
+      const status = arg?.where?.refundStatus;
+      return status === "unverified" ? { count: 1 } : { count: 0 };
+    });
+
+    const result = await settlePendingRefund(makeOrder({ refundStatus: "unverified" }), deps);
+    expect(result.state).toBe("pending");
+
+    const writes = deps.prisma.orders.updateMany.mock.calls.map((call: any[]) => call[0]);
+    const stamp = writes.find((w: any) => w?.data?.refundLastAttemptAt);
+    expect(stamp?.where).toEqual({ id: "order-1", refundStatus: "unverified" });
+    expect(stamp?.data?.refundStatus).toBeUndefined();
+    expect(stamp?.data?.refundNote).toBeUndefined();
+    expect(stamp?.data?.refundAttempts).toBeUndefined();
+
+    // And the mark is not written for this row: its where is pinned to `pending`, so it cannot match an
+    // unverified row - the stamp is the only thing that lands.
+    const mark = writes.find((w: any) => w?.data?.refundStatus === "unverified");
+    expect(mark).toBeDefined();
+    expect(JSON.stringify(mark.where)).toContain("pending");
+  });
+
   it("tells the buyer once when a retry fails, and marks the row unverified rather than pending", async () => {
     const deps = makeDeps({
       processRefund: jest.fn().mockRejectedValue(new Error("stripe down")),

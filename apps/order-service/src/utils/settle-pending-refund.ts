@@ -1264,6 +1264,27 @@ export const settlePendingRefund = async (
     if (!alreadyUnverified) {
       const markedUnverified = await markUnverified();
       if (markedUnverified.count !== 1) return { state: 'skipped' };
+    } else {
+      // Row 4223, the arm the body's first sentence is about: the row the sweep marked on an earlier
+      // pass and cannot read again. The transition above is skipped here by design, and the escalation
+      // writes nothing until its band is reached, so this arm used to leave the row with zero writes -
+      // no state move, no note, no attempt stamp, no admin message - while the sweep asked again every
+      // pass. The stamp is the attempt: same field, same guard on the flag, and it carries no status,
+      // no note and no counter, so it cannot spend a retry and cannot collide with the escalation's
+      // own write, which is pinned to the note.
+      const stamped = await db.orders.updateMany({
+        where: { id: order.id, refundStatus: 'unverified' },
+        data: { refundLastAttemptAt: new Date(now) },
+      });
+      if (!stamped || stamped.count !== 1) {
+        // A miss means another writer moved the row off `unverified` between the read and this write,
+        // so the stamp did not land and the row will be asked again with nothing recorded - which is
+        // the state this arm exists to end. Every neighbouring write in this function checks and logs;
+        // this one is not going to be the silent exception in the file that is about silence.
+        deps.logger.warning?.(
+          `[order-lifecycle] Order ${order.id}: the attempt stamp was not written because the order is no longer refundStatus "unverified"; another writer moved it first, and the next sweep asks again with nothing recorded.`,
+        );
+      }
     }
     await escalateUnreadableRefund();
     return { state: 'pending' };
@@ -1847,9 +1868,29 @@ export const settlePendingRefund = async (
     try {
       const marked = await markUnverified(note);
       if (!marked || marked.count !== 1) {
-        deps.logger.warning?.(
-          `[order-lifecycle] Order ${order.id}: the unverified mark was not written because the order is no longer refundStatus "pending"; another writer moved it first.`,
-        );
+        // Row 4223, second arm. `claimAttempt()` is skipped for a row that is already unverified, so an
+        // unverified row reaches this catch with its send thrown and nothing else writing: the mark's
+        // where is pinned to `pending` and cannot match it. That row is the one the sweep asks every
+        // pass, so the attempt is stamped where the row actually is, guarded on the flag, with no state,
+        // no note and no counter - the counter is what spends a retry, and a send that threw is a
+        // question the provider did not answer.
+        const stamped = await db.orders.updateMany({
+          where: { id: order.id, refundStatus: 'unverified' },
+          data: { refundLastAttemptAt: new Date(now) },
+        });
+        if (!stamped || stamped.count !== 1) {
+          deps.logger.warning?.(
+            `[order-lifecycle] Order ${order.id}: the attempt stamp was not written because the order is no longer refundStatus "unverified"; another writer moved it first, and the next sweep asks again with nothing recorded.`,
+          );
+        }
+        // Only a row that was `pending` on the read can have lost a race for the mark. An unverified
+        // row was never going to match it, and saying "another writer moved it first" about that row
+        // would be a warning about the expected case on every pass.
+        if (order.refundStatus !== 'unverified') {
+          deps.logger.warning?.(
+            `[order-lifecycle] Order ${order.id}: the unverified mark was not written because the order is no longer refundStatus "pending"; another writer moved it first.`,
+          );
+        }
       }
     } catch (markError) {
       // The transition commits through the log, so a log that is down leaves the row where it was.
