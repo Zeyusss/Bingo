@@ -12,7 +12,7 @@
 //
 // Run with: npm run test:parse-gate
 import { execFileSync } from "node:child_process";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,8 +36,16 @@ describe("parse gate fixture", () => {
 
 // Specs that need nothing but the test runner, so a failure here means the config
 // changed rather than the environment. If one is renamed, the message says which.
+//
+// The first sample used to be tests/unit/user-events-write-retry.spec.ts, and it broke the premise it was
+// listed under: that spec requires `apps/kafka-service/src/main`, which calls assertPrismaClientMatchesSchema
+// at import time, so on a box where `prisma generate` has not run the gate went red for the environment -
+// and because the unit chain is `&&`, it took the whole unit run with it. Measured on 2026-12-31: the chain
+// stopped here after the three samples and 26 lines of log, and jest never ran, on a tree where
+// `jest --listTests` listed 1549 specs. A sample that can fail for the machine cannot tell a config change
+// from a missing generated client, which is the one thing this list exists to do.
 const SAMPLES = [
-  "tests/unit/user-events-write-retry.spec.ts",
+  "tests/unit/admin-currency-format.spec.ts",
   "tests/unit/shop-geo-keys.spec.ts",
   "tests/unit/route-guards.spec.ts",
 ];
@@ -66,6 +74,91 @@ const fail = (message) => {
 const missing = SAMPLES.filter((sample) => !existsSync(join(root, sample)));
 if (missing.length > 0) fail(`sample spec missing, update SAMPLES: ${missing.join(", ")}`);
 
+// What "needs nothing but the test runner" means, checked rather than promised in a comment. A sample that
+// imports the generated client, a Redis client or a database driver can fail for the machine it runs on, and
+// its failure then reads as a config change. A sample that mocks the module is not one of those:
+// `jest.mock("@packages/libs/prisma", ...)` is a spec that needs nothing, which is why shop-geo-keys stays on
+// the list.
+//
+// It is a parse, not a scan of the text. The first version searched the file for the module's name and for a
+// `jest.mock(` beside it, and a reviewer defeated it with a sample whose only mock was commented out:
+// `// jest.mock("@packages/libs/prisma")` plus a real `import prisma from "@packages/libs/prisma"` passed the
+// check, and the gate then went to jest and died on the missing client - the red this list exists to stop. A
+// check that greps for a string is a check a comment satisfies. The names come from the syntax tree instead:
+// a comment is trivia and has no node, and a module is a dependency when an import, an export or a
+// `require()` names it.
+const ts = require("typescript");
+
+const syntaxOf = (file) => ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+
+const stringArgument = (node) => {
+  const first = node.arguments?.[0];
+  return first && ts.isStringLiteralLike(first) ? first.text : null;
+};
+
+const isJestMock = (node) =>
+  ts.isCallExpression(node) &&
+  ts.isPropertyAccessExpression(node.expression) &&
+  ts.isIdentifier(node.expression.expression) &&
+  node.expression.expression.text === "jest" &&
+  node.expression.name.text === "mock";
+
+// Every module the sample names as a dependency, and every module it mocks - with whether the mock supplies
+// a factory. Comments are not nodes, so neither list can be satisfied by text that is not code.
+const modulesOf = (file) => {
+  const source = syntaxOf(file);
+  const imported = new Set();
+  const mocked = new Map();
+  const visit = (node) => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      const specifier = node.moduleSpecifier;
+      if (specifier && ts.isStringLiteralLike(specifier)) imported.add(specifier.text);
+    } else if (ts.isCallExpression(node)) {
+      if (isJestMock(node)) {
+        const name = stringArgument(node);
+        // The second argument is the factory, and it is what makes the mock a stub. Without one jest builds
+        // the automock by requiring the real module, so the sample needs the machine exactly as an unmocked
+        // one does: measured on Node 22.24, `jest.mock("@packages/libs/prisma")` with no factory dies
+        // "Cannot find module '.prisma/client/default'" under the unit config, while the same line with a
+        // factory is green.
+        if (name) mocked.set(name, node.arguments.length > 1);
+      } else if (ts.isIdentifier(node.expression) && ["require", "import"].includes(node.expression.text)) {
+        const name = stringArgument(node);
+        if (name) imported.add(name);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return { imported, mocked };
+};
+
+const ENVIRONMENT = [
+  { module: "@prisma/client", why: "the generated Prisma client" },
+  { module: "client-schema-stamp", why: "the generated-client stamp" },
+  { module: "apps/kafka-service/src/main", why: "apps/kafka-service/src/main, which asserts the generated client at import time" },
+  { module: "ioredis", why: "a Redis client" },
+  { module: "@packages/libs/redis", why: "a Redis client" },
+  { module: "mongodb", why: "a database driver" },
+  { module: "mongoose", why: "a database driver" },
+  { module: "@packages/libs/prisma", why: "a database client" },
+];
+for (const sample of SAMPLES) {
+  const { imported, mocked } = modulesOf(join(root, sample));
+  for (const entry of ENVIRONMENT) {
+    const names = [...imported].filter((specifier) => specifier.includes(entry.module));
+    if (names.length === 0) continue;
+    // A module the sample mocks with a factory is not a dependency: the spec runs against a stub and needs
+    // nothing from the machine. A factory-less `jest.mock(name)` is not that - it requires the real module to
+    // build the automock - so it is refused. The match is on the same specifier string, so a mock of one path
+    // does not excuse an import of another that happens to share a word.
+    if (names.every((specifier) => mocked.get(specifier) === true)) continue;
+    fail(
+      `the sample ${sample} needs ${entry.why} (${names.join(", ")}), so a failure there says something about the machine rather than the config. ` +
+        `Pick a spec that imports nothing but the runner, or one that mocks what it imports.`,
+    );
+  }
+}
 // What the check reports, before any Jest config is involved: a type error is not a
 // parse error, so turning type checking on or off cannot widen this gate.
 const { describeParseErrors } = require(join(root, "scripts/jest-syntactic-transform.js"));

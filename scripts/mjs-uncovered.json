@@ -8,7 +8,6 @@
     "scripts/backfill-message-content.mjs": "Repairs message rows whose stored body is not text. It depends on rows written by the old writer, which nothing in this tree can create.",
     "scripts/check-jest-paths-guard.mjs": "Run by `npm run test:unit:paths` in the unit chain, which is a run and not a case, and it hangs past 120 seconds on a sparse checkout - a runtime fact, so it needs a line of its own rather than a spec.",
     "scripts/check-pr-verdict-gate.mjs": "Run by the `npm run test:unit` chain. Its behaviour is asserted by its own 85 checks rather than by a spec in tests/, and this list says so rather than counting an npm script as coverage.",
-    "scripts/check-spec-parse-gate.mjs": "Run by the `npm run test:unit` chain: it proves the spec transform fails a spec that does not parse, and no spec in tests/ asserts that.",
     "scripts/dedupe-image-file-ids.mjs": "Merges image rows that share one file_id, the step before the unique index on images.file_id. It writes, and it is run by hand with a dry run first.",
     "scripts/find-double-leaks.mjs": "Finds spec cases whose outcome depends on the cases before them. A measurement over the tree rather than a gate: it prints and changes nothing.",
     "scripts/jest-paths-guard.mjs": "Run by the `npm run test:unit:paths` chain; it is the guard behind the paths rule and has no case of its own.",

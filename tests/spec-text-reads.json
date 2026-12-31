@@ -597,6 +597,9 @@
     "tests/unit/create-withdrawal-reference-index-refusal.spec.ts",
     "tests/unit/deploy-precheck-exit-codes.spec.ts"
   ],
+  "scripts/check-spec-parse-gate.mjs": [
+    "tests/unit/spec-parse-gate-samples.spec.ts"
+  ],
   "scripts/check-unread-input-fields.js": [
     "tests/unit/unread-input-fields.spec.ts"
   ],
