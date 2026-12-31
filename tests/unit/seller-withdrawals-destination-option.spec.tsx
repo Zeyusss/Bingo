@@ -63,6 +63,26 @@ const serve = () => {
   });
 };
 
+// The same page with the destinations this case chooses, so a case can serve a pair of rows
+// rather than the one row above.
+const serveRows = (destinations: unknown[]) => {
+  http.get.mockImplementation((url: string) => {
+    if (url.includes("/seller/wallet")) {
+      return Promise.resolve({
+        data: {
+          success: true,
+          statement: [],
+          wallet: { currency: "EGP", availableMinor: 300_000, pendingRequestMinor: 0, withdrawalsOpen: true },
+        },
+      });
+    }
+    if (url.includes("/payout-destinations")) {
+      return Promise.resolve({ data: { destinations } });
+    }
+    return Promise.resolve({ data: { withdrawals: [] } });
+  });
+};
+
 const renderPage = () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(React.createElement(QueryClientProvider, { client }, React.createElement(WithdrawalsPage)));
@@ -92,5 +112,45 @@ describe("the destination picker's option text", () => {
     // And the rail's own reason for not being payable, plus the way out when none can be paid.
     expect(screen.getByText(/This rail cannot be paid yet/)).toBeTruthy();
     expect(screen.getByText(/None of your saved destinations can be paid yet/)).toBeTruthy();
+  });
+});
+
+// Two unnamed rows of one rail that share a mask, which is the only shape the account-name suffix
+// exists for: the rail and the mask alone would print the same words twice, and the seller choosing
+// between them would have nothing to choose on.
+//
+// No other case in the tree reaches this arm. The two cases above drive it through a fixture that has
+// no `label` key at all, on a single row, so `railTwins.length > 1` is false for them and the suffix
+// could be deleted with this file green. A later reader adding a `label` to that fixture would unpin
+// the arm silently, which is worth more than the case: the arm is pinned here, on two rows, and
+// nowhere else.
+describe("two unnamed rows of one rail and one mask", () => {
+  const unnamed = (id: string, holderName: string) => ({
+    id,
+    type: "vodafone",
+    masked: "•••• 5678",
+    holderName,
+    verifiedStatus: "verified",
+    capability: { state: "live", payable: true, reason: null },
+    sentTodayMinor: 0,
+    sentThisMonthMinor: 0,
+  });
+
+  it("tells them apart by the account name, which is the only fact the row carries", async () => {
+    serveRows([unnamed("dest-a", "Zeyad Ali"), unnamed("dest-b", "Mona Ali")]);
+    renderPage();
+    const first = await screen.findByRole("option", { name: "Vodafone Cash · •••• 5678 · Zeyad Ali" });
+    const second = await screen.findByRole("option", { name: "Vodafone Cash · •••• 5678 · Mona Ali" });
+    expect(first.textContent).toBe("Vodafone Cash · •••• 5678 · Zeyad Ali");
+    expect(second.textContent).toBe("Vodafone Cash · •••• 5678 · Mona Ali");
+  });
+
+  it("leaves the account name off an unnamed row that collides with nothing", async () => {
+    // The other half of the condition: a suffix on every unnamed row would name a fact the screen
+    // does not need, and the pair above would still pass with it.
+    serveRows([unnamed("dest-a", "Zeyad Ali")]);
+    renderPage();
+    const only = await screen.findByRole("option", { name: "Vodafone Cash · •••• 5678" });
+    expect(only.textContent).toBe("Vodafone Cash · •••• 5678");
   });
 });
