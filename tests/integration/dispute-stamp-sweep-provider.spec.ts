@@ -166,13 +166,17 @@ describe("the dispute stamp sweep against the provider stand-in", () => {
     expect(result.won).toBeGreaterThanOrEqual(1);
     expect(result.stamped).toBeGreaterThanOrEqual(1);
 
-    // The repair pass is inert on these fixtures, and that is the fact this spec was not recording: it is
-    // handed the job's real `syncLedger` and the real `disputeRows`, so the day a fixture reaches the repair
-    // path it writes a real ledger debit against a database this file cleans only its own orders from. Pinned
-    // at zero, that day reds here instead of landing silently. It also says what this spec proves: the
-    // stamped-and-won paths, not the repair. It is loud rather than preventive, and it must not read as
-    // though it prevented anything: the assertion runs after the sweep, so the day a fixture reaches the
-    // repair path the debit is written first and this case reds second.
+    // The repair pass is inert on these fixtures, and that is the fact this spec was not recording. NOT for
+    // want of reaching it: they are stamped and they name a dispute, so `repairCrashedLossFigures` reads them
+    // into its page - and then declines each one where the record is missing, at the arm whose condition is
+    // `records.some((record) => !record || String(record.state ?? "") !== "lost")` and which continues on a
+    // match, because `chargeback_disputes` carries no row for the id they name and a debit written on a guess
+    // is the fault that pass exists to undo. The skip branch takes them; the pass is unsatisfied, not
+    // unreached. Pinned at zero, the day a fixture gains that record the pass can write a real ledger debit
+    // through the job's own `syncLedger`, against a database this file cleans only its own orders from. It
+    // also says what this spec proves: the stamped-and-won paths, not the repair. It is loud rather than
+    // preventive, and it must not read as though it prevented anything: the assertion runs after the sweep,
+    // so on that day the debit is written first and this case reds second.
     expect(result.repaired).toBe(0);
     expect(result.flagged).toBe(0);
     expect(result.cleared).toBe(0);
@@ -219,13 +223,17 @@ describe("the dispute stamp sweep against the provider stand-in", () => {
     // Two payments read as won now: this one and the first case's won intent.
     expect(result.won).toBeGreaterThanOrEqual(2);
 
-    // The repair pass is inert on these fixtures, and that is the fact this spec was not recording: it is
-    // handed the job's real `syncLedger` and the real `disputeRows`, so the day a fixture reaches the repair
-    // path it writes a real ledger debit against a database this file cleans only its own orders from. Pinned
-    // at zero, that day reds here instead of landing silently. It also says what this spec proves: the
-    // stamped-and-won paths, not the repair. It is loud rather than preventive, and it must not read as
-    // though it prevented anything: the assertion runs after the sweep, so the day a fixture reaches the
-    // repair path the debit is written first and this case reds second.
+    // The repair pass is inert on these fixtures, and that is the fact this spec was not recording. NOT for
+    // want of reaching it: they are stamped and they name a dispute, so `repairCrashedLossFigures` reads them
+    // into its page - and then declines each one where the record is missing, at the arm whose condition is
+    // `records.some((record) => !record || String(record.state ?? "") !== "lost")` and which continues on a
+    // match, because `chargeback_disputes` carries no row for the id they name and a debit written on a guess
+    // is the fault that pass exists to undo. The skip branch takes them; the pass is unsatisfied, not
+    // unreached. Pinned at zero, the day a fixture gains that record the pass can write a real ledger debit
+    // through the job's own `syncLedger`, against a database this file cleans only its own orders from. It
+    // also says what this spec proves: the stamped-and-won paths, not the repair. It is loud rather than
+    // preventive, and it must not read as though it prevented anything: the assertion runs after the sweep,
+    // so on that day the debit is written first and this case reds second.
     expect(result.repaired).toBe(0);
     expect(result.flagged).toBe(0);
     expect(result.cleared).toBe(0);
