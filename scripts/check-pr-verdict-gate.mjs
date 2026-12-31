@@ -21,6 +21,8 @@
 //   a nine-character head beside a base         exit 1  - the base does not make a short head whole
 //   a full head with a tree the head lacks      exit 1  - the tree is the claim about content, and
 //                                                         a matching head cannot vouch for it
+//   a verdict line carrying `for:`              exit 1  - a signature carries no condition; the
+//                                                         field belongs to a refusal (row 4361)
 //   a line naming the head's tree               exit 0  - the tree is what a verdict usually quotes
 //   a line inside a fenced code block           exit 1  - a quoted example is not a verdict
 //   a line indented four spaces                 exit 1  - an indented block, a list continuation
@@ -330,6 +332,27 @@ try {
     "a full head with a tree the head does not have is refused",
     wrongTree.status === 1 && /a tree that is not the head's/.test(wrongTree.output) && wrongTree.output.includes(HEAD_TREE),
     `exit ${wrongTree.status}: ${wrongTree.output.trim().slice(0, 300)}`,
+  );
+
+  // A verdict line carrying `for:` - row 4361. `docs/WORKFLOW.md` says it is refused, and the gate does
+  // refuse it, but nothing here drove it: the sentence beside it in the document had a case and this one
+  // had none, so a refactor could drop the refusal with every check still green.
+  const verdictWithFor = run({ body: `Reviewed-by: reviewer-a, head ${HEAD}, for: diff\n`, requireSignatures: 1 });
+  check(
+    "a verdict line carrying `for:` is refused, because a signature carries no condition",
+    verdictWithFor.status === 1 &&
+      /carries `for:`/.test(verdictWithFor.output) &&
+      /a field of a refusal/.test(verdictWithFor.output),
+    `exit ${verdictWithFor.status}: ${verdictWithFor.output.trim().slice(0, 300)}`,
+  );
+
+  // The control: the same line without the clause passes, so the case above is about the clause and not
+  // about the shape of the line.
+  const verdictWithoutFor = run({ body: `Reviewed-by: reviewer-a, head ${HEAD}\n`, requireSignatures: 1 });
+  check(
+    "the same line without `for:` passes",
+    verdictWithoutFor.status === 0,
+    `exit ${verdictWithoutFor.status}: ${verdictWithoutFor.output.trim().slice(0, 300)}`,
   );
 
   // The control for that case: the same line with the head's own tree still passes, so the rule
