@@ -9994,11 +9994,46 @@ export const settleManualOrderRefund = async (
       // Two admins settling at once both reach the ledger insert, and the second
       // hits the key. That is the guard doing its job, not a server failure: the
       // caller reads a refusal, not a 500 with the driver's message in it.
-      if (isDuplicateKey(error) || isWriteConflict(error)) {
+      if (isDuplicateKey(error)) {
+        // Every unique key inside this transaction belongs to this payout, and there are three: the
+        // ledger row's `order-hand-refund-<orderId>-settled`, and the two events keyed through
+        // `recordRefundMovementIn` and `recordOrderEventIn` as `...-settled:committed` and
+        // `...-settled`. So a duplicate here means the payout exists, whichever of the three raised
+        // it.
+        //
+        // The reachable path is narrower than that, and the narrowness is worth stating because it is
+        // the difference between a claim and a guess. Of the three, only the ledger row can raise:
+        // `recordOrderEventOnly` asks `alreadyRecorded` first (`order-events.ts:700`) and answers
+        // `count: 0` (`:701`) rather than raising, so a duplicate on an order event's key reaches the
+        // route's own `count !== 1` throw and 500s instead of arriving here. And the one other unique
+        // key this transaction can touch - `ledger_refusals` carries
+        // `@@unique([orderId, movementKey, reason])` (`prisma/schema.prisma:2175`) - cannot raise
+        // either, because `recordRefusal` catches its own duplicate and answers
+        // (`seller-ledger-write.ts:302-307`). The seller sync upserts.
+        //
+        // `isDuplicateKey` itself is broader than the case it is put to here: any `P2002`, any
+        // `E11000`, and a message arm that matches "unique constraint" or "duplicate key"
+        // (`error-classification.ts:90`). That is the reason the sentence above is about what this
+        // transaction writes rather than about what the classifier can tell apart - the classifier
+        // says "a unique key was violated", and this comment says which keys there are to violate.
         return sendApiError(
           res,
           409,
           "This refund was settled a moment ago, by you or by another admin. Reload the queue."
+        );
+      }
+      // A write conflict is a different fact and used to be answered with the sentence above. It
+      // says this transaction lost a race on the row - the refund sweep raising the marker, the
+      // case sweep stamping an overdue payout, a drift landing on this payment - and none of those
+      // is a settlement. "Settled a moment ago" would tell a person the money went out on a press
+      // that wrote nothing, and they would reload to find the row still there. The route already
+      // says the true sentence for this condition: this is the same answer the provider-settled arm
+      // gives, and the one `!wrote` below gives.
+      if (isWriteConflict(error)) {
+        return sendApiError(
+          res,
+          409,
+          "This order's refund changed while you were looking at it, so nothing was written. Reload the queue."
         );
       }
       throw error;

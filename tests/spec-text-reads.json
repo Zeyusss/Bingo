@@ -177,6 +177,7 @@
     "tests/unit/delivery-promise-day.spec.ts",
     "tests/unit/provider-refund-yields-to-a-case-owned-row.spec.ts",
     "tests/unit/provider-refused-refund-reader.spec.ts",
+    "tests/unit/queue-hand-settle-marker-and-price.spec.ts",
     "tests/unit/reconciliation-statuses.spec.ts",
     "tests/unit/refund-copy-cash-state.spec.ts",
     "tests/unit/refund-obligation-before-send.spec.ts",

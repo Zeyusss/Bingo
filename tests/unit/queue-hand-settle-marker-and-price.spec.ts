@@ -11,6 +11,8 @@
 // The write's filter is evaluated here against a row store instead of being asserted as a
 // shape, because the guard is a behaviour: a row that moved must refuse, and the only way
 // to show that is to move it.
+const { readFileSync } = require("fs");
+const { join } = require("path");
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 jest.mock("stripe", () => class StripeMock {}, { virtual: true });
@@ -229,6 +231,11 @@ beforeEach(() => {
   // where that case's row is: the writer refuses a reply that is not the number its own read computed.
   resetRawCommandDoubles();
   jest.clearAllMocks();
+  // `clearAllMocks` empties the call log and leaves a queued `...Once` answer in place, so a case that
+  // rejects the ledger insert once could hand its answer to the next case - the hazard
+  // `scripts/check-once-queue-hygiene.js` counts. Reset that mock, which empties the queue and drops
+  // the implementation the line below puts back.
+  db.ledger_entries.create.mockReset();
   db.orders.findMany.mockResolvedValue([]);
   db.orders.count.mockResolvedValue(0);
   db.orders.updateMany.mockResolvedValue({ count: 1 });
@@ -870,5 +877,94 @@ describe("the close on a recorded chargeback loss (row 1298)", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     const payoutWrite = state.writes[state.writes.length - 1];
     expect(JSON.stringify(payoutWrite.where)).not.toContain("chargebackLossClosedAt");
+  });
+});
+
+// The payout transaction's catch answers two errors, and they are two facts. A duplicate key on the
+// ledger's own idempotency key is the record that this payout exists. A write conflict is this
+// transaction losing a race on the row to some other writer - the refund sweep raising the marker,
+// the case sweep stamping an overdue payout, a drift landing on the payment - and none of those is a
+// settlement. Both used to answer "This refund was settled a moment ago", so a person was told the
+// money went out on a press that wrote nothing, and reloaded to find the row still in the queue.
+describe("the two refusals the payout transaction can answer", () => {
+  it("says the payout was already recorded when the ledger key refuses a second press", async () => {
+    db.orders.findUnique.mockResolvedValue({ ...queuedRow() });
+    db.ledger_entries.create.mockRejectedValueOnce(
+      Object.assign(new Error("E11000 duplicate key error collection: ledger_entries"), { code: "P2002" }),
+    );
+
+    const res = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    // The key is the record: this is the one answer that may say the money went out.
+    expect(res.json.mock.calls[0][0].message).toContain("settled a moment ago");
+    // And the other direction: an arm that answered a duplicate with both sentences, or with the
+    // conflict's, would pass a presence-only assertion.
+    expect(res.json.mock.calls[0][0].message).not.toContain("changed while you were looking at it");
+  });
+
+  it("says neither sentence when the transaction ended without saying whether it committed", async () => {
+    // P2028 is not a conflict. `write-conflict.ts` says so and this route relies on it: the client
+    // cannot say whether the commit landed, so "nothing was written" is a lie that gets an admin to
+    // pay a second time by hand. The route's answer is to throw - a 500 - and this case exists to
+    // fail the day somebody widens the conflict arm to include it. Measured by the reviewer, who
+    // added `|| error?.code === "P2028"` to the arm and watched the whole spec stay green.
+    db.orders.findUnique.mockResolvedValue({ ...queuedRow() });
+    db.ledger_entries.create.mockRejectedValueOnce(
+      Object.assign(new Error("Transaction API error: Transaction already closed"), { code: "P2028" }),
+    );
+
+    const res = makeRes();
+    const next = jest.fn();
+    await settleManualOrderRefund(
+      { params: { orderId: ORDER_ID }, user: { id: "admin-1" }, body: { reference: "vodafone-1" } } as any,
+      res,
+      next,
+    );
+
+    // The error goes to the error handler, untouched - not turned into a refusal.
+    expect(next).toHaveBeenCalledTimes(1);
+    expect(String(next.mock.calls[0][0]?.message)).toContain("Transaction already closed");
+    // And neither refusal reached the screen: no 409, and no message at all - so neither sentence
+    // can be the one an admin reads about a commit that may have landed.
+    expect(res.status).not.toHaveBeenCalledWith(409);
+    expect(res.json).not.toHaveBeenCalled();
+  });
+
+  it("decides the two arms with the shared predicates, not with a code spelled out here", async () => {
+    // The reviewer replaced `isWriteConflict(error)` with `error?.code === "P2034"` and every case
+    // stayed green, because only one spelling of a conflict is driven. The class is closed by
+    // pinning the call site rather than by adding a second code: `write-conflict.ts` is the one
+    // place that decides what a conflict is, and a local comparison is how it stops being.
+    const source = readFileSync(
+      join(__dirname, "../../apps/order-service/src/controllers/order/orders.ts"),
+      "utf8",
+    );
+    const catchAt = source.indexOf("if (isDuplicateKey(error)) {");
+    expect(catchAt).toBeGreaterThan(0);
+    const region = source.slice(catchAt, catchAt + 4000);
+    expect(region).toContain("isWriteConflict(error)");
+    expect(region).not.toMatch(/code\s*===?\s*["']P20/);
+  });
+
+  it("says nothing was written when the transaction lost a write conflict", async () => {
+    db.orders.findUnique.mockResolvedValue({ ...queuedRow() });
+    db.ledger_entries.create.mockRejectedValueOnce(
+      Object.assign(new Error("WriteConflict"), { code: "P2034" }),
+    );
+
+    const res = await settle();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json.mock.calls[0][0].message).toContain("changed while you were looking at it");
+    // The discriminating half: the sentence this route used to answer is gone from this arm. Both
+    // assertions fail on the code before this cut, which is what makes them evidence about the fix.
+    //
+    // What is NOT asserted here is that no event reached the order's log. It is true - the ledger
+    // insert precedes the two appends that would record this payout, so a throw from it stops them -
+    // and it is true on the old code as well, which makes it a fact about the order of the writes
+    // rather than about this change. An assertion that passes before and after proves nothing about
+    // either, and a reader would take it as evidence that the log is protected by this arm.
+    expect(res.json.mock.calls[0][0].message).not.toContain("settled a moment ago");
   });
 });
