@@ -2,6 +2,7 @@
 // matters more - the cases where it must not. tests/ui selects by DOM, so a component change is
 // exactly what those checks exist to catch; every case below that names a production file is the
 // proof that the filter cannot swallow one.
+import { triggerProblem } from "../helpers/workflow-triggers";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -17,27 +18,8 @@ const WORKFLOW = path.join(__dirname, "../../.github/workflows/ui-e2e.yml");
 // workflow readers here (`scripts/master-flows-alert.js`, this file) already read them as text; the
 // reader is held to the cases below rather than to its own confidence, and it has now been broken
 // twice by shapes those cases did not name - a sibling key, then an indentation.
-const triggerProblem = (workflow: string) => {
-  const lines = workflow.split("\n");
-  const at = lines.findIndex((line) => /^ {2}pull_request:/.test(line));
-  if (at < 0) return "the workflow has no pull_request trigger";
-  const inline = lines[at].slice("  pull_request:".length).trim();
-  // A trigger written in one line is a trigger with keys on it, whatever they are.
-  if (inline !== "") return `the trigger carries keys inline: ${inline}`;
-  // No depth is hard-coded here, because the depth is not what decides. A sibling key under `on:`
-  // (`push:`, `workflow_dispatch:`) sits at two spaces or less and ends the block; everything deeper
-  // than that is the trigger's content, at whatever indentation it was written. Recording a value
-  // line as if it were a key costs nothing and fails closed: the question is only whether the
-  // trigger has content at all, and an empty trigger has none.
-  const content: string[] = [];
-  for (const line of lines.slice(at + 1)) {
-    const trimmed = line.trim();
-    if (trimmed === "" || trimmed.startsWith("#")) continue;
-    if (line.length - line.trimStart().length <= 2) break;
-    content.push(trimmed.split(":")[0]);
-  }
-  return content.length === 0 ? null : `the trigger carries ${content.join(", ")}`;
-};
+// One reader for every spec that parses a workflow's triggers, so a spelling one of them learns
+// is a spelling all of them read: tests/helpers/workflow-triggers.ts.
 
 
 const decide = (files: string[], event = "pull_request") => {
@@ -165,6 +147,16 @@ describe("whether the browser checks run", () => {
     const workflow = fs.readFileSync(WORKFLOW, "utf8");
     expect(triggerProblem(workflow)).toBeNull();
   });
+
+  it("reads a flow-mapping trigger as a pull request trigger, which is the spelling a regex reader missed", () => {
+    // The reader is shared with the other workflow specs, and this is the case that proves it: the
+    // flow-mapping spelling runs on every pull request, and a reader anchored on `^  pull_request:`
+    // answered "no pull_request trigger" for it. A guard that reds on a correct workflow is the
+    // failure mode that teaches people to stop reading guards.
+    const workflow = "on: {push: {branches: [master]}, pull_request:}\njobs:\n  flows:\n";
+    expect(triggerProblem(workflow)).toBeNull();
+  });
+
 
   it("catches the filter by its effect rather than by one spelling of it", () => {
     // The first version of the case above asserted `not.toMatch(/^\s+paths:/m)`, and the reviewer

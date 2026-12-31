@@ -1,3 +1,4 @@
+import { triggerProblem } from "../helpers/workflow-triggers";
 // The decision that lets a docs-only pull request skip the end-to-end flows, and - the part that
 // matters more - every case where it must not. The flows start the real services against throwaway
 // Mongo, Redis and a mail catcher, so a change to a service, a package, the schema or the suite
@@ -19,21 +20,8 @@ const WORKFLOW = path.join(__dirname, "../../.github/workflows/e2e.yml");
 // What a `pull_request:` trigger may carry, read as a trigger rather than as text. A trigger with
 // no content is the only shape that cannot filter: every key GitHub accepts there - `paths`,
 // `paths-ignore`, `types`, `branches` - decides whether the run exists at all, which is the defect.
-const triggerProblem = (workflow: string) => {
-  const lines = workflow.split("\n");
-  const at = lines.findIndex((line: string) => /^ {2}pull_request:/.test(line));
-  if (at < 0) return "the workflow has no pull_request trigger";
-  const inline = lines[at].slice("  pull_request:".length).trim();
-  if (inline !== "") return `the trigger carries keys inline: ${inline}`;
-  const content: string[] = [];
-  for (const line of lines.slice(at + 1)) {
-    const trimmed = line.trim();
-    if (trimmed === "" || trimmed.startsWith("#")) continue;
-    if (line.length - line.trimStart().length <= 2) break;
-    content.push(trimmed.split(":")[0]);
-  }
-  return content.length === 0 ? null : `the trigger carries ${content.join(", ")}`;
-};
+// One reader for every spec that parses a workflow's triggers, so a spelling one of them learns
+// is a spelling all of them read: tests/helpers/workflow-triggers.ts.
 
 /**
  * The decision from a compare answer, the way the workflow hands it over.
@@ -438,6 +426,16 @@ describe("the workflow that reads the decision", () => {
     expect(triggerProblem(workflow)).toBeNull();
   });
 
+  it("reads a flow-mapping trigger as a pull request trigger, which is the spelling a regex reader missed", () => {
+    // The reader is shared with the other workflow specs, and this is the case that proves it: the
+    // flow-mapping spelling runs on every pull request, and a reader anchored on `^  pull_request:`
+    // answered "no pull_request trigger" for it. A guard that reds on a correct workflow is the
+    // failure mode that teaches people to stop reading guards.
+    const workflow = "on: {push: {branches: [master]}, pull_request:}\njobs:\n  flows:\n";
+    expect(triggerProblem(workflow)).toBeNull();
+  });
+
+
   it("gates the flows on the scope job, and skips them only on an explicit false", () => {
     const scopeJob = /^ {2}e2e-scope:\n/m.test(workflow);
     expect(scopeJob).toBe(true);
@@ -516,3 +514,4 @@ describe("the workflow that reads the decision", () => {
     expect(block.some((line: string) => line.includes("| tee"))).toBe(true);
   });
 });
+
