@@ -243,11 +243,11 @@ describe("the refunded-minor census", () => {
   it("reports a pair whose declaration disagrees with the call it names, because the key is the call site", () => {
     const entry = entryForFile("apps/order-service/src/utils/order-refund-record.ts", "recordRefundedMinor");
     const money = entry.money.map((pair: any) =>
-      pair.at.endsWith("withRefundedMinor:2073") ? { ...pair, moves: true } : pair,
+      pair.at.endsWith("withRefundedMinor#1") ? { ...pair, moves: true } : pair,
     );
     const result = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money }] });
     expect(result.unstatedAppends).toHaveLength(1);
-    expect(result.unstatedAppends[0]).toContain("withRefundedMinor:2073");
+    expect(result.unstatedAppends[0]).toContain("withRefundedMinor#1");
     expect(result.unstatedAppends[0]).toContain("that call passes");
     expect(result.unstatedAppends[0]).toContain("The key is the call site");
   });
@@ -258,34 +258,34 @@ describe("the refunded-minor census", () => {
     // swapping the two calls' declared movement is a finding that names the call, not the function.
     const entry = entryForFile("apps/order-service/src/utils/order-refund-record.ts", "recordRefundedMinor");
     const swapped = entry.money.map((pair: any) => {
-      if (pair.at.endsWith("decideCase:3084")) return { ...pair, moves: true };
-      if (pair.at.endsWith("decideCase:3645")) return { ...pair, moves: "status" };
+      if (pair.at.endsWith("decideCase#1")) return { ...pair, moves: true };
+      if (pair.at.endsWith("decideCase#2")) return { ...pair, moves: "status" };
       return pair;
     });
     const result = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money: swapped }] });
     expect(result.unstatedAppends).toHaveLength(2);
-    expect(result.unstatedAppends[0]).toContain("decideCase:3084");
+    expect(result.unstatedAppends[0]).toContain("decideCase#1");
     expect(result.unstatedAppends[0]).toContain("that call passes");
-    expect(result.unstatedAppends[1]).toContain("decideCase:3645");
-    // And a pair naming a line no call sits on is a dead entry rather than a claim.
+    expect(result.unstatedAppends[1]).toContain("decideCase#2");
+    // And a pair naming an ordinal no call sits at is a dead entry rather than a claim.
     const moved = entry.money.map((pair: any) =>
-      pair.at.endsWith("decideCase:3645") ? { ...pair, at: pair.at.replace(":3645", ":3646") } : pair,
+      pair.at.endsWith("decideCase#2") ? { ...pair, at: pair.at.replace("#2", "#3") } : pair,
     );
     const gone = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money: moved }] });
-    expect(gone.unstatedAppends.some((message: string) => message.includes(":3645"))).toBe(true);
+    expect(gone.unstatedAppends.some((message: string) => message.includes("#2"))).toBe(true);
     // Moving one pair leaves its own call unnamed, so that red is the missing-site sentence and it
-    // says nothing about the dead line. The dead-entry sentence needs the state where every real call
-    // is named and one pair sits on a line no call occupies - a fourth pair, not a moved one.
+    // says nothing about the dead key. The dead-entry sentence needs the state where every real call
+    // is named and one pair sits on an ordinal no call occupies - a fourth pair, not a moved one.
     const extra = [
       ...entry.money,
       {
-        at: "apps/order-service/src/utils/case-decision.ts:decideCase:3599",
+        at: "apps/order-service/src/utils/case-decision.ts:decideCase#3",
         moves: true,
         kinds: ["refund_settled"],
       },
     ];
     const dead = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money: extra }] });
-    expect(dead.unstatedAppends.some((message: string) => message.includes(":3599") && message.includes("no call to"))).toBe(true);
+    expect(dead.unstatedAppends.some((message: string) => message.includes("#3") && message.includes("no call to"))).toBe(true);
   });
 
   it("runs the pairing only for the primitives the set names, not for every entry that declares a caller", () => {
@@ -301,7 +301,7 @@ describe("the refunded-minor census", () => {
       ...entry,
       money: [
         {
-          at: "apps/order-service/src/controllers/order/orders.ts:refundRecord:1",
+          at: "apps/order-service/src/controllers/order/orders.ts:refundRecord#1",
           moves: true,
           kinds: ["refund_settled"],
         },
@@ -317,8 +317,8 @@ describe("the refunded-minor census", () => {
     // Snapshot rather than a literal list: a legitimate second primitive keeps this green, a residue
     // does not.
     const before = [...MONEY_PRIMITIVES];
-    // (b) the set alone: the same entry, unchanged, is now paired - and its pair names a line no call
-    // to the primitive occupies, which is a finding inside the gate.
+    // (b) the set alone: the same entry, unchanged, is now paired - and its pair names an ordinal no
+    // call to the primitive occupies, which is a finding inside the gate.
     MONEY_PRIMITIVES.add("refundRecord");
     try {
       const inside = scan({ rootDir: REPO_ROOT, realTree: false, allow: [declared] });
@@ -341,11 +341,11 @@ describe("the refunded-minor census", () => {
     // Deleting the branch that does this comparison leaves the suite green without this case.
     const entry = entryForFile("apps/order-service/src/utils/order-refund-record.ts", "recordRefundedMinor");
     const money = entry.money.map((pair: any) =>
-      pair.at.endsWith("withRefundedMinor:2073") ? { ...pair, kinds: [...pair.kinds, "refund_settled"] } : pair,
+      pair.at.endsWith("withRefundedMinor#1") ? { ...pair, kinds: [...pair.kinds, "refund_settled"] } : pair,
     );
     const result = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money }] });
     expect(result.unstatedAppends).toHaveLength(1);
-    expect(result.unstatedAppends[0]).toContain("withRefundedMinor:2073");
+    expect(result.unstatedAppends[0]).toContain("withRefundedMinor#1");
     expect(result.unstatedAppends[0]).toContain("refund_settled");
   });
 
@@ -369,7 +369,7 @@ describe("the refunded-minor census", () => {
     const call = first.descriptorCalls.find((candidate: any) => candidate.callee === write.fn);
     expect(call).toBeTruthy();
     expect(call.movesArg).toBe(true);
-    const site = `${call.file}:${call.fn}:${call.line}`;
+    const site = `${call.file}:${call.fn}#1`;
     const result = run("caller-literal", {
       allow: [{ ...base, money: [{ at: site, moves: "caller", kinds: ["refund_committed"] }] }],
     });
@@ -389,7 +389,7 @@ describe("the refunded-minor census", () => {
     const call = first.descriptorCalls.find((candidate: any) => candidate.callee === write.fn);
     expect(call).toBeTruthy();
     expect(call.movesArg).toBe(false);
-    const site = `${call.file}:${call.fn}:${call.line}`;
+    const site = `${call.file}:${call.fn}#1`;
     const entry = {
       file: write.file,
       fn: write.fn,
@@ -468,7 +468,7 @@ describe("the refunded-minor census", () => {
     const call = first.descriptorCalls.find((candidate: any) => candidate.callee === write.fn);
     expect(call).toBeTruthy();
     expect(call.movesArg).toBe(true);
-    const site = `${call.file}:${call.fn}:${call.line}`;
+    const site = `${call.file}:${call.fn}#1`;
     const entry = {
       file: write.file,
       fn: write.fn,
@@ -500,7 +500,7 @@ describe("the refunded-minor census", () => {
     const call = first.descriptorCalls.find((candidate: any) => candidate.callee === write.fn);
     expect(call).toBeTruthy();
     expect(call.movesArg).toBe("status");
-    const site = `${call.file}:${call.fn}:${call.line}`;
+    const site = `${call.file}:${call.fn}#1`;
     const entry = {
       file: write.file,
       fn: write.fn,
@@ -533,7 +533,7 @@ describe("the refunded-minor census", () => {
     const call = first.descriptorCalls.find((candidate: any) => candidate.callee === write.fn);
     expect(call).toBeTruthy();
     expect(call.movesArg).toBe(true);
-    const site = `${call.file}:${call.fn}:${call.line}`;
+    const site = `${call.file}:${call.fn}#1`;
     const entry = {
       file: write.file,
       fn: write.fn,
@@ -567,7 +567,7 @@ describe("the refunded-minor census", () => {
     const call = first.descriptorCalls.find((candidate: any) => candidate.callee === write.fn);
     expect(call).toBeTruthy();
     expect(call.movesArg).toBe("status");
-    const site = `${call.file}:${call.fn}:${call.line}`;
+    const site = `${call.file}:${call.fn}#1`;
     const entry = {
       file: write.file,
       fn: write.fn,
@@ -593,10 +593,10 @@ describe("the refunded-minor census", () => {
 
   it("reports a primitive that decides whether money moved and declares no movement for a site", () => {
     const entry = entryForFile("apps/order-service/src/utils/order-refund-record.ts", "recordRefundedMinor");
-    const money = entry.money.filter((pair: any) => !pair.at.endsWith("withRefundedMinor:2073"));
+    const money = entry.money.filter((pair: any) => !pair.at.endsWith("withRefundedMinor#1"));
     const result = scan({ rootDir: REPO_ROOT, realTree: false, allow: [{ ...entry, money }] });
     expect(result.unstatedAppends).toHaveLength(1);
-    expect(result.unstatedAppends[0]).toContain("withRefundedMinor:2073");
+    expect(result.unstatedAppends[0]).toContain("withRefundedMinor#1");
     expect(result.unstatedAppends[0]).toContain("declares no movement");
   });
 

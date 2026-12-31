@@ -47,20 +47,21 @@
 //        is named and every named append site appends.
 //
 //        For the primitives whose call decides whether money moved (`MONEY_PRIMITIVES`), a `callers`
-//        entry also carries `money`: one entry per CALL SITE, keyed `path:function:line`, because one
-//        function can call the primitive twice and pass a different `moneyMoved` each time. Each pair
-//        says which way that call went - `moves: true`, `false`, "status" when the kind follows the
-//        status, or "caller" when the call passes its own parameter and the decision is at that
-//        function's callers - and the kinds it claims, each of which must be logged. An append proves
-//        the log heard the write; the pairing proves it heard the right thing - a site that moved
-//        money without a `refund_settled` leaves the fold behind the column, and a settlement for a
-//        write that moved nothing tells the fold money came back that did not. A function can log two
-//        facts and only one of them is this write's, so a pair MAY carry `other` with a reason: the
-//        reason is required rather than a flag (a string of at least 40 characters, checked), because
-//        it is the sentence that says which append is which, and a bare flag would let a settlement
-//        hide behind it. The escape is available and no entry uses it today - the one that did was
-//        deleted with the declaration it excused - and it stays because removing a validation arm is
-//        its own change with its own cases.
+//        entry also carries `money`: one entry per CALL SITE, keyed `path:function#ordinal` - the
+//        call's place among that function's calls to the primitive, resolved to its line at scan time
+//        - because one function can call the primitive twice and pass a different `moneyMoved` each
+//        time. Each pair says which way that call went - `moves: true`, `false`, "status" when the
+//        kind follows the status, or "caller" when the call passes its own parameter and the decision
+//        is at that function's callers - and the kinds it claims, each of which must be logged. An
+//        append proves the log heard the write; the pairing proves it heard the right thing - a site
+//        that moved money without a `refund_settled` leaves the fold behind the column, and a
+//        settlement for a write that moved nothing tells the fold money came back that did not. A
+//        function can log two facts and only one of them is this write's, so a pair MAY carry `other`
+//        with a reason: the reason is required rather than a flag (a string of at least 40
+//        characters, checked), because it is the sentence that says which append is which, and a bare
+//        flag would let a settlement hide behind it. The escape is available and no entry uses it
+//        today - the one that did was deleted with the declaration it excused - and it stays because
+//        removing a validation arm is its own change with its own cases.
 //
 //        The pairing runs for the entries whose function is in `MONEY_PRIMITIVES`, and for no others:
 //        the gate is `MONEY_PRIMITIVES.has(entry.fn)`, and the set holds `recordRefundedMinor` alone.
@@ -327,22 +328,24 @@ const ALLOW = [
     // Keyed on the call site, not the function. `decideCase` calls the primitive twice and passes a
     // different `moneyMoved` each time - the status at one call, the literal `true` at the other -
     // so a function key could not express the difference and a per-arm comparison could not be built
-    // on it. The line in the key is the call's own.
+    // on it. The key is the call's own ORDINAL among this function's calls to the primitive, resolved
+    // to its line at scan time: a line moves whenever anything above it grows, and a key that moves
+    // has to be re-pointed by hand - tonight one was re-pointed at the wrong call.
     money: [
       {
-        at: "apps/order-service/src/utils/case-decision.ts:decideCase:3084",
+        at: "apps/order-service/src/utils/case-decision.ts:decideCase#1",
         moves: "status",
         kinds: ["refund_committed", "refund_settled"],
       },
       {
-        at: "apps/order-service/src/utils/case-decision.ts:decideCase:3645",
+        at: "apps/order-service/src/utils/case-decision.ts:decideCase#2",
         moves: true,
         kinds: ["refund_settled"],
       },
       {
         // A passthrough: the call passes `input.moneyMoved`, so the decision is at this function's
         // own callers and the kinds are the ones their append sites write.
-        at: "apps/order-service/src/utils/order-refund-record.ts:withRefundedMinor:2073",
+        at: "apps/order-service/src/utils/order-refund-record.ts:withRefundedMinor#1",
         moves: "caller",
         kinds: ["refund_committed"],
       },
@@ -985,32 +988,44 @@ function scan({ rootDir = ".", roots = DEFAULT_ROOTS, allow = ALLOW, realTree = 
         const money = Array.isArray(entry.money) ? entry.money : [];
         // The key is the call site, not the function: one function can call the primitive twice and
         // pass a different `moneyMoved` each time, and a function key cannot tell the two apart.
+        //
+        // The site is named by its ordinal among that function's calls to the primitive, not by its
+        // line: a line moves whenever anything above it grows, so a line key has to be re-pointed by
+        // hand every time the file is edited, and one was re-pointed at the wrong call. The ordinal is
+        // resolved to the line here, so the comparison still reads that call's own arguments. An
+        // ordinal survives a shift and does NOT survive a call inserted between two others, which is
+        // why the missing/extra checks below carry it: a call inserted between two others makes a site
+        // that no declaration names, and a call removed leaves a declaration naming no site.
         const calls = descriptorCalls.filter((call) => call.callee === entry.fn);
+        const siteOf = (call) => {
+          const sameFn = calls
+            .filter((candidate) => candidate.file === call.file && candidate.fn === call.fn)
+            .sort((a, b) => a.line - b.line);
+          return `${call.file}:${call.fn}#${sameFn.indexOf(call) + 1}`;
+        };
+        const sites = calls.map(siteOf);
         const named = new Set(money.map((pair) => String(pair.at)));
-        const missing = calls
-          .map((call) => `${call.file}:${call.fn}:${call.line}`)
-          .filter((site) => !named.has(site));
+        const missing = sites.filter((site) => !named.has(site));
         if (money.length === 0 || missing.length) {
           unstatedAppends.push(
             `${where} decides whether money moved and declares no movement for ${missing.length ? missing.join(", ") : "any call site"}. Each call site says whether its own call moved money and which kind the caller logs, because an append proves the log heard the write and this proves it heard the right thing.`
           );
           continue;
         }
-        const extra = money
-          .map((pair) => String(pair.at))
-          .filter((site) => !calls.some((call) => `${call.file}:${call.fn}:${call.line}` === site));
+        const extra = money.map((pair) => String(pair.at)).filter((site) => !sites.includes(site));
         if (extra.length) {
           unstatedAppends.push(
-            `${where} declares ${extra.join(", ")} as a call site and no call to ${entry.fn} is there. The call has gone or its line has moved: re-read it and name the call that is there.`
+            `${where} declares ${extra.join(", ")} as a call site and no call to ${entry.fn} is there. The call has gone, or the function's calls have been renamed or moved: re-read it and name the call that is there.`
           );
           continue;
         }
         let broke = false;
         for (const pair of money) {
-          const [pairFile, pairFn, pairLine] = String(pair.at).split(":");
-          const call = calls.find(
-            (candidate) => candidate.file === pairFile && candidate.fn === pairFn && String(candidate.line) === pairLine
-          );
+        const [pairFile, pairFn, pairOrdinal] = String(pair.at).split(/[:#]/);
+        const sameFn = calls
+          .filter((candidate) => candidate.file === pairFile && candidate.fn === pairFn)
+          .sort((a, b) => a.line - b.line);
+        const call = sameFn[Number(pairOrdinal) - 1];
           const shape = shapeFor(pairFile, pairFn);
           // A passthrough passes its own parameter and its callers decide, so the kinds are the ones
           // the append sites write rather than the ones this function does.
