@@ -67,8 +67,11 @@ export type ReconciliationRecord = {
   /**
    * Why that arm refused, in its own vocabulary (`conflict`, `amount_above_total`,
    * `case_gone`). Present only where the refusal has one; a queue entry that exists
-   * for another reason (a throw, a lost claim) has none, and the notice then says the
-   * kind alone.
+   * for another reason (a throw) has none, and the notice then says the kind alone.
+   *
+   * The exception is a claim the webhook could not release: it rides on the record of the
+   * arm whose work it lost (`claim-release-failed`), because that record is the only thing
+   * left that asks about the payment - the retry Stripe sends is answered as a duplicate.
    */
   reason?: string;
   amountMinor: number | null;

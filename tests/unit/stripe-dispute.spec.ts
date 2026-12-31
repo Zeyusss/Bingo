@@ -2171,3 +2171,160 @@ describe("a reinstatement re-opens the refund obligation the loss stranded (row 
     expect(eligibilityReads).toHaveLength(0);
   });
 });
+
+// A failure path that turns a fault into a silently dropped money record. The queue is the
+// only thing that re-reads a payment after the webhook answers, and the marker is the only
+// thing that answers Stripe's retry as a duplicate - so the order the two are written in
+// decides whether a failure is retried or lost, and a caught record failure decides whether
+// anyone is ever asked again.
+describe("the queue record before the marker, and the failures that used to be swallowed", () => {
+  const paid = (intent: Record<string, any>, eventId: string) =>
+    run("payment_intent.succeeded", intent, eventId);
+
+  const noSession = { id: "pi_n1", metadata: {} };
+
+  // The overtaken branch is the one whose swap was made and never pinned: reverting it reds
+  // no case, because every case there asserts the record and the marker both happen, and a
+  // marker written first still satisfies both.
+  it("writes no marker on the overtaken branch when the record is refused", async () => {
+    db.chargeback_disputes.findMany.mockResolvedValue([{ orderId: "o1", state: "open" }]);
+    // The claim writes over the state the read saw, and nothing matches: another decision
+    // landed between the read and the write.
+    db.chargeback_disputes.updateMany.mockResolvedValue({ count: 0 });
+    // The queue's own read faults, which is the one failure its writer refuses on.
+    cache.hget.mockRejectedValueOnce(new Error("Connection is closed."));
+
+    const { next } = await run(
+      "charge.dispute.closed",
+      { id: "dp_1", payment_intent: "pi_1", status: "won", amount: 25000, currency: "egp" },
+      "evt_ov",
+    );
+
+    // The refusal branch was reached, so the case is about the branch it names.
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("landed between the read and the write"),
+    );
+    expect(next).toHaveBeenCalled();
+    // And the marker is not written: it is what answers the retry as a duplicate, and the
+    // record it stands for does not exist.
+    expect(cache.set).not.toHaveBeenCalledWith("stripe-event:evt_ov", "needs-reconciliation", "EX", 86400);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("does not swallow a refused queue record on a payment with no session to attach it to", async () => {
+    cache.hget.mockRejectedValueOnce(new Error("Connection is closed."));
+
+    const { res, next } = await paid(noSession, "evt_n1");
+
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("carries no sessionId"));
+    // Handed on, not answered: the throw is what makes Stripe deliver the event again.
+    expect(next).toHaveBeenCalled();
+    expect(res.status).not.toHaveBeenCalledWith(200);
+    expect(cache.set).not.toHaveBeenCalledWith("stripe-event:evt_n1", "needs-reconciliation", "EX", 86400);
+  });
+
+  it("reaches the work on the redelivery instead of answering it as a duplicate", async () => {
+    // A real cache, because the redelivery is judged by it: the handler claims the event with
+    // SET NX and releases the claim if it throws, so a double that always answers "OK" cannot
+    // tell a delivery that marked the event answered from one that did not.
+    const answered = new Map<string, string>();
+    cache.set.mockImplementation(async (key: string, value: string, ...rest: any[]) => {
+      if (rest.includes("NX") && answered.has(key)) return null;
+      answered.set(key, value);
+      return "OK";
+    });
+    cache.get.mockImplementation(async (key: string) => answered.get(key) ?? null);
+    cache.eval.mockImplementation(async (_script: any, _n: any, key: string, value: string) => {
+      if (answered.get(key) === value) answered.delete(key);
+      return 1;
+    });
+    cache.hget.mockRejectedValueOnce(new Error("Connection is closed."));
+    await paid(noSession, "evt_n1");
+    cache.hset.mockClear();
+
+    const { res, next } = await paid(noSession, "evt_n1");
+
+    // Not a duplicate: the refusal is reached, recorded, and only then is the event answered.
+    expect(next).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(cache.hset).toHaveBeenCalledWith(
+      expect.any(String),
+      "evt_n1",
+      expect.stringContaining("paid intent with no"),
+    );
+    expect(cache.set).toHaveBeenCalledWith("stripe-event:evt_n1", "needs-reconciliation", "EX", 86400);
+  });
+
+  it("does not swallow a refused queue record on a second charge for a paid session", async () => {
+    // The pending half of the session is empty, and the session holds an order paid by a
+    // different intent: a second charge with no order behind it.
+    db.orders.findMany.mockImplementation(async (args: any) =>
+      args?.where?.status
+        ? []
+        : [
+            {
+              id: "o1",
+              paymentIntentId: "pi_first",
+              status: "Paid",
+              refundStatus: null,
+              refundedMinor: 0,
+              refundOwedMinor: 0,
+              chargebackLostAt: null,
+              chargebackLostMinor: 0,
+            },
+          ],
+    );
+    cache.hget.mockRejectedValueOnce(new Error("Connection is closed."));
+
+    const { res, next } = await paid(
+      { id: "pi_second", metadata: { sessionId: "cs_1", userId: "u1" } },
+      "evt_n2",
+    );
+
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("Second paid intent pi_second for session cs_1"),
+    );
+    expect(next).toHaveBeenCalled();
+    expect(res.status).not.toHaveBeenCalledWith(200);
+    expect(cache.set).not.toHaveBeenCalledWith("stripe-event:evt_n2", "needs-reconciliation", "EX", 86400);
+  });
+
+  it("records the claim it could not release, because the retry it relies on will not come", async () => {
+    db.orders.updateMany.mockRejectedValueOnce(new Error("orders write failed"));
+    cache.eval.mockRejectedValueOnce(new Error("redis is down"));
+
+    const { next } = await run(
+      "charge.dispute.closed",
+      { id: "dp_1", payment_intent: "pi_1", status: "lost", amount: 25000, currency: "egp" },
+      "evt_rel",
+    );
+
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: "orders write failed" }));
+    expect(cache.hset).toHaveBeenCalledWith(
+      expect.any(String),
+      "evt_rel",
+      expect.stringContaining("dispute-closed-writes-failed"),
+    );
+    expect(cache.hset).toHaveBeenCalledWith(
+      expect.any(String),
+      "evt_rel",
+      expect.stringContaining("claim-release-failed"),
+    );
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining("answered as a duplicate"));
+  });
+
+  it("says nothing else will ask when a claim it could not release has no record to sit on", async () => {
+    // No decided row is waiting, so the catch has no record to write: the event's work is
+    // gone and the log is the only place that says so. It has to say it.
+    cache.hget.mockRejectedValueOnce(new Error("Connection is closed."));
+    cache.eval.mockRejectedValueOnce(new Error("redis is down"));
+
+    const { next } = await paid(noSession, "evt_n3");
+
+    expect(next).toHaveBeenCalled();
+    expect(cache.hset).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledWith(
+      expect.stringContaining("nothing else asks about this event again"),
+    );
+  });
+});

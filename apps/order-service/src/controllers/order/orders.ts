@@ -1101,25 +1101,30 @@ export const createOrder = async (
             `Failed to flag ${payment} with missing ${missing}: ${(notifyError as Error)?.message}`
           );
         }
+        // The record is written FIRST, and the marker last, because the record can fail: it
+        // reads the queue before it writes, and a read it cannot trust is a refusal. The
+        // marker is the one thing that answers Stripe's retry as a duplicate, so a marker
+        // written ahead of the record turns a failure here into a payment nobody looks at
+        // again - the retry is swallowed and the only trace is a line in a log.
+        //
+        // The failure is not caught either. Swallowing it answered the event 200 with no
+        // record written, which is the same loss by a second route: the notice above is the
+        // only thing left, and a notice is not something a job re-reads. Left uncaught it
+        // reaches the handler's catch, which gives the claim back and hands the error on, so
+        // Stripe sees a 500 and delivers again - and this time there is no marker in the way.
+        await recordReconciliation({
+          eventId: event.id,
+          intentId: intentId || null,
+          sessionId: sessionId ?? null,
+          kind: intentId ? `paid intent with no ${missing} in its metadata` : "paid intent with no id",
+          amountMinor:
+            Number((paymentIntent as any).amount_received ?? (paymentIntent as any).amount ?? 0) || null,
+        });
+        // The 24h key is the dedupe record, not the queue: it says this delivery was
+        // answered, and it expires. A payment taken with no session attached is money a
+        // person has to settle, so the record above goes somewhere that outlives the key
+        // and that a job re-reads at Stripe.
         await redis.set(`stripe-event:${event.id}`, 'needs-reconciliation', 'EX', 86400);
-        // The 24h key above is the dedupe record, not the queue: it says this
-        // delivery was answered, and it expires. A payment taken with no session
-        // attached is money a person has to settle, so it also goes somewhere
-        // that outlives the key and that a job re-reads at Stripe.
-        try {
-          await recordReconciliation({
-            eventId: event.id,
-            intentId: intentId || null,
-            sessionId: sessionId ?? null,
-            kind: intentId ? `paid intent with no ${missing} in its metadata` : "paid intent with no id",
-            amountMinor:
-              Number((paymentIntent as any).amount_received ?? (paymentIntent as any).amount ?? 0) || null,
-          });
-        } catch (queueError) {
-          logger.error(
-            `Could not queue ${payment} for reconciliation: ${(queueError as Error)?.message}`
-          );
-        }
         return res.status(200).json({ received: true });
       }
 
@@ -1199,24 +1204,21 @@ export const createOrder = async (
             } catch (notifyError) {
               logger.error(`Failed to flag duplicate charge for session ${sessionId}: ${(notifyError as Error)?.message}`);
             }
+            // A second charge with no order behind it is the same kind of debt as the
+            // branch above: the key records that this delivery was answered, and the queue
+            // is what a job can still find tomorrow. Record first, marker last, for the
+            // reason the branch above gives - a marker written first answers the retry that
+            // is the only way this charge ever reaches the queue - and a record that fails
+            // is handed on rather than swallowed, so the 500 brings the delivery back.
+            await recordReconciliation({
+              eventId: event.id,
+              intentId: paymentIntent.id,
+              sessionId,
+              kind: `second paid intent for a session whose order already holds ${handledIntent}`,
+              amountMinor:
+                Number((paymentIntent as any).amount_received ?? (paymentIntent as any).amount ?? 0) || null,
+            });
             await redis.set(`stripe-event:${event.id}`, 'needs-reconciliation', 'EX', 86400);
-            // A second charge with no order behind it is the same kind of debt
-            // as the branch above: the key records that this delivery was
-            // answered, and the queue is what a job can still find tomorrow.
-            try {
-              await recordReconciliation({
-                eventId: event.id,
-                intentId: paymentIntent.id,
-                sessionId,
-                kind: `second paid intent for a session whose order already holds ${handledIntent}`,
-                amountMinor:
-                  Number((paymentIntent as any).amount_received ?? (paymentIntent as any).amount ?? 0) || null,
-              });
-            } catch (queueError) {
-              logger.error(
-                `Could not queue the duplicate charge ${paymentIntent.id} for reconciliation: ${(queueError as Error)?.message}`
-              );
-            }
             return res.status(200).json({ received: true });
           }
           // A cancelled order that carries a refund on its record is owned by the
@@ -4592,11 +4594,24 @@ export const createOrder = async (
   } catch (error) {
     // The attempt died before it could finish: give the event back so the retry
     // that follows a 500 is handled instead of being answered as a duplicate.
+    //
+    // The whole of that depends on the release landing. A release that throws leaves the
+    // claim in place, so the redelivery Stripe sends is answered as a duplicate of an
+    // attempt that never finished, and the work this event was doing is gone. That is why a
+    // failed release is not only a log line: it becomes the reason on the queue record
+    // below, which is the one thing that still asks about the payment.
+    let claimReleaseFailed = false;
     if (ownedEventClaim) {
       try {
         await redis.eval(RELEASE_IF_OURS, 1, ownedEventClaim.key, ownedEventClaim.value);
       } catch (releaseError) {
-        logger.error(`Could not release the claim on ${ownedEventClaim.key}: ${(releaseError as Error)?.message}. It may stay until expiry.`);
+        claimReleaseFailed = true;
+        logger.error(
+          `Could not release the claim on ${ownedEventClaim.key}: ${(releaseError as Error)?.message}. ` +
+            (closedDecisionAwaitingWrites
+              ? "It may stay until expiry, so the retry Stripe sends will be answered as a duplicate of this attempt: the queue record below is the only thing that will ask about the payment again."
+              : "It may stay until expiry, so the retry Stripe sends will be answered as a duplicate of this attempt, and nothing else asks about this event again unless a person reads this line."),
+        );
       }
     }
     // Row 1523: the decision landed and the writes it decides did not, so the order rows say
@@ -4611,6 +4626,11 @@ export const createOrder = async (
           eventId: pending.eventId,
           intentId: pending.intentId,
           kind: "dispute-closed-writes-failed",
+          // The decided row is still unapplied, and a claim that could not be released is
+          // why nobody will be asked about it again: the retry that would have repeated
+          // these writes is answered as a duplicate. Said on the record rather than beside
+          // it, because the record is what a person opens.
+          ...(claimReleaseFailed ? { reason: "claim-release-failed" } : {}),
           orderIds: pending.orderIds,
         });
       } catch (queueError) {
