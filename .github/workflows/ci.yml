@@ -735,6 +735,12 @@ jobs:
       - name: A count assertion on a module-scope mock clears it between cases
         run: node scripts/check-leftover-mocks.js
 
+      # `//` between two JSX elements is a text child, not a comment: #3180 rendered the sentence onto
+      # the buyer page for two rounds while every suite stayed green, because each one asserted what the
+      # page says and none asserted what it does not say.
+      - name: A comment marker written as a JSX child is rendered text
+        run: node scripts/check-jsx-text-comments.js
+
       # A spec that reads a file as text imports nothing, so no changed-file selection reaches it:
       # #2770 and #2810 both went red on main that way, and both times every selection involved was
       # right for its own files. `tests/spec-text-reads.json` is the map of which spec reads which
