@@ -215,6 +215,17 @@ const STATE_NAME =
 const ALLOW = [
   {
     rule: "A",
+    file: "apps/order-service/src/controllers/order/orders.ts",
+    fn: "createOrder",
+    stmt:
+      'prisma.orders.updateMany({ where: { id: order.id, refundStatus: "unverified" }, data: { refundProviderReportedAt: new Date() }, })',
+    reason:
+      "Row 4221. A charge.refunded that says the whole amount came back, on a row whose refund list could not be read, is acknowledged and the row is left alone - the guarded state write excludes `unverified` on purpose, because the flag says a person has to look at the payment and settling it here would trade a silent no-op for a silent decision. What the row could not say is that the provider reports the money back, so this write records that in a column of its own and the count is dropped: a zero means another writer moved the row off `unverified` between the read and this write, and whoever owns it now owns the outcome too. Throwing here would turn an acknowledged webhook into a 500 over a fact another writer is already holding, and Stripe would redeliver an event that meets the same flag for ever. A miss loses a timestamp and no money: this write sets no status, no note and no figure. The column is not `refundNote` on purpose - that column is the sentence a person reads as the reason the row is waiting, and the escalation in settle-pending-refund.ts owns it: since row 4378 it selects unverified rows by excluding the one sentence it writes, so a sentence recorded here would stand in front of an operator as the wrong diagnosis until the next pass replaced it.",
+    fnHash: "d773b7f681fd475a",
+    claimHash: "4ef436408b88f7f7",
+  },
+  {
+    rule: "A",
     file: "apps/order-service/src/utils/case-decision.ts",
     fn: "settleManualRefund",
     stmt: 'tx.orders.updateMany({ where: { id: orderCase.orderId, refundStatus: "manual_pending" }, data: { refundStatus: "refunded", refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null, refundNotifiedAt: null, }, })',

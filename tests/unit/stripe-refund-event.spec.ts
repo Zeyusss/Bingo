@@ -410,6 +410,55 @@ describe("charge.refunded", () => {
     expect(notices).not.toContain("Refund recorded");
   });
 
+  it("says on an unverified row that the provider reports the money back, and keeps the flag", async () => {
+    // Row 4221. The guarded write refuses an `unverified` row on purpose, and the flag exists
+    // because a person has to look at the payment. What the row did not do was say what the
+    // provider reported: it stood still while the event was acknowledged, so a sender saw success
+    // and the row said nothing. The outcome is written on the row now, in a field of its own, on a
+    // write whose where requires the flag - so it cannot clear it. It may not go in `refundNote`
+    // either: that column is the sentence a person reads as the reason the row is waiting, and the
+    // escalation owns it - it finds its rows by excluding the one sentence it writes (row 4378), so a
+    // sentence here would be shown to an operator as the wrong diagnosis until the next pass.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, status: "Cancelled", refundStatus: "unverified", refundOwedMinor: 42000 },
+    ]);
+    // The charge says the whole amount came back and its refund list cannot be read - the state
+    // `readChargeRefundList` answers null for, and the one the verifier measured live: the handler
+    // cannot tell whether the money is back, so it must not settle the row and must not leave it
+    // silent either.
+    charges.retrieve.mockRejectedValue(new Error("provider unreadable"));
+    // The guarded write matches nothing on this row, which is the state the case is about.
+    db.orders.updateMany.mockResolvedValue({ count: 0 });
+
+    const { res } = await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    // Acknowledged, and that is the right answer: a redelivery carries the same payload and meets
+    // the same flag, so a non-200 would be a retry loop over an event that can never match.
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
+    // The state write is attempted and cannot land: its own where excludes the flag, which is the
+    // reason the row stood still. Asserted here so a later reader does not read "no write" into it -
+    // the write is there, and this is the clause that makes it a no-op on this row.
+    const stateWrite = writes.find((w: any) => w.data?.refundStatus);
+    expect(stateWrite).toBeTruthy();
+    expect(JSON.stringify(stateWrite.where)).toContain("unverified");
+    // And the row now states the provider's report, on a write that cannot land without the flag.
+    // The outcome goes in a field of its own. It may not go in `refundNote`: that column is the
+    // sentence a person reads as the reason the row is waiting, and the escalation owns it, so a
+    // sentence written here would put the wrong diagnosis in front of the operator until the pass
+    // replaced it.
+    const outcomeWrite = writes.find((w: any) => w.data?.refundProviderReportedAt);
+    expect(outcomeWrite).toBeTruthy();
+    expect(outcomeWrite.where).toEqual({ id: "o1", refundStatus: "unverified" });
+    expect(outcomeWrite.data.refundStatus).toBeUndefined();
+    expect(outcomeWrite.data.refundNote).toBeUndefined();
+    // And the note the escalation matches is left exactly as it was.
+    expect(writes.some((w: any) => w.data?.refundNote !== undefined && !w.data?.refundStatus)).toBe(false);
+  });
+
   it("leaves a case's hand payout alone when the provider settles the payment in full", async () => {
     // A `manual_pending` row is a case's own money: the case recorded the amount a person is
     // about to pay, and its own route is what settles it. The recorder next door already refuses

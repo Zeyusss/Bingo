@@ -3265,6 +3265,24 @@ export const createOrder = async (
             logger.warning(
               `[stripe] charge.refunded ${charge.id}: order ${order.id} was left alone. Its refund is ${String(order.refundStatus ?? "unset")}, which a case or another writer owns, so the provider's unsettled refund was not recorded on it.`
             );
+            // Row 4221: the `unverified` row is the one this guard skips for a reason of its own -
+            // the flag says a person has to look at the payment, and a write that settled the refund
+            // here would trade a silent no-op for a silent decision. What the row could not say is
+            // that the provider reports the money back: it stood still while the event was
+            // acknowledged, so the outcome is written on the row and the flag is kept.
+            //
+            // The where requires the flag, which is what makes this write unable to clear it: it can
+            // land only on a row that still answers `unverified`. The column is not `refundNote`
+            // either - that column is the sentence a person reads as the reason the row is waiting,
+            // and the escalation owns it: since row 4378 it finds its rows by excluding the one
+            // sentence it writes, so any other sentence here would stand in front of an operator as
+            // the wrong diagnosis until the next pass replaced it with its own.
+            if (order.refundStatus === "unverified") {
+              await prisma.orders.updateMany({
+                where: { id: order.id, refundStatus: "unverified" },
+                data: { refundProviderReportedAt: new Date() },
+              });
+            }
           }
           changed.count += result.count;
         }

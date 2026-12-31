@@ -702,6 +702,14 @@ model orders {
   // who settles it by hand (POST /cases/:id/clear-unattributed), which also
   // records how much of the refund belonged to this order and who said so.
   refundUnattributedAt DateTime?
+  // Set when the provider reported the payment refunded in full while this row was marked
+  // `unverified` - a row a person has to look at, so the state may not be settled here (row 4221).
+  // A timestamp and not a sentence: `refundNote` is the sentence a person reads as the reason the row
+  // is waiting, and the escalation in settle-pending-refund.ts owns it - since row 4378 it selects
+  // unverified rows by excluding the one sentence it writes, so a sentence recorded here would be
+  // shown to an operator as the wrong diagnosis until the next pass replaced it. This column is the
+  // outcome; the sentence a person reads is the queue's to compose from it.
+  refundProviderReportedAt DateTime?
   // What has been refunded on this order so far, in minor units: a case decision,
   // a charge.refunded webhook and the admin clear above all write it, so a later
   // decision is capped at what is left rather than at the order total.
