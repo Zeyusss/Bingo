@@ -483,6 +483,9 @@
   "package.json": [
     "tests/unit/typecheck-gate.spec.ts"
   ],
+  "packages/libs/imagekit/index.ts": [
+    "tests/unit/service-boot-env-names-imagekit.spec.ts"
+  ],
   "packages/libs/message-read.ts": [
     "tests/unit/message-read-single-door.spec.ts"
   ],
