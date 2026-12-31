@@ -10,13 +10,16 @@
 //
 // The source is `.github/workflows/ci.yml`, job `main`. A step is selected when any line of its
 // `run:` invokes `node` on a path under `scripts/`, whatever comes before it - an inline
-// environment assignment, a heap flag, both. 37 of the job's 47 steps are selected at the head this
-// was cut against. The other ten are printed by name at the end of every run, with the reason each
-// one is outside the population. This paragraph does not enumerate them, and an earlier version did:
-// it named four and said "the rest", and the three it left out - the Prisma-client probe, `npx nx
-// affected -t build` and `npx nx affected -t test` - are in the output a reader compares it against.
-// The list is the enumeration. A sentence beside it that re-lists it is a second place for the count
-// to go wrong, and it went wrong on the first review.
+// environment assignment, a heap flag, both - or when it runs the test suite itself, `npm run
+// test:unit` or `npm run test:integration`, piped into the log the annotations step reads: that is
+// the one step whose output the case names come from, and the population used to leave it out.
+//
+// The steps outside the population are printed by name at the end of every run, with the reason each
+// one is outside it, and that list is where the count lives. This paragraph does not carry one. An
+// earlier version carried two - a count of selected steps, beside an enumeration it had drifted
+// from - and both were wrong on the next review, in opposite directions. The list is the
+// enumeration; a sentence beside it that re-lists or re-counts it is a second place for it to go
+// wrong.
 //
 // `--only` narrows what runs and is accounted for on its own line, so the reader's arithmetic
 // (selected + filtered + unselected = the job's steps) closes under a filter too. The first version of
@@ -69,6 +72,32 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import yaml from "js-yaml";
+
+// The instrument the workflows already use to name failing cases, so this runner reports the same
+// names from the same parser rather than a second one that can drift. The formatter is in
+// scripts/lib/failing-case-lines.js so it can be tested without running this file's main job.
+import failingCaseLines from "../scripts/lib/failing-case-lines.js";
+
+const { caseLines } = failingCaseLines;
+
+/**
+ * Which parser reads this step's output.
+ *
+ * `annotationsFor` knows three flavours: jest (`FAIL <spec>` plus `● <case>` blocks), the flows
+ * runner, and the commit-identity gate. A step outside those three has no parser, and the tail is
+ * the only view of it.
+ */
+const flavourOf = (run) => {
+  // By the command, not by the word: a step that mentions jest in a path or a flag is not a jest run,
+  // and the step that carries `--flavour jest` is the annotations step rather than a suite.
+  if (lines(run).some((line) => invokesSuite(line) || /(?:^|\s)npx?\s+jest\s+(?:-c|--config)\b/.test(line))) {
+    return "jest";
+  }
+  if (lines(run).some((line) => /(?:^|\s)npx?\s+flows\b/.test(line))) return "flows";
+  if (lines(run).some((line) => /node\s+scripts\/check-commit-identity\.js/.test(line))) return "identity";
+  return null;
+};
+
 
 const argv = process.argv.slice(2);
 const flag = (name) => {
@@ -140,6 +169,17 @@ const invokesScript = (line) => {
   return tokens.slice(nodeAt + 1).some((token) => token.startsWith("scripts/"));
 };
 
+/**
+ * Whether a line runs the test suite itself, piped into the log the annotations step reads:
+ * `npm run test:unit 2>&1 | tee /tmp/ci-logs/unit.log`.
+ *
+ * This is the step that judges the whole spec tree, and it was outside the population because it
+ * invokes no script under `scripts/` - so the tool never ran it, its FAIL branch never saw jest
+ * output, and the case names the formatter exists for had no caller. The rule is the command the
+ * repository runs its suites with, not the presence of a `node` token.
+ */
+const invokesSuite = (line) => /(?:^|\s)(?:npm|pnpm|yarn)\s+run\s+test:(?:unit|integration)\b/.test(line);
+
 /** Shell syntax that means the line is more than one command. */
 const SEPARATORS = /[;|&>]/;
 
@@ -154,6 +194,23 @@ const isPlainCommand = (line) => {
   return tokens.slice(1).some((token) => token.startsWith("scripts/"));
 };
 
+/**
+ * The suite step's own shape: make the log directory, set `pipefail` so the step's status is the
+ * suite's rather than `tee`'s, then one command piped into `tee <log>`. It is several lines of shell,
+ * so `reasonOf` skipped it even once the population admitted it - a step selected and then skipped is
+ * still a step whose output nobody reads. Narrow on purpose: every line is one of those three, and
+ * the piped line has to be the only command in the block.
+ */
+const isCaptureBlock = (step) => {
+  const block = lines(step.run);
+  if (block.length < 2) return false;
+  const piped = block.filter((line) => /\|\s*tee\s+\S+/.test(line));
+  if (piped.length !== 1) return false;
+  return block
+    .filter((line) => line !== piped[0])
+    .every((line) => /^mkdir\s+-p\s+\S+$/.test(line) || /^set\s+-o\s+pipefail$/.test(line));
+};
+
 const lines = (run) => run.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
 const allSteps = main.steps.map((step, index) => ({
   index,
@@ -162,7 +219,7 @@ const allSteps = main.steps.map((step, index) => ({
   uses: String(step.uses ?? "").trim(),
   condition: typeof step.if === "string" ? step.if.trim() : "",
 }));
-const runsScript = (step) => lines(step.run).some(invokesScript);
+const runsScript = (step) => lines(step.run).some((line) => invokesScript(line) || invokesSuite(line));
 const steps = allSteps.filter(runsScript);
 const unselected = allSteps.filter((step) => !runsScript(step));
 
@@ -232,6 +289,10 @@ const artifactOf = (run) => {
 
 const reasonOf = (step) => {
   if (step.condition && step.condition !== "always()") return `CI runs it only when ${step.condition}`;
+  // The suite step is runnable: its log is written by its own block rather than handed to it by an
+  // earlier step. Without this, `artifactOf` reads the `-o` in `set -o pipefail` as the `-o <path>`
+  // flag it looks for and skips the step with a sentence about a file nobody asked it to read.
+  if (isCaptureBlock(step)) return null;
   const block = lines(step.run);
   if (!block.every((line) => isPlainCommand(line))) {
     // The reason names what failed rather than a cause it has not measured. The sentence used to say
@@ -268,7 +329,10 @@ for (const step of selected) {
   let ok = true;
   let output = "";
   try {
-    output = execFileSync("sh", ["-c", step.run], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    // bash, because that is the shell CI runs a `run:` block with on a Linux runner, and the suite
+    // step depends on it: `set -o pipefail` is what makes the step's status the suite's rather than
+    // tee's, and `sh` here is dash, which refuses the option and fails the step for the wrong reason.
+    output = execFileSync("bash", ["-c", step.run], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   } catch (error) {
     ok = false;
     output = `${error.stdout ?? ""}${error.stderr ?? ""}`;
@@ -293,7 +357,25 @@ for (const step of selected) {
   }
   failed += 1;
   console.log(`FAIL  ${step.name}  (${ms}ms)\n    ${step.run.split("\n").map((line) => line.trim()).join("\n    ")}`);
-  for (const line of output.trim().split("\n").slice(-12)) console.log(`    ${line}`);
+  // The case names come first, from the same parser the workflows use. Until this line existed the
+  // only view of a failure was the last twelve lines of output, and jest prints its
+  // "Summary of all failing tests" ABOVE the closing counts - so those twelve lines were the counts,
+  // and the case name survived only when the output happened to be short. That is how a sweep came
+  // back "1 failed of 101" with nobody able to name the case.
+  const flavour = flavourOf(step.run);
+  const { lines: caseOutput, named } = caseLines(output, flavour);
+  if (named) {
+    for (const line of caseOutput) console.log(`    ${line}`);
+  } else {
+    // A cap that hides a summary is the defect one level up, so the tail stays only where there is
+    // nothing better to show, and it says so rather than reading as the whole story.
+    console.log(
+      flavour
+        ? `    (the ${flavour} parser named no failing case in this output; last 12 lines follow)`
+        : "    (this step has no case parser - it is not jest, the flows runner or the identity gate - so the last 12 lines follow)",
+    );
+    for (const line of output.trim().split("\n").slice(-12)) console.log(`    ${line}`);
+  }
 }
 
 console.log(

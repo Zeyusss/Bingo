@@ -48,6 +48,69 @@ const makeTree = (): string => {
   return root;
 };
 
+/** A tree whose main job runs the suite the way this repository does, plus one step with no parser. */
+const makeSuiteTree = (withMute = false): string => {
+  const root = mkdtempSync(join(tmpdir(), "gates-suite-"));
+  mkdirSync(join(root, "scripts"), { recursive: true });
+  mkdirSync(join(root, ".github/workflows"), { recursive: true });
+  writeFileSync(
+    join(root, "package.json"),
+    JSON.stringify({ name: "probe", private: true, scripts: { "test:unit": "node scripts/jestish.mjs" } }, null, 2),
+  );
+  // jest's own shape: a FAIL line, a case block, then the counts. The twelve-line tail alone printed
+  // only the counts, which is how a run came back "1 failed of 101" with no case name in it.
+  writeFileSync(
+    join(root, "scripts/jestish.mjs"),
+    [
+      "console.log('FAIL tests/unit/source-pin-admin-sellers.spec.ts');",
+      "console.log('  \u25cf source pins: the admin sellers controller reads the value it prints');",
+      "console.log('');",
+      "console.log('    expect(received).toContain(expected)');",
+      "console.log('');",
+      "console.log('Test Suites: 1 failed, 12 passed, 13 total');",
+      "console.log('Tests:       1 failed, 100 passed, 101 total');",
+      "process.exit(1);",
+    ].join("\n"),
+  );
+  writeFileSync(join(root, "scripts/mute.mjs"), "console.error('the step refused the tree');\nprocess.exit(1);\n");
+  writeFileSync(
+    join(root, ".github/workflows/ci.yml"),
+    [
+      "jobs:",
+      "  main:",
+      "    steps:",
+      "      - name: Unit suite",
+      "        run: |",
+      "          mkdir -p /tmp/ci-logs",
+      "          set -o pipefail",
+      "          npm run test:unit 2>&1 | tee /tmp/ci-logs/unit.log",
+      ...(withMute
+        ? ["      - name: a step with no case parser", "        run: node scripts/mute.mjs"]
+        : []),
+    ].join("\n"),
+  );
+  return root;
+};
+
+/** A tree with one failing step whose command mentions jest without being a suite run. */
+const makeJestWordTree = (): string => {
+  const root = mkdtempSync(join(tmpdir(), "gates-jest-word-"));
+  mkdirSync(join(root, "scripts"), { recursive: true });
+  mkdirSync(join(root, ".github/workflows"), { recursive: true });
+  writeFileSync(join(root, "scripts/jestish.mjs"), "console.error('the step refused the tree');\nprocess.exit(1);\n");
+  writeFileSync(
+    join(root, ".github/workflows/ci.yml"),
+    [
+      "jobs:",
+      "  main:",
+      "    steps:",
+      "      - name: a step that mentions jest",
+      "        run: node scripts/jestish.mjs --note /tmp/jest.log",
+    ].join("\n"),
+  );
+  return root;
+};
+
 const run = (root: string, extra: string[] = []): { status: number; out: string } => {
   try {
     const out = execFileSync("node", [TOOL, "--workflow", ".github/workflows/ci.yml", ...extra], {
@@ -129,5 +192,57 @@ describe("the gates tool's labels say what it did with each step", () => {
     expect(summary(out)).toContain("4 selected from the workflow's main job, 3 run, 1 failed");
     expect(out).toContain("1 of the main job's 5 steps were NOT selected");
     expect(out).toContain("not selected  step 1  actions/checkout@v4 - a marketplace action");
+  });
+});
+
+// The suite step is the one whose output the case formatter exists for, and until this cut neither
+// half reached it: the population dropped the step for carrying no `node scripts/` line, and a step
+// that was selected but several lines of shell would have been SKIPped. Both halves are driven here
+// on a fixture tree, because this repository's own suite cannot be made to fail on demand.
+describe("a suite step's failure names its case", () => {
+  let root: string;
+  beforeEach(() => {
+    root = makeSuiteTree();
+  });
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it("prints the case the parser read, and not the fallback sentence", () => {
+    const { status, out } = run(root);
+    expect(status).toBe(1);
+    expect(line(out, "FAIL  Unit suite")).not.toBe("");
+    // By equality: a containment assertion would pass on the line plus whatever else was appended.
+    expect(line(out, "CASE  ")).toBe(
+      "    CASE  source pins: the admin sellers controller reads the value it prints",
+    );
+    // A case was named, so the step must not also get the sentence that says it could not be.
+    expect(out).not.toContain("has no case parser");
+  });
+
+  it("says the step has no case parser when it has none, instead of printing a bare tail", () => {
+    rmSync(root, { recursive: true, force: true });
+    root = makeSuiteTree(true);
+    const { out } = run(root);
+    expect(out).toContain(
+      "(this step has no case parser - it is not jest, the flows runner or the identity gate - so the last 12 lines follow)",
+    );
+  });
+});
+
+// The flavour was read off the word: any run block mentioning `jest` was treated as a jest run, so a
+// step whose path or flag carried it got the suite's parser. This is the case that holds the rule to
+// the command - the step below is not a suite run and must get the no-parser sentence, and the
+// assertion on the other sentence is what reds if the word comes back.
+describe("a step that mentions jest is not a jest run", () => {
+  it("gets the no-parser sentence, not the suite's parser", () => {
+    const root = makeJestWordTree();
+    try {
+      const { out } = run(root);
+      expect(out).toContain("(this step has no case parser");
+      expect(out).not.toContain("(the jest parser named no failing case");
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

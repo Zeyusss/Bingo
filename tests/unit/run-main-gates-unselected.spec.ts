@@ -26,13 +26,15 @@ const oneStepRun = (): string =>
 const unselectedLines = (out: string): string[] => out.split("\n").filter((line) => line.includes("not selected"));
 
 describe("the gates tool names the steps it did not select", () => {
-  it("names the unit suite, with the shape of the run block that kept it out", () => {
-    const line = unselectedLines(list()).find((entry) => entry.includes("Unit suite"));
-    expect(line).toBeDefined();
-    // Not just "not selected": the reason has to say the block is more than one command, because
-    // that is the fact a reader needs to know the selection rule, rather than the suite's size, is
-    // what excluded it.
-    expect(line).toContain("lines of shell");
+  it("selects the unit suite, which the population used to drop for carrying no `node scripts/` line", () => {
+    const out = list();
+    // The step that judges the whole spec tree runs `npm run test:unit ... | tee <log>`. It carries no
+    // `node` token and no `scripts/` token, so the population left it out, the tool never ran it, and
+    // its FAIL branch never saw jest output - the reason the case formatter had no caller. The line
+    // that says it is selected is its name on a line of its own; the unselected report must not name
+    // it, because a step named in both lists is the accounting this file exists to keep straight.
+    expect(out.split("\n")).toContain("Unit suite");
+    expect(unselectedLines(out).some((entry) => entry.includes("Unit suite"))).toBe(false);
   });
 
   it("names the setup steps the job cannot run without, so a green is not read as a full job", () => {
@@ -58,7 +60,11 @@ describe("the gates tool names the steps it did not select", () => {
   it("prints the list on a run as well as under --list, because a green is what a reader acts on", () => {
     const out = oneStepRun();
     expect(out).toContain("Every check script is wired or declared");
-    expect(unselectedLines(out).some((line) => line.includes("Unit suite"))).toBe(true);
+    // The list still prints on a run; the step it names changed when the suite joined the population,
+    // so this asserts the shape rather than the old example - a step the job needs and this tool does
+    // not run is named, and the suite is not among them.
+    expect(unselectedLines(out).some((line) => line.includes("npm ci"))).toBe(true);
+    expect(unselectedLines(out).some((line) => line.includes("Unit suite"))).toBe(false);
   });
 
   it("closes the arithmetic under --only: selected + filtered + unselected is the job's step count", () => {
