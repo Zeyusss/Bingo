@@ -378,6 +378,7 @@
     "tests/unit/seller-orders-row-affordances.spec.tsx"
   ],
   "apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page.tsx": [
+    "tests/unit/destination-hold-one-composer.spec.ts",
     "tests/unit/seller-load-reads-stay-quiet.spec.ts",
     "tests/unit/seller-withdrawals-payout-field-width.spec.ts",
     "tests/unit/withdrawal-ceiling.spec.ts",

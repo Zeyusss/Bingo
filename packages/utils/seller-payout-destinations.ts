@@ -739,8 +739,44 @@ export const maskStoredIdentifier = (type: unknown, lastFour?: string | null): s
   return tail.length === 0 ? "••••" : `•••• ${tail}`;
 };
 
-/** How long a new or changed destination waits before it can be paid. */
-export const DESTINATION_COOLING_MINUTES = 24 * 60;
+/**
+ * How long a new or changed destination waits before it can be paid, when nobody has set the
+ * setting.
+ *
+ * Twenty-four hours is the STARTING VALUE and not the rule: it is a setting on the admin dashboard
+ * (`site_config.payoutDestinationHoldHours`), because a hold that turns out to be too short for a
+ * marketplace is the one number that decides whether an account takeover pays out before the seller
+ * notices. Etsy holds five days; a takeover moves in half a day, which is why 24 hours is thin. The
+ * value lives here so a read that cannot answer still answers the conservative direction rather than
+ * no hold at all.
+ */
+export const PAYOUT_DESTINATION_HOLD_HOURS = 24;
+
+/** The same wait in minutes, for the payloads that already speak minutes. */
+export const DESTINATION_COOLING_MINUTES = PAYOUT_DESTINATION_HOLD_HOURS * 60;
+
+/** Bounds the admin screen refuses outside of: a typo must not hold a shop for a year, or for none. */
+export const PAYOUT_DESTINATION_HOLD_BOUNDS = { min: 1, max: 720 } as const;
+
+/**
+ * The hold in hours, from the stored setting with the starting value for anything unreadable.
+ *
+ * A stored value outside the band is not a decision: it answers the starting value, and the admin
+ * screen names the number it could not use. Zero is refused rather than accepted, because a hold of
+ * zero is not a shorter hold, it is the absence of the defence this module exists for.
+ */
+export const destinationHoldHoursOf = (stored: unknown): number => {
+  const bounds = PAYOUT_DESTINATION_HOLD_BOUNDS;
+  return typeof stored === "number" &&
+    Number.isInteger(stored) &&
+    stored >= bounds.min &&
+    stored <= bounds.max
+    ? stored
+    : PAYOUT_DESTINATION_HOLD_HOURS;
+};
+
+/** The wait in minutes for a hold of `hours`, for the callers that still speak minutes. */
+export const coolingMinutesOf = (hours: number): number => destinationHoldHoursOf(hours) * 60;
 
 /**
  * Why a destination is not payable yet, or null when the cooling period has passed.
@@ -824,7 +860,12 @@ export const coolingRefusal = (input: { payableAfter?: Date | string | null; now
   if (Number.isNaN(opens.getTime())) return "This destination is still being set up.";
   const now = input.now ?? new Date();
   if (now.getTime() >= opens.getTime()) return null;
-  return "A new payout method cannot be paid on the same day it is added.";
+  // A hold, not a day. The wait is a setting banded one hour to thirty days, so "on the same day it
+  // is added" is false at the short end - a destination added at 11:00 can be paid at 12:00 - and it
+  // understates the long end by a month. The sentence that follows this one names the instant it
+  // opens, so this says only the rule, and the rule is the same at every value: not yet, and here is
+  // when.
+  return "This payout method cannot be paid out yet.";
 };
 
 /**

@@ -79,13 +79,16 @@ it("reads only the id, the creation date, the account name and the check state",
   const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn() };
   await adminWithdrawalQueue({}, res, jest.fn());
   const args = prismaMock.seller_payout_methods.findMany.mock.calls.at(-1)[0];
-  // The four facts the queue needs about a destination, and nothing that opens a value: the
-  // name on the account is what the admin compares the seller's identity against, the check
-  // state is whether that has been done, and the identifier itself is never selected.
+  // The facts the queue needs about a destination, and nothing that opens a value: the name on the
+  // account is what the admin compares the seller's identity against, the check state is whether that
+  // has been done, and the identifier itself is never selected. `payableAfter` is the hold's date - a
+  // request on a destination that is still cooling cannot be committed, so an operator looking at a
+  // queue that is not moving needs to see that it is the destination and when it opens.
   expect(args.select).toEqual({
     id: true,
     createdAt: true,
     holderName: true,
     verifiedStatus: true,
+    payableAfter: true,
   });
 });

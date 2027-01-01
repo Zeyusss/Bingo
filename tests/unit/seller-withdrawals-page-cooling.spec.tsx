@@ -105,7 +105,7 @@ it("marks a destination that is still cooling, in the option and above the field
   expect(option.textContent).not.toMatch(/hours?/);
 
   // And the field states the rule and the instant, neither of which repeats the option.
-  const wait = screen.getByText(/cannot be paid on the same day it is added/);
+  const wait = screen.getByText(/cannot be paid out yet/);
   expect(wait.textContent).toMatch(/It opens on \d{1,2} \w+ \d{4} at \d{2}:\d{2}/);
 
   // Nothing can be asked for on it, so the button is not offered as a way forward - even with
@@ -130,7 +130,7 @@ it("prints the cooling sentence and its opening hour while withdrawals are close
 
   await waitFor(() => expect(screen.getByRole("option", { name: /4321/ })).toBeTruthy());
   // The cooling sentence is the one the panel used to hide, and the hour it opens with it.
-  const wait = await screen.findByText(/cannot be paid on the same day it is added/);
+  const wait = await screen.findByText(/cannot be paid out yet/);
   expect(wait.textContent).toMatch(/It opens on \d{1,2} \w+ \d{4} at \d{2}:\d{2}/);
   // The option still carries the identity only: the fix is not the suffix coming back.
   const option = screen.getByRole("option", { name: /4321/ });
@@ -156,7 +156,7 @@ it("says a destination is not checked yet even while withdrawals are closed", as
   expect(screen.getByText(/Nothing yet/)).toBeTruthy();
   // Nothing is cooling here, so the sentence above is the only state line and this case cannot
   // pass on the cooling line's behalf.
-  expect(screen.queryByText(/cannot be paid on the same day it is added/)).toBeNull();
+  expect(screen.queryByText(/cannot be paid out yet/)).toBeNull();
   // The option still carries the identity only: the fix is not the suffix coming back.
   const option = screen.getByRole("option", { name: /4321/ });
   expect(option.textContent).not.toMatch(/not checked/);

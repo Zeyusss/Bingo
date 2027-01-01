@@ -297,6 +297,15 @@ model site_config {
   trustEstablishedMaxCaseRateBps     Int?
   trustEstablishedMinAccountAgeDays  Int?
   trustReleaseBufferDays             Int?
+  // How long a new or changed payout destination waits before it can be paid, in hours.
+  //
+  // Null means nobody has set it and the starting value in the module answers (24). This is the
+  // destination-swap defence: a takeover is only worth doing if the money moves before the seller
+  // notices, so the one number that decides how much time the seller has is a setting rather than a
+  // constant - a marketplace that finds 24 hours thin (Etsy holds five days) moves it without a
+  // deploy. A value outside its band, or a zero, answers the starting value: a hold of zero is not a
+  // shorter hold, it is the absence of the defence.
+  payoutDestinationHoldHours         Int?
 }
 
 // Where a sweep that has to read "everything since last time" keeps its place.

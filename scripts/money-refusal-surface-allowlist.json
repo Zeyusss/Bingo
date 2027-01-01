@@ -1,5 +1,9 @@
 {
   "entries": {
+    "apps/admin-service/src/controllers/admin/payout-destination-release.ts::(top level)::phrase": {
+      "count": 1,
+      "reason": "admin console, server side, and one sentence rather than two copies of it: the constant ALREADY_OPEN_MESSAGE is the answer to an operator pressing release on a payout destination that was already open. It is a 200 with released:false rather than a refusal of a write, and it has to say that nothing was recorded - otherwise the operator presses again, or goes looking for a change that was never made. It cannot go through the seller copy module: those sentences are written for a seller who has never seen a destination or a request, and this reader is the operator who read the id on their own screen a moment ago."
+    },
     "apps/admin-ui/src/app/dashboard/reconciliation/page.tsx::clear::phrase": {
       "count": 1,
       "reason": "admin console: the reader is an operator who does see the request, the case and the provider, so the sentence may name them"

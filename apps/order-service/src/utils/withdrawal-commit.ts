@@ -4,6 +4,7 @@ import { COUNTED_TOWARD_CAPS } from "@packages/utils/seller-withdrawal";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { rowAmountMinor } from "@packages/utils/seller-ledger";
 import { pendingRequestRowsFor } from "./withdrawal-request-rows";
+import { coolingSentence } from "@packages/utils/seller-payout-destinations";
 
 // Where a withdrawal request stops being a decision and becomes a commitment.
 //
@@ -112,7 +113,11 @@ export type WithdrawalCommitOutcome =
   | { ok: false; reason: "busy"; attempts: number }
   // The key collided with a row that is not this shop's. Nothing of this shop's was
   // written, so the caller must refuse rather than report a replay.
-  | { ok: false; reason: "key-conflict"; attempts: number };
+  | { ok: false; reason: "key-conflict"; attempts: number }
+  // The destination the row names is not open: still inside its hold, archived since the decision
+  // read it, or gone. The message is the same sentence the decision and the screen use, composed
+  // once, so a copy edit cannot make the refusal and the page disagree.
+  | { ok: false; reason: "destination-closed"; message: string; attempts: number };
 
 /**
  * A seam for the one case that has to prove the serialization point, and for nothing else.
@@ -199,6 +204,50 @@ const commitWithRetries = async (
         // after this snapshot changed the hold row, so the bump below cannot succeed, and
         // a bump that succeeds proves no other request committed since this read.
         const pendingMinor = await pendingMinorFor(tx, shopId);
+
+        // The destination, read inside this transaction and refused here as well as in the
+        // decision. The decision is the sentence the seller reads; this is the guarantee, because a
+        // check the caller performs is a check a second caller can skip - and the destination-swap
+        // defence is worth nothing if the one path that writes the row does not make it.
+        //
+        // It is read inside the snapshot on purpose: a destination archived or replaced between the
+        // decision and this write is refused here, and the refusal is the same one the decision
+        // gives rather than a second wording.
+        const destination = await tx.seller_payout_methods.findFirst({
+          where: { id: String(data.methodId), shopId },
+          select: { payableAfter: true, archivedAt: true },
+        });
+        if (!destination) {
+          return {
+            ok: false as const,
+            reason: "destination-closed" as const,
+            message:
+              "That payout destination is no longer available. Nothing was sent. Choose another destination.",
+            attempts: attempt,
+          };
+        }
+        if ((destination as any).archivedAt) {
+          return {
+            ok: false as const,
+            reason: "destination-closed" as const,
+            message:
+              "That payout destination was removed. Nothing was sent. Choose another destination.",
+            attempts: attempt,
+          };
+        }
+        const cooling = coolingSentence({
+          payableAfter: (destination as any).payableAfter ?? null,
+          now: new Date(),
+        });
+        if (cooling) {
+          return {
+            ok: false as const,
+            reason: "destination-closed" as const,
+            message: cooling,
+            attempts: attempt,
+          };
+        }
+
         if (hooks.afterPendingRead) await hooks.afterPendingRead();
 
         const bumped = await tx.withdrawal_holds.updateMany({

@@ -125,10 +125,12 @@ it("mounts the write limiter after authorization on every real write registratio
   // verification repair is the 37th, the withdrawal minimum is the 38th, and the withdrawals switch
   // is the 39th - the third of the platform's own money settings, with the same fresh session,
   // CSRF, recent factor and limiter in its chain. The trust ladder's four numbers are the 40th and
-  // one seller's own release hold is the 41st, both money settings on the same chain.
+  // one seller's own release hold is the 41st, both money settings on the same chain. Clearing one
+  // payout destination's hold is the 42nd: a date write that shortens the window the destination-swap
+  // defence exists for, so it carries the same chain.
   // The loop below is what checks each one, not this number: the number is a canary that a route
   // was added, and it is bumped with the route rather than discovered by a red main.
-  expect(writes.length).toBe(41);
+  expect(writes.length).toBe(42);
   for (const route of writes) {
     expect(route).toContain("adminWriteLimiter");
     const roleAt = Math.max(route.indexOf("isAdmin,"), route.indexOf("hasUserAccount,"));

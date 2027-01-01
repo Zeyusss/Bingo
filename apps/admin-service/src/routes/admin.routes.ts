@@ -74,6 +74,7 @@ import {
   getTrustLadder,
   updateTrustLadder,
   updateSellerReleaseDelay,
+  releasePayoutDestinationHold,
   updateWithdrawalsOpen,
 } from "../controllers/admin";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
@@ -369,6 +370,19 @@ router.patch(
 // One seller's own hold, on the seller's row. It is a condition on when that shop's money becomes
 // available, not a second door: the withdrawals switch and the ceiling still decide whether money
 // may leave at all. Same guards as the ladder above, for the same reason.
+// Clearing one destination's hold. A date write on one row, not a switch: the withdrawals switch
+// and the cap still decide whether money may leave and how much, so this cannot open a door - it
+// moves the day one destination opens. Fresh session, CSRF, the write limiter and a factor in the
+// last fifteen minutes, because it shortens the window the destination-swap defence exists for.
+router.post(
+  "/payout-destinations/:methodId/release",
+  isAuthenticatedFresh,
+  isAdmin,
+  adminCsrf,
+  adminWriteLimiter,
+  requireRecentAdminMfa,
+  releasePayoutDestinationHold,
+);
 router.patch(
   "/sellers/:sellerId/release-delay",
   isAuthenticatedFresh,

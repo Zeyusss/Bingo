@@ -57,6 +57,7 @@ export const attachDestinationFacts = (
     createdAt?: Date | string | null;
     holderName?: string | null;
     verifiedStatus?: string | null;
+    payableAfter?: Date | string | null;
   }>,
 ): Array<Record<string, any>> => {
   const byId = new Map(methods.map((row) => [String(row.id), row]));
@@ -69,6 +70,10 @@ export const attachDestinationFacts = (
       destinationAddedAt: method?.createdAt ?? null,
       holderName: method?.holderName ?? null,
       destinationVerifiedStatus: method?.verifiedStatus ?? null,
+      // When the destination opens, or null when it has no hold at all (a row written before the
+      // hold existed). Null is not "open now": the screen says nothing rather than inventing a date,
+      // and the request route answers that question itself with the composer the seller reads.
+      destinationOpensAt: method?.payableAfter ?? null,
     };
   });
 };

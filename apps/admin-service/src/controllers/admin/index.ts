@@ -11,6 +11,7 @@ export { getWithdrawalMinimum, updateWithdrawalMinimum } from "./withdrawal-mini
 export { getWithdrawalsOpen, updateWithdrawalsOpen } from "./withdrawals-open";
 export { getTrustLadder, updateTrustLadder } from "./trust-ladder";
 export { updateSellerReleaseDelay } from "./seller-release-delay";
+export { releasePayoutDestinationHold } from "./payout-destination-release";
 export { getAllAdmins } from "./admins";
 export { addNewAdmin } from "./admins";
 export { promoteSellerToAdmin } from "./admins";

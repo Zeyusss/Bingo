@@ -40,7 +40,11 @@ export type AdminAuditAction =
   | "settings.trust_ladder"
   // One seller's own release hold. It is a wait rather than a switch, and it still needs a name on it:
   // it changes when that shop's money can leave.
-  | "seller.release_delay";
+  | "seller.release_delay"
+  // One payout destination's hold, cleared by a person. A date write on one row, audited with the
+  // date it replaced - the only way a legitimate seller who changed their wallet gets unblocked
+  // before the hold runs out, and the row is what keeps it attributable.
+  | "seller.payout_destination_release";
 
 export type AdminAuditTarget = {
   type: "user" | "seller" | "admin" | "verification" | "review" | "chat" | "settings";

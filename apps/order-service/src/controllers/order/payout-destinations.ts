@@ -7,8 +7,10 @@ import {
   lastFourOf,
 } from "@packages/libs/crypto/payout-field-crypto";
 import {
-  DESTINATION_COOLING_MINUTES,
+  PAYOUT_DESTINATION_HOLD_HOURS,
   canonicalIdentifierOf,
+  coolingMinutesOf,
+  destinationHoldHoursOf,
   destinationAuditEntry,
   destinationCapabilities,
   destinationCapability,
@@ -22,6 +24,29 @@ import { logger } from "./shared";
 import { writePayoutDestination } from "../../utils/payout-default-guard";
 import { capsCommittedFor, remainingCapsOf } from "../../utils/withdrawal-caps";
 import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
+
+/**
+ * The hold in force, from the admin setting with the starting value for anything unreadable.
+ *
+ * Read at the moment a destination is created, which is the only moment it matters: the date is
+ * written onto the row, so a later change to the setting does not move a hold that is already
+ * running - the same rule the release ladder's written date follows. A read that fails answers the
+ * starting value rather than no hold, because a hold nobody could read is not evidence that a
+ * takeover is safe.
+ */
+const destinationHoldHoursNow = async (): Promise<number> => {
+  try {
+    const config = await prisma.site_config.findFirst({
+      select: { payoutDestinationHoldHours: true },
+    });
+    return destinationHoldHoursOf(config?.payoutDestinationHoldHours);
+  } catch (error: any) {
+    logger.error(
+      `Could not read the payout destination hold, so its starting value is in force: ${error?.message || error}`,
+    );
+    return PAYOUT_DESTINATION_HOLD_HOURS;
+  }
+};
 
 // A seller's payout destinations: where their money can be sent.
 //
@@ -71,6 +96,9 @@ export const listPayoutDestinations = async (req: any, res: Response, next: any)
     // same wallet, which is the same dead end in a rarer disguise. Two sums on each of the few
     // rows a seller has, and only the figures leave here - the hash stays in the database.
     const now = new Date();
+    // The hold the screen states, read from the setting rather than from the constant: a screen
+    // promising a day while the platform holds three would describe someone else's rule.
+    const holdHours = await destinationHoldHoursNow();
     const destinations = await Promise.all(
       live.map(async (row: any) => {
         const committed = row.identifierHash
@@ -102,7 +130,7 @@ export const listPayoutDestinations = async (req: any, res: Response, next: any)
         payable: entry.payable,
         reason: entry.reason,
       })),
-      coolingMinutes: DESTINATION_COOLING_MINUTES,
+      coolingMinutes: coolingMinutesOf(holdHours),
     });
   } catch (error) {
     return next(error);
@@ -153,8 +181,11 @@ export const createPayoutDestination = async (req: any, res: Response, next: any
     }
 
     // The cooling period starts now, for every type: a new identifier is the thing a
-    // takeover changes, so it is never payable in the same minute it appears.
-    const payableAfter = new Date(Date.now() + DESTINATION_COOLING_MINUTES * 60 * 1000);
+    // takeover changes, so it is never payable in the same minute it appears. How long it runs is
+    // the admin setting, read here and written onto the row - so a destination added under one hold
+    // keeps it when the setting moves, and the seller's notification states the same number.
+    const holdHours = await destinationHoldHoursNow();
+    const payableAfter = new Date(Date.now() + coolingMinutesOf(holdHours) * 60 * 1000);
 
     // One write, with the shop's default flag settled: the guard row inside
     // writePayoutDestination is what makes two concurrent creates that both ask to be the
@@ -214,7 +245,7 @@ export const createPayoutDestination = async (req: any, res: Response, next: any
       await prisma.notifications.create({
         data: {
           title: "Payout destination added",
-          message: `A payout destination was added to your shop: ${capability.name} ${masked}. It can be paid in 24 hours. If this was not you, change your password and contact support.`,
+          message: `A payout destination was added to your shop: ${capability.name} ${masked}. It can be paid in ${holdHours} hour${holdHours === 1 ? "" : "s"}. If this was not you, change your password and contact support.`,
           creatorId: String(req.seller.id),
           receiverId: String(req.seller.id),
           redirect_link: "/seller/wallet",

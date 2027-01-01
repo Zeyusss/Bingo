@@ -484,6 +484,12 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       if (committed.reason === "busy") {
         return sendApiError(res, 409, MONEY_REFUSALS.withdrawalInProgress);
       }
+      if (committed.reason === "destination-closed") {
+        // The same sentence the decision composes, handed back unchanged: the commit refused because
+        // the destination stopped being open between the read and the write, and the seller needs the
+        // rule and the instant it opens, not a second wording of them.
+        return sendApiError(res, 409, committed.message);
+      }
       const headroom = Math.max(0, headroomCapMinor - committed.pendingMinor);
       return sendApiError(res, 409, `You can request up to ${formatEgp(headroom / 100)} right now.`);
     }
@@ -648,7 +654,16 @@ export const adminWithdrawalQueue = async (req: any, res: Response, next: any) =
         // admin compares against the seller's identity documents before the account check can
         // be recorded; verifiedStatus is whether that has been done. Neither opens a value:
         // the identifier itself is not selected here and never leaves the database.
-        select: { id: true, createdAt: true, holderName: true, verifiedStatus: true },
+        select: {
+          id: true,
+          createdAt: true,
+          holderName: true,
+          verifiedStatus: true,
+          // When this destination opens. A request on a destination still inside its hold cannot
+          // be committed, so an operator looking at a queue that is not moving needs the date
+          // beside the row rather than a support ticket asking why.
+          payableAfter: true,
+        },
       }),
     ]);
     // What each shop holds, read once per distinct shop on the page rather than once per row,

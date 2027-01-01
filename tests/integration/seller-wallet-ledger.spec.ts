@@ -879,12 +879,16 @@ describe("two withdrawal requests at once", () => {
     const capMinor = (await walletFor(fresh.shopId)).availableMinor;
     expect(capMinor).toBe(10000);
 
+    // The destination the commit re-reads inside its transaction. This case is about the hold document
+    // and the balance check, not about a destination's cooling window, so this one opened an hour ago.
+    const methodId = await payoutMethodFor(fresh);
+
     const request = (idempotencyKey: string) => ({
       shopId: fresh.shopId,
       sellerId: fresh.sellerId,
       amountMinor: 10000,
       currency: "EGP",
-      methodId: hexId(),
+      methodId,
       methodType: "vodafone",
       methodIdentifierHash: "hash_race",
       methodMasked: "•••• 5678",
@@ -942,6 +946,10 @@ describe("a burst of withdrawal requests with room for all of them", () => {
     // left is the hold document plus the retry backoff. This case is one process, so it
     // cannot say anything about that.
     const fresh = await makeShop();
+
+    // The destination the commit re-reads inside its transaction. This case is about the commit and
+    // the cap, not about a destination's cooling window, so this one opened an hour ago.
+    const methodId = await payoutMethodFor(fresh);
     const orderId = await makeOrder({
       shopId: fresh.shopId,
       total: 1000,
@@ -959,7 +967,7 @@ describe("a burst of withdrawal requests with room for all of them", () => {
       sellerId: fresh.sellerId,
       amountMinor: 10000,
       currency: "EGP",
-      methodId: hexId(),
+      methodId,
       methodType: "vodafone",
       methodIdentifierHash: "hash_burst",
       methodMasked: "•••• 5678",
@@ -998,6 +1006,10 @@ describe("twenty forced contenders at one shop", () => {
     // twenty rather than the money invariant alone. The invariant is asserted too - the
     // committed total must never pass the cap.
     const fresh = await makeShop();
+
+    // The destination the commit re-reads inside its transaction. This case is about the commit and
+    // the cap, not about a destination's cooling window, so this one opened an hour ago.
+    const methodId = await payoutMethodFor(fresh);
     const orderId = await makeOrder({
       shopId: fresh.shopId,
       total: 2000,
@@ -1016,7 +1028,7 @@ describe("twenty forced contenders at one shop", () => {
       sellerId: fresh.sellerId,
       amountMinor: 10000,
       currency: "EGP",
-      methodId: hexId(),
+      methodId,
       methodType: "vodafone",
       methodIdentifierHash: "hash_storm",
       methodMasked: "•••• 5678",
@@ -1079,6 +1091,10 @@ describe("two withdrawal requests that read before either writes", () => {
     // write collides with the winner's committed version, Mongo aborts it, and the retry
     // re-reads and refuses. Remove the bump and this case writes two rows every run.
     const fresh = await makeShop();
+
+    // The destination the commit re-reads inside its transaction. This case is about the commit and
+    // the cap, not about a destination's cooling window, so this one opened an hour ago.
+    const methodId = await payoutMethodFor(fresh);
     const orderId = await makeOrder({
       shopId: fresh.shopId,
       total: 100,
@@ -1096,7 +1112,7 @@ describe("two withdrawal requests that read before either writes", () => {
       sellerId: fresh.sellerId,
       amountMinor: 10000,
       currency: "EGP",
-      methodId: hexId(),
+      methodId,
       methodType: "vodafone",
       methodIdentifierHash: "hash_overlap",
       methodMasked: "•••• 5678",

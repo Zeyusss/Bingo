@@ -222,6 +222,11 @@ describe("the commit that enforces the cap", () => {
       conflict: options.conflictOnce === true,
     };
     const tx = {
+      // The commit re-reads the destination inside its own transaction and refuses a cooling or
+      // retired one. These cases are about the cap, so the destination is open and archived-free.
+      seller_payout_methods: {
+        findFirst: jest.fn(async () => ({ payableAfter: null, archivedAt: null })),
+      },
       withdrawal_holds: {
         updateMany: jest.fn(async () => {
           if (state.conflict) {
@@ -595,7 +600,7 @@ describe("what is refused, in the order it is refused", () => {
     expect(refusal).toMatchObject({ status: 409 });
     // The rule from the shared helper plus the instant it opens: the refusal is the last thing
     // a seller reads after pressing the button, so it says when as well as why not.
-    expect(refusal?.message).toContain("cannot be paid on the same day it is added");
+    expect(refusal?.message).toContain("cannot be paid out yet");
     expect(refusal?.message).toMatch(/It opens on \d{1,2} \w+ \d{4} at \d{2}:\d{2}/);
   });
 

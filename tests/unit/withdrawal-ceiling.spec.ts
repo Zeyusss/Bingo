@@ -196,7 +196,7 @@ describe("withdrawalCeiling", () => {
     // The rule and the opening instant, not "cannot be paid yet" on its own - and not the
     // duration either, which is the option's line to say so the card does not state one fact
     // three times.
-    expect(ceiling.sentence).toContain("cannot be paid on the same day it is added");
+    expect(ceiling.sentence).toContain("cannot be paid out yet");
     expect(ceiling.sentence).toContain("11 December 2026 at 09:00");
     expect(ceiling.sentence).not.toContain("23 hours");
   });

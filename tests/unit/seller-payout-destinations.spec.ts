@@ -483,16 +483,34 @@ describe("the cooling period on a new or changed identifier", () => {
     // coolingOpensLabel's, and the sentence that used to carry all three is where the card
     // ended up saying one fact three times with the first of them clipped by the select.
     expect(coolingRefusal({ payableAfter: new Date("2026-12-09T10:00:00Z"), now })).toBe(
-      "A new payout method cannot be paid on the same day it is added.",
+      "This payout method cannot be paid out yet.",
     );
     expect(coolingRefusal({ payableAfter: new Date("2026-12-08T11:00:00Z"), now })).toBe(
-      "A new payout method cannot be paid on the same day it is added.",
+      "This payout method cannot be paid out yet.",
     );
     // The short form the option carries, and the singular it needs when an hour is all that is left.
     expect(coolingOpensIn({ payableAfter: new Date("2026-12-09T10:00:00Z"), now })).toBe("24 hours");
     expect(coolingOpensIn({ payableAfter: new Date("2026-12-08T11:00:00Z"), now })).toBe("1 hour");
     expect(coolingOpensIn({ payableAfter: new Date("2026-12-08T09:59:00Z"), now })).toBeNull();
     expect(coolingOpensIn({ payableAfter: null, now })).toBeNull();
+  });
+
+  it("says the same true thing at both ends of the band the setting allows", () => {
+    // The wait is a setting, banded one hour to thirty days. A sentence that named a day was false at
+    // the short end - a destination added at 10:00 and opening at 11:00 can be paid the same day - and
+    // understated the long end by a month. So the rule is a hold, and the instant it opens is the
+    // sentence's own second half: true at one hour, true at seven hundred and twenty.
+    const oneHour = coolingSentence({ payableAfter: new Date("2026-12-08T11:00:00Z"), now });
+    expect(oneHour).toBe(
+      "This payout method cannot be paid out yet. It opens on 8 December 2026 at 13:00.",
+    );
+    const thirtyDays = coolingSentence({ payableAfter: new Date("2027-01-07T10:00:00Z"), now });
+    expect(thirtyDays).toBe(
+      "This payout method cannot be paid out yet. It opens on 7 January 2027 at 12:00.",
+    );
+    // And neither of them claims a duration, which is the option's line to say.
+    expect(oneHour).not.toContain("same day");
+    expect(thirtyDays).not.toContain("24 hours");
   });
 
   it("refuses an unparseable payableAfter with a sentence instead of crashing on it", () => {
