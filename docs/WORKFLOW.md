@@ -260,6 +260,26 @@ both once the run's own endpoint has had a minute to catch up, and if they still
 the report with both readings and the times. The failure this prevents is not "the API lies" - it is
 a lane reporting a state while holding the second source in its hand.
 
+### When a required check will not clear
+
+Branch protection reads the **highest run id** for a check's context, not the newest success. A push
+that creates two `verdict` runs - two events at once, which `pull_request: [opened, synchronize,
+reopened, edited]` allows - leaves two check-runs on the head, and if the higher id failed, the
+required check stays failing however many times the successful one is re-run.
+
+On 2026-12-31 the hand hit this three times: `Repository rule violations found - Required status
+check "verdict" is failing` on a head whose verdict check-run read success. Re-running the successful
+run changed nothing; re-running the **failing** run id - the higher of the two the same push created,
+53193419454 against 53193419144 - cleared it and the merge went through first time.
+
+So: list the runs for the head, and if one workflow has two runs created at the same second, re-run
+the one that FAILED. Re-running the one that passed adds a third run id below the failing one and
+changes nothing that protection reads.
+
+`pr-verdict.yml` now stops the double creation instead of leaving it to be learned: it carries the
+same concurrency group `ci.yml` does, so a push to a pull leaves one live verdict run and the older
+of two is cancelled rather than left failing.
+
 ### A piped exit code is not a gate result
 
 `node scripts/x.js --strict 2>&1 | tail -3; echo $?` prints `tail`'s status, so a red run reads as
