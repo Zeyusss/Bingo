@@ -49,6 +49,23 @@ describe("the two lists the cron page is built from, read against a redis that f
     expect(sources.readError).not.toContain("the job registry could not be read");
   });
 
+  it("names a service whose published field did not parse, and keeps that apart from a failed read", async () => {
+    // Row 01MB1PS5RC5: `catch { continue; }` skipped the service and the read still answered
+    // readFailed: false, so a corrupt field produced a shorter fleet reported as complete. The
+    // name travels in `unparsed` rather than in `readError`: a route that merged the two told a
+    // caller the list could not be read while holding the rows it had read.
+    hgetall.mockResolvedValue({
+      "order-service": "{not json",
+      "payment-service": JSON.stringify([{ name: "case_sweep", expression: "*/5 * * * *" }]),
+    });
+
+    const sources = await readCronJobSources();
+
+    expect(sources.unparsed).toEqual(["order-service"]);
+    expect(sources.readError).toBeNull();
+    expect(sources.registry.map((entry) => entry.id)).toEqual(["case_sweep"]);
+  });
+
   it("answers no failure when both lists are readable, so the flag means what it says", async () => {
     const sources = await readCronJobSources();
 

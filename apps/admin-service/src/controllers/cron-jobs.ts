@@ -262,7 +262,11 @@ const getJobStatus = async (
 // is deliberate - a job whose service stopped registering it must stay visible,
 // marked as not currently registered, or a deleted job and a broken job look the
 // same: absent.
-const buildCronJobs = async (): Promise<{ jobs: CronJobRow[]; readError: string | null }> => {
+const buildCronJobs = async (): Promise<{
+  jobs: CronJobRow[];
+  readError: string | null;
+  unparsed: string[];
+}> => {
   // Both reads in one call, with the failure kept. `[]` from either one used to
   // reach the page as an empty fleet, so a full outage rendered "No cron jobs
   // found" (row 2104). The rows are still built from whatever was readable.
@@ -357,7 +361,9 @@ const buildCronJobs = async (): Promise<{ jobs: CronJobRow[]; readError: string 
         };
       }),
   );
-  return { jobs, readError: sources.readError };
+  // `?? []` because a caller's double (and any caller built against the older shape) may not carry
+  // the field, and an undefined list would throw on `.length` inside the details route.
+  return { jobs, readError: sources.readError, unparsed: sources.unparsed ?? [] };
 };
 
 // The most recent run across every spelling of one job, so a job that recorded
@@ -400,6 +406,7 @@ export const getAllCronJobs = async (req: Request, res: Response) => {
 
     const built = await buildCronJobs();
     const readError = built.readError;
+    const unparsed = built.unparsed;
     let filteredJobs = built.jobs;
 
     // Apply search filter
@@ -501,6 +508,10 @@ export const getAllCronJobs = async (req: Request, res: Response) => {
         // a string means at least one was not, and the page says so instead of
         // rendering the rows it did get as the whole fleet (row 2104).
         readError,
+        // Services whose registry entry did not parse. This is not `readError`: the read worked and
+        // one service's payload did not, so these are rows that are missing from a list that is
+        // otherwise complete, and saying "the list could not be read" about it was wrong.
+        unparsed,
       },
     });
   } catch (error: any) {
@@ -517,13 +528,32 @@ export const getCronJobDetails = async (req: Request, res: Response) => {
   try {
     const jobId = pathParam(req, "jobId");
 
-    const { jobs } = await buildCronJobs();
+    const { jobs, readError, unparsed } = await buildCronJobs();
     const job =
       jobs.find((entry) => entry.id === jobId) ??
       // A row links by the id its runs are recorded under, but a bookmarked link
       // may carry the registry's spelling of the same job (row 499).
       jobs.find((entry) => canonicalJobId(entry.id) === canonicalJobId(jobId));
     if (!job) {
+      // A job missing from a list that was read is not found. A job missing from a list that could
+      // not be read is a job this request never looked up, and answering "not found" about it is a
+      // claim the read does not support (row 01MB1MX95R). The two are told apart, and a service
+      // whose registry entry did not parse is a third thing again: the list was read and that
+      // service's jobs are not in it, so the operator is sent to the service, not to the registry.
+      if (readError) {
+        return res.status(503).json({
+          success: false,
+          message: "The job list could not be read, so this job could not be looked up",
+          readError,
+        });
+      }
+      if (unparsed.length) {
+        return res.status(503).json({
+          success: false,
+          message: `The job list was read, but the registry entry for ${unparsed.join(", ")} could not be parsed, so this job could not be looked up`,
+          unparsed,
+        });
+      }
       return res.status(404).json({
         success: false,
         message: "Cron job not found",

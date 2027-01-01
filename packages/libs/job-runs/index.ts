@@ -604,17 +604,26 @@ export type JobRegistryRead = {
   entries: RegisteredJobEntry[];
   readFailed: boolean;
   error: string | null;
+  // Services whose published field did not parse. Kept apart from `readFailed`: the read worked and
+  // one service's payload did not, so the entries are a shorter fleet than the registry holds and
+  // the caller can say which service is missing rather than that the registry could not be read.
+  unparsed: string[];
 };
 
 export const readJobRegistry = async (): Promise<JobRegistryRead> => {
   try {
     const fields = (await redis.hgetall(REGISTRY_KEY)) ?? {};
     const out: RegisteredJobEntry[] = [];
+    const unparsed: string[] = [];
     for (const [service, raw] of Object.entries(fields)) {
       let specs: JobSpec[] = [];
       try {
         specs = JSON.parse(raw as string) as JobSpec[];
       } catch {
+        // Not a bare `continue`: a service whose field is corrupt drops every job it registers, and
+        // a list that lost a service without saying so is the false all-clear this page exists to
+        // prevent. The name goes up with the read, and it goes up as its own fact.
+        unparsed.push(service);
         continue;
       }
       for (const spec of Array.isArray(specs) ? specs : []) {
@@ -627,12 +636,13 @@ export const readJobRegistry = async (): Promise<JobRegistryRead> => {
         });
       }
     }
-    return { entries: out, readFailed: false, error: null };
+    return { entries: out, readFailed: false, error: null, unparsed };
   } catch (error) {
     return {
       entries: [],
       readFailed: true,
       error: error instanceof Error ? error.message : String(error),
+      unparsed: [],
     };
   }
 };
@@ -677,6 +687,10 @@ export type CronJobSources = {
   registry: RegisteredJobEntry[];
   recorded: string[];
   readError: string | null;
+  // Services whose published field did not parse. Deliberately NOT folded into `readError`: that
+  // field means a read failed, and this one means a read worked and one service's payload did not.
+  // A caller that merged them told a route "the list could not be read" about rows it was holding.
+  unparsed: string[];
 };
 
 export const readCronJobSources = async (): Promise<CronJobSources> => {
@@ -688,6 +702,9 @@ export const readCronJobSources = async (): Promise<CronJobSources> => {
   return {
     registry: registry.entries,
     recorded: recorded.ids,
+    // Only reads that failed. A service whose entry did not parse is reported in `unparsed`, because
+    // folding it in here made a route answer "the list could not be read" about the rows it held.
     readError: failures.length ? failures.join("; ") : null,
+    unparsed: registry.unparsed,
   };
 };
