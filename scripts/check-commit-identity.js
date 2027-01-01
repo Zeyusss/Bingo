@@ -537,6 +537,13 @@ if (ci) {
     const resolved = ciRange();
     range = resolved.range;
     console.log(`check-commit-identity: ${resolved.why}`);
+    // The printed line is for the person reading the log. The step after this one needs the value,
+    // and a value passed between steps is published rather than re-read out of a sentence: the
+    // workflow reads it as `steps.identity.outputs.range`, so a change to the wording above cannot
+    // red a pull that measured correctly.
+    if (process.env.GITHUB_OUTPUT) {
+      fs.appendFileSync(process.env.GITHUB_OUTPUT, `range=${range}\n`);
+    }
   } catch (error) {
     console.error(
       `check-commit-identity: --ci cannot resolve the range: ${String(error.message || error).trim()}\n` +

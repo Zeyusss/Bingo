@@ -137,19 +137,23 @@ jobs:
           node scripts/check-commit-identity.js --ci 2>&1 | tee /tmp/ci-logs/identity.log
 
       # The other half of the same rule, on the same range: the identity gate refuses a commit that
-      # is not the user's, and this refuses a message that credits a tool with it. The range comes
-      # from the identity run's own line rather than being resolved twice - one range, one place.
+      # is not the user's, and this refuses a message that credits a tool with it. The range is not
+      # resolved twice: the identity step publishes the one it measured as a step output, and this
+      # reads that value. The log is the fallback, and it names the line it read when it cannot lift
+      # a range - a guard that reports a parse failure as "nothing was measured" sends the next
+      # person to look at commits that were fine.
       #
       # The fields a runner cannot see - the pull-request title and body, comments, reviews and the
       # merged message - are the landing lane's call to this same script, one --field at a time.
       - name: No commit message credits a tool
+        env:
+          RANGE: ${{ steps.identity.outputs.range }}
         run: |
-          range=$(sed -n 's/.*commit(s) in \([^ ]*\) ok.*/\1/p' /tmp/ci-logs/identity.log | tail -1)
-          if [ -z "$range" ]; then
-            echo "::error::the identity step reported no range, so this measured nothing"
-            exit 2
+          if [ -n "$RANGE" ]; then
+            node scripts/check-attribution-names.js --range "$RANGE"
+          else
+            node scripts/check-attribution-names.js --identity-log /tmp/ci-logs/identity.log
           fi
-          node scripts/check-attribution-names.js --range "$range"
 
       # The body is the one part of a pull request no gate read: a stale head, a patch-id from a
       # different base or a tree that never existed passed every check above, because they are claims

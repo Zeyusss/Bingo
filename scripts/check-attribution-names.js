@@ -38,6 +38,7 @@
  *
  * Usage:
  *   node scripts/check-attribution-names.js --range <a..b>          # commits in the range
+ *   node scripts/check-attribution-names.js --identity-log <path>  # the range the identity step measured
  *   node scripts/check-attribution-names.js --field pr-body --file <path>
  *   node scripts/check-attribution-names.js --field "review 2" --text "..."
  *
@@ -49,6 +50,7 @@
 const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
+const { rangeFromIdentityLog } = require("./lib/identity-range");
 
 // The names that credit a tool wherever they appear as words. Each is a proper name for a product
 // or a model; none of them is ordinary vocabulary in this repository.
@@ -145,8 +147,34 @@ const scanField = (label, text) => {
   for (const hit of scan(text)) failures.push({ field: label, ...hit });
 };
 
-const range = option("--range");
+let range = option("--range");
 const field = option("--field");
+const identityLog = option("--identity-log");
+
+// The range normally arrives as a step output from the identity step, and this is the fallback for
+// a job that could not read it. It is lifted here rather than in a `sed` in the workflow so that a
+// log whose shape changed says so - naming the line it read - instead of reporting that nothing was
+// measured, which sends a reader to look at commits that were fine.
+if (!range && identityLog) {
+  let text;
+  try {
+    text = fs.readFileSync(identityLog, "utf8");
+  } catch (error) {
+    console.error(
+      `check-attribution-names: ${identityLog} could not be read (${String(error?.message ?? error).split("\n")[0]}), so the range the identity step measured is not available and this run has measured nothing.`,
+    );
+    process.exit(2);
+  }
+  const lifted = rangeFromIdentityLog(text);
+  if (!lifted.range) {
+    console.error(
+      `check-attribution-names: no range in ${identityLog}. The last line it holds reads "${lifted.line}", and a range is read from a line shaped "<n> commit(s) in <a>..<b> ok". ` +
+        "A refusal there means the identity step failed and this step is reading a gate that never passed; a summary in different words means this reader is out of date. Neither is a statement about the commits.",
+    );
+    process.exit(2);
+  }
+  range = lifted.range;
+}
 
 if (range) {
   // The identity half, delegated so the wording lives in one place.

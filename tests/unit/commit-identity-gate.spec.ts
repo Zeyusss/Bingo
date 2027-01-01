@@ -237,6 +237,48 @@ describe("the identity gate in the pipeline", () => {
     expect(block).toContain("set -o pipefail");
   });
 
+  it("hands the range to the next step as a value, not a sentence to re-parse", () => {
+    // The interface between the two steps, pinned. The identity step publishes the range it
+    // measured and the step that needs it reads the output; a `sed` over the log is the fallback
+    // and not the path a green run takes, because the wording of a line written for a person is
+    // not a contract and a change to it must not red a pull that measured correctly.
+    const block = jobBlock(workflow, "identity");
+    expect(block).toContain("steps.identity.outputs.range");
+    expect(block).toContain("--identity-log /tmp/ci-logs/identity.log");
+    expect(block).not.toMatch(/sed -n /);
+  });
+
+  it("lifts the range from the summary the identity step prints", () => {
+    const { rangeFromIdentityLog } = require("../../scripts/lib/identity-range");
+    const range = `${"a".repeat(40)}..${"b".repeat(40)}`;
+    const lifted = rangeFromIdentityLog(
+      `check-commit-identity: 1 commit(s) in ${range} ok, counted against aaaaaaaa`,
+    );
+    expect(lifted.range).toBe(range);
+  });
+
+  it("refuses a log whose last line is a refusal, naming the line it read", () => {
+    // The reachable case, and the one the old reader got wrong in the worst direction: the identity
+    // step exits 1, so the log holds a refusal and no summary, and the step after it reported "the
+    // identity step reported no range, so this measured nothing" over a log that said exactly what
+    // failed. A parse failure must not be reported in the voice of a measurement failure.
+    const { rangeFromIdentityLog } = require("../../scripts/lib/identity-range");
+    const range = `${"a".repeat(40)}..${"b".repeat(40)}`;
+    const refused = `check-commit-identity: 1 of 1 commit(s) in ${range} refused, counted against aaaaaaaa`;
+    expect(rangeFromIdentityLog(refused).range).toBe("");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "identity-range-"));
+    const log = path.join(dir, "identity.log");
+    fs.writeFileSync(log, `${refused}\n`);
+    const result = spawnSync(process.execPath, [path.join(ROOT, "scripts/check-attribution-names.js"), "--identity-log", log], {
+      encoding: "utf8",
+      env: env(),
+    });
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("no range in");
+    expect(result.stderr).toContain("refused, counted against");
+    expect(result.stderr).not.toContain("measured nothing");
+  });
+
   it("names the refusal on the run page when it fails", () => {
     // Not the proof: only a real run shows GitHub rendering an annotation, and that is the
     // branch run this change asks for. This is the pin that stops a later edit dropping the tee
