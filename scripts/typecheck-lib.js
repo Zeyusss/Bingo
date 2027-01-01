@@ -51,6 +51,15 @@ const PACKAGE_PROJECTS = [
     config: "packages/libs/tsconfig.json",
     source: "/packages/libs/message-read.ts",
   },
+  // The .mjs files under scripts/ that checkJs covers. CI runs it as its own step, so the local
+  // gate has to run it too: a step CI runs and this plan does not is the hole the parity spec
+  // exists for. The source path is the same assertion as the three above - a project that compiles
+  // no file exits 0 and looks clean.
+  {
+    name: "scripts/checkjs",
+    config: "tsconfig.checkjs.json",
+    source: "/scripts/checkjs-coverage.mjs",
+  },
 ];
 
 // Every assertion CI makes on a --listFiles listing, in the order it makes them.
