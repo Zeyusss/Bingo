@@ -18,6 +18,12 @@
 // registration exists - the route-guard checker is the only reader that fails closed on a shape it
 // cannot follow, and its own blind spots are two open rows.
 //
+// That gap is closed beside this file, not here: `seller-write-limiter-boots-the-router.spec.ts` boots
+// the shipped router and drives every state-changing registration it holds to its ceiling, so a route
+// registered in any shape is refused or named there. The two halves below stay, because they catch what
+// the other misses - reordering the real file reds only the order case, reordering the driven chain reds
+// only the CSRF-cost case - and the new file replaces neither of them.
+//
 // The last one is the reason this file exists rather than a source-text assertion. The limiter's
 // key is the account, so a request that fails CSRF after the limiter has counted would let anyone
 // who can make a browser fire a forged request in a seller's name spend that seller's allowance.
