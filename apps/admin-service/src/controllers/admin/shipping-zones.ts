@@ -69,7 +69,18 @@ export const getShippingZoneAudit = async (
       success: true,
       // What refuses a buyer right now, and the number the dashboard shows without being asked.
       unpricedZoneCount: priced.length,
-      unpricedZones: priced.map((zone) => ({ key: zone.key, name: zone.name })),
+      // How many zone rows exist at all. Zero is its own state - nothing has been created yet, and
+      // the card's "create the rows" control belongs to it - so it is counted here rather than
+      // inferred from the two lists: an empty table has no unpriced zone AND every governorate
+      // unzoned, which is exactly what a finished table with one hole looks like from below.
+      zoneCount: zones.length,
+      // The price travels with the row even when it is null. A row that carried no price field at
+      // all read as priced on the screen, because `undefined === null` is false, and printed NaN.
+      unpricedZones: priced.map((zone) => ({
+        key: zone.key,
+        name: zone.name,
+        priceMinor: zone.priceMinor ?? null,
+      })),
       // The structural faults in words, and the list a screen renders as holes.
       problems,
       unzonedGovernorates: unzoned,

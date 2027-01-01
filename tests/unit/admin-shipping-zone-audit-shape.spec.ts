@@ -12,6 +12,11 @@
 // either reading - without this file going red. The empty zone in the fixture is there because it is
 // the state the old computation mistook for ambiguity: it prices nothing, and the governorates it
 // leaves out are reported where they belong, as unzoned.
+//
+// The second thing this file holds is the shape the card needs to tell its states apart: how many
+// zone rows exist at all, and the price of a row that has none. Both were missing, and the screen
+// paid for it - with no rows it printed "every zone has a price" above 27 unzoned governorates, and
+// after seeding every row read "NaN EGP" because an unpriced row carried no price field at all.
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -65,6 +70,39 @@ describe("the shipping zone audit", () => {
     // readings disagreed about, and nothing rendered it: it cannot come back, either way.
     expect(payload).not.toHaveProperty("ambiguousGovernorates");
     expect(Object.keys(payload)).not.toContain("ambiguousGovernorates");
+  });
+
+  it("counts the zone rows, so the screen can tell an empty table from a finished one", async () => {
+    // Zero rows is its own state: nothing has been created yet. It has no unpriced zone AND every
+    // governorate unzoned, which is also what a finished table with holes looks like from the two
+    // lists alone - so the count is what separates them.
+    db.shipping_zones.findMany.mockResolvedValue([]);
+    const empty = await readAudit();
+    expect(empty.zoneCount).toBe(0);
+    expect(empty.unpricedZones).toEqual([]);
+    expect(empty.unzonedGovernorates.length).toBe(SHIPPING_GOVERNORATES.length);
+
+    db.shipping_zones.findMany.mockResolvedValue([
+      { key: "greater-cairo", name: "Greater Cairo", governorateIds: [SHIPPING_GOVERNORATES[0].id], priceMinor: 7_500, defaultParcelsDays: 3 },
+      { key: "delta", name: "Delta", governorateIds: [SHIPPING_GOVERNORATES[1].id], priceMinor: null, defaultParcelsDays: 3 },
+    ]);
+    const seeded = await readAudit();
+    expect(seeded.zoneCount).toBe(2);
+  });
+
+  it("carries the price of an unpriced zone as null rather than leaving the field out", async () => {
+    // The card decides a row is priced by asking whether its price is a number. A payload that
+    // omitted the field made `undefined === null` false, so the row took the priced branch and
+    // printed "NaN EGP" with the input showing "undefined".
+    db.shipping_zones.findMany.mockResolvedValue([
+      { key: "greater-cairo", name: "Greater Cairo", governorateIds: [SHIPPING_GOVERNORATES[0].id], priceMinor: null, defaultParcelsDays: 3 },
+    ]);
+
+    const payload = await readAudit();
+
+    expect(payload.unpricedZones).toHaveLength(1);
+    expect(payload.unpricedZones[0]).toEqual({ key: "greater-cairo", name: "Greater Cairo", priceMinor: null });
+    expect(Object.prototype.hasOwnProperty.call(payload.unpricedZones[0], "priceMinor")).toBe(true);
   });
 
   it("still reports the governorates an empty zone leaves out, as unzoned", async () => {

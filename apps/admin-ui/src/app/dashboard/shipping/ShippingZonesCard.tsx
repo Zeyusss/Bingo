@@ -25,6 +25,8 @@ type Zone = { key: string; name: string; priceMinor: number | null };
 type Pair = { from: number; to: number };
 type Audit = {
   unpricedZoneCount: number;
+  /** How many zone rows exist at all: zero is "nothing created yet", which is its own state. */
+  zoneCount: number;
   unpricedZones: Zone[];
   unzonedGovernorates: Array<{ id: number; name: string; nameAr: string }>;
   missingPairs: Pair[];
@@ -37,7 +39,11 @@ const asEgp = (minor: number) => `${(Math.round(minor) / 100).toFixed(2)} EGP`;
 
 const ZoneRow: React.FC<{ zone: Zone; onSaved: () => void }> = ({ zone, onSaved }) => {
   const stepUp = useAdminStepUp();
-  const [draft, setDraft] = useState(zone.priceMinor === null ? "" : String(zone.priceMinor));
+  // A price that is not a number is "nobody has decided", not a figure: the payload used to omit the
+  // field for an unpriced zone, and `undefined === null` is false, so the row took the priced branch
+  // and printed "NaN EGP" with the input showing "undefined".
+  const priced = typeof zone.priceMinor === "number";
+  const [draft, setDraft] = useState(priced ? String(zone.priceMinor) : "");
   const save = useMutation({
     mutationFn: async (value: string) =>
       withStepUp(stepUp.ensure, () =>
@@ -55,7 +61,7 @@ const ZoneRow: React.FC<{ zone: Zone; onSaved: () => void }> = ({ zone, onSaved 
       <div>
         <div className="text-sm text-white">{zone.name}</div>
         <div className="text-xs text-gray-400">
-          {zone.priceMinor === null ? "No price set - orders to this zone are refused" : asEgp(zone.priceMinor)}
+          {priced ? asEgp(zone.priceMinor as number) : "No price set - orders to this zone are refused"}
         </div>
       </div>
       <div className="flex items-center gap-2">
@@ -138,6 +144,24 @@ const OverrideRow: React.FC<{
   );
 };
 
+// What the screen says about the table, in the four states it can be in. The first one is the one
+// that lied: with no rows at all the card printed "every zone has a price" above 27 governorates
+// each saying a checkout to it cannot be priced - and both sentences cannot be true.
+const headline = (table: Audit): string => {
+  if (table.zoneCount === 0) {
+    return "No zone rows yet, so every checkout is refused. Create the rows below, then set a price for each zone.";
+  }
+  if (table.unpricedZoneCount > 0) {
+    const zones = table.unpricedZoneCount === 1 ? "zone" : "zones";
+    return `${table.unpricedZoneCount} ${zones} with no price. A checkout to ${table.unpricedZoneCount === 1 ? "it" : "them"} is refused before anything is charged.`;
+  }
+  if (table.unzonedGovernorates.length > 0) {
+    const places = table.unzonedGovernorates.length === 1 ? "governorate is" : "governorates are";
+    return `Every zone has a price, but ${table.unzonedGovernorates.length} ${places} in no zone, so a checkout there cannot be priced at all.`;
+  }
+  return "Every zone has a price, so no destination is refused for want of one.";
+};
+
 export const ShippingZonesCard: React.FC = () => {
   const queryClient = useQueryClient();
   // The query object is kept rather than destructured: an empty list has to be able to say whether it
@@ -155,12 +179,16 @@ export const ShippingZonesCard: React.FC = () => {
     },
   });
   const { data, isLoading, error } = audit;
-  // Empty in the guard's own sense: the read answered, and what it answered is that nothing is left
-  // to create. A read that has not answered must not wear that sentence - a paused table has zones,
-  // nobody has looked at them yet.
+  // Empty in the guard's own sense: the read answered, and what it answered is that the table has no
+  // rows at all, so there is nothing to price and everything to create. That is the state the create
+  // control belongs to, and it used to be spelled "no unpriced zones and no unzoned governorates" -
+  // which a fresh database can never satisfy, because it has no rows AND all 27 governorates
+  // unzoned, so the one control that gets an admin from empty to priced never appeared. A read that
+  // has not answered must not wear that sentence either: a paused table has zones nobody has looked
+  // at yet.
   const readState = readStateOf(audit, (payload) => {
     const table = payload as Audit;
-    return table.unpricedZones.length === 0 && table.unzonedGovernorates.length === 0;
+    return table.zoneCount === 0;
   });
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["shipping-zone-audit"] });
 
@@ -191,11 +219,7 @@ export const ShippingZonesCard: React.FC = () => {
   return (
     <div className="rounded border border-gray-800 bg-gray-950 p-5">
       <h2 className="text-lg font-semibold text-white">Delivery</h2>
-      <p className="mt-1 text-sm text-gray-400">
-        {data.unpricedZoneCount === 0
-          ? "Every zone has a price, so no destination is refused for want of one."
-          : `${data.unpricedZoneCount} zone${data.unpricedZoneCount === 1 ? "" : "s"} with no price. A checkout to ${data.unpricedZoneCount === 1 ? "it" : "them"} is refused before anything is charged.`}
-      </p>
+      <p className="mt-1 text-sm text-gray-400">{headline(data)}</p>
 
       {data.problems.length > 0 && (
         <ul className="mt-3 space-y-1 rounded border border-amber-800 bg-amber-950/30 p-3 text-xs text-amber-200">
