@@ -952,6 +952,11 @@ export const settleManualRefund = async (input: {
         // write. (It was already selected for the guards above; the comment says why the
         // release depends on it.)
         refundStatus: true,
+        // The cap this decision was set against. Read here because the guard below refuses a
+        // decision larger than it, and a guard against a column the read does not select reads
+        // undefined and passes - the same defect the comment on the two columns under this one
+        // describes, pointing at the figure that decides whether to pay at all.
+        refundOwedMinor: true,
         // The two columns the payout below is priced from: what has gone back to the
         // buyer, and the figure it stood at when this decision wrote its cap. They are
         // in this projection because a guard against a column the read does not select
@@ -1322,6 +1327,23 @@ export const settleManualRefund = async (input: {
     // the same row with the 200.00 arriving afterwards owes 100.00. Which of the two it
     // is comes from the base the decision recorded, and on a row written before the base
     // existed from the order's last settle stamp against the case's decidedAt.
+    // The decision may not be larger than the cap the order recorded for it. On a row where they
+    // were written together this never fires; on one where they were not - a hand write, a row from
+    // before the reduce route guarded this arm, a writer that lowered a cap - paying the decision
+    // would record more as refunded than the order ever set aside, which is the divergence the
+    // close's release cannot fix by itself. Refused rather than priced from the cap: pricing from
+    // the cap pays less than the decision and records it as settled, a silent under-refund on a
+    // promise somebody made to the buyer. The wording is the reduce route's own (reconciliation.ts,
+    // the refundReducibleByOperator refusal) so that one situation reads one way whichever route a
+    // person presses.
+    const capMinor = Math.max(0, Math.round(Number(fresh?.refundOwedMinor ?? 0)));
+    if (capMinor > 0 && capMinor < amountMinor) {
+      refusal = {
+        reason: "cap_below_decision",
+        message: `This order set aside ${(capMinor / 100).toFixed(2)} EGP for this refund, and the case decided ${(amountMinor / 100).toFixed(2)} EGP, so paying it by hand would record more as refunded than the order ever set aside. A refund a case holds is priced from the case's own decision, so its figure is changed by reopening the case and deciding the smaller one. Nothing was written.`,
+      };
+      return;
+    }
     const price = caseHandRefundPrice({
       status: fresh?.refundStatus,
       decisionMinor: amountMinor,

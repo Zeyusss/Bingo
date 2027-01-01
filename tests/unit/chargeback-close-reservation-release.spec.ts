@@ -435,6 +435,34 @@ describe("the lost chargeback close, on a hand refund still held as a reservatio
     expect(Number(row.refundedMinor ?? 0)).toBe(Number(row.refundSettledMinor ?? 0));
   });
 
+  it("releases the commitment, not the cap, when the two were written apart", async () => {
+    // 500.00 committed with a 300.00 cap, and 100.00 of it already settled when the cap was
+    // written. The cap is the figure the decision was supposed to record, and on this row it
+    // records less - a hand write, a row from before the reduce route guarded this arm, or a
+    // writer that lowered a cap. Releasing the cap leaves 200.00 recorded as refunded money that
+    // never moved, which is the invariant ten lines above the release failing on its own row;
+    // releasing the commitment leaves the figure equal to what settled, which is the invariant
+    // kept. The marker is the part that makes the two answers differ by more than the cap's
+    // arithmetic can express: cap less settled-since-the-marker is 300.00 here, and the movement
+    // this case asserts is 400.00 - the committed figure less the marker.
+    const { row, status, tx } = await closeOnce(
+      reservationOrder({
+        refundedMinor: 50000,
+        refundOwedMinor: 30000,
+        refundSettledMinor: 10000,
+        refundSettledBaseMinor: 10000,
+      }),
+    );
+    expect(status).toBe(200);
+    // The movement is the committed figure less the marker (50,000 - 10,000), not the cap less
+    // what settled since it (30,000). The column write and the append that records it have to
+    // carry the same number, so this asserts both through the helper rather than the argument one
+    // of them was called with. Pricing from the cap reds here on 30000, and the row below on 20000.
+    expectColumnWriteRidesAnAppend(tx, { figureMinor: 40000 });
+    expect(row.refundedMinor).toBe(10000);
+    expect(Number(row.refundedMinor ?? 0)).toBe(Number(row.refundSettledMinor ?? 0));
+  });
+
   it("takes the seller's hold on the reservation down to nothing", async () => {
     // The row the close writes, read back through the hold function's own query rather
     // than through a mock's argument: what matters is whether the order still answers as

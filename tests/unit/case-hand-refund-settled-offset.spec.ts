@@ -335,6 +335,28 @@ describe("a hand payout after money already went back", () => {
     expect(settlementDebits()).toHaveLength(0);
   });
 
+  it("refuses when the order's cap is below the decision, and names both figures and the reopen", async () => {
+    // The row the close cannot repair by itself: 300.00 decided, 200.00 set aside. Paying the
+    // decision records 100.00 more as refunded than the order ever promised, and the close's
+    // release cannot put that back - it only takes the recorded figure down to what moved. So the
+    // route refuses, and it says so in the reduce route's own words, so that one situation reads
+    // one way whichever route a person presses.
+    readAs({ ...orderRow, refundOwedMinor: 200_00, refundedMinor: 300_00, refundSettledMinor: null });
+
+    const result = await settle();
+
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("the route settled a decision larger than the cap it was set against");
+    expect(result.code).toBe(409);
+    expect(result.reason).toBe("cap_below_decision");
+    expect(result.message).toContain("200.00 EGP");
+    expect(result.message).toContain("300.00 EGP");
+    expect(result.message).toContain("reopening the case and deciding the smaller one");
+    expect(settlementDebits()).toHaveLength(0);
+    expect(db.__tx.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.__tx.case_events.create).not.toHaveBeenCalled();
+  });
+
   it("still pays the whole decision when nothing has settled", async () => {
     readAs({ ...orderRow, refundedMinor: 300_00, refundSettledMinor: null, refundSettledBaseMinor: 0 });
 

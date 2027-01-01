@@ -1355,10 +1355,10 @@ export const closeLostChargeback = async (
         }
       }
       // The reservation this close ends, read inside the transaction and before the write
-      // below clears the fields that measure it. refundStillOwedMinor answers from
-      // refundOwedMinor and the settled marker, and that write nulls both, so a read after
-      // it falls back to the order's total - which on a partial hand refund over a larger
-      // order is either too much to release (nothing_to_release) or the wrong figure.
+      // below clears the fields that measure it. The figure is answered from `refundedMinor`
+      // and the settled marker, and that write nulls both, so a read after it falls back to
+      // the order's total - which on a partial hand refund over a larger order is either too
+      // much to release (nothing_to_release) or the wrong figure.
       //
       // The invariant this fixes is the one a reviewer can check and a later change has to
       // keep: after the release, refundedMinor equals refundSettledMinor - only money that
@@ -1371,26 +1371,42 @@ export const closeLostChargeback = async (
                 total: true,
                 refundStatus: true,
                 refundOwedMinor: true,
+                // The committed figure, and the one the release is measured against: after the
+                // release this row equals `refundSettledMinor`, because only money that really
+                // moved stays recorded as refunded. Selected here rather than read above for the
+                // reason the comment gives - this write nulls the fields that measure it.
+                refundedMinor: true,
                 refundSettledMinor: true,
                 refundSettledBaseMinor: true,
               },
             })
           : null;
-      // Only a row that carries the settled-base marker can be released correctly.
-      // refundStillOwedMinor is two formulas split on that marker: with it, the cap is
-      // what the decision recorded and the answer is that less what settled since. Without
-      // it - a row written before the column existed, which no current writer produces -
-      // it falls back to the order's total as the cap, so on a partial it answers more
-      // than was ever owed. Measured on 200.00 recorded, 100.00 settled, 300.00 order, no
-      // base: 200.00 owed, where 100.00 is the truth, and releasing that would take the
-      // recorded figure below the money that actually moved. The reservation still comes
-      // off the row below, so the seller's hold is released; only the recorded figure is
-      // left alone on that shape. The helper is shared and its callers are its own row.
+      // Only a row that carries the settled-base marker is released at all. The marker is what
+      // says how much of the commitment had already moved when it was written; without it a row
+      // written before the column existed - which no current writer produces - cannot say which
+      // part of its commitment is money that moved and which part is the cap nobody paid, so the
+      // release is skipped and the row goes to a person. The reservation still comes off the row
+      // below, so the seller's hold is released; only the recorded figure is left alone.
+      // The figure released is the whole commitment, not the cap. The writer floors what it
+      // writes at `refundSettledMinor` - money that moved is not releasable - so releasing
+      // everything the row records leaves `refundedMinor` equal to `refundSettledMinor` in every
+      // shape, which is the invariant ten lines above. The cap arithmetic could not deliver it:
+      // measured, 500.00 committed with a 300.00 cap released 300.00 and left 200.00 recorded as
+      // refunded money that never moved, and a cap below the money that settled released less than
+      // nothing at all. The two agree on every row whose cap and commitment were written together,
+      // and they part on exactly the row this arm exists to keep honest - a hand write, a row from
+      // before the reduce route guarded this arm, or a future writer that lowers a cap.
+      //
+      // The base is not subtracted here on purpose. It exists so the CAP arithmetic does not charge
+      // the order's whole history to one obligation; against the commitment, subtracting it again
+      // would leave the row above the money that did move. The marker is still required for the
+      // release to run at all - a row written before the column existed cannot say which part of
+      // its commitment moved, so it is left for a person rather than guessed at.
       const releaseMinor =
         reservationRefund &&
         reservationRefund.refundSettledBaseMinor !== null &&
         reservationRefund.refundSettledBaseMinor !== undefined
-          ? refundStillOwedMinor(reservationRefund)
+          ? Math.max(0, Math.round(Number(reservationRefund.refundedMinor ?? 0)))
           : 0;
 
       // The guard the close writes under, built once because the arm below also asks it as a

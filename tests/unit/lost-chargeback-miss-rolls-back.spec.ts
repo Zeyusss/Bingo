@@ -198,10 +198,27 @@ describe("a lost-chargeback close whose compare-and-set misses", () => {
   it("rolls the notice re-arm back when the release pre-check matches nothing", async () => {
     // A reservation with a settled base, so the close releases before it writes: the miss
     // is on the guard it asks as a read first, and the re-arm is already written.
+    //
+    // The committed figure is part of the fixture because the release is priced from it: this
+    // case used to seed a cap with nothing committed behind it, which released nothing before
+    // this change either - the writer refused `nothing_to_release` - and the pre-check it
+    // reached only ever ran because the release was priced from the cap.
     countAnswer = () => 0;
-    txRow = row({ refundOwedMinor: 48700, refundSettledBaseMinor: 48700, refundSettledMinor: 0 });
+    txRow = row({
+      refundedMinor: 48700,
+      refundOwedMinor: 48700,
+      refundSettledBaseMinor: 48700,
+      refundSettledMinor: 0,
+    });
 
-    const { res, next } = await call(row({ refundOwedMinor: 48700, refundSettledBaseMinor: 48700, refundSettledMinor: 0 }));
+    const { res, next } = await call(
+      row({
+        refundedMinor: 48700,
+        refundOwedMinor: 48700,
+        refundSettledBaseMinor: 48700,
+        refundSettledMinor: 0,
+      }),
+    );
 
     expect(statusOf(res)).toBe(409);
     expect(messageOf(res)).toBe(MOVED_ON);
