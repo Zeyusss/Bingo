@@ -65,6 +65,14 @@ export const SELLER_ENTRY = {
    * two different things happening.
    */
   chargebackReversal: "chargeback_won",
+  /**
+   * The commission a settled order was charged, restated because the platform's rate moved: a
+   * debit when the rate rose, a credit when it fell. Its own type rather than a second earning,
+   * because the statement has to read as a correction to a fee and not as the order earning
+   * again - and because the fee itself is never overwritten: what was taken at the mint stays on
+   * the order as the fact it is, and this row is the difference between it and the rate in force.
+   */
+  feeRestated: "fee_restated",
   /** A payout left the platform for the seller: a debit. */
   withdrawal: "withdrawal_paid",
 } as const;

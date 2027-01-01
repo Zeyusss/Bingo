@@ -51,6 +51,12 @@ import {
   type PlannedEntry,
 } from "@packages/utils/seller-ledger";
 import { findLedgerRowsWithoutCreatedAt, isConversionFailure } from "./seller-ledger-malformed";
+import { readPlatformFeeRate } from "./platform-fee-rate";
+import {
+  feeRateVersionOf,
+  feeRestatementKeyOf,
+  planFeeRestatement,
+} from "@packages/utils/fee-restatement";
 import type { Prisma } from "@prisma/client";
 
 /**
@@ -356,7 +362,25 @@ export type LedgerRefusal = {
      * different claims, and a person summing the collection would otherwise be summing two
      * different things under one word.
      */
-    | "chargeback-holder-unknown";
+    | "chargeback-holder-unknown"
+    /**
+     * A commission restatement whose share cannot be computed: an order of the same payment
+     * cannot say what it was worth before its coupon, so the split the charge used cannot be
+     * reproduced and the correction has no figure. Separate from the reason below, which has a
+     * figure and no money to take it from - a person working the queue does different things
+     * with each, and a row that merged them would send them looking for a balance problem on an
+     * order whose arithmetic is the problem.
+     */
+    | "fee-restated-unwritable"
+    /**
+     * A commission restatement that is a debit the shop's balance cannot cover. This is what a
+     * seller who has already been paid out looks like: the money left the wallet, so there is
+     * nothing left to take the correction from. The debit is refused whole rather than partly
+     * taken, and it is recorded rather than dropped because the fee the platform is owed does not
+     * stop existing when the balance empties - it stops being collectable, which is a fact a
+     * person has to see and decide about.
+     */
+    | "fee-restated-unfunded";
   detail: string;
 };
 
@@ -536,6 +560,205 @@ const releaseChargebackMinor = async (
  * what that row credited and what the order is worth now, so a reversal cannot be
  * written for an order that never earned.
  */
+/**
+ * Restate a settled order's commission against the rate now in force.
+ *
+ * The order's recorded fee is not touched. `platformFeeMinor` says what the platform took when the
+ * intent was minted - it is the fee Stripe was told to take and the figure the earning was
+ * computed against - and a rate change afterwards does not make that untrue. What changes is what
+ * the order should have paid under the rate in force, and the difference is written as its own
+ * movement under a key that names the rate it was computed at: a replay of the same settlement is
+ * one row, and a second rate change is a second row measured from the first correction rather
+ * than from the mint again.
+ *
+ * It refuses in two cases, and neither is silently absorbed:
+ *   - the share cannot be computed, because an order of the same payment cannot say what it was
+ *     worth before its coupon, so the split the charge used cannot be reproduced;
+ *   - the correction is a debit the shop's balance cannot cover, which is what a paid-out seller
+ *     looks like: the money has left the wallet, so there is nothing to take the correction from.
+ *     The debit is refused whole rather than partly taken. A correction that took what was left
+ *     and forgot the rest would restate the fee by an amount nobody decided, and the platform
+ *     would have no row saying the rest was still owed.
+ *
+ * What it costs: three reads on every sync of an earned card order - the rate, this order's own
+ * corrections, and the payment's orders. The rate is read on every pass rather than cached because
+ * a cached rate is a second answer to "what is the commission", and the correction it would write
+ * would be computed against a number the admin page no longer shows. A sync that finds nothing to
+ * do writes nothing, so the steady state is reads and no rows.
+ */
+const applyFeeRestatement = async (args: {
+  order: OrderForLedger;
+  shopId: string;
+  client: any;
+  earning: PlannedEntry | null;
+  written: string[];
+  refusals: LedgerRefusal[];
+}): Promise<void> => {
+  const { order, shopId, client, earning, written, refusals } = args;
+  // Only an order that has earned has a settlement to restate. A cash order's commission is not a
+  // card fee at all, and an order the platform did not hold the money for was paid to the seller
+  // directly: the platform took no fee from it, so there is no fee of the platform's to restate.
+  if (!earning) return;
+  if (isCashOnDelivery(order.paymentMethod)) return;
+  if (order.fundsHeldBy !== "platform") return;
+  // The marker, not the amount: the fee column defaults to 0, so a waived commission and a fee
+  // nobody recorded both read 0. A restatement of an unrecorded fee would be an invented figure,
+  // and `platformFeeRecordedAt` is the column that separates the two.
+  if (!order.platformFeeRecordedAt) return;
+  if (!order.paymentIntentId) return;
+
+  const rateRead = await readPlatformFeeRate();
+  // An unknown rate is not a rate. The charge falls back to the default because a buyer must not
+  // be refused at the checkout, but a correction computed against a guessed rate is a real debit or
+  // credit for a difference nobody decided - and it is keyed under a rate version that is not the
+  // rate in force, so the pass that later reads the true rate writes the difference back. Between
+  // the two, a seller who withdraws makes the correcting debit unfundable. Nothing is written and
+  // the gap is recorded instead, on a key of its own so it can never be mistaken for a correction
+  // at a real rate.
+  if (!("rate" in rateRead)) {
+    refusals.push(
+      await recordRefusal(
+        {
+          orderId: order.id,
+          shopId,
+          movementKey: `order:${order.id}:fee_restated:rate-unknown`,
+          entryType: SELLER_ENTRY.feeRestated,
+          amountMinor: 0,
+          amountUnknown: true,
+          reason: "fee-restated-unwritable",
+          detail:
+            rateRead.unknown === "out-of-band"
+              ? `the stored commission rate is not a rate this platform charges (${String(rateRead.stored)}), so no correction can be computed against it`
+              : "the commission rate could not be read, so no correction can be computed against a guessed one",
+        },
+        client,
+      ),
+    );
+    return;
+  }
+  const rate = rateRead.rate;
+  const key = feeRestatementKeyOf(order.id, rate);
+  const priorRows = (await client.ledger_entries.findMany({
+    where: {
+      orderId: order.id,
+      account: SELLER_LEDGER_ACCOUNT,
+      entryType: SELLER_ENTRY.feeRestated,
+    },
+    select: { direction: true, amountMinor: true, idempotencyKey: true },
+  })) as Array<{ direction: string; amountMinor: number; idempotencyKey: string }>;
+  // This rate's correction is already written. The index would refuse a second one anyway; this
+  // read is what keeps the sync from offering it on every pass, for the reason the earning's own
+  // read-first gives above: a duplicate inside a transaction aborts the caller.
+  if (priorRows.some((row) => row.idempotencyKey === key)) return;
+
+  // Signed as "how much the fee has already been raised": a debit adds, a credit subtracts. The
+  // next correction is then the rest of the distance from the recorded fee to the current rate's
+  // figure, and the corrections together land on that figure instead of overshooting it.
+  const raisedMinor = priorRows.reduce((sum, row) => {
+    const amount = rowAmountMinor(row.amountMinor, "applyFeeRestatement");
+    return sum + (row.direction === "debit" ? amount : -amount);
+  }, 0);
+
+  const siblings = (await client.orders.findMany({
+    where: { paymentIntentId: order.paymentIntentId },
+    select: { id: true, total: true, discountAmount: true, shippingFeeMinor: true },
+  })) as Array<{
+    id: string;
+    total: number | null;
+    discountAmount: number | null;
+    shippingFeeMinor: number | null;
+  }>;
+
+  const plan = planFeeRestatement({
+    orderId: order.id,
+    rate,
+    siblings,
+    recordedFeeMinor: Math.round(Number(order.platformFeeMinor ?? 0)),
+    movedMinor: raisedMinor,
+  });
+  if (!plan.ok) {
+    refusals.push(
+      await recordRefusal(
+        {
+          orderId: order.id,
+          shopId,
+          movementKey: key,
+          entryType: SELLER_ENTRY.feeRestated,
+          amountMinor: 0,
+          amountUnknown: true,
+          reason: "fee-restated-unwritable",
+          detail: `the commission at ${feeRateVersionOf(rate)} cannot be computed: ${plan.detail}`,
+        },
+        client,
+      ),
+    );
+    return;
+  }
+  // The rate has not moved since the mint, or has already been restated: nothing to write. This is
+  // the common case on every sync, and it is why the target is computed the way the charge was
+  // split rather than per order - an approximation here would write a piastre nobody decided.
+  if (plan.deltaMinor === 0) return;
+
+  const debit = plan.deltaMinor > 0;
+  if (debit) {
+    const held = await shopLedgerNetMinor(shopId, client);
+    if (held < plan.deltaMinor) {
+      refusals.push(
+        await recordRefusal(
+          {
+            orderId: order.id,
+            shopId,
+            movementKey: key,
+            entryType: SELLER_ENTRY.feeRestated,
+            amountMinor: plan.deltaMinor,
+            reason: "fee-restated-unfunded",
+            detail: `the shop's ledger holds ${held} minor units and the commission correction at ${feeRateVersionOf(rate)} needs ${plan.deltaMinor}: there is no balance to take it from, which is what a paid-out seller looks like`,
+          },
+          client,
+        ),
+      );
+      return;
+    }
+  }
+
+  const entry: PlannedEntry = {
+    entryType: SELLER_ENTRY.feeRestated,
+    direction: debit ? "debit" : "credit",
+    amountMinor: Math.abs(plan.deltaMinor),
+    // Effective now. The order has settled, so both directions are money the wallet holds today:
+    // a debit takes back fee that was already taken, and a credit returns fee that was taken and
+    // should not have been.
+    availableAt: new Date(),
+    memo: debit
+      ? `Order ${order.id}: the commission rose to ${feeRateVersionOf(rate)}, so this is the difference`
+      : `Order ${order.id}: the commission fell to ${feeRateVersionOf(rate)}, so this is the difference returned`,
+    idempotencyKey: plan.key,
+  };
+  if ((await writePlanned(shopId, order.id, entry, client)) === "written") {
+    written.push(entry.idempotencyKey);
+  }
+};
+
+/**
+ * What the shop's ledger holds right now, in minor units: every row's amount, signed by its own
+ * direction.
+ *
+ * This is the position and not `availableMinor`, and the difference is deliberate. A correction is
+ * not a withdrawal: it does not wait for a release date, and money a seller cannot withdraw yet is
+ * still money the correction can be taken out of. What this figure answers is the question the
+ * refusal asks - is there a balance at all - and a shop that has been paid out answers zero.
+ *
+ * A pending payout request is not a row, so it is not subtracted here; the withdrawal path checks
+ * the balance again when it pays, which is where a request that no longer fits is refused.
+ */
+const shopLedgerNetMinor = async (shopId: string, client: any): Promise<number> => {
+  const rows = await readShopLedger(shopId, {}, client);
+  return rows.reduce((sum, row) => {
+    const amount = rowAmountMinor(row.amountMinor, "shopLedgerNetMinor");
+    return sum + (row.direction === "debit" ? -amount : amount);
+  }, 0);
+};
+
 export const syncSellerLedgerForOrder = async (
   orderId: string,
   options: {
@@ -1263,6 +1486,10 @@ export const syncSellerLedgerForOrder = async (
     );
   }
 
+  // The commission, last of all: every arm above can move what the shop's ledger holds, and the
+  // refusal below reads that balance before it decides whether a debit can be taken.
+  await applyFeeRestatement({ order, shopId, client, earning, written, refusals });
+
   return { written, skipped: "", earningWhy, dropped, refusals };
 };
 
@@ -1451,7 +1678,16 @@ export const heldMinorForShop = async (
                 account: SELLER_LEDGER_ACCOUNT,
                 shopId: orderIdEitherType(shopId),
                 entryType: {
-                  $in: [SELLER_ENTRY.earning, SELLER_ENTRY.reversal, SELLER_ENTRY.chargeback],
+                  $in: [
+                    SELLER_ENTRY.earning,
+                    SELLER_ENTRY.reversal,
+                    SELLER_ENTRY.chargeback,
+                    // A restated commission is a movement on this order's money: a debit when the
+                    // rate rose takes part of the hold with it, and leaving it out would report a
+                    // hold on money the wallet no longer holds - the same over-release this arm
+                    // exists to prevent, arriving from the fee side.
+                    SELLER_ENTRY.feeRestated,
+                  ],
                 },
               },
             },
@@ -1513,6 +1749,14 @@ export const heldMinorForShop = async (
       if (row.entryType === SELLER_ENTRY.reversal || row.entryType === SELLER_ENTRY.chargeback) {
         // A reversal is money already gone, so it nets whether or not the credit matured.
         held.set(orderId, (held.get(orderId) ?? 0) - amount);
+        continue;
+      }
+      // A restated commission has no release date of its own: it is a correction to a fee, decided
+      // after the order settled, so it nets whatever its date says - and its direction, because a
+      // rate that fell hands money back and must not be subtracted like a debit.
+      if (row.entryType === SELLER_ENTRY.feeRestated) {
+        const signed = row.direction === "debit" ? -amount : amount;
+        held.set(orderId, (held.get(orderId) ?? 0) + signed);
         continue;
       }
       // An earning row's own direction, because it is not always a credit: a coupon that

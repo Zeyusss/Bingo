@@ -259,6 +259,10 @@ export const statementLabelOf = (type?: string | null): string => {
       return "Chargeback";
     case "chargeback_won":
       return "Chargeback won";
+    case "fee_restated":
+      // The two directions are one type, so the label cannot say which happened; the amount's sign
+      // does, and the row's memo names the rate. "Commission corrected" is the fact both share.
+      return "Commission corrected";
     case "withdrawal_paid":
       return "Paid out to you";
     default: {
