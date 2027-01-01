@@ -7,6 +7,7 @@ import { createRequire } from "module";
 import { totp } from "../e2e/totp.mjs";
 import fs from "fs";
 import cookieAttrs from "./cookie-attrs.js";
+import { seedZones } from "./seed-zones.mjs";
 
 const { describeCookie } = cookieAttrs;
 const require = createRequire(import.meta.url);
@@ -488,6 +489,10 @@ async function seed() {
   await prisma.address.create({ data: { userId: data.customer.id, label: "Home", name: "Click User", phone: "201012345679", street: "1 Test St", city: "Cairo", zip: "11511", country: "EG", isDefault: true } });
   data.admin = { email: `click-admin-${run}@bingo.test`, password: PASSWORD };
   await prisma.users.create({ data: { name: "Click Admin", email: data.admin.email, phone: "201000000021", password: await bcrypt.hash(PASSWORD, 10), role: "admin" } });
+  // A checkout cannot be placed until a zone covering the fixture address carries a price, and this
+  // environment starts with none. Seeded here, before any flow, through the product's own route - the
+  // same seed #3267 gave the e2e flows, which the browser harness never had.
+  await seedZones({ gateway: GATEWAY, email: data.admin.email, password: data.admin.password, ip: freshIp() });
   data.freshUser = { email: `click-fresh-${run}@bingo.test`, password: PASSWORD };
   await prisma.users.create({ data: { name: "Fresh User", email: data.freshUser.email, phone: "201000000022", password: await bcrypt.hash(PASSWORD, 10), role: "user" } });
   // An order for the order-page flows to open. It carries a real item row and a

@@ -2,6 +2,7 @@
 // Test data only. Writes screenshots and a list of console and network errors, and fails
 // the job when a page errors or reports an issue that is not known noise (see NOISE).
 import { createRequire } from "module";
+import { seedZones } from "./seed-zones.mjs";
 import fs from "fs";
 import { totp } from "../e2e/totp.mjs";
 const require = createRequire(import.meta.url);
@@ -68,6 +69,10 @@ async function seed() {
   await prisma.users.create({
     data: { name: "UI Admin", email: adminEmail, phone: "201000000001", password: await bcrypt.hash(PASSWORD, 10), role: "admin" },
   });
+  // The zone table, priced where the fixtures deliver, through the product's own route. This script
+  // also reaches a checkout, and it runs in the same job after click-flows - but it is seeded here
+  // too rather than inherited, so a run of this file alone is not a checkout with no zone priced.
+  await seedZones({ gateway: GATEWAY, email: adminEmail, password: PASSWORD, ip: freshIp() });
   const r = await api("/api/seller-registration", seller);
   if (r.status !== 200) throw new Error(`seller registration ${r.status} ${r.text.slice(0, 150)}`);
   const otp = await otpFromMail(seller.email);
