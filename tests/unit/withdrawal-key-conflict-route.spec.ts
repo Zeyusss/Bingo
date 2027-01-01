@@ -7,7 +7,7 @@
 // "You can request up to NaN EGP right now." So the case asserts the sentence, not the
 // status: a 409 with a NaN in it would still be a 409.
 //
-// Withdrawals are closed in production (WITHDRAWALS_OPEN is false), so the gate is opened
+// Withdrawals are shut for this file (the switch is forced closed), so the gate is opened
 // for this file only, which is the world this branch runs in once the flag flips.
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,

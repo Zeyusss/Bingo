@@ -25,9 +25,9 @@ import {
   destinationSummaryOf,
   destinationVerificationWait,
   payoutCapabilityRefusal,
-  WITHDRAWALS_OPEN,
   withdrawalAvailabilityRefusal,
 } from "@packages/utils/seller-payout-destinations";
+import { withdrawalsOpen } from "@packages/utils/withdrawals-switch";
 import { pendingRequestRowsFor, requestHistoryFor } from "../../utils/withdrawal-request-rows";
 import {
   heldMinorForShop,
@@ -517,7 +517,7 @@ export const listShopWithdrawals = async (req: any, res: Response, next: any) =>
       // closed intake and a quiet one look the same. Read from the one constant the request
       // route refuses on, the same way the seller's own wallet response reads it, so the
       // console and the endpoint cannot disagree about whether the door is open.
-      withdrawalsOpen: WITHDRAWALS_OPEN,
+      withdrawalsOpen: withdrawalsOpen(),
       withdrawals: rows.map((row: any) => withdrawalView(row)),
     });
   } catch (error) {

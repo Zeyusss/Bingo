@@ -142,3 +142,24 @@ beforeEach(() => {
     }));
   });
 });
+
+it("carries the switch itself, so the screen opens when the door does", async () => {
+  // The one wiring the payload has: the field is the switch, not a literal. The seller page draws
+  // its closed panel and its "you can enter an amount once withdrawals open" line from this field
+  // alone, so a literal here would open the endpoint and leave the screen saying the door is shut.
+  const before = process.env.WITHDRAWALS_OPEN;
+  try {
+    delete process.env.WITHDRAWALS_OPEN;
+    const open = response();
+    await getSellerWallet({ seller: { id: "seller_1" } }, open, jest.fn());
+    expect(open.body.wallet.withdrawalsOpen).toBe(true);
+
+    process.env.WITHDRAWALS_OPEN = "false";
+    const shut = response();
+    await getSellerWallet({ seller: { id: "seller_1" } }, shut, jest.fn());
+    expect(shut.body.wallet.withdrawalsOpen).toBe(false);
+  } finally {
+    if (before === undefined) delete process.env.WITHDRAWALS_OPEN;
+    else process.env.WITHDRAWALS_OPEN = before;
+  }
+});

@@ -4,9 +4,9 @@
 // The closed withdrawals panel says what it can see, and never claims nothing is held.
 //
 // It used to read "the button below turns on the day payouts open". There is no such day:
-// withdrawals are gated on WITHDRAWALS_OPEN, a constant set to false with no environment
-// variable, settings row, admin control or scheduled date anywhere in the tree that can turn it
-// on. So the page promised a seller a day that the product cannot reach, on the page where their
+// withdrawals were gated on `WITHDRAWALS_OPEN`, a constant set to false with nothing in the tree
+// that could turn it on - it is configuration now (`withdrawalsOpen()`), so the page states the
+// state while it is shut rather than promising a day. So the page promised a seller a day that the product cannot reach, on the page where their
 // money is. It then printed the route's own refusal, which fixed the day and introduced a second
 // defect: that refusal ends "Nothing has been requested and nothing has been held", which is true
 // of one attempt and false of an account. A case hold comes from the ledger, not from a
@@ -53,7 +53,7 @@ beforeEach(() => {
         data: {
           success: true,
           statement: [],
-          // The server says withdrawals are closed, which is what WITHDRAWALS_OPEN makes it say.
+          // The server says withdrawals are closed, which is what a shut switch makes it say.
           wallet: { currency: "EGP", withdrawalsOpen: false, availableMinor: 45000, owedMinor: 0, pendingRequestMinor: 0 },
         },
       });

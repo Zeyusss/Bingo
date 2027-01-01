@@ -26,6 +26,7 @@
 // No provider client lives here or anywhere in this slice. The table says what each rail
 // needs and whether we can pay it; sending is a later slice, and the send path refuses by
 // type rather than falling through a chain of ifs.
+import { withdrawalsOpen } from "./withdrawals-switch";
 import { MARKETPLACE_TIME_ZONE } from "./day-window";
 import { RETIRED_DESTINATION_SENTENCE, isRetiredDestination } from "./seller-payout-retired";
 import { settlementWindowReasonForType } from "./seller-withdrawal";
@@ -507,27 +508,25 @@ export const currencyRefusal = (type: unknown, currency: unknown): string | null
 };
 
 /**
- * Whether a seller can request a withdrawal at all.
+ * Whether a seller can request a withdrawal at all, as the refusal a route answers.
  *
- * False, and it is closed on the owner's decision rather than on a defect in the wallet.
- * The reason this comment used to give was that the debits were not written when a refund
- * settles or a chargeback opens, so every figure the wallet reported was an upper bound.
- * That is no longer true, and it was already false when it was written: the settled-in-full
- * webhook arm and the pending-refund sweep both call `syncSellerLedgerInTransaction` inside
- * the transaction that moves the status, and a dispute opening writes the ledger at
- * `chargeback-order-writes.ts:449`. Row 1856 records the correction.
+ * The switch itself lives in `withdrawals-switch.ts` and is read from configuration; this helper is
+ * the sentence a caller uses when it is shut. The reason this comment used to give for the door being
+ * closed was that the debits were not written when a refund settles or a chargeback opens, so every
+ * figure the wallet reported was an upper bound. That is no longer true, and it was already false
+ * when it was written: the settled-in-full webhook arm and the pending-refund sweep both call
+ * `syncSellerLedgerInTransaction` inside the transaction that moves the status, and a dispute opening
+ * writes the ledger at `chargeback-order-writes.ts:449`. Row 1856 records the correction.
  *
- * What stays true is the shape: one constant, read by the wallet read and by the withdrawal
- * request, so the two cannot disagree about whether withdrawals exist. Opening it is a code
- * change and a deploy, which is why it is the owner's call and not a cut.
+ * What stays true is the shape: one read, asked by the wallet payload, the console payload and the
+ * request route alike, so the three cannot disagree about whether withdrawals exist.
  */
-export const WITHDRAWALS_OPEN = false;
 
 export const WITHDRAWALS_CLOSED_REASON =
   "Withdrawals aren't open yet. The wallet shows the balance we've recorded so far. No withdrawal was requested and no money was held for this request.";
 
 export const withdrawalAvailabilityRefusal = (
-  open: boolean = WITHDRAWALS_OPEN,
+  open: boolean = withdrawalsOpen(),
 ): string | null => (open ? null : WITHDRAWALS_CLOSED_REASON);
 
 /** The columns a destination read needs. A row carries more; a read returns less. */

@@ -2,8 +2,8 @@
  * The seller-reversal inventory: which orders owe the seller's wallet a reversal it never got.
  *
  * WHY THIS EXISTS
- * The withdrawal gate needs zero unresolved missing seller reversals before WITHDRAWALS_OPEN
- * flips, read from the data rather than from the repair sweep's own report - the sweep is what
+ * The withdrawal gate needs zero unresolved missing seller reversals before withdrawals open,
+ * read from the data rather than from the repair sweep's own report - the sweep is what
  * would have missed them. This module is the read-only answer; `scripts/seller-reversal-inventory.ts`
  * is the CLI that feeds it two collections.
  *

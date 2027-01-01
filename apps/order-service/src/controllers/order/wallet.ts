@@ -3,7 +3,7 @@ import prisma from "@packages/libs/prisma";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { earningKeyOf, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
-import { WITHDRAWALS_OPEN } from "@packages/utils/seller-payout-destinations";
+import { withdrawalsOpen } from "@packages/utils/withdrawals-switch";
 import { pendingRequestRowsFor } from "../../utils/withdrawal-request-rows";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import {
@@ -196,15 +196,14 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         // smaller number with no cause on the page.
         ledgerGapCount: ledgerRead.gap.count,
         ledgerGapEntryIds: ledgerRead.gap.ids.slice(0, MALFORMED_ROW_SAMPLE),
-        // The wallet is a record, not an offer: withdrawals do not open until the
-        // debits that this balance is built from are written. Read from the one constant
-        // the request route refuses on (`WITHDRAWALS_OPEN`, through
-        // `withdrawalAvailabilityRefusal`'s default argument) rather than repeated here as
-        // a literal: while both were `false` they agreed, and the day one of them is opened
-        // a hardcoded copy would leave the screen and the endpoint disagreeing about
-        // whether a seller can be paid - the screen shut with the endpoint open, or the
-        // form live and every submission refused. Nothing changes at runtime today.
-        withdrawalsOpen: WITHDRAWALS_OPEN,
+        // The wallet is a record, not an offer, and whether it can be spent is one read:
+        // `withdrawalsOpen()` is the same function the request route refuses on (through
+        // `withdrawalAvailabilityRefusal`'s default argument) and the same one the console's
+        // own payload carries. A copy of the value here would let the screen and the endpoint
+        // disagree about whether a seller can be paid - the screen shut with the endpoint
+        // open, or the form live and every submission refused - which is why there is no
+        // literal and no second constant.
+        withdrawalsOpen: withdrawalsOpen(),
         caveat:
           "These figures are what the platform has recorded for your shop so far. They can change as refunds and bank disputes are posted. Orders without a recorded platform fee are counted separately and left out of these figures." +
           (ledgerRead.gap.count > 0

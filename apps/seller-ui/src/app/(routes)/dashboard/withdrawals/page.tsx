@@ -1836,9 +1836,11 @@ const WithdrawalsPage = () => {
           <div className="mt-4 flex items-start gap-3 rounded-xl bg-gray-50 p-4 text-sm text-gray-600 ring-1 ring-gray-200">
             <Lock className="mt-0.5 h-4 w-4 flex-none text-gray-400" />
             {/* This panel's own sentence, not the route's refusal. It said "the button below turns
-                on the day payouts open" and there is no such day: the gate is a constant with
-                nothing in the tree that turns it on. The refusal's own words belong in the
-                refusal - see CLOSED_PANEL_SENTENCE for why they cannot stand here. */}
+                on the day payouts open", which was false twice over: there was no such day, because
+                the gate was a constant nothing turned on, and now the gate is configuration
+                (`withdrawals-switch.ts`) that a deployment can turn on - so this panel is the state
+                while it is shut, not a promise about a future one. The refusal's own words belong in
+                the refusal - see CLOSED_PANEL_SENTENCE for why they cannot stand here. */}
             <p>{CLOSED_PANEL_SENTENCE}</p>
           </div>
         ) : null}

@@ -8,7 +8,7 @@
 // cases drive the route instead: one create writes one notice, and both ways a replay can
 // happen write none.
 //
-// The seller flow is closed on this branch (`WITHDRAWALS_OPEN` is false), so the package is
+// The seller flow is closed for these cases (the switch is forced shut), so the package is
 // opened for these cases only. What is under test is what happens after a request is written,
 // not whether sellers may ask for one today.
 jest.mock("@packages/libs/prisma", () => ({
@@ -34,7 +34,7 @@ jest.mock("@packages/utils/seller-payout-destinations", () => {
   const actual = jest.requireActual("@packages/utils/seller-payout-destinations");
   return {
     ...actual,
-    // The seller flow is closed on this branch, and its default is evaluated inside that
+    // The seller flow is closed for this file, and the switch is read inside that
     // module, so the gate is opened here rather than pretended away: these cases are about
     // what is written once a request is accepted, not about whether one can be asked for.
     withdrawalAvailabilityRefusal: jest.fn(() => null),

@@ -10,7 +10,7 @@
  * the wallet cannot see is offered again, and a rival request it cannot see lets one rail reference
  * be sent twice.
  *
- * Not reachable today, and the body says so: `WITHDRAWALS_OPEN` is false, so the request route
+ * Not reachable while the switch is shut, and the body says so: `withdrawalsOpen()` is false, so the request route
  * refuses every request before this figure is spent. It becomes reachable the day it is flipped.
  *
  * Only a real server can answer this: the cast is the server's, and a mock agrees with whatever the

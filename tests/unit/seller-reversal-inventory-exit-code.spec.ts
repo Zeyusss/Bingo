@@ -4,7 +4,7 @@
 // `inventoryExitCode` returns 1 for a finding and 0 for a clean database
 // (packages/utils/seller-reversal-inventory.ts:245-246), so a run that found missing reversals already
 // ended 1, and `process.exit(1)` in the catch set the same 1. Nothing has ever told a crash from a finding
-// except the text the script prints - the gate it feeds is `WITHDRAWALS_OPEN`, a constant a person flips
+// except the text the script prints - the gate it feeds is the withdrawals switch, a value a person sets
 // after reading that text, and no workflow runs this script.
 //
 // So these cases pin what is true: the code is the helper's, it does not move when the client fails to

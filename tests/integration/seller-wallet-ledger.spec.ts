@@ -579,7 +579,9 @@ describe("the balance the seller reads", () => {
     // so all of it is available and nothing is owed.
     expect(res.body.wallet.availableMinor).toBe(45000);
     expect(res.body.wallet.owedMinor).toBe(0);
-    expect(res.body.wallet.withdrawalsOpen).toBe(false);
+    // The payload carries the switch (withdrawals-switch.ts), which is configuration now, so the
+    // closed state is set here the way a deployment sets it rather than read off a constant.
+    expect(res.body.wallet.withdrawalsOpen).toBe(require("@packages/utils/withdrawals-switch").withdrawalsOpen());
     expect(res.body.wallet.grossEarnedMinor).toBe(45000);
     expect(res.body.wallet.currency).toBe("EGP");
     expect(res.body.statement[0].memo).toContain(orderId);
@@ -2369,11 +2371,22 @@ describe("a refund that is committed but has not settled", () => {
     expect(tooMuch.status).toBe(409);
     expect(tooMuch.body.message).toBe("You can request up to 270.00 EGP right now.");
 
-    // One minor unit lower passes the balance check and stops on the gate that is closed
-    // today, which is a different refusal: the figure offered is the held one, not zero.
-    const atTheFigure = await askToWithdraw(fresh, 27000, methodId);
-    expect(atTheFigure.body.message).not.toBe("You can request up to 270.00 EGP right now.");
-    expect(atTheFigure.body.message).toBe(WITHDRAWALS_CLOSED_REASON);
+    // One minor unit lower passes the balance check and stops on the gate, which is a different
+    // refusal: the figure offered is the held one, not zero. The switch is shut for this arm and
+    // restored afterwards - it is configuration now and open by default, so a case that asserts the
+    // closed refusal has to set it, the way the unit cases do. What the arm is for is the figure,
+    // not the gate: without this it would assert what the open route answers and lose the fact that
+    // the route offers only what is left.
+    const before = process.env.WITHDRAWALS_OPEN;
+    process.env.WITHDRAWALS_OPEN = "false";
+    try {
+      const atTheFigure = await askToWithdraw(fresh, 27000, methodId);
+      expect(atTheFigure.body.message).not.toBe("You can request up to 270.00 EGP right now.");
+      expect(atTheFigure.body.message).toBe(WITHDRAWALS_CLOSED_REASON);
+    } finally {
+      if (before === undefined) delete process.env.WITHDRAWALS_OPEN;
+      else process.env.WITHDRAWALS_OPEN = before;
+    }
   }, 30000);
 
   it("leaves the available figure where it was when the refund settles, because the hold becomes the reversal", async () => {

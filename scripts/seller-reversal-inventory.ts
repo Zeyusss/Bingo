@@ -2,8 +2,8 @@
 /// <reference types="node" />
 // Read-only: which orders owe the seller's wallet a reversal it never got.
 //
-// The withdrawal gate needs zero unresolved missing seller reversals before WITHDRAWALS_OPEN
-// flips, read from the data rather than from the repair sweep's own report - the sweep is what
+// The withdrawal gate needs zero unresolved missing seller reversals before withdrawals open,
+// read from the data rather than from the repair sweep's own report - the sweep is what
 // would have missed them. This script reads two collections - `orders`, minus the rows marked
 // deleted, and `ledger_entries` in full - and writes nothing.
 //
@@ -80,8 +80,9 @@ const main = async (): Promise<void> => {
 // used to say it was: `inventoryExitCode` returns 1 for a finding and 0 for a clean database
 // (packages/utils/seller-reversal-inventory.ts:245-246), so a run that found missing reversals already
 // ended 1 and `process.exit(1)` set the same code. Nothing has ever told a crash from a finding except the
-// text this script prints - the gate it feeds is WITHDRAWALS_OPEN, a constant a person flips after reading
-// that text, and no workflow or step runs this script.
+// text this script prints - the gate it feeds is the withdrawals switch (`withdrawalsOpen()` in
+// packages/utils/withdrawals-switch.ts), which a person sets after reading that text, and no workflow or
+// step runs this script.
 //
 // What the change does is keep the process alive long enough to end by itself. `process.exit` does not wait
 // for pending stdout writes: measured on Node 22.24, a script that writes 200,000 lines into a pipe and

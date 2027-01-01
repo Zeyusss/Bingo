@@ -49,7 +49,6 @@ import {
 } from "../../apps/order-service/src/utils/withdrawal-commit";
 import {
   WITHDRAWALS_CLOSED_REASON,
-  WITHDRAWALS_OPEN,
 } from "@packages/utils/seller-payout-destinations";
 
 const NOW = new Date("2026-12-10T12:00:00Z");
@@ -608,9 +607,11 @@ describe("what is refused, in the order it is refused", () => {
     expect(refusal?.message).toBe("You can request up to 2,500.00 EGP right now.");
   });
 
-  it("everything when withdrawals are not open, and that is the shared constant", () => {
-    expect(WITHDRAWALS_OPEN).toBe(false);
-    const refusal = refusalOf({ withdrawalsOpen: WITHDRAWALS_OPEN });
+  it("everything when withdrawals are not open, and that is the shared refusal", () => {
+    // Closed is passed in rather than inherited: the switch defaults to open (Zeyad's decision on
+    // 31 December), so a case that asserts the closed behaviour has to say so. A case that read the
+    // default would have flipped meaning the day the switch opened, and gone on passing.
+    const refusal = refusalOf({ withdrawalsOpen: false });
     expect(refusal).toMatchObject({ status: 409 });
     expect(refusal?.message).toBe(WITHDRAWALS_CLOSED_REASON);
   });
@@ -677,18 +678,28 @@ describe("the route", () => {
   });
 
   it("refuses with the wallet's own reason and writes no request", async () => {
+    // The route asks the switch itself, so the closed state is set the way a deployment sets it and
+    // put back afterwards: a case that left the variable behind would decide the state every later
+    // case in this file runs in.
+    const before = process.env.WITHDRAWALS_OPEN;
+    process.env.WITHDRAWALS_OPEN = "false";
     const res = response();
-    await requestWithdrawal(
-      {
-        seller: { id: "seller_1" },
-        body: { methodId: "pm_1", amountMinor: 50_000, idempotencyKey: "wd-key-0001" },
-      },
-      res,
-      jest.fn(),
-    );
-    expect(res.statusCode).toBe(409);
-    expect(res.body.message).toBe(WITHDRAWALS_CLOSED_REASON);
-    expect(prisma.withdrawal_requests.create).not.toHaveBeenCalled();
+    try {
+      await requestWithdrawal(
+        {
+          seller: { id: "seller_1" },
+          body: { methodId: "pm_1", amountMinor: 50_000, idempotencyKey: "wd-key-0001" },
+        },
+        res,
+        jest.fn(),
+      );
+      expect(res.statusCode).toBe(409);
+      expect(res.body.message).toBe(WITHDRAWALS_CLOSED_REASON);
+      expect(prisma.withdrawal_requests.create).not.toHaveBeenCalled();
+    } finally {
+      if (before === undefined) delete process.env.WITHDRAWALS_OPEN;
+      else process.env.WITHDRAWALS_OPEN = before;
+    }
   });
 
   it("reads an existing key scoped to this shop, never by the key alone", async () => {
