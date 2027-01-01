@@ -389,7 +389,8 @@
     "name-followed-to-nothing": 1
   },
   "tests/unit/spec-text-reads.spec.ts": {
-    "inside-a-comment": 1
+    "inside-a-comment": 1,
+    "name-followed-to-nothing": 2
   },
   "tests/unit/star-picker-focus-visible.spec.tsx": {
     "name-followed-to-nothing": 1

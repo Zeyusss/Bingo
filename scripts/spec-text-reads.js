@@ -43,9 +43,19 @@
  *   node scripts/spec-text-reads.js --blind    print the read sites nothing can resolve, by file and reason
  *   node scripts/spec-text-reads.js --changed <path> [<path>...]
  *                                              print the specs to run for those changed files
+ *
+ * Every mode that judges an entry, and `--write`, first asks how many spec files this checkout
+ * tracks and refuses when the walk read fewer than that. A checkout a time limit cut short at 2273
+ * of 3274 files reported 264 problems once, every one of them a record entry whose spec the
+ * fragment could not see - indistinguishable from real staleness, and one step from being reported
+ * as a defect that did not exist. The refusal happens before any entry is judged, and every verdict
+ * line carries the count on the same line as the verdict so a reader never has to compare two runs
+ * to learn what the tree was. `--root <dir>` points the whole instrument at another tree, which is
+ * how a case drives it against a fixture that is deliberately short.
  */
 const fs = require("fs");
 const path = require("path");
+const { execFileSync } = require("child_process");
 const { blankedRanges } = require("./lib/strip-comments.js");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -393,7 +403,7 @@ const scanWithBlind = (root = ROOT) => {
   }
   const out = {};
   for (const key of Object.keys(map).sort()) out[key] = [...map[key]].sort();
-  return { map: out, blind };
+  return { map: out, blind, specFiles: files.length };
 };
 
 /** Every spec -> file read in the tree, as { file: [specs...] }. */
@@ -409,7 +419,9 @@ const compare = (recorded, found) => {
   return { missing, stale, changedReaders };
 };
 
-const readMap = () => JSON.parse(fs.readFileSync(MAP_PATH, "utf8"));
+const mapPathOf = (root = ROOT) => path.join(root, "tests", "spec-text-reads.json");
+const blindPathOf = (root = ROOT) => path.join(root, "tests", "spec-text-reads-blind.json");
+const readMap = (root = ROOT) => JSON.parse(fs.readFileSync(mapPathOf(root), "utf8"));
 
 /**
  * The read sites no static pass can resolve, as `{ file: { why: count } }`.
@@ -454,7 +466,8 @@ const compareBlind = (recorded, found) => {
   return problems;
 };
 
-const readBlind = () => (fs.existsSync(BLIND_PATH) ? JSON.parse(fs.readFileSync(BLIND_PATH, "utf8")) : {});
+const readBlind = (root = ROOT) =>
+  fs.existsSync(blindPathOf(root)) ? JSON.parse(fs.readFileSync(blindPathOf(root), "utf8")) : {};
 
 const specsFor = (map, changed) =>
   [...new Set(changed.flatMap((file) => map[file] || []))].sort();
@@ -478,20 +491,97 @@ const writeRefusal = (env) => {
   return `spec-text-reads: --write refused under ${set.join(", ")}. A map that can be regenerated in CI is a check that cannot fail; accept the change locally and commit tests/spec-text-reads.json instead.`;
 };
 
+/**
+ * How many spec files the checkout says it holds.
+ *
+ * The walk can only count what is on disk. `git ls-files` is the checkout's own statement of what
+ * should be, and the two disagreeing in the short direction is the only evidence a fragment gives:
+ * a checkout cut short at 2273 of 3274 files has an index that still names all 3274.
+ */
+const trackedSpecCount = (root = ROOT) => {
+  const listing = execFileSync("git", ["ls-files", "-z", "--", ...SCAN_DIRS], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  return listing
+    .split("\0")
+    .filter(Boolean)
+    .filter((file) => SPEC_FILE.test(file))
+    .filter((file) => !file.split("/").some((segment) => SKIP_DIRS.has(segment))).length;
+};
+
+/**
+ * The fence in front of every judgement, and in front of `--write`.
+ *
+ * Why it exists: a `--check` on a checkout a time limit had cut short at 2273 of 3274 files reported
+ * 264 problems, and every one was a record entry whose spec that fragment could not see. That output
+ * is indistinguishable from real staleness - 264 problems, each naming a specific entry and a
+ * specific missing spec - so a reader with less discipline than the one who found it writes "the
+ * record has rotted". The reverse costs more: a reader who learns that 264 can mean nothing learns to
+ * discount the number, and the first real 264 is discounted with it.
+ *
+ * So the count is compared to the checkout BEFORE an entry is judged, and a short tree refuses with
+ * its two numbers rather than a problem list. `--write` is fenced by the same rule for the same
+ * reason: regenerating the map from a fragment would replace the record with one written from the
+ * files that happened to arrive.
+ *
+ * A tree with MORE spec files on disk than the index names is not refused: an untracked spec is a
+ * normal state on the way to a commit, and it cannot make an entry look stale.
+ */
+const preflight = (root = ROOT, walked = 0) => {
+  let tracked;
+  try {
+    tracked = trackedSpecCount(root);
+  } catch (error) {
+    return {
+      ok: false,
+      code: 2,
+      message:
+        `spec-text-reads: refused before judging any entry - git could not say which spec files this checkout ` +
+        `tracks (${String(error?.message ?? error).trim()}), so a tree a checkout cut short cannot be told from a ` +
+        `complete one. Nothing was judged.`,
+    };
+  }
+  if (walked < tracked) {
+    return {
+      ok: false,
+      code: 2,
+      message:
+        `spec-text-reads: refused before judging any entry - the walk read ${walked} of the ${tracked} spec file(s) ` +
+        `this checkout tracks, so this tree is a fragment of the one it was asked about and every entry whose spec ` +
+        `it cannot see would read as stale. Nothing was judged: a short checkout is not staleness. Re-run on a ` +
+        `complete checkout.`,
+    };
+  }
+  return { ok: true, walked, tracked };
+};
+
 const main = (argv) => {
+  const rootAt = argv.indexOf("--root");
+  const root = rootAt === -1 ? ROOT : path.resolve(argv[rootAt + 1] ?? ROOT);
   if (argv.includes("--write")) {
     const refusal = writeRefusal(process.env);
     if (refusal) {
       console.error(refusal);
       return 2;
     }
-    const { map: found, blind } = scanWithBlind();
+    const { map: found, blind, specFiles } = scanWithBlind(root);
+    // The same fence as `--check`, for a worse consequence: a map regenerated from a fragment
+    // replaces the record with one written from the files that happened to arrive.
+    const fence = preflight(root, specFiles);
+    if (!fence.ok) {
+      console.error(fence.message);
+      return fence.code;
+    }
     const blindNow = blindRecord(blind);
-    fs.writeFileSync(MAP_PATH, JSON.stringify(found, null, 2) + "\n");
-    fs.writeFileSync(BLIND_PATH, JSON.stringify(blindNow, null, 2) + "\n");
+    fs.writeFileSync(mapPathOf(root), JSON.stringify(found, null, 2) + "\n");
+    fs.writeFileSync(blindPathOf(root), JSON.stringify(blindNow, null, 2) + "\n");
     console.log(
-      `spec-text-reads: wrote ${Object.keys(found).length} file(s) to ${path.relative(ROOT, MAP_PATH)} and ` +
-        `${blind.length} unresolved site(s) in ${Object.keys(blindNow).length} file(s) to ${path.relative(ROOT, BLIND_PATH)}`,
+      `spec-text-reads: wrote ${Object.keys(found).length} file(s) to ${path.relative(root, mapPathOf(root))} from ` +
+        `${fence.walked} of ${fence.tracked} spec file(s) read, and ${blind.length} unresolved site(s) in ` +
+        `${Object.keys(blindNow).length} file(s) to ${path.relative(root, blindPathOf(root))}`,
     );
     return 0;
   }
@@ -502,7 +592,7 @@ const main = (argv) => {
       console.error("spec-text-reads: --changed needs at least one path");
       return 1;
     }
-    const map = readMap();
+    const map = readMap(root);
     const specs = specsFor(map, changed.map((c) => c.split(path.sep).join("/")));
     if (specs.length === 0) {
       console.log("spec-text-reads: no spec reads any of those files as text");
@@ -511,23 +601,34 @@ const main = (argv) => {
     for (const spec of specs) console.log(spec);
     return 0;
   }
-  const recorded = fs.existsSync(MAP_PATH) ? readMap() : {};
-  const { map: found, blind } = scanWithBlind();
-  const { missing, stale, changedReaders } = compare(recorded, found);
-  const blindNow = blindRecord(blind);
-  const blindDiff = compareBlind(readBlind(), blindNow);
+  const { map: found, blind, specFiles } = scanWithBlind(root);
   if (argv.includes("--blind")) {
-    console.log(JSON.stringify(blindNow, null, 2));
+    console.log(JSON.stringify(blindRecord(blind), null, 2));
     return 0;
   }
   if (argv.includes("--check")) {
-    if (missing.length === 0 && stale.length === 0 && changedReaders.length === 0 && blindDiff.length === 0) {
+    // Before an entry is judged: a fragment of a tree is not a stale record.
+    const fence = preflight(root, specFiles);
+    if (!fence.ok) {
+      console.error(fence.message);
+      return fence.code;
+    }
+    const recorded = fs.existsSync(mapPathOf(root)) ? readMap(root) : {};
+    const { missing, stale, changedReaders } = compare(recorded, found);
+    const blindNow = blindRecord(blind);
+    const blindDiff = compareBlind(readBlind(root), blindNow);
+    const problems = missing.length + stale.length + changedReaders.length + blindDiff.length;
+    if (problems === 0) {
       console.log(
-        `spec-text-reads: ${Object.keys(found).length} file(s) read as text, the map agrees; ` +
+        `spec-text-reads: ${fence.walked} of ${fence.tracked} spec file(s) walked, the map agrees; ` +
+          `${Object.keys(found).length} file(s) read as text, ` +
           `${blind.length} read site(s) in ${Object.keys(blindNow).length} file(s) resolve to nothing, all recorded`,
       );
       return 0;
     }
+    console.log(
+      `spec-text-reads: ${fence.walked} of ${fence.tracked} spec file(s) walked, ${problems} problem(s) found in the tree that count describes`,
+    );
     for (const file of missing) console.log(`PROBLEM not in the map: ${file} - read by ${found[file].join(", ")}`);
     for (const file of stale) console.log(`PROBLEM stale entry: ${file} - no spec reads it any more`);
     for (const file of changedReaders)
@@ -555,6 +656,8 @@ module.exports = {
   compare,
   specsFor,
   targetsOf,
+  preflight,
+  trackedSpecCount,
   writeRefusal,
   MAP_PATH,
   BLIND_PATH,

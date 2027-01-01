@@ -56,6 +56,96 @@ describe("the map of files specs read as text", () => {
     expect(targets.every((file) => MAP[file].length > 0)).toBe(true);
   });
 
+  // The short-tree fixture, shared by the two fences below: a temporary git tree holding three
+  // specs, and a record whose one entry names a spec the index lists. `shorten()` deletes that spec
+  // from disk, so the tree becomes a fragment of what the checkout says it holds - the shape that
+  // printed 264 problems and meant nothing.
+  const shortTree = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "spec-text-reads-short-"));
+    const write = (rel: string, body: string) => {
+      const full = path.join(dir, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, body);
+    };
+    for (const spec of ["tests/unit/a.spec.ts", "tests/unit/b.spec.ts", "tests/unit/c.spec.ts"]) {
+      write(spec, 'it("x", () => {\n  expect(1).toBe(1);\n});\n');
+    }
+    write("tests/spec-text-reads-blind.json", "{}\n");
+    write("tests/spec-text-reads.json", "{}\n");
+    spawnSync("git", ["init", "-q"], { cwd: dir });
+    spawnSync("git", ["add", "-A"], { cwd: dir });
+    const mapPath = path.join(dir, "tests/spec-text-reads.json");
+    const run = (flag: string, env?: NodeJS.ProcessEnv) =>
+      spawnSync("node", [path.join(ROOT, "scripts/spec-text-reads.js"), flag, "--root", dir], {
+        encoding: "utf8",
+        ...(env ? { env } : {}),
+      });
+    const shorten = () => {
+      write(
+        "tests/spec-text-reads.json",
+        JSON.stringify({ "scripts/spec-text-reads.js": ["tests/unit/c.spec.ts"] }, null, 2) + "\n",
+      );
+      fs.rmSync(path.join(dir, "tests/unit/c.spec.ts"));
+    };
+    return { dir, run, shorten, mapPath };
+  };
+
+  it("refuses a short tree before judging an entry, and says on the verdict line how much it read", () => {
+    // The night this exists for: a `--check` on a checkout a time limit had cut short at 2273 of 3274
+    // files reported 264 problems, and every one was a record entry whose spec that fragment could not
+    // see. That output is indistinguishable from real staleness, so it was one step from being reported
+    // as a defect that did not exist - and a reader who learns that 264 can mean nothing discounts the
+    // first real 264 too. So the count is compared to the checkout BEFORE an entry is judged, and the
+    // verdict line carries it whether the run passes or fails.
+    //
+    // Driven through the CLI against a fixture tree rather than through `preflight` directly: the
+    // defect this closes was in the wiring - the count existed and nothing compared it - and a case
+    // that calls the function cannot see whether `main` asks it at all.
+    const tree = shortTree();
+    try {
+      // The control: the whole tree, so a script that refused everything could not pass this case.
+      const complete = tree.run("--check");
+      expect(complete.status).toBe(0);
+      expect(String(complete.stdout)).toContain("3 of 3 spec file(s) walked");
+
+      // The fragment, with an entry whose spec it cannot see: the shape that printed 264 problems.
+      tree.shorten();
+      const short = tree.run("--check");
+      expect(short.status).toBe(2);
+      expect(String(short.stderr)).toContain("refused before judging any entry");
+      expect(String(short.stderr)).toContain("2 of the 3 spec file(s)");
+      expect(String(short.stderr)).toContain("Nothing was judged");
+      // The point of the fence: not one entry was judged, so the stale-looking entry prints no PROBLEM.
+      expect(String(short.stdout)).not.toContain("PROBLEM");
+    } finally {
+      fs.rmSync(tree.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses --write on a short tree and leaves the record exactly as it was", () => {
+    // `--write` is the worse half of the same fence: a map regenerated from a fragment would replace
+    // the record with one written from the files that happened to arrive, and that loss is not a red
+    // anybody sees - the record would simply be smaller and agree with the fragment that wrote it.
+    // So the refusal is driven through the flag, and the assertion that matters is the bytes: the
+    // record is identical afterwards, which is what says the fence protected it rather than merely
+    // printed a sentence about protecting it.
+    const tree = shortTree();
+    try {
+      tree.shorten();
+      const before = fs.readFileSync(tree.mapPath, "utf8");
+      // The CI fence is a different refusal and would make this case pass for the wrong reason on a
+      // runner, so the environment is scrubbed the way the --write cases below scrub it.
+      const short = tree.run("--write", scrubbed());
+      expect(short.status).toBe(2);
+      expect(String(short.stderr)).toContain("refused before judging any entry");
+      expect(String(short.stderr)).toContain("2 of the 3 spec file(s)");
+      expect(fs.readFileSync(tree.mapPath, "utf8")).toBe(before);
+    } finally {
+      fs.rmSync(tree.dir, { recursive: true, force: true });
+    }
+  });
+
+
   it("reports a file a spec reads that the map does not hold", () => {
     // The direction the three landings came from. Fed synthetically, because the alternative is
     // writing a spec into the tree to prove the scanner sees it.
