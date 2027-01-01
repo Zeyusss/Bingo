@@ -369,3 +369,120 @@ describe("the browser-flow failure block", () => {
     expect(source.indexOf("failureBlock({ index")).toBeGreaterThan(source.indexOf("} catch (e) {"));
   });
 });
+
+// 1 January 2027, master 8c0fa5a6. The ui-flows job died with
+//   ReferenceError: SESSION_READ_PATH is not defined
+//       at failureBlock (tests/ui/click-flows.mjs:103:24)
+//       at flow (tests/ui/click-flows.mjs:312:19)
+// and the flow it was describing was never named: the block builder read a constant declared inside
+// `flow`'s body, so the report threw while being built and took the FAIL line, the annotation, the
+// artifact and every flow after it with it. Step 20 was red for a reason the run never stated.
+//
+// The constant now lives at module scope. What stops the next edit from putting a name back inside a
+// function the block cannot see is not the move, it is this: the builder is read as a syntax tree and
+// every name it uses has to be one of its own or one the module declares. A block builder that reads
+// anything it does not own is the shape, and this is the case that names the name.
+describe("the block builder's scope", () => {
+  const file = ts.createSourceFile("click-flows.mjs", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+
+  const bindingNames = (pattern: ts.BindingName, into: Set<string>): void => {
+    if (ts.isIdentifier(pattern)) into.add(pattern.text);
+    else for (const element of pattern.elements) if (ts.isBindingElement(element)) bindingNames(element.name, into);
+  };
+
+  const moduleScope = (): Set<string> => {
+    const names = new Set<string>();
+    for (const statement of file.statements) {
+      if (ts.isVariableStatement(statement)) {
+        for (const declaration of statement.declarationList.declarations) bindingNames(declaration.name, names);
+      } else if (ts.isFunctionDeclaration(statement) && statement.name) {
+        names.add(statement.name.text);
+      } else if (ts.isImportDeclaration(statement) && statement.importClause) {
+        const clause = statement.importClause;
+        if (clause.name) names.add(clause.name.text);
+        const bindings = clause.namedBindings;
+        if (bindings && ts.isNamedImports(bindings)) for (const element of bindings.elements) names.add(element.name.text);
+        else if (bindings && ts.isNamespaceImport(bindings)) names.add(bindings.name.text);
+      }
+    }
+    return names;
+  };
+
+  // What a browser flow file may reach without declaring: the language's own globals.
+  const GLOBALS = new Set([
+    "undefined", "NaN", "Infinity", "globalThis", "JSON", "Math", "String", "Number", "Boolean", "Object",
+    "Array", "Date", "RegExp", "Error", "Set", "Map", "Promise", "Symbol", "BigInt", "Intl", "console",
+    "process", "Buffer", "require", "fetch", "URL", "URLSearchParams", "setTimeout", "clearTimeout",
+    "setInterval", "clearInterval", "parseInt", "parseFloat", "isNaN", "encodeURIComponent",
+    "decodeURIComponent", "structuredClone", "TextEncoder", "TextDecoder",
+  ]);
+
+  const builder = (): ts.ArrowFunction | ts.FunctionExpression => {
+    let found: ts.ArrowFunction | ts.FunctionExpression | undefined;
+    const visit = (node: ts.Node): void => {
+      if (found) return;
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "failureBlock" && node.initializer) {
+        const init = node.initializer;
+        if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) found = init;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+    if (!found) throw new Error("failureBlock is not in tests/ui/click-flows.mjs any more");
+    return found;
+  };
+
+  it("uses only what it is handed and what the module declares, so the report cannot throw on a name", () => {
+    const fn = builder();
+    const own = new Set<string>();
+    for (const parameter of fn.parameters) bindingNames(parameter.name, own);
+    const declared = moduleScope();
+    const unknown: string[] = [];
+
+    const walk = (node: ts.Node, parent: ts.Node | undefined): void => {
+      if (ts.isIdentifier(node)) {
+        const isPropertyName =
+          (parent && ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+          (parent && ts.isPropertyAssignment(parent) && parent.name === node) ||
+          (parent && ts.isBindingElement(parent) && parent.propertyName === node);
+        const isDeclarationName =
+          parent &&
+          (ts.isVariableDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent) ||
+            ts.isFunctionDeclaration(parent) || ts.isFunctionExpression(parent) || ts.isArrowFunction(parent)) &&
+          parent.name === node;
+        if (!isPropertyName && !isDeclarationName) {
+          // Every name declared anywhere inside the builder is its own: a nested function's parameter
+          // is still a name the builder declares before it reads.
+          if (!own.has(node.text) && !declared.has(node.text) && !GLOBALS.has(node.text)) unknown.push(node.text);
+        }
+        return;
+      }
+      if (ts.isVariableStatement(node)) {
+        for (const declaration of node.declarationList.declarations) bindingNames(declaration.name, own);
+      }
+      if (ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node) || ts.isArrowFunction(node)) {
+        for (const parameter of node.parameters) bindingNames(parameter.name, own);
+      }
+      if (ts.isCatchClause(node) && node.variableDeclaration) bindingNames(node.variableDeclaration.name, own);
+      ts.forEachChild(node, (child) => walk(child, node));
+    };
+    walk(fn.body, fn);
+
+    expect([...new Set(unknown)]).toEqual([]);
+  });
+
+  it("says the flow's own failure before it builds the block, and survives a block that throws", () => {
+    // Order matters more than the fix: the FAIL line is the one thing that names the flow, so it is
+    // printed before anything that can fail. The block is built inside a try, and its catch reports
+    // the reporter rather than letting the exception end the step.
+    const flowBody = source.slice(source.indexOf("const flow = async"), source.indexOf("// next dev compiles a page"));
+    const failAt = flowBody.indexOf("say(`FAIL ${name}: ${why}");
+    const buildAt = flowBody.indexOf("failureBlock({ index");
+    expect(failAt).toBeGreaterThan(-1);
+    expect(buildAt).toBeGreaterThan(failAt);
+    const before = flowBody.slice(Math.max(0, buildAt - 200), buildAt);
+    expect(before).toContain("try {");
+    expect(flowBody).toContain("catch (reporterError)");
+    expect(flowBody).toContain("the failure block could not be built");
+  });
+});

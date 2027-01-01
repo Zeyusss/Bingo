@@ -60,6 +60,14 @@ const otpFromMail = async (to) => {
 
 const results = [];
 
+// The read that says whether a page is signed in, at module scope because two things read it: the
+// flow's response listener, and `failureBlock`, which prints its answer. It lived inside `flow` and
+// `failureBlock` still read it - so on 1 January a failing flow threw
+// `ReferenceError: SESSION_READ_PATH is not defined` while building its own report, and took the FAIL
+// line, the annotation, the artifact and every flow after it with it. A constant of the stack belongs
+// at the top of the file, where the block that prints it can see it.
+const SESSION_READ_PATH = "/api/logged-in-user";
+
 // A failure block a reader can act on without the job log.
 //
 // The run that broke on 20 Dec carried one annotation, "Process completed with exit code 1", and the
@@ -195,7 +203,6 @@ const flow = async (name, browser, fn, onFailure = null) => {
   // three states that decide whether the page is still waiting on the read or has been told it is
   // not signed in. Two of them printed the same thing before this line existed.
   const SESSION_READS_KEEP = 4;
-  const SESSION_READ_PATH = "/api/logged-in-user";
   const sessionReads = [];
   const responses = [];
   let droppedResponses = 0;
@@ -309,8 +316,20 @@ const flow = async (name, browser, fn, onFailure = null) => {
     } catch (storeError) {
       pageStore = { error: String(storeError?.message || storeError).slice(0, 200) };
     }
-    const block = failureBlock({ index, name, error: e, page, lastSaid, consoleTail: said, sockets, responses, droppedResponses, cookies, sessionReads, pageStore, probe, screenshot });
+    // The flow's own failure is said first, and the block is built inside a guard: a report that
+    // throws must not be able to take the FAIL line, the annotation, the artifact or the flows after
+    // it with it. That is what happened on 1 January - `failureBlock` read a constant declared in
+    // this function's body, so it threw while describing the first failure and the step ended with a
+    // ReferenceError instead of a named flow.
     say(`FAIL ${name}: ${why} (url ${page.url()})`);
+    let block;
+    try {
+      block = failureBlock({ index, name, error: e, page, lastSaid, consoleTail: said, sockets, responses, droppedResponses, cookies, sessionReads, pageStore, probe, screenshot });
+    } catch (reporterError) {
+      block =
+        `flow ${index} "${name}" failed and the failure block could not be built: ${String(reporterError?.message || reporterError).slice(0, 300)}` +
+        `\n  the flow said: ${why}`;
+    }
     say(block);
     // The annotation and the artifact, in their own guard: a closed stdout or a full disk here
     // must not skip the flows that have not run yet.
