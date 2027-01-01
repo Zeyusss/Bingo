@@ -579,9 +579,18 @@ describe("the balance the seller reads", () => {
     // so all of it is available and nothing is owed.
     expect(res.body.wallet.availableMinor).toBe(45000);
     expect(res.body.wallet.owedMinor).toBe(0);
-    // The payload carries the switch (withdrawals-switch.ts), which is configuration now, so the
-    // closed state is set here the way a deployment sets it rather than read off a constant.
-    expect(res.body.wallet.withdrawalsOpen).toBe(require("@packages/utils/withdrawals-switch").withdrawalsOpen());
+    // The payload carries the switch (withdrawals-switch.ts), which is the admin dashboard's setting
+    // now, so it is read from the row here rather than off a constant: unset is closed, and the same
+    // shop reads open once an admin opens it. A literal in the payload would answer one of these two
+    // and the seller's page would disagree with the endpoint the moment the switch moved.
+    expect(res.body.wallet.withdrawalsOpen).toBe(false);
+    await setWithdrawalsOpen(true);
+    try {
+      const opened = await readWallet(fresh);
+      expect(opened.wallet.withdrawalsOpen).toBe(true);
+    } finally {
+      await setWithdrawalsOpen(null);
+    }
     expect(res.body.wallet.grossEarnedMinor).toBe(45000);
     expect(res.body.wallet.currency).toBe("EGP");
     expect(res.body.statement[0].memo).toContain(orderId);
@@ -2309,6 +2318,25 @@ const payoutMethodFor = async (fresh: { sellerId: string; shopId: string }) => {
   return id;
 };
 
+/**
+ * The admin dashboard's withdrawals switch, written the way the dashboard writes it.
+ *
+ * It is a setting in `site_config` now rather than an environment variable, and this file reads it
+ * through the real client: the point of these cases is what the endpoint answers from the row, so a
+ * stubbed setting would be testing the stub. `null` restores "nobody has set it", which is the
+ * closed default a fresh database has.
+ */
+const setWithdrawalsOpen = async (open: boolean | null) => {
+  const existing = await prisma.site_config.findFirst({ select: { id: true } });
+  if (existing) {
+    await prisma.site_config.update({ where: { id: existing.id }, data: { withdrawalsOpen: open } });
+    return;
+  }
+  await prisma.site_config.create({
+    data: { categories: [], subCategories: {}, withdrawalsOpen: open },
+  });
+};
+
 const readWallet = async (fresh: { sellerId: string; shopId: string }) => {
   const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
   await getSellerWallet({ seller: { id: fresh.sellerId } }, res, (error: any) => {
@@ -2372,20 +2400,21 @@ describe("a refund that is committed but has not settled", () => {
     expect(tooMuch.body.message).toBe("You can request up to 270.00 EGP right now.");
 
     // One minor unit lower passes the balance check and stops on the gate, which is a different
-    // refusal: the figure offered is the held one, not zero. The switch is shut for this arm and
-    // restored afterwards - it is configuration now and open by default, so a case that asserts the
-    // closed refusal has to set it, the way the unit cases do. What the arm is for is the figure,
-    // not the gate: without this it would assert what the open route answers and lose the fact that
-    // the route offers only what is left.
-    const before = process.env.WITHDRAWALS_OPEN;
-    process.env.WITHDRAWALS_OPEN = "false";
+    // refusal: the figure offered is the held one, not zero. The switch is closed for this arm and
+    // restored afterwards - it is the admin setting now and closed until somebody opens it, so a
+    // case that asserts the closed refusal has to set it the way the dashboard does. What the arm is
+    // for is the figure, not the gate: without this it would assert what the open route answers and
+    // lose the fact that the route offers only what is left.
+    const before =
+      (await prisma.site_config.findFirst({ select: { withdrawalsOpen: true } }))?.withdrawalsOpen ??
+      null;
+    await setWithdrawalsOpen(false);
     try {
       const atTheFigure = await askToWithdraw(fresh, 27000, methodId);
       expect(atTheFigure.body.message).not.toBe("You can request up to 270.00 EGP right now.");
       expect(atTheFigure.body.message).toBe(WITHDRAWALS_CLOSED_REASON);
     } finally {
-      if (before === undefined) delete process.env.WITHDRAWALS_OPEN;
-      else process.env.WITHDRAWALS_OPEN = before;
+      await setWithdrawalsOpen(before);
     }
   }, 30000);
 

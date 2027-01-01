@@ -640,16 +640,10 @@ describe("the currency a rail can pay", () => {
 
 describe("whether withdrawals are open", () => {
   it("is one switch, and the reason the wallet gives is the same sentence", () => {
-    // The switch is read from configuration now (withdrawals-switch.ts) and defaults to open, so the
-    // default argument is asserted by pinning the variable closed rather than by reading a constant.
-    const before = process.env.WITHDRAWALS_OPEN;
-    process.env.WITHDRAWALS_OPEN = "false";
-    try {
-      expect(withdrawalAvailabilityRefusal()).toBe(WITHDRAWALS_CLOSED_REASON);
-    } finally {
-      if (before === undefined) delete process.env.WITHDRAWALS_OPEN;
-      else process.env.WITHDRAWALS_OPEN = before;
-    }
+    // The switch is a setting now (withdrawals-switch.ts, read by `currentWithdrawalsOpen()`), and
+    // this helper takes the answer rather than finding one: a caller that read nothing does not
+    // compile, and one that passes nothing at all reads closed.
+    expect(withdrawalAvailabilityRefusal(false)).toBe(WITHDRAWALS_CLOSED_REASON);
     expect(WITHDRAWALS_CLOSED_REASON).toBe(
       "Withdrawals aren't open yet. The wallet shows the balance we've recorded so far. No withdrawal was requested and no money was held for this request.",
     );

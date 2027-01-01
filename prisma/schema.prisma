@@ -269,6 +269,19 @@ model site_config {
   // the floor; a default that arrived over a deliberate zero would hand an admin their own
   // decision back as a number they cannot explain.
   withdrawalMinimumMinor Int?
+  // Whether sellers can ask for their money at all, set on the admin dashboard.
+  //
+  // Null (or a database that never wrote it) means nobody has opened withdrawals since this setting
+  // existed, and the door is CLOSED - a deploy that says nothing about the switch has not decided to
+  // open it, and the value that lets money leave a seller's balance is the wrong one to inherit. An
+  // admin opening it writes `true`; closing it writes `false`.
+  //
+  // A boolean rather than a string on purpose. The value used to be an environment variable with a
+  // vocabulary of spellings, and every spelling was a way to misread it; a column that holds true or
+  // false has no spellings. Anything else stored here - a hand edit that wrote "true" as text, a
+  // writer that put 1 in it - is not a decision this platform can read, and reads as closed with the
+  // value named on the admin screen (packages/utils/withdrawals-switch.ts).
+  withdrawalsOpen Boolean?
 }
 
 // Where a sweep that has to read "everything since last time" keeps its place.

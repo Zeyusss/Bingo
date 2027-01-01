@@ -57,7 +57,10 @@ describe("the paused-empty-arms guard's population", () => {
     // files away from the react-query set would be the same defect with a better sentence.
     const report = runGuard();
 
-    expect(report.reactQueryFiles).toBe(73);
+    // 74 since the withdrawals switch card: `WithdrawalsOpenCard` reads the setting with useQuery and
+    // has its own paused/empty arm for a read that answered nothing. The number moves with the file
+    // that joined the population, which is what this control exists to make visible.
+    expect(report.reactQueryFiles).toBe(74);
     expect(report.findings).toBe(0);
     expect(report.outsidePopulation).toBeGreaterThan(0);
   });

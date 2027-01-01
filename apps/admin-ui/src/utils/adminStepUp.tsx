@@ -56,6 +56,14 @@ export const STEP_UP_REQUIRED = "REAUTH_REQUIRED";
  *   admin-service/admin.routes.ts
  *     POST /add-new-admin                          mints an admin             - an admin account
  *     POST /sellers/:sellerId/promote-to-admin     mints an admin             - an admin account
+ *     PATCH /platform-fee-rate                     changes the commission     - money
+ *     PATCH /withdrawal-minimum                    lowers or raises the floor - money
+ *     PATCH /withdrawals-open                      opens or closes every payout - money
+ *
+ * The last three were missing from this list when it was written, and each of them carries the guard:
+ * the list is re-derived by grepping `requireRecentAdminMfa`, and it had not been re-derived since the
+ * two settings cards landed. Adding a route here is a one-line reminder for the next person; leaving
+ * one out is how a reader concludes a guarded route is not guarded.
  *
  * The test for a new sentence is the longest list, not the route it was written for.
  */

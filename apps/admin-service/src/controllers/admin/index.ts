@@ -8,6 +8,7 @@ export { getAllEvents } from "./catalog";
 export { getAllCustomizations } from "./catalog";
 export { getPlatformFeeRate, updatePlatformFeeRate } from "./platform-fee-rate";
 export { getWithdrawalMinimum, updateWithdrawalMinimum } from "./withdrawal-minimum";
+export { getWithdrawalsOpen, updateWithdrawalsOpen } from "./withdrawals-open";
 export { getAllAdmins } from "./admins";
 export { addNewAdmin } from "./admins";
 export { promoteSellerToAdmin } from "./admins";

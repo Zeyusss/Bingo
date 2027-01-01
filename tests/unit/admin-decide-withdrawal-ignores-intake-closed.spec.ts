@@ -7,11 +7,14 @@
 // the switch forced shut and asserts it still decides: the day the switch reaches this path, this
 // reds rather than the sentence quietly becoming a lie.
 //
-// The switch is mocked at its own module, not through the constant it replaced. That matters: the
-// first version of this case overrode `WITHDRAWALS_OPEN` on the destinations module, and once the
-// switch moved out of that module the override reached nothing - the case stayed green with a
-// refusal added to the decide route, which is the opposite of what it is for. Mocking the module the
-// route would have to call is what makes the guard live again.
+// The switch is mocked at the module the route would have to call to read it, not at the value it
+// used to read. That matters: the first version of this case overrode a constant on the destinations
+// module, and once the switch moved out of that module the override reached nothing - the case
+// stayed green with a refusal added to the decide route, which is the opposite of what it is for.
+// Then it mocked the switch module itself, which was right while the switch was read from the
+// environment and wrong the moment it became a database setting: the decide route would now ask
+// `currentWithdrawalsOpen()`, and a mock of a module it no longer imports would answer nothing.
+// Mocking the reader is what makes the guard live.
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -22,12 +25,12 @@ jest.mock("@packages/libs/prisma", () => ({
 jest.mock("@packages/libs/logs/structured-logger", () => ({
   createLogger: () => ({ info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() }),
 }));
-// The switch the create route refuses on, forced shut here. Every other export is the real one, so
-// the handler is judged against the real rules around it - and the refusal helper in the destinations
-// module reads this same mocked function, so a decide route that asked it would see a shut door.
-jest.mock("@packages/utils/withdrawals-switch", () => ({
+// The reader the create route refuses on, forced shut here, so a decide route that asked whether the
+// intake is open would see a shut door and refuse - and this case would red instead of the console's
+// sentence quietly becoming a lie.
+jest.mock("../../apps/order-service/src/utils/withdrawals-open", () => ({
   __esModule: true,
-  withdrawalsOpen: () => false,
+  currentWithdrawalsOpen: async () => false,
 }));
 jest.mock("../../apps/order-service/src/utils/withdrawal-decide", () => ({
   decideWithdrawalById: jest.fn(async () => ({
@@ -42,7 +45,7 @@ jest.mock("../../apps/order-service/src/utils/withdrawal-notify", () => ({
 
 import { adminDecideWithdrawal } from "../../apps/order-service/src/controllers/order/withdrawals";
 import { decideWithdrawalById } from "../../apps/order-service/src/utils/withdrawal-decide";
-import { withdrawalsOpen } from "@packages/utils/withdrawals-switch";
+import { currentWithdrawalsOpen } from "../../apps/order-service/src/utils/withdrawals-open";
 
 const decide = decideWithdrawalById as jest.Mock;
 
@@ -59,7 +62,7 @@ beforeEach(() => {
 
 it("decides a queued request while intake is closed", async () => {
   // The switch is shut for this file, so a decision that stopped here would be visible.
-  expect(withdrawalsOpen()).toBe(false);
+  expect(await currentWithdrawalsOpen()).toBe(false);
   const res = respond();
 
   await adminDecideWithdrawal(

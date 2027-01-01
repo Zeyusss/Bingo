@@ -27,7 +27,7 @@ import {
   payoutCapabilityRefusal,
   withdrawalAvailabilityRefusal,
 } from "@packages/utils/seller-payout-destinations";
-import { withdrawalsOpen } from "@packages/utils/withdrawals-switch";
+import { currentWithdrawalsOpen } from "../../utils/withdrawals-open";
 import { pendingRequestRowsFor, requestHistoryFor } from "../../utils/withdrawal-request-rows";
 import {
   heldMinorForShop,
@@ -125,7 +125,11 @@ export type WithdrawalRequestInput = {
   /** What this recipient has already taken today and this month, for the wallet caps. */
   sentTodayMinor?: number;
   sentThisMonthMinor?: number;
-  /** Whether withdrawals are open at all. Defaults to the one shared constant. */
+  /**
+   * Whether withdrawals are open at all, from `currentWithdrawalsOpen()`. Absent means the caller
+   * did not read the setting, which is a programming error rather than an open door - so the
+   * refusal below treats it as closed, the same direction an unreadable value fails in.
+   */
   withdrawalsOpen?: boolean;
   /**
    * The smallest withdrawal in force, from `currentWithdrawalMinimum()`. Absent means the caller
@@ -277,7 +281,8 @@ export const decideWithdrawalRequest = (
     };
   }
 
-  const closed = withdrawalAvailabilityRefusal(input.withdrawalsOpen);
+  // `=== true`, so a decision handed no reading of the switch refuses rather than paying out.
+  const closed = withdrawalAvailabilityRefusal(input.withdrawalsOpen === true);
   if (closed) return { ok: false, status: 409, message: closed };
 
   return {
@@ -354,7 +359,8 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       return sendApiError(res, 409, MONEY_REFUSALS.historyUnreadable);
     }
     const rows = ledgerRead.rows;
-    const [heldMinor, refundReservedMinor, pendingRows, withdrawalMinimum] = await Promise.all([
+    const [heldMinor, refundReservedMinor, pendingRows, withdrawalMinimum, withdrawalsOpen] =
+      await Promise.all([
       heldMinorForShop(shopId),
       // The same hold the wallet screen subtracts, read the same way: the request route
       // must offer exactly the figure the screen shows, or a seller can be allowed to ask
@@ -368,6 +374,11 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       // offered again.
       pendingRequestRowsFor(prisma, shopId, COUNTED_TOWARD_CAPS),
       currentWithdrawalMinimum(),
+      // Whether the door is open, read with the rest so a shut intake costs no extra round
+      // trip on the screen a seller submits from. The decision below takes it as an argument:
+      // it does not read the setting itself, so the refusal cannot be made on a value nobody
+      // read.
+      currentWithdrawalsOpen(),
     ]);
     // The floor, read here rather than inside the decision so the pure function stays pure and its
     // cases can drive both states of the setting without a database.
@@ -423,6 +434,7 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
       sentThisMonthMinor,
       withdrawalMinimumMinor: withdrawalMinimum.minimumMinor,
       withdrawalMinimumConfigured: withdrawalMinimum.configured,
+      withdrawalsOpen,
     });
 
     if (!decision.ok) return sendApiError(res, decision.status, decision.message);
@@ -512,12 +524,11 @@ export const listShopWithdrawals = async (req: any, res: Response, next: any) =>
     const rows = await requestHistoryFor(prisma, shopId, 50);
     return res.status(200).json({
       success: true,
-      // Whether a seller can send a new request at all. The queue an operator works answers
-      // "why is nothing coming through", and without this it answers with an empty list: a
-      // closed intake and a quiet one look the same. Read from the one constant the request
-      // route refuses on, the same way the seller's own wallet response reads it, so the
-      // console and the endpoint cannot disagree about whether the door is open.
-      withdrawalsOpen: withdrawalsOpen(),
+      // Whether a seller can send a new request at all. This list answers "why is nothing
+      // coming through" for the seller who is asking, and without this it answers with an
+      // empty list: a closed intake and a quiet one look the same. Read from the same setting
+      // the request route refuses on, so the list and the endpoint cannot disagree.
+      withdrawalsOpen: await currentWithdrawalsOpen(),
       withdrawals: rows.map((row: any) => withdrawalView(row)),
     });
   } catch (error) {
@@ -685,6 +696,12 @@ export const adminWithdrawalQueue = async (req: any, res: Response, next: any) =
         attachShopFigures(withShopAndSellerNames(page, shops, sellers), figuresByShop),
         methods,
       ),
+      // Whether a seller can send a new request at all, which is the console's own question:
+      // an operator watching "Waiting" sit at the same number reads an empty queue as a quiet
+      // one unless something says the intake is shut. This payload is the one the console's
+      // banner reads, and until now it did not carry the flag at all - the seller's own list
+      // beside this handler did, so the banner was reading a field its route never sent.
+      withdrawalsOpen: await currentWithdrawalsOpen(),
       // Every figure on this page was read in this one request, so one timestamp covers them
       // all. The screen prints it, because a balance read at page load is a decision aid that
       // goes stale while the tab sits open - and it can never be the guard.

@@ -26,7 +26,6 @@
 // No provider client lives here or anywhere in this slice. The table says what each rail
 // needs and whether we can pay it; sending is a later slice, and the send path refuses by
 // type rather than falling through a chain of ifs.
-import { withdrawalsOpen } from "./withdrawals-switch";
 import { MARKETPLACE_TIME_ZONE } from "./day-window";
 import { RETIRED_DESTINATION_SENTENCE, isRetiredDestination } from "./seller-payout-retired";
 import { settlementWindowReasonForType } from "./seller-withdrawal";
@@ -510,24 +509,31 @@ export const currencyRefusal = (type: unknown, currency: unknown): string | null
 /**
  * Whether a seller can request a withdrawal at all, as the refusal a route answers.
  *
- * The switch itself lives in `withdrawals-switch.ts` and is read from configuration; this helper is
- * the sentence a caller uses when it is shut. The reason this comment used to give for the door being
- * closed was that the debits were not written when a refund settles or a chargeback opens, so every
- * figure the wallet reported was an upper bound. That is no longer true, and it was already false
- * when it was written: the settled-in-full webhook arm and the pending-refund sweep both call
- * `syncSellerLedgerInTransaction` inside the transaction that moves the status, and a dispute opening
- * writes the ledger at `chargeback-order-writes.ts:449`. Row 1856 records the correction.
+ * The switch itself lives in `withdrawals-switch.ts` and is read from the admin setting by
+ * `currentWithdrawalsOpen()` in the order service; this helper is the sentence a caller uses when it
+ * is shut. The reason this comment used to give for the door being closed was that the debits were
+ * not written when a refund settles or a chargeback opens, so every figure the wallet reported was an
+ * upper bound. That is no longer true, and it was already false when it was written: the
+ * settled-in-full webhook arm and the pending-refund sweep both call `syncSellerLedgerInTransaction`
+ * inside the transaction that moves the status, and a dispute opening writes the ledger at
+ * `chargeback-order-writes.ts:449`. Row 1856 records the correction.
  *
- * What stays true is the shape: one read, asked by the wallet payload, the console payload and the
+ * What stays true is the shape: one read, asked by the wallet payload, the console queue and the
  * request route alike, so the three cannot disagree about whether withdrawals exist.
+ *
+ * The state is an ARGUMENT, with no default. It used to default to the switch module's own read,
+ * which meant a caller that forgot to read it got a live answer from somewhere else and the route's
+ * decision was made on a value nobody had checked. Now a caller that has not read the setting does
+ * not compile, and the one reading is the request route's, handed to the decision it refuses on.
+ * Called with nothing at all - a caller that read nothing - the door reads closed, which is the
+ * direction every unreadable answer in this module fails in.
  */
 
 export const WITHDRAWALS_CLOSED_REASON =
   "Withdrawals aren't open yet. The wallet shows the balance we've recorded so far. No withdrawal was requested and no money was held for this request.";
 
-export const withdrawalAvailabilityRefusal = (
-  open: boolean = withdrawalsOpen(),
-): string | null => (open ? null : WITHDRAWALS_CLOSED_REASON);
+export const withdrawalAvailabilityRefusal = (open: boolean): string | null =>
+  open === true ? null : WITHDRAWALS_CLOSED_REASON;
 
 /** The columns a destination read needs. A row carries more; a read returns less. */
 export type DestinationRow = {

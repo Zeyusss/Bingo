@@ -73,7 +73,11 @@ const BEFORE_EACH = /\b(beforeEach|beforeAll)\s*\(/;
  * without the wrapper being proved - which is the shape the case exists for, so it is recorded rather
  * than left to hide.
  */
-const RECORDED_HAZARDS = 96;
+// 99 since the withdrawals switch: three new specs queue one-shot answers - the admin controller
+// (site_config, the audit row, the actor's name), the read (site_config), and the card (the GET, then
+// the PATCH). Each queue is consumed by the case that made it and the file clears mocks between
+// cases, which is why they are recorded rather than rewritten.
+const RECORDED_HAZARDS = 99;
 
 /**
  * The SHARP shape, and the only thing --strict gates: a `...Once` queued inside a `beforeEach`, where

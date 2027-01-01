@@ -7,6 +7,7 @@ import { CheckCircle2, ChevronRight, Clock3, Send, XCircle } from "lucide-react"
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { useAdminStepUp, withStepUp } from "../../../utils/adminStepUp";
 import ShopsWithoutALiveDestination from "./ShopsWithoutALiveDestination";
+import { WithdrawalsOpenCard } from "../../shared/components/WithdrawalsOpenCard";
 import { CONFIRM_UNKNOWN_MESSAGE } from "../../../utils/write-outcome";
 import { formatEgp } from "@packages/utils/currency";
 import {
@@ -567,6 +568,13 @@ const WithdrawalsQueuePage = () => {
             <ChevronRight className={`h-4 w-4 ${showingPaid ? "text-gray-300" : "text-gray-400"}`} />
           </button>
         </div>
+      </div>
+
+      {/* The switch itself, on the screen that works the queue it opens and closes: it used to be
+          an environment variable, so the only way to change it was a deploy, and nothing on any
+          screen said who had. Above the table because it decides whether the table can grow. */}
+      <div className="mt-6">
+        <WithdrawalsOpenCard />
       </div>
 
       {/* Above the table, not in it: inside the table's horizontal scroll the sentence is

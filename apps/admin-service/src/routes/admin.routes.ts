@@ -70,6 +70,8 @@ import {
   uploadSliderImage,
   getWithdrawalMinimum,
   updateWithdrawalMinimum,
+  getWithdrawalsOpen,
+  updateWithdrawalsOpen,
 } from "../controllers/admin";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
 import isAuthenticatedFresh from "@packages/middleware/isAuthenticatedFresh";
@@ -285,6 +287,44 @@ router.patch(
   adminWriteLimiter,
   requireRecentAdminMfa,
   updateWithdrawalMinimum,
+);
+// Whether sellers can ask for their money at all, on the dashboard rather than in a deploy's
+// environment. It is the third of the platform's own money settings and it carries the same guards
+// as the other two: the read has a bucket of its own, and the write needs a fresh session, the CSRF
+// token, the write limiter and a factor entered in the last fifteen minutes - closing this door
+// stops every seller's payout, and opening it starts them.
+//
+// This is the whole of "the big admin" in this codebase: there is no separate tier above `admin`, so
+// what the chain above means is that an account that can change the commission rate can flip this,
+// and no seller, buyer or unauthenticated caller can.
+router.get(
+  "/withdrawals-open",
+  isAuthenticated,
+  isAdmin,
+  rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    store: new RedisRateLimitStore("admin-withdrawals-open-read"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req: any) =>
+      `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+    message: {
+      success: false,
+      message: "Too many reads. Please wait a minute and try again.",
+      retryAfter: 60,
+    },
+  }),
+  getWithdrawalsOpen,
+);
+router.patch(
+  "/withdrawals-open",
+  isAuthenticatedFresh,
+  isAdmin,
+  adminCsrf,
+  adminWriteLimiter,
+  requireRecentAdminMfa,
+  updateWithdrawalsOpen,
 );
 // Admin Notification routes
 router.get(

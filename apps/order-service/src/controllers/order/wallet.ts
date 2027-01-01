@@ -3,7 +3,7 @@ import prisma from "@packages/libs/prisma";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { earningKeyOf, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
-import { withdrawalsOpen } from "@packages/utils/withdrawals-switch";
+import { currentWithdrawalsOpen } from "../../utils/withdrawals-open";
 import { pendingRequestRowsFor } from "../../utils/withdrawal-request-rows";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import {
@@ -197,13 +197,12 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
         ledgerGapCount: ledgerRead.gap.count,
         ledgerGapEntryIds: ledgerRead.gap.ids.slice(0, MALFORMED_ROW_SAMPLE),
         // The wallet is a record, not an offer, and whether it can be spent is one read:
-        // `withdrawalsOpen()` is the same function the request route refuses on (through
-        // `withdrawalAvailabilityRefusal`'s default argument) and the same one the console's
-        // own payload carries. A copy of the value here would let the screen and the endpoint
-        // disagree about whether a seller can be paid - the screen shut with the endpoint
-        // open, or the form live and every submission refused - which is why there is no
-        // literal and no second constant.
-        withdrawalsOpen: withdrawalsOpen(),
+        // `currentWithdrawalsOpen()` reads the admin setting, and the request route refuses on
+        // the same function's answer - as does the console's queue. A copy of the value here
+        // would let the screen and the endpoint disagree about whether a seller can be paid -
+        // the screen shut with the endpoint open, or the form live and every submission refused
+        // - which is why there is no literal and no second read.
+        withdrawalsOpen: await currentWithdrawalsOpen(),
         caveat:
           "These figures are what the platform has recorded for your shop so far. They can change as refunds and bank disputes are posted. Orders without a recorded platform fee are counted separately and left out of these figures." +
           (ledgerRead.gap.count > 0

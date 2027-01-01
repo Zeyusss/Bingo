@@ -3,9 +3,12 @@
 //
 // It drives: a variant product into the cart, a quantity change, a refusal the
 // server makes after the page already moved the number, the totals after the
-// change, the seller dashboard and product card, and the admin abandoned-carts
-// search. Each state is written to tests/ui/out/screens-*.png with what the page
-// said around it in screens-results.md.
+// change, the seller dashboard and product card, the admin abandoned-carts
+// search, and the admin withdrawals switch - the one money control on that
+// dashboard that decides whether every seller's money can leave, which no screen
+// had shown while it was an environment variable. Each state is written to
+// tests/ui/out/screens-*.png with what the page said around it in
+// screens-results.md.
 import { createRequire } from "module";
 import { adminSignIn } from "../e2e/admin-factor.mjs";
 import fs from "fs";
@@ -292,6 +295,26 @@ async function main() {
   await adminPage.waitForTimeout(3000);
   const searched = await adminPage.locator("body").innerText().catch(() => "");
   await capture(adminPage, "admin abandoned carts after searching the buyer email", `found the buyer: ${searched.includes(data.buyer.email)}`);
+
+  // 7b. The withdrawals switch, which is the one money control on the admin dashboard that
+  // decides whether every seller's money can leave: it was an environment variable until this
+  // row, so no screen had ever shown it and nobody had ever seen it rendered. The state here is
+  // the fresh one - a database nobody has flipped - and the card has to say that rather than
+  // looking like a closed door somebody chose. The three things this asserts are the ones a
+  // screenshot alone would not: the card is on the page, it says which of the four states it is
+  // in, and both controls are reachable.
+  await adminPage.goto(`${ADMIN_UI}/dashboard/withdrawals`, { waitUntil: "domcontentloaded" });
+  await adminPage.waitForLoadState("networkidle", { timeout: 20000 }).catch(() => {});
+  await capture(adminPage, "admin withdrawals switch, never set", "the card that opens and closes every payout");
+  const switchState = await adminPage.getByTestId("withdrawals-open-state").innerText().catch(() => "");
+  if (!/Nobody has opened withdrawals/i.test(switchState)) {
+    throw new Error(`the withdrawals card did not say the switch has never been set: ${switchState.slice(0, 200)}`);
+  }
+  const openButton = adminPage.getByRole("button", { name: "Open withdrawals" });
+  const closeButton = adminPage.getByRole("button", { name: "Close withdrawals" });
+  if (!(await openButton.isVisible().catch(() => false)) || !(await closeButton.isVisible().catch(() => false))) {
+    throw new Error("the withdrawals card rendered without both of its controls");
+  }
 
   // 8. The forms the buyer actually uses: signup with the OTP boxes, then a
   // signed-out password login. loginViaApi above proves the API answers; this

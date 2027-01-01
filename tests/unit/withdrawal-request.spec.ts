@@ -20,6 +20,10 @@ jest.mock("@packages/libs/prisma", () => ({
       aggregateRaw: jest.fn(async () => []),
     },
     withdrawal_holds: { create: jest.fn() },
+    // The route reads the platform's settings row for two things: the smallest withdrawal, and
+    // whether the door is open. Both reads are stubbed from the one variable below, so a case can set
+    // the switch the way an admin sets it and put it back.
+    site_config: { findFirst: jest.fn() },
     $transaction: jest.fn(),
   },
 }));
@@ -52,6 +56,10 @@ import {
 } from "@packages/utils/seller-payout-destinations";
 
 const NOW = new Date("2026-12-10T12:00:00Z");
+
+// What the admin dashboard's switch holds for this file. Open, because every case but the one that
+// names the closed refusal is about something else; a case that changes it puts it back.
+let switchStored: unknown = true;
 
 const destination = (overrides: Record<string, any> = {}) => ({
   id: "pm_1",
@@ -608,12 +616,22 @@ describe("what is refused, in the order it is refused", () => {
   });
 
   it("everything when withdrawals are not open, and that is the shared refusal", () => {
-    // Closed is passed in rather than inherited: the switch defaults to open (Zeyad's decision on
-    // 31 December), so a case that asserts the closed behaviour has to say so. A case that read the
-    // default would have flipped meaning the day the switch opened, and gone on passing.
+    // Closed is passed in rather than inherited: the switch is a setting now and this function does
+    // not read it, so a case that asserts the closed behaviour has to say so. A case that read a
+    // default would have flipped meaning the day the setting changed, and gone on passing.
     const refusal = refusalOf({ withdrawalsOpen: false });
     expect(refusal).toMatchObject({ status: 409 });
     expect(refusal?.message).toBe(WITHDRAWALS_CLOSED_REASON);
+  });
+
+  it("everything when the caller read nothing at all, because not read is not open", () => {
+    // The route reads the setting once and passes the answer, so `undefined` here means a caller that
+    // forgot. It refuses rather than paying out: a silent open on a value nobody read is the failure
+    // this whole switch is written to avoid, and the seller reads the same sentence a closed door
+    // gives them.
+    const { withdrawalsOpen: _unread, ...unread } = base();
+    const decision = decideWithdrawalRequest(unread as any);
+    expect(decision).toMatchObject({ ok: false, status: 409, message: WITHDRAWALS_CLOSED_REASON });
   });
 });
 
@@ -653,6 +671,13 @@ describe("the route", () => {
         ...("amountMinor" in row ? { amountMinor: row.amountMinor } : {}),
       }));
     });
+    // The settings row the route reads twice: the switch (open unless a case closes it) and the
+    // smallest withdrawal (nobody has set one here, so the platform default applies and no floor
+    // refusal interferes with the cases below).
+    (prisma.site_config.findFirst as jest.Mock).mockImplementation(async () => ({
+      withdrawalsOpen: switchStored,
+      withdrawalMinimumMinor: null,
+    }));
     (prisma.shops.findUnique as jest.Mock).mockResolvedValue({ id: "shop_1" });
     (prisma.seller_payout_methods.findFirst as jest.Mock).mockResolvedValue({
       id: "pm_1",
@@ -678,11 +703,10 @@ describe("the route", () => {
   });
 
   it("refuses with the wallet's own reason and writes no request", async () => {
-    // The route asks the switch itself, so the closed state is set the way a deployment sets it and
-    // put back afterwards: a case that left the variable behind would decide the state every later
-    // case in this file runs in.
-    const before = process.env.WITHDRAWALS_OPEN;
-    process.env.WITHDRAWALS_OPEN = "false";
+    // The route reads the switch from the admin setting, so the closed state is set the way an admin
+    // sets it and put back afterwards: a case that left the row behind would decide the state every
+    // later case in this file runs in.
+    switchStored = false;
     const res = response();
     try {
       await requestWithdrawal(
@@ -697,8 +721,7 @@ describe("the route", () => {
       expect(res.body.message).toBe(WITHDRAWALS_CLOSED_REASON);
       expect(prisma.withdrawal_requests.create).not.toHaveBeenCalled();
     } finally {
-      if (before === undefined) delete process.env.WITHDRAWALS_OPEN;
-      else process.env.WITHDRAWALS_OPEN = before;
+      switchStored = true;
     }
   });
 

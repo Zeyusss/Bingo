@@ -9,6 +9,10 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     shops: { findUnique: jest.fn() },
     withdrawal_requests: { findMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
+    // The list carries the withdrawals switch, and the switch is the admin dashboard's setting:
+    // `currentWithdrawalsOpen()` reads this row on every call. Armed in `list()` so a case reads the
+    // setting the way the route does rather than falling through a missing mock to "closed".
+    site_config: { findFirst: jest.fn() },
   },
 }));
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
@@ -21,6 +25,7 @@ import { listShopWithdrawals } from "../../apps/order-service/src/controllers/or
 
 const shops = prisma.shops as any;
 const withdrawals = prisma.withdrawal_requests as any;
+const config = prisma.site_config as any;
 
 const response = () => {
   const res: any = { statusCode: 0, body: null };
@@ -60,7 +65,13 @@ const list = async () => {
   return res;
 };
 
-beforeEach(() => jest.clearAllMocks());
+beforeEach(() => {
+  jest.clearAllMocks();
+  // Nobody has opened withdrawals unless a case says so: that is the default a fresh database has,
+  // and it is what the switch reads as here. `clearAllMocks` leaves implementations alone, so this
+  // is armed once per case and a case can override it.
+  config.findFirst.mockResolvedValue({ withdrawalsOpen: null });
+});
 
 it("leaves the admin's note out of a paid row's payload, not just off the screen", async () => {
   withdrawals.findMany.mockResolvedValue([row({ status: "paid" })]);
@@ -104,4 +115,23 @@ beforeEach(() => {
       _id: { $oid: String(row.id ?? `wd-${index}`) },
     }));
   });
+});
+
+it("carries the setting itself, so the list and the request route cannot disagree", async () => {
+  // The seller's list decides whether to say "withdrawals aren't open yet" from this field alone,
+  // and the request route refuses on the same read. A literal here would keep the list right while
+  // the route opened, which is the screen-and-endpoint disagreement the field exists to prevent - so
+  // the field is asserted against the setting in both directions rather than against a value that
+  // happens to be true today.
+  //
+  // Both arms, and the closed one is the absent row: since this cut, nobody having set the switch
+  // reads CLOSED, not open. A case that still expected an unset row to open the door would be
+  // asserting the environment variable this replaces.
+  expect((await list()).body.withdrawalsOpen).toBe(false);
+
+  config.findFirst.mockResolvedValue({ withdrawalsOpen: true });
+  expect((await list()).body.withdrawalsOpen).toBe(true);
+
+  config.findFirst.mockResolvedValue({ withdrawalsOpen: false });
+  expect((await list()).body.withdrawalsOpen).toBe(false);
 });
