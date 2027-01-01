@@ -1460,3 +1460,41 @@ describe("a signature line that did not parse", () => {
     expect(result.stderr).not.toContain("fewer signatures than this cut requires");
   });
 });
+
+// 1 January 2027. The gate refused an unreadable line only when another line had parsed, so a body
+// carrying one line that parsed and named nothing of this pull and one line that did not parse at all
+// answered only about the first: the lane fixed it and met the second on the next run. The refusal
+// that speaks now carries the parse sentence too, whichever refusal it is.
+describe("a body with a line that did not parse and no line that matched", () => {
+  it("names the line that did not parse, not only the one that named nothing", () => {
+    const { dir } = repo();
+    const head = git(dir, ["rev-parse", "HEAD"]);
+    const result = runGate(
+      dir,
+      `Reviewed-by: first lane, head ${"0".repeat(40)}\n` + `Reviewed-by: second lane, head\n`,
+      ["--require-signatures", "1"],
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("the verdict names neither the head nor its tree");
+    // The refusal is about a line that named something outside this pull, so it prints the head it
+    // compared against - the sha the unused binding above was meant to carry, asserted rather than
+    // declared.
+    expect(result.stderr).toContain(head);
+    expect(result.stderr).toContain("did not become fields");
+    expect(result.stderr).toContain("second lane");
+  });
+
+  it("does not claim a separator the line did not use", () => {
+    // The sentence about the separator is the one that made the carriage-return case findable, and it
+    // is only true when the line wrote one. A message that names a separator on a line that wrote no
+    // separator is the same confidently-wrong answer the row about it is about.
+    const { dir } = repo();
+    const result = runGate(dir, `Reviewed-by: a lane, head\n`, ["--require-signatures", "1"]);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("carries nothing this gate can read");
+    expect(result.stderr).not.toContain("the fields are separated by");
+    expect(result.stderr).not.toContain("The separator is named above");
+  });
+});

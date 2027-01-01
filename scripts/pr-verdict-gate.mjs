@@ -1012,8 +1012,13 @@ if (verdicts.length === 0) {
     // their signature is missing while it is sitting in the body, unreadable, one field away.
     fail(
       "a verdict line starts with the label and carries nothing this gate can read",
-      unreadable.map((entry) => `Line: ${entry.line}`).join("\n") +
-        "\nA verdict line reads `Reviewed-by: <name>, head <sha>` - the label, the reviewer, then at least one of head, tree or patch-id with a sha after it. The line above starts with the label and names no field this gate can parse, so it is not a signature; fix it or remove it."
+      unreadable
+        .map((entry) => `Line: ${entry.line}${entry.separator ? ` - the fields are separated by ${JSON.stringify(entry.separator)}` : ""}`)
+        .join("\n") +
+        "\nA verdict line reads `Reviewed-by: <name>, head <sha>` - the label, the reviewer, then at least one of head, tree or patch-id with a sha after it. The line above starts with the label and names no field this gate can parse, so it is not a signature; fix it or remove it." +
+        (unreadable.some((entry) => entry.separator)
+          ? " The separator is named above because it is the usual cause: a line whose fields are separated by something this gate does not read is a line one character away from parsing."
+          : "")
     );
   }
   fail(
@@ -1536,9 +1541,10 @@ if (matching.length === 0 && selfSigned.length > 0) {
 // A line that starts with the label and did not become fields is not silence, and it is not a count
 // either: "fewer signatures than this cut requires" was printed over a body whose second signature was
 // sitting in it, unreadable, and the lane spent a cycle looking for a reviewer instead of a typo. The
-// fault the gate can name is the one it should name (row 4346). A carriage return at the end of a
-// comment line was the case that cost three cycles on 1 January; the split above now reads it, and
-// anything else that fails to parse still lands here.
+// fault the gate can name is the one it should name. The register rows about a line that does not
+// parse are 4533 - the carriage return a browser edit box writes, which cost three cycles on
+// 1 January - and 4538; the rows about a count are a different set, and citing one of those here sent
+// a reader to a rule about a comma inside a reviewer's name.
 if (unreadable.length > 0 && matching.length > 0 && matching.length < requiredSignatures) {
   fail(
     "a verdict line did not parse, so this cut is short of the signatures it requires",
@@ -1732,5 +1738,10 @@ fail(
     `\nNone of those shas is the head, the head's tree, or one of the ${commits.length} commit(s) this pull request would merge.` +
     "\nA patch-id on the line is compared, not recorded: a line whose id is the one this gate computes is admitted on it. The form that survives a replay names the head and the base together: `head <sha>, base <sha>` is accepted when the diff it names matches the diff being merged - same files, then the changed lines of each file in order - so it stays valid when master moves under it." +
     (base ? "" : " Pass --base so a range can be compared.") +
-      movedHeadSentence()
+      movedHeadSentence() +
+      // A refusal that is about one line must not leave another line unreadable in silence: a body
+      // with a line that parsed and named nothing of this pull, and a second line that did not parse
+      // at all, used to answer only about the first - so the lane fixed it and met the second on the
+      // next run. The parse sentence is attached here, where this is the refusal that speaks.
+      unreadableSentence()
 );
