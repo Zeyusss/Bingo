@@ -112,6 +112,9 @@
   "tests/unit/email-normalisation.spec.ts": {
     "built-at-runtime": 1
   },
+  "tests/unit/ensure-redis-script.spec.ts": {
+    "name-followed-to-nothing": 1
+  },
   "tests/unit/entrypoint-wiring.spec.ts": {
     "built-at-runtime": 1
   },

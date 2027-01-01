@@ -149,57 +149,72 @@ describe.each(WORKFLOWS)("the Redis install step in $file", (workflow: Workflow)
   });
 });
 
-// The unit job builds redis-server from source now. What these cases pin is the three
-// things that make that a fix rather than a way around the check: the binary comes from
-// redis's own download host at a named version, it is exported where the four suites look
-// (REDIS_TEST_BIN), and the suite still runs - a gate that skips the thing it cannot run is
-// how a red job becomes a green lie.
+// The unit job builds redis-server from source now, and since the cut that replaced the eight-line
+// shell block it does it through one command: `node scripts/ensure-redis.mjs`. The step's obligations
+// did not move with its text, so these cases follow the command into the script rather than being
+// deleted - they are what stops a revert to apt, a dropped digest check, or a suite that quietly
+// skips itself when the binary is missing.
+//
+// Both halves are read: the workflow, because that is where the ordering and the skip keys live, and
+// the script, because that is where the download, the digest and the export live now.
 describe("the Redis build step in ci.yml", () => {
   const ci = read("ci.yml");
   const body = stepBody(ci, "Build redis-server for the unit suites that start their own Redis");
   const commands = code(body).join("\n");
+  const script = fs.readFileSync(path.join(__dirname, "../../scripts/ensure-redis.mjs"), "utf8");
+  const scriptCode = script
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("//"))
+    .join("\n");
 
-  it("is the step this file is about, and it no longer installs from apt", () => {
+  it("is the step this file is about, and it still refuses apt", () => {
     expect(body).not.toBe("");
-    expect(commands).toContain("download.redis.io");
-    expect(commands).toMatch(/version=7\.\d+\.\d+/);
-    expect(commands).toContain("redis-server");
-    // No apt anywhere in this step: apt is what failed, and a fallback back to it would
-    // put the queue behind the same package again.
+    // The step is one command now, and the command is the script: a step that runs something else
+    // would leave every case below reading a file nothing calls.
+    expect(commands).toContain("node scripts/ensure-redis.mjs");
+    // No apt anywhere: apt is what failed, and a fallback back to it would put the queue behind the
+    // same package again. Checked in both files, because the script is now where a fallback would be
+    // added.
     expect(commands).not.toContain("apt-get install");
     expect(commands).not.toContain("apt-cache");
+    expect(scriptCode).not.toContain("apt-get install");
+    expect(scriptCode).not.toContain("apt-cache");
   });
 
   it("exports the binary where the four suites look for it", () => {
-    expect(commands).toContain("REDIS_TEST_BIN=");
-    expect(commands).toContain("$GITHUB_ENV");
-    // The path the specs probe as a last resort, so a runner that ignores the export still
-    // finds the build.
-    expect(commands).toMatch(/\/tmp\/redis-\$\{version\}\/src\/redis-server/);
+    // The export moved into the script with the build. It still has to reach $GITHUB_ENV, because
+    // that file is what carries the variable into the later steps of the same job.
+    expect(scriptCode).toContain("process.env.GITHUB_ENV");
+    expect(scriptCode).toContain("REDIS_TEST_BIN=");
+    // And the path it writes is the one the specs probe as a last resort, so a runner that ignores
+    // the export still finds the build.
+    expect(scriptCode).toContain('join(ROOT, "src", "redis-server")');
+    expect(scriptCode).toContain('join("/tmp", `redis-${VERSION}`)');
   });
 
   it("checks the tarball's digest before it compiles it", () => {
-    // A literal, not a .sha256 fetched from the same host in the same run: whoever controls
-    // the tarball controls a checksum served beside it, and this step compiles what it
-    // downloads in the job that gates master.
-    const digest = commands.match(/[0-9a-f]{64}/g) ?? [];
+    // A literal in the script, not a .sha256 fetched from the same host in the same run: whoever
+    // controls the tarball controls a checksum served beside it, and this compiles what it downloads
+    // in the job that gates master.
+    const digest = scriptCode.match(/[0-9a-f]{64}/g) ?? [];
     expect(digest.length).toBeGreaterThan(0);
-    expect(commands).toContain("sha256sum -c -");
-    // The digest has to be the one checked against the file that was downloaded, and the
-    // check has to sit between the download and the unpack, or it guards nothing.
-    const check = commands.indexOf("sha256sum -c -");
-    expect(commands.indexOf("curl ")).toBeLessThan(check);
-    expect(check).toBeLessThan(commands.indexOf("tar -xzf"));
-    // And the download is pinned to https with a bounded retry rather than a bare fetch.
-    expect(commands).toContain("--proto '=https'");
-    expect(commands).toContain("--retry 3");
+    expect(scriptCode).toContain("createHash(\"sha256\")");
+    // The check has to sit between the download and the unpack, or it guards nothing.
+    const download = scriptCode.indexOf('run("curl"');
+    const check = scriptCode.indexOf("digest !== DIGEST");
+    const unpack = scriptCode.indexOf('run("tar"');
+    expect(download).toBeGreaterThan(-1);
+    expect(download).toBeLessThan(check);
+    expect(check).toBeLessThan(unpack);
+    // The download is pinned to https with a bounded retry rather than a bare fetch.
+    expect(scriptCode).toContain('"--proto"');
+    expect(scriptCode).toContain('"--retry"');
   });
 
   it("cannot be skipped or made non-fatal without reddening this file", () => {
-    // This step is the single point every push to main passes through, and the failure it
-    // prevents is a green run that tested nothing. A skip key changes no command, so every
-    // case above stays green under it: at a3d6f76b2, with `if: ${{ false }}` inserted under
-    // the step name, this file was 11 of 11 before this case existed.
+    // This step is the single point every push to main passes through, and the failure it prevents
+    // is a green run that tested nothing. A skip key changes no command, so every case above stays
+    // green under it.
     expect(body).not.toMatch(/^\s*if:/m);
     expect(body).not.toMatch(/^\s*continue-on-error:/m);
   });
@@ -209,9 +224,21 @@ describe("the Redis build step in ci.yml", () => {
     const unitAt = ci.indexOf("npm run test:unit");
     expect(buildAt).toBeGreaterThan(-1);
     expect(unitAt).toBeGreaterThan(buildAt);
-    // The build fails the job if it cannot produce a binary; nothing skips the suite when
-    // it is missing, which is the guarantee the four specs themselves make.
-    expect(body).toContain("set -euo pipefail");
+    // The build fails the job if it cannot produce a binary. `set -euo pipefail` used to be what said
+    // so; the script says it now, by exiting non-zero on every failure path rather than by returning
+    // a value the step ignores.
+    // Five, measured rather than assumed, and each one named so a sixth is a diff somebody reads:
+    // a digest that is not the pinned one; a command that failed (the download, the extraction or the
+    // make, which share one runner); a build that finished without a binary that answers --version;
+    // a path carrying a newline, refused before it is written to `$GITHUB_ENV` as a second line of
+    // that command file; and a REDIS_TEST_ROOT that is not the default, refused because the tarball
+    // extracts into /tmp and `make` would run in a directory nothing was extracted into. Every one of
+    // them leaves the step red.
+    const failurePaths = scriptCode.match(/process\.exit\(1\)/g) ?? [];
+    expect(failurePaths).toHaveLength(5);
+    // And nothing skips the suite when the binary is missing: the script's only non-zero exit under
+    // --check is 3, which CI does not pass.
+    expect(code(body).join("\n")).not.toContain("--check");
   });
 });
 

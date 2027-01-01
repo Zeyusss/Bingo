@@ -43,6 +43,11 @@ const findRedis = (): string => {
       .split(":")
       .filter(Boolean)
       .map((dir) => `${dir}/redis-server`),
+    // The build directory `scripts/ensure-redis.mjs` and CI both put the binary in, probed last.
+    // The other three suites that start a Redis already look here; these two did not, so a box with
+    // the binary built and no REDIS_TEST_BIN threw for a reason the reader could not see. The path is
+    // a convention rather than a setting, which is why it is written out here as it is there.
+    "/tmp/redis-7.2.5/src/redis-server",
   ].filter(Boolean) as string[];
   for (const candidate of candidates) {
     const probe = spawnSync(candidate, ["--version"], { stdio: "ignore" });

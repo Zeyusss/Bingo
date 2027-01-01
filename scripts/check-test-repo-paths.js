@@ -383,6 +383,11 @@ const FIXTURE_TEXT = [
     why: "Two assertions on the text of a console line the flow prints. The `join(` in each is Array.prototype.join inside the string being asserted about, not a path joined from the tree.",
   },
   {
+    file: "tests/unit/redis-install-retry.spec.ts",
+    lines: 2,
+    why: "Two assertions on the text of `scripts/ensure-redis.mjs`: each `join(` is the call being asserted about, quoted so the case can name the path the script builds, not a path this spec reads from the tree.",
+  },
+  {
     file: "tests/unit/policy-pages-match-code.spec.ts",
     lines: 1,
     why: "One assertion on a page's own template source, and the `join(` in it is Array.prototype.join inside the string rather than a path read.",

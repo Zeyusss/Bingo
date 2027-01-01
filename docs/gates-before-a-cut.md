@@ -51,8 +51,24 @@ Read the output by its labels:
 - `RUNTIME` - it refused this runtime rather than judging the tree, read off the Node floor's own
   sentence (`This repository targets Node <n> ...`). Every process that shells into jest refuses with
   that text, and `check-node-version.js` is the only place it is written.
+- `ENV` - it refused this box rather than judging the tree, read off the dependency's own sentence in
+  the step's output: `No redis-server found`, or `mkdtemp` reporting `EMLINK`, `ENOSPC` or `EACCES`.
+  The redis build is a selected step now (`node scripts/ensure-redis.mjs`, one command), so a run
+  with network builds the binary itself and the suites find it. What still lands here is the box that
+  cannot: no network, so the download fails, or a temp root that cannot make a directory. The run prints one
+  line naming what the box lacks, the remedy under it, and every path the output blamed, and it is
+  one line rather than four red suites on purpose: a lane that learns to read four reds as normal
+  learns it about every red after them.
 
-A scan that selected nothing exits 2, because a scan that matched nothing has judged nothing. The
+Each step is run with a `$GITHUB_ENV` file, the way CI runs it, and whatever a step writes there is
+applied to the steps after it and printed as `ENVSET <step> carried <KEY>=<value>`. That is not
+decoration: the step that builds redis-server exports `REDIS_TEST_BIN` for the unit suite, and a tool
+that dropped it judged the suite without the binary the job had just installed for it - four red
+suites on 2026-12-31.
+
+A scan that selected nothing exits 2, because a scan that matched nothing has judged nothing. A run
+whose only failures were `ENV` exits 3: it finished, it judged everything it could, and what it could
+not judge was the box. The
 first version of this tool printed `PASS` for a lint that never ran: it kept the `node scripts/`
 fragment of the `Lint` step, which is the summary alone, and a report file already on disk was judged
 as a lint. The reviewer tried the same shape with an empty report and it answered `FAIL`, so the mechanism reproduces only with a report shaped like a full run - which is the point: the tool could not tell a report it had just produced from one that was already on disk. Every

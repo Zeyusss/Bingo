@@ -53,6 +53,27 @@
 // shells into jest refuses with that text, and `check-node-version.js:82` is the only place it is
 // written.
 //
+// CI passes environment between steps through `$GITHUB_ENV`, and a job's later steps depend on it: the
+// step that builds redis-server writes `REDIS_TEST_BIN` there and the unit suite inherits it. This tool
+// runs the same steps, so it hands each one a `$GITHUB_ENV` file and applies what the step wrote
+// before running the next, printing each variable it carried. Without that, a step that installs what
+// a later step needs reads as a tree failure - which is what the redis build did here until
+// 2026-12-31, four suites at a time.
+//
+// A step that fails because this box lacks something the workflow installs for itself is `ENV`, read
+// off the dependency's own sentence in the output rather than off a step's name. The redis build is
+// one command - `node scripts/ensure-redis.mjs` - so this tool selects it and `--list` prints it as
+// SELECTED with that command under it, and a lane reading `--list` should expect to see it there.
+// Before that cut the step was eight lines of shell, the tool reported it as not selected, and the
+// suites that start their own Redis threw "No redis-server found" - four tree failures on 2026-12-31,
+// every other suite green. What the ENV label is still for is the box that cannot build it: no
+// network, so the download fails, and a temp root that cannot make a directory. The same shape turns a temp root that cannot
+// make a directory into fifteen red suites at `mkdtemp`. Neither is a claim about the tree, so
+// neither is counted as one: the step prints a single ENV line naming what the box lacks, the remedy,
+// and every spec the output blamed, and the run exits 3 when nothing else failed. That is a state a
+// reader can tell from a green run and from a red tree, which is the whole point - a lane that learns
+// to read four red suites as normal learns it about every red after them.
+//
 //   node tools/run-main-gates.mjs            run what it can, exit 1 on a failure
 //   node tools/run-main-gates.mjs --list     print the selected steps and their commands
 //   node tools/run-main-gates.mjs --only <substring>   narrow to steps whose name matches
@@ -64,11 +85,14 @@
 // the only way to check the labels a reader acts on: every workflow in this tree is the tool's own
 // choice, so without it a case can only read what this repository happens to run today.
 //
-// Exit 2 when it selected nothing: a scan that read no step is a failure, not a pass. `--allow`
+// Exit 2 when it selected nothing: a scan that read no step is a failure, not a pass. Exit 3 when
+// the run finished and the only steps that failed were ones this box could not supply - a refusal
+// of the box, not a verdict on the tree, and never a pass. `--allow`
 // needs at least four characters, because a one-letter needle would exempt most of the job and still
 // print as deliberate.
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import yaml from "js-yaml";
@@ -313,7 +337,45 @@ const reasonOf = (step) => {
   return null;
 };
 
+// The dependencies a step's suite needs and a box may not have. Each entry is the sentence the
+// dependency's own failure carries, so a step is classified on evidence rather than on its name - the
+// rule `RUNTIME` already follows, and the reason a step renamed tomorrow still reads correctly.
+const ENVIRONMENT_NEEDS = [
+  {
+    marker: /No redis-server found/,
+    needs: "redis-server",
+    remedy: "install redis-server, or point REDIS_TEST_BIN at the binary",
+  },
+  {
+    // The temp root refusing to make a directory: EMLINK is the entry limit, ENOSPC and EACCES the
+    // other two ways a box says no. Anchored on mkdtemp so an unrelated EACCES in a step's own output
+    // is not read as this.
+    marker: /(?:EMLINK|ENOSPC|EACCES)[^\n]*mkdtemp|mkdtemp[^\n]*(?:EMLINK|ENOSPC|EACCES)/,
+    needs: "a writable temp directory",
+    remedy: "clear stale entries from the temp root, or point TMPDIR at one with room",
+  },
+];
+
+// The file CI gives a step to write environment into, made per run so two runs cannot read each
+// other's variables, and removed on the way out.
+const githubEnvFile = `${tmpdir()}/run-main-gates-env-${process.pid}`;
+writeFileSync(githubEnvFile, "");
+const applyGithubEnv = () => {
+  if (!existsSync(githubEnvFile)) return [];
+  const written = readFileSync(githubEnvFile, "utf8")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => /^[A-Za-z_][A-Za-z0-9_]*=/.test(line));
+  writeFileSync(githubEnvFile, "");
+  for (const line of written) {
+    const at = line.indexOf("=");
+    process.env[line.slice(0, at)] = line.slice(at + 1);
+  }
+  return written;
+};
+
 let failed = 0;
+let refusedEnvironment = 0;
 let allowed = 0;
 let overrode = 0;
 let skipped = 0;
@@ -333,13 +395,21 @@ for (const step of selected) {
     // bash, because that is the shell CI runs a `run:` block with on a Linux runner, and the suite
     // step depends on it: `set -o pipefail` is what makes the step's status the suite's rather than
     // tee's, and `sh` here is dash, which refuses the option and fails the step for the wrong reason.
-    output = execFileSync("bash", ["-c", step.run], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    output = execFileSync("bash", ["-c", step.run], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, GITHUB_ENV: githubEnvFile },
+    });
   } catch (error) {
     ok = false;
     output = `${error.stdout ?? ""}${error.stderr ?? ""}`;
   }
   const ms = Date.now() - started;
   ran += 1;
+  // What the step wrote for the steps after it, applied whether it passed or failed: CI carries the
+  // file either way, and a step that fails after exporting has still exported.
+  for (const entry of applyGithubEnv()) console.log(`ENVSET ${step.name} carried ${entry} to the steps after it`);
   // A step that ran under the escape is not the same fact as one that ran on the pinned Node, and a
   // PASS line cannot say so: the escape's own warning goes to the step's output, which this tool prints
   // only when the step fails. So the override is a label of its own, on the PASS line and in the
@@ -366,6 +436,19 @@ for (const step of selected) {
     const why = output.split("\n").find((line) => /This repository targets Node \d+/.test(line))?.trim() ?? "";
     console.log(`RUNTIME ${step.name} - it refused this runtime rather than judging the tree:\n      ${why}`);
     if (overrideLine) console.log(overrideLine);
+    continue;
+  }
+  const need = ENVIRONMENT_NEEDS.find((entry) => entry.marker.test(output));
+  if (need) {
+    refusedEnvironment += 1;
+    const specs = [...new Set(output.match(/tests\/[^\s:'"\])]+\.[a-z]+/g) ?? [])];
+    // The need is on the label line itself, so a reader grepping for ENV sees what the box lacked
+    // without reading the indented lines under it.
+    console.log(`ENV   ${step.name}  (${ms}ms) - it refused this box, not the tree (needs ${need.needs}):`);
+    console.log(`      ${need.remedy}`);
+    if (specs.length) {
+      console.log(`      ${specs.length} path(s) the output blamed: ${specs.join(", ")}`);
+    }
     continue;
   }
   const exempt = allow.some((needle) => `${step.name} ${step.run}`.toLowerCase().includes(needle.toLowerCase()));
@@ -413,10 +496,12 @@ console.log(
   `\nrun-main-gates: ${selected.length} selected from the workflow's main job, ${ran} run, ${failed} failed` +
     (allowed ? `, ${allowed} allowed by name` : "") +
     (refusedRuntime ? `, ${refusedRuntime} refused the runtime` : "") +
+    (refusedEnvironment ? `, ${refusedEnvironment} refused the environment` : "") +
     (overrode ? `, ${overrode} overrode the runtime` : "") +
     (skipped ? `, ${skipped} not run and named above` : "") +
     ".",
 );
 printFiltered();
 printUnselected();
-process.exit(failed === 0 ? 0 : 1);
+rmSync(githubEnvFile, { force: true });
+process.exit(failed > 0 ? 1 : refusedEnvironment > 0 ? 3 : 0);

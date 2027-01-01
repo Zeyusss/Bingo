@@ -586,19 +586,24 @@ jobs:
       # a third-party binary. The path is the one the specs already probe as a last resort
       # (/tmp/redis-7.2.5/src/redis-server), and REDIS_TEST_BIN names it explicitly so the
       # suites do not have to guess.
+      # The unit job needs a real redis-server, and four suites need it, not one:
+      #   tests/unit/chat-bus-presence.spec.ts
+      #   tests/unit/limiter-redis-integration.spec.ts
+      #   tests/unit/gateway-api-limiter-route-class.spec.ts
+      #   tests/unit/gateway-dashboard-limiter-route-class.spec.ts
+      # Each starts its own Redis on a free port, because a mock cannot show what they assert: a
+      # frame crossing between two socket servers, whether the limiters' Lua scripts run, and which
+      # key a limiter actually writes. Without the binary they FAIL HARD naming REDIS_TEST_BIN
+      # rather than skipping, because a quiet skip is how the guarantee stops being tested.
+      #
+      # The build is one command here rather than eight lines of shell, and that is the point: a
+      # `run:` block of more than one command is a step `tools/run-main-gates.mjs` cannot select, so
+      # the gate judged a tree whose suites needed something the gate never installed - four red
+      # suites on 2026-12-31, every other suite green. `scripts/ensure-redis.mjs` is the same build
+      # (same pinned version, same digest, same output path the suites already probe) and it writes
+      # REDIS_TEST_BIN to $GITHUB_ENV, which is what the steps after it read.
       - name: Build redis-server for the unit suites that start their own Redis
-        run: |
-          set -euo pipefail
-          version=7.2.5
-          # The digest is a literal, not a .sha256 fetched from the same host in the same run:
-          # whoever controls the tarball controls a checksum served beside it, and this step
-          # compiles what it downloads in the job that gates master.
-          curl -fsSL --proto '=https' --tlsv1.2 --retry 3 "https://download.redis.io/releases/redis-${version}.tar.gz" -o /tmp/redis.tar.gz
-          echo "5981179706f8391f03be91d951acafaeda91af7fac56beffb2701963103e423d  /tmp/redis.tar.gz" | sha256sum -c -
-          tar -xzf /tmp/redis.tar.gz -C /tmp
-          make -C "/tmp/redis-${version}" -j"$(nproc)" redis-server
-          "/tmp/redis-${version}/src/redis-server" --version
-          echo "REDIS_TEST_BIN=/tmp/redis-${version}/src/redis-server" >> "$GITHUB_ENV"
+        run: node scripts/ensure-redis.mjs
 
       # Captured as well as printed. GitHub's summary of a failed step is "Process completed
       # with exit code 1" and it carries no case name - the annotation's title is empty

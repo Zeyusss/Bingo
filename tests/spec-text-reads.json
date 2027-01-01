@@ -637,6 +637,9 @@
     "tests/unit/create-withdrawal-reference-index-sentence.spec.ts",
     "tests/unit/withdrawal-reference-index.spec.ts"
   ],
+  "scripts/ensure-redis.mjs": [
+    "tests/unit/redis-install-retry.spec.ts"
+  ],
   "scripts/flows-scope.mjs": [
     "tests/unit/flows-scope.spec.ts"
   ],

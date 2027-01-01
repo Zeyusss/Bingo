@@ -236,7 +236,9 @@ runs every step of the `main` job that invokes `node` on a `scripts/` path - 37 
 workflow's own arguments and inline environment - and labels each one `PASS`, `FAIL`, `ALLOW` (failed,
 and named on the command line as an environment exception), `SKIP` (selected and not run, with the
 reason: gated by CI, a run block of more than one command, a type gate, or a file an earlier step
-writes) or `RUNTIME` (it refused this Node rather than judging the tree). Write the gates line from
+writes), `RUNTIME` (it refused this Node rather than judging the tree) or `ENV` (it refused this box -
+a binary CI installs and the box does not have - rather than the tree, and the run then exits 3 if
+nothing else failed). Write the gates line from
 what those commands printed. `docs/gates-before-a-cut.md`
 has the details, including the six scripts that fail when invoked any other way and what each needs.
 

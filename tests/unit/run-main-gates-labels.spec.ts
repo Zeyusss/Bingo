@@ -1,7 +1,7 @@
-// The gates tool prints five labels and a cutter acts on them: PASS means a gate judged the tree and
+// The gates tool prints six labels and a cutter acts on them: PASS means a gate judged the tree and
 // passed it, FAIL means it judged and refused, RUNTIME means it refused the Node it was given rather
-// than the tree, SKIP means it was selected and could not run, and ALLOW means it failed and someone
-// named that failure on the command line. A PASS carries a sixth state on the same line where it
+// than the tree, ENV means it refused the box rather than the tree, SKIP means it was selected and
+// could not run, and ALLOW means it failed and someone named that failure on the command line. A PASS carries a sixth state on the same line where it
 // applies - a step that ran under ALLOW_UNSUPPORTED_NODE overrode the runtime, so its green is not a
 // judgement on the Node CI uses, and the summary counts it beside the refusals. Every case beside this file reads a workflow the tool chose
 // for itself - this repo's `ci.yml` - so no case has ever made the tool print a FAIL or an ALLOW.
@@ -435,5 +435,145 @@ describe("a step that mentions jest is not a jest run", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+/** A tree whose only failing step is the box: its suites need a binary this box does not have. */
+const makeEnvironmentOnlyTree = (): string => {
+  const root = mkdtempSync(join(tmpdir(), "gates-env-"));
+  mkdirSync(join(root, "scripts"), { recursive: true });
+  mkdirSync(join(root, ".github/workflows"), { recursive: true });
+  // Two suites of the four that need a real Redis, failing the way they fail: the dependency's own
+  // sentence, the spec path, and a jest summary that counts them as failures.
+  writeFileSync(
+    join(root, "scripts/unit.mjs"),
+    [
+      "console.log('FAIL tests/unit/limiter-redis-integration.spec.ts');",
+      "console.log('  ● the limiter writes its key');",
+      "  console.log('    No redis-server found: this spec runs the limiter\\'s Lua scripts against a real server. Install redis-server, or set REDIS_TEST_BIN to the binary.');",
+      "console.log('FAIL tests/unit/chat-bus-presence.spec.ts');",
+      "  console.log('    No redis-server found: this spec needs a real Redis to show a frame crossing between two socket servers.');",
+      "console.log('Test Suites: 2 failed, 192 passed, 194 total');",
+      "process.exit(1);",
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(root, ".github/workflows/ci.yml"),
+    [
+      "jobs:",
+      "  main:",
+      "    steps:",
+      "      - name: Unit suite",
+      "        run: node scripts/unit.mjs",
+    ].join("\n"),
+  );
+  return root;
+};
+
+/** A tree where the box refuses one step and the tree refuses another: both have to be visible. */
+const makeEnvironmentAndTreeTree = (): string => {
+  const root = makeEnvironmentOnlyTree();
+  writeFileSync(join(root, "scripts/plain.mjs"), "console.error('the step refused the tree');\nprocess.exit(1);\n");
+  writeFileSync(
+    join(root, ".github/workflows/ci.yml"),
+    [
+      "jobs:",
+      "  main:",
+      "    steps:",
+      "      - name: Unit suite",
+      "        run: node scripts/unit.mjs",
+      "      - name: a step that refused the tree",
+      "        run: node scripts/plain.mjs",
+    ].join("\n"),
+  );
+  return root;
+};
+
+describe("a step that fails because the box lacks what CI installs is ENV, not FAIL", () => {
+  let root: string;
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("prints one line naming the binary and every path it blamed, and exits 3 when nothing else failed", () => {
+    root = makeEnvironmentOnlyTree();
+    const { status, out } = run(root);
+    const env = out.split("\n").filter((entry) => entry.startsWith("ENV"));
+    expect(env).toHaveLength(1);
+    expect(env[0]).toContain("redis-server");
+    // The reason a lane can act on: the remedy, not just the absence.
+    // The need sits on the label line, so the one line a reader greps for carries it; the remedy
+    // sits under it, which is what a lane can act on.
+    expect(env[0]).toContain("needs redis-server");
+    expect(line(out, "install redis-server")).toContain("REDIS_TEST_BIN");
+    // Both suites named once, on the one line, rather than two red suite names a reader counts.
+    expect(out).toContain("limiter-redis-integration.spec.ts");
+    expect(out).toContain("chat-bus-presence.spec.ts");
+    expect(out.split("\n").filter((entry) => entry.startsWith("FAIL"))).toHaveLength(0);
+    expect(summary(out)).toContain("1 refused the environment");
+    expect(status).toBe(3);
+  });
+
+  it("still exits 1 when a step failed on the tree beside it, and says both", () => {
+    root = makeEnvironmentAndTreeTree();
+    const { status, out } = run(root);
+    expect(out.split("\n").filter((entry) => entry.startsWith("ENV"))).toHaveLength(1);
+    expect(out.split("\n").filter((entry) => entry.startsWith("FAIL"))).toHaveLength(1);
+    expect(summary(out)).toContain("1 failed");
+    expect(summary(out)).toContain("1 refused the environment");
+    expect(status).toBe(1);
+  });
+});
+
+/** A tree whose first step exports a variable through $GITHUB_ENV and whose second one needs it. */
+const makeEnvCarryingTree = (): string => {
+  const root = mkdtempSync(join(tmpdir(), "gates-envcarry-"));
+  mkdirSync(join(root, "scripts"), { recursive: true });
+  mkdirSync(join(root, ".github/workflows"), { recursive: true });
+  // Exactly what `scripts/ensure-redis.mjs` does for CI, and the reason this matters: the step that
+  // installs what a later step needs is a step, and its variable is how the later one finds it.
+  writeFileSync(
+    join(root, "scripts/provide.mjs"),
+    [
+      "import { appendFileSync } from 'node:fs';",
+      "appendFileSync(process.env.GITHUB_ENV, 'REDIS_TEST_BIN=/tmp/redis-7.2.5/src/redis-server\\n');",
+      "console.log('installed');",
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(root, "scripts/needs.mjs"),
+    [
+      "if (!process.env.REDIS_TEST_BIN) {",
+      "  console.error('the step needed REDIS_TEST_BIN and the run did not carry it');",
+      "  process.exit(1);",
+      "}",
+      "console.log(`used ${process.env.REDIS_TEST_BIN}`);",
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(root, ".github/workflows/ci.yml"),
+    [
+      "jobs:",
+      "  main:",
+      "    steps:",
+      "      - name: install what the next step needs",
+      "        run: node scripts/provide.mjs",
+      "      - name: use it",
+      "        run: node scripts/needs.mjs",
+    ].join("\n"),
+  );
+  return root;
+};
+
+describe("a step's $GITHUB_ENV reaches the steps after it, the way CI carries it", () => {
+  let root: string;
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  it("carries the variable forward and says so", () => {
+    root = makeEnvCarryingTree();
+    const { status, out } = run(root);
+    // The second step fails if it does not inherit the variable, so this is the assertion that
+    // matters; the ENVSET line is what a reader sees when a run looks different from CI's.
+    expect(status).toBe(0);
+    expect(out).toContain("PASS  use it");
+    expect(line(out, "ENVSET")).toContain("REDIS_TEST_BIN=/tmp/redis-7.2.5/src/redis-server");
   });
 });

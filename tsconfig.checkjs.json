@@ -4,10 +4,10 @@
   // scripts/tsconfig.json is `allowJs: false, include: **/*.ts`, so nothing here was reached by the
   // scripts typecheck lane and a change to any of these files was checked by nothing but running it.
   // Folding all of them in at once is not available: with this project's own settings - `checkJs` on,
-  // `strict` and `noImplicitAny` off - widening the include to all 58 reports 156 errors in 31 files,
-  // 29 of them .mjs, measured with the Prisma client generated.
-  // So this project starts with the nine that are clean and grows one file at a time, each one paid
-  // down when it is added.
+  // `strict` and `noImplicitAny` off - widening the include to every .mjs under scripts/ reports 156
+  // errors in 31 files, 29 of them .mjs, measured at 58 files with the Prisma client generated.
+  // So this project starts with the files listed below, each one clean under these settings, and grows
+  // one file at a time, each one paid down when it is added.
   //
   // The include list is also the register: `scripts/checkjs-coverage.mjs` reads it, walks scripts/
   // for .mjs files, and fails when a file is in neither this list nor `scripts/checkjs-deferred.json`.
@@ -38,6 +38,10 @@
     // does arithmetic over day counts, and every promise the platform makes is computed from what it
     // writes. Leaving it out of the only check that reads the code would put the one file whose
     // numbers everything else trusts outside every lane.
-    "scripts/build-shipping-pairs.mjs"
+    "scripts/build-shipping-pairs.mjs",
+    // Added with the cut that replaced ci.yml's eight-line apt build: its two jobs are verifying a
+    // tarball's digest and writing a $GITHUB_ENV line, and both are places where a typo is silent
+    // and the failure surfaces later as a wrong binary or a value that never reached the next step.
+    "scripts/ensure-redis.mjs"
   ]
 }
