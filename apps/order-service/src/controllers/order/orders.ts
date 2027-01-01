@@ -2446,12 +2446,26 @@ export const createOrder = async (
 
         // The window opens here, before the claim, rather than after it returns.
         //
-        // The flag is what the catch below reads to put a decided-but-unapplied close on the
-        // reconciliation queue, and the claim is the first thing in this arm that can fail - so a
-        // flag assigned after the claim leaves a claim failure with nothing queued. This does not
-        // diagnose the chargeback write failure that was measured on 2027-01-01 (its stack names
-        // syncSellerLedgerForOrder inside the order transaction, not this function); it makes the
-        // one failure this arm can swallow visible to the sweep, which is worth doing on its own.
+        // The claim is not one write: it loops over the payment's orders and commits one row at a
+        // time, each an `updateMany` or a `create` on the bare client rather than inside this
+        // transaction. So a throw partway through leaves the rows it reached claimed - state set,
+        // `ordersWrittenAt: null` - and the rest untouched. That is a decision that exists and has
+        // not been applied, which is exactly what the marker below describes, and it is why the
+        // marker has to be set before the claim rather than after it.
+        //
+        // Moving it back after the claim is not a tidy-up, it is the case going dark: the catch
+        // below reads this flag to queue a decided-but-unapplied close, and on a partial claim the
+        // claim throws, so a marker assigned on return is never assigned and nothing is queued for
+        // the rows that were already decided. The sweep selects decided rows with a pending marker,
+        // so a claim failure with no marker is invisible to it.
+        //
+        // The cost is the other direction and it is accepted: a throw before anything is claimed
+        // produces a record about a decision that does not exist. A person's first move on that
+        // record - look at the dispute rows and finish or reverse the decision - is the same either
+        // way, and a false negative on a partial claim is the worse of the two errors.
+        //
+        // This does not diagnose the chargeback write failure measured on 2027-01-01: its stack
+        // names syncSellerLedgerForOrder inside the order transaction, not this function.
         closedDecisionAwaitingWrites = {
           eventId: event.id,
           intentId: intentId ?? null,
