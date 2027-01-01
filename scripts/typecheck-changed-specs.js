@@ -57,7 +57,11 @@ const ROOT = path.join(__dirname, "..");
 const CONFIG = "tests/tsconfig.specs.json";
 const BASELINE = "tests/typecheck/spec-errors.baseline.json";
 const TEMP_CONFIG = "tests/tsconfig.changed-specs.tmp.json";
-const SPEC = /^tests\/(?:unit|integration)\/.+\.tsx?$/;
+// The spec population: the two test roots, plus the transient directory this repository's own cases
+// write fixtures into. `.tmp-typecheck` is outside `tests/` on purpose - `scripts/spec-text-reads.js`
+// walks all of `tests/`, and a fixture spec that appears there mid-run is a file another spec's scan
+// can see, which is how `main` went red on #3252.
+const SPEC = /^(?:tests\/(?:unit|integration)\/.+\.tsx?|\.tmp-typecheck\/.+\.spec\.tsx?)$/;
 const IS_SPEC = (file) => SPEC.test(file) && !file.endsWith(".d.ts");
 
 class CannotRun extends Error {}

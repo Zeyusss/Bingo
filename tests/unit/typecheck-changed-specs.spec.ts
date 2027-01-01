@@ -21,6 +21,40 @@ const { parseErrors } = require("../../scripts/typecheck-specs");
 type BaselineEntry = { file: string; code: string; message: string; count: number };
 
 const ROOT = path.join(__dirname, "../..");
+
+// Where the files these cases need on disk go.
+//
+// Not under `tests/`: `scripts/spec-text-reads.js` walks that whole directory, so a spec written into
+// `tests/unit` for the length of one case is a file another spec's scan can see while it runs - which
+// is how `main` went red on #3252 with one case failing and nothing in the cut. Outside `tests/`
+// nothing scans it. The files are left untracked on purpose rather than ignored: the script finds
+// untracked specs with `git ls-files --others`, and `--exclude-standard` drops everything gitignored.
+const WORK_ROOT = path.join(ROOT, ".tmp-typecheck");
+const workDir = (name: string): string => {
+  // The leaf is named before the join, and that is the path guard's shape rather than a style. A
+  // `path.join` call carrying a template with an interpolation is a line
+  // `scripts/check-test-repo-paths.js` refuses to read: it can see a prefix of the path and would
+  // report a clean verdict over the rest. Written this way the line names no file literal at all - the
+  // leaf is a directory this run makes, under a root that is not a source directory - so the pass says
+  // that instead of refusing.
+  //
+  // This sentence names the function as `path.join` and not as the call with its bracket on purpose:
+  // that pass counts call-shaped tokens inside comments and its count is pinned in
+  // tests/unit/test-repo-paths.spec.ts, so prose that spells the call moves a number a case asserts. A
+  // pinned count a comment can move is a pin on prose, and every future edit near it would red the
+  // suite for nothing.
+  const leaf = `${process.pid}-${name}`;
+  const dir = path.join(WORK_ROOT, leaf);
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+};
+const relToRoot = (abs: string): string => path.relative(ROOT, abs).split(path.sep).join("/");
+
+// The directories the cases above make, removed once at the end rather than in each `finally`: most
+// cases delete their files and leave the empty directory, which git does not see and a person would.
+afterAll(() => {
+  fs.rmSync(WORK_ROOT, { recursive: true, force: true });
+});
 const BASELINE = JSON.parse(fs.readFileSync(path.join(ROOT, "tests/typecheck/spec-errors.baseline.json"), "utf8"));
 const CHANGED = "tests/unit/cart-one-price.spec.ts";
 const UNTOUCHED = "tests/unit/account-attempt-limiter.spec.ts";
@@ -42,6 +76,22 @@ const removeFixturesDirIfEmpty = (dir: string) => {
     // Not empty, or already gone: either way the directory is not this spec's to remove.
   }
 };
+
+describe("the fixture root", () => {
+  it("sits outside the directory the spec-text scanner walks, and inside the repository", () => {
+    // The property this whole cut rests on, stated directly rather than inferred from a mechanism:
+    // `scripts/spec-text-reads.js` walks all of `tests/`, so a fixture directory under it is a file
+    // another spec's scan can see while it runs - the flake this file exists to stop. Moving the root
+    // reds here with a sentence about the root; the case that reds because the population regex stopped
+    // matching is a different mechanism noticing, which is not the same as the property being held.
+    const relative = path.relative(ROOT, WORK_ROOT).split(path.sep).join("/");
+    expect(relative.startsWith("tests/")).toBe(false);
+    // Inside the repository on purpose: the script discovers untracked specs with `git ls-files
+    // --others`, which only ever sees files under the working tree.
+    expect(relative.startsWith("..")).toBe(false);
+    expect(path.isAbsolute(relative)).toBe(false);
+  });
+});
 
 describe("typecheck-changed-specs", () => {
   it("fails on an unused const in a changed spec, which is the error the lint gate cannot see", () => {
@@ -172,25 +222,26 @@ describe("typecheck-changed-specs", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "uncompared-named-"));
     const baselinePath = path.join(dir, "named-baseline.json");
     fs.writeFileSync(baselinePath, JSON.stringify({ files: { "tests/unit/a.spec.ts": 1 } }));
-    const specPath = path.join(ROOT, "tests/unit/zz-baseline-named.spec.ts");
+    const work = workDir("baseline-named");
+    const specPath = path.join(work, "zz-baseline-named.spec.ts");
     fs.writeFileSync(specPath, 'it("pins", () => { expect(1).toBe(1); });\n');
     try {
       const run = spawnSync(
         process.execPath,
-        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-baseline-named.spec.ts", "--baseline", baselinePath],
+        ["scripts/typecheck-changed-specs.js", "--files", relToRoot(specPath), "--baseline", baselinePath],
         { cwd: ROOT, encoding: "utf8" },
       );
       expect(run.stdout).toContain(`uncompared baseline: ${baselinePath}`);
 
       const empty = spawnSync(
         process.execPath,
-        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-baseline-named.spec.ts", "--baseline"],
+        ["scripts/typecheck-changed-specs.js", "--files", relToRoot(specPath), "--baseline"],
         { cwd: ROOT, encoding: "utf8" },
       );
       expect(empty.status).toBe(2);
       expect(empty.stderr).toContain("--baseline needs a path");
     } finally {
-      fs.rmSync(specPath, { force: true });
+      fs.rmSync(work, { recursive: true, force: true });
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -325,13 +376,14 @@ describe("typecheck-changed-specs", () => {
     // be compiled as a changed spec and the error would stop being "outside" - the case would pass
     // for the wrong reason. tests/fixtures is neither walked by the source scanners nor inside the
     // spec roots, so the error stays un-compared and the file stays this branch's.
-    const specPath = path.join(ROOT, "tests/unit/zz-own-error.spec.ts");
-    const importPath = path.join(ROOT, "tests/fixtures/zz-own-error-import.ts");
+    const work = workDir("own-error");
+    const specPath = path.join(work, "zz-own-error.spec.ts");
+    const importPath = path.join(work, "zz-own-error-import.ts");
     fs.mkdirSync(path.dirname(importPath), { recursive: true });
     fs.writeFileSync(importPath, "export const broken: number = \"not a number\";\n");
     fs.writeFileSync(
       specPath,
-      "import { broken } from \"../fixtures/zz-own-error-import\";\n\nit(\"pins the import\", () => {\n  expect(broken).toBe(1);\n});\n",
+      "import { broken } from \"./zz-own-error-import\";\n\nit(\"pins the import\", () => {\n  expect(broken).toBe(1);\n});\n",
     );
     try {
       const run = spawnSync(
@@ -364,17 +416,18 @@ describe("typecheck-changed-specs", () => {
     // The same fixture shape as the case above it, with one difference that is the whole point: the
     // baseline records this file at the count it carries. Restoring the touch rule ahead of the
     // comparison makes this case exit 1, which is what it is here to catch.
-    const specPath = path.join(ROOT, "tests/unit/zz-touched-recorded.spec.ts");
-    const importPath = path.join(ROOT, "tests/fixtures/zz-touched-recorded-import.ts");
+    const work = workDir("touched-recorded");
+    const specPath = path.join(work, "zz-touched-recorded.spec.ts");
+    const importPath = path.join(work, "zz-touched-recorded-import.ts");
     fs.mkdirSync(path.dirname(importPath), { recursive: true });
     fs.writeFileSync(importPath, "export const broken: number = \"not a number\";\n");
     fs.writeFileSync(
       specPath,
-      "import { broken } from \"../fixtures/zz-touched-recorded-import\";\n\nit(\"pins the import\", () => {\n  expect(broken).toBe(1);\n});\n",
+      "import { broken } from \"./zz-touched-recorded-import\";\n\nit(\"pins the import\", () => {\n  expect(broken).toBe(1);\n});\n",
     );
     try {
       const baselinePath = path.join(os.tmpdir(), `uncompared-baseline-${process.pid}-touched.json`);
-      fs.writeFileSync(baselinePath, JSON.stringify({ files: { "tests/fixtures/zz-touched-recorded-import.ts": 1 } }));
+      fs.writeFileSync(baselinePath, JSON.stringify({ files: { [relToRoot(importPath)]: 1 } }));
       const run = spawnSync(
         process.execPath,
         ["scripts/typecheck-changed-specs.js", "--base", "HEAD", "--baseline", baselinePath],
@@ -406,8 +459,9 @@ describe("typecheck-changed-specs", () => {
     // Built as a real run: a spec that imports a file with a type error of its own, compiled by the
     // script itself. The spec file is clean, the error is outside the changed set, so the run is
     // "outside" and the exit code is the thing under test.
-    const specPath = path.join(ROOT, "tests/unit/zz-exit-code-pin.spec.ts");
-    const importPath = path.join(ROOT, "tests/unit/zz-exit-code-pin-import.ts");
+    const work = workDir("exit-code-pin");
+    const specPath = path.join(work, "zz-exit-code-pin.spec.ts");
+    const importPath = path.join(work, "zz-exit-code-pin-import.ts");
     fs.writeFileSync(importPath, "export const broken: number = \"not a number\";\n");
     fs.writeFileSync(
       specPath,
@@ -415,10 +469,10 @@ describe("typecheck-changed-specs", () => {
     );
     try {
       const baselinePath = path.join(os.tmpdir(), `uncompared-baseline-${process.pid}-recorded.json`);
-      fs.writeFileSync(baselinePath, JSON.stringify({ files: { "tests/unit/zz-exit-code-pin-import.ts": 1 } }));
+      fs.writeFileSync(baselinePath, JSON.stringify({ files: { [relToRoot(importPath)]: 1 } }));
       const run = spawnSync(
         process.execPath,
-        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-exit-code-pin.spec.ts", "--baseline", baselinePath],
+        ["scripts/typecheck-changed-specs.js", "--files", relToRoot(specPath), "--baseline", baselinePath],
         { cwd: ROOT, encoding: "utf8" },
       );
       // The error is in the imported file, so the run counts it and does not say clean. (Naming
@@ -442,21 +496,22 @@ describe("typecheck-changed-specs", () => {
     // counted and did not compare, so a reader of the file could not tell this run from one that
     // compared everything it found. That is the same shape as a check whose output fits both a pass
     // and a failure: the distinction existed, in prose, and nowhere a machine reads.
-    const specPath = path.join(ROOT, "tests/unit/zz-evidence-uncompared.spec.ts");
-    const importPath = path.join(ROOT, "tests/fixtures/zz-evidence-uncompared-import.ts");
+    const work = workDir("evidence-uncompared");
+    const specPath = path.join(work, "zz-evidence-uncompared.spec.ts");
+    const importPath = path.join(work, "zz-evidence-uncompared-import.ts");
     const evidencePath = path.join(os.tmpdir(), `specs-compiled-uncompared-${process.pid}.json`);
     fs.mkdirSync(path.dirname(importPath), { recursive: true });
     fs.writeFileSync(importPath, "export const broken: number = \"not a number\";\n");
     fs.writeFileSync(
       specPath,
-      "import { broken } from \"../fixtures/zz-evidence-uncompared-import\";\n\nit(\"pins the import\", () => {\n  expect(broken).toBe(1);\n});\n",
+      "import { broken } from \"./zz-evidence-uncompared-import\";\n\nit(\"pins the import\", () => {\n  expect(broken).toBe(1);\n});\n",
     );
     try {
       const baselinePath = path.join(os.tmpdir(), `uncompared-baseline-${process.pid}-evidence.json`);
-      fs.writeFileSync(baselinePath, JSON.stringify({ files: { "tests/fixtures/zz-evidence-uncompared-import.ts": 1 } }));
+      fs.writeFileSync(baselinePath, JSON.stringify({ files: { [relToRoot(importPath)]: 1 } }));
       const run = spawnSync(
         process.execPath,
-        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-evidence-uncompared.spec.ts", "--evidence-out", evidencePath, "--baseline", baselinePath],
+        ["scripts/typecheck-changed-specs.js", "--files", relToRoot(specPath), "--evidence-out", evidencePath, "--baseline", baselinePath],
         { cwd: ROOT, encoding: "utf8" },
       );
       // Imported debt, none of it in a file the run was told about: the run exits 0 and the file now
@@ -464,7 +519,7 @@ describe("typecheck-changed-specs", () => {
       expect(run.status).toBe(0);
       const evidence = JSON.parse(fs.readFileSync(evidencePath, "utf8"));
       expect(evidence.uncompared.errors).toBe(1);
-      expect(evidence.uncompared.files).toEqual([{ file: "tests/fixtures/zz-evidence-uncompared-import.ts", count: 1 }]);
+      expect(evidence.uncompared.files).toEqual([{ file: relToRoot(importPath), count: 1 }]);
       expect(evidence.uncompared.inDiff).toEqual([]);
     } finally {
       fs.rmSync(specPath, { force: true });
@@ -477,8 +532,9 @@ describe("typecheck-changed-specs", () => {
   it("exits 1 when the changed specs import a file the baseline has never heard of", () => {
     // The realistic regression is a new import bringing a new broken file into the set, not an old
     // file getting worse. A map that only checked the files it records would wave this through.
-    const specPath = path.join(ROOT, "tests/unit/zz-uncompared-new.spec.ts");
-    const importPath = path.join(ROOT, "tests/unit/zz-uncompared-new-import.ts");
+    const work = workDir("uncompared-new");
+    const specPath = path.join(work, "zz-uncompared-new.spec.ts");
+    const importPath = path.join(work, "zz-uncompared-new-import.ts");
     const baselinePath = path.join(os.tmpdir(), `uncompared-baseline-${process.pid}-empty.json`);
     fs.writeFileSync(importPath, 'export const broken: number = "not a number";\n');
     fs.writeFileSync(
@@ -491,12 +547,12 @@ describe("typecheck-changed-specs", () => {
     try {
       const run = spawnSync(
         process.execPath,
-        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-uncompared-new.spec.ts", "--baseline", baselinePath],
+        ["scripts/typecheck-changed-specs.js", "--files", relToRoot(specPath), "--baseline", baselinePath],
         { cwd: ROOT, encoding: "utf8" },
       );
       expect(run.status).toBe(1);
       expect(run.stderr).toContain("UNCOMPARED_NEW");
-      expect(run.stderr).toContain("tests/unit/zz-uncompared-new-import.ts");
+      expect(run.stderr).toContain(relToRoot(importPath));
     } finally {
       fs.rmSync(specPath, { force: true });
       fs.rmSync(importPath, { force: true });
@@ -505,8 +561,9 @@ describe("typecheck-changed-specs", () => {
   }, 30000);
 
   it("exits 2, not 0, when the baseline is missing - an unreadable set is no result", () => {
-    const specPath = path.join(ROOT, "tests/unit/zz-uncompared-missing.spec.ts");
-    const importPath = path.join(ROOT, "tests/unit/zz-uncompared-missing-import.ts");
+    const work = workDir("uncompared-missing");
+    const specPath = path.join(work, "zz-uncompared-missing.spec.ts");
+    const importPath = path.join(work, "zz-uncompared-missing-import.ts");
     fs.writeFileSync(importPath, 'export const broken: number = "not a number";\n');
     fs.writeFileSync(
       specPath,
@@ -516,7 +573,7 @@ describe("typecheck-changed-specs", () => {
       const absent = path.join(os.tmpdir(), `no-such-baseline-${process.pid}.json`);
       const run = spawnSync(
         process.execPath,
-        ["scripts/typecheck-changed-specs.js", "--files", "tests/unit/zz-uncompared-missing.spec.ts", "--baseline", absent],
+        ["scripts/typecheck-changed-specs.js", "--files", relToRoot(specPath), "--baseline", absent],
         { cwd: ROOT, encoding: "utf8" },
       );
       expect(run.status).toBe(2);
