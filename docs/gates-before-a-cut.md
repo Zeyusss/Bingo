@@ -129,3 +129,13 @@ in the body had to be false for that - no gates line was missing, because no gat
 The requirement is the pair: the command, quoted as it was run, and the exit code it printed. A command
 without its exit code is indistinguishable from a command carried in a note, and a body that pastes a
 command nobody ran reads exactly like one that ran it.
+
+**Look for the file that already does the job before you add one.** This is a grep, not a step: before
+a pull goes up, search the tree for the thing being added - the helper, the stub, the guard, the spec -
+by its name and by what it does. One pull added two `.mjs` Prisma stubs under `tests/support/`;
+`tests/unit/stubs/prisma-client-stub.mjs` already did that job, with `prisma-hooks.mjs` and
+`prisma-register.mjs` beside it and a spec that already loads it. The pair would have been a second
+implementation of a loader that has one, and the question a reviewer has to ask of it - which of these
+does the next test import? - has no answer that stays true. `grep -rln "prisma-client-stub\|PrismaClient"
+tests/` answers it in a second, and the pull becomes one line instead of two files. Nothing runs this:
+it is the cutter's search, and the cost of skipping it is a duplicate someone else has to find.
