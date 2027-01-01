@@ -92,6 +92,22 @@ const startOfCivilDayIn = (
   return new Date(second);
 };
 
+/**
+ * The instant `days` calendar days after `now`, reading the same wall clock in `timeZone`.
+ *
+ * Not `now + days * 24h`: across a DST change that lands an hour off the wall clock, and a hold
+ * measured in hours can then open before the calendar day it promises. Two passes of the offset, the
+ * same shape `startOfCivilDayIn` uses, because the offset at the naive instant is not necessarily the
+ * offset at the corrected one - which is exactly the day a DST change falls on.
+ */
+export const addCalendarDaysIn = (timeZone: string, days: number, now: Date = new Date()): Date => {
+  const p = partsIn(now, timeZone);
+  const naive = Date.UTC(p.year, p.month - 1, p.day + days, p.hour, p.minute, p.second);
+  const first = naive - offsetMinutesAt(new Date(naive), timeZone) * 60000;
+  const second = naive - offsetMinutesAt(new Date(first), timeZone) * 60000;
+  return new Date(second);
+};
+
 /** The instant the clock in `timeZone` reads 00:00 on the date `now` falls on. */
 export const startOfDayIn = (timeZone: string, now: Date = new Date()): Date => {
   const p = partsIn(now, timeZone);
