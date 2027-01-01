@@ -80,10 +80,17 @@ const SOURCE_DIRS = ["apps", "packages", "tests/helpers"];
 // Held to the configs by `tests/unit/affected-specs-selector.spec.ts`, which reads both files, runs
 // jest's own `--listTests` for each, and fails when the population here stops being the population
 // that runs. A rule derived once and then remembered is exactly how this one went wrong.
+// The prefix group is `.*\.` rather than `[^/]+\.`, and the difference is not cosmetic: jest's
+// default allows a name with no prefix and one whose prefix is only a dot, so `tests/unit/.spec.ts`
+// is collected and `[^/]+\.` - which needs a character before the dot - did not accept it. A
+// repeated-segment name like `x.spec.test.ts` was already accepted, because `[^/]+` matches dots;
+// the dotfile was the shape the two really disagreed on. Written to match jest's default, not to
+// match the files that happen to exist: a rule that coincides with a tool's behaviour and does not
+// say so reads as equivalent, and the next person to change either one assumes they cannot diverge.
 const SPEC_ROOTS = [
   {
     dir: "tests/unit",
-    accepts: (file) => file.includes("/__tests__/") || /(?:^|\/)(?:[^/]+\.)?(?:spec|test)\.[jt]sx?$/.test(file),
+    accepts: (file) => file.includes("/__tests__/") || /(?:^|\/)(?:.*\.)?(?:spec|test)\.[jt]sx?$/.test(file),
   },
   { dir: "tests/integration", accepts: (file) => /\.spec\.ts$/.test(file) },
 ];

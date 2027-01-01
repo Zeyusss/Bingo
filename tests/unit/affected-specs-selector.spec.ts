@@ -30,9 +30,10 @@ type Selection = {
   specFiles: string[];
   sources: string[];
 };
-const { selectAffectedSpecs, report } = require("../../scripts/select-affected-specs") as {
+const { selectAffectedSpecs, report, IS_SPEC } = require("../../scripts/select-affected-specs") as {
   selectAffectedSpecs: (options: { root?: string; changed: string[]; maxHops?: number }) => Selection;
   report: (selection: Selection, options: { filesOnly: boolean; json: boolean }) => void;
+  IS_SPEC: (file: string) => boolean;
 };
 
 const FIXTURES = path.join(__dirname, "fixtures/affected-specs");
@@ -63,6 +64,19 @@ const files = (changed: string[], maxHops?: number) =>
   selectAffectedSpecs({ root: ROOT, changed, maxHops }).specs.map((spec) => spec.file);
 const reasonsFor = (changed: string[], file: string, maxHops?: number) =>
   selectAffectedSpecs({ root: ROOT, changed, maxHops }).specs.find((spec) => spec.file === file)?.reasons ?? null;
+
+// The unit rule is written to match jest's default, and the shape it used to miss is the dotfile:
+// `[^/]+\.` needs a character before the dot, so `tests/unit/.spec.ts` was collected by jest and not
+// by the selector. A repeated-segment name was never the gap - `[^/]+` matches dots - so this pins
+// both, and pins a name that is neither, so a rule that accepted everything would fail here too.
+it("accepts the spec names jest collects, including the ones with no ordinary prefix", () => {
+  expect(IS_SPEC("tests/unit/.spec.ts")).toBe(true);
+  expect(IS_SPEC("tests/unit/x.spec.test.ts")).toBe(true);
+  expect(IS_SPEC("tests/unit/order-notifications.job.spec.ts")).toBe(true);
+  expect(IS_SPEC("tests/unit/e2e-wait-until.spec.js")).toBe(true);
+  expect(IS_SPEC("tests/unit/myspec.ts")).toBe(false);
+  expect(IS_SPEC("tests/unit/helpers.ts")).toBe(false);
+});
 
 describe("the affected-spec selector", () => {
   it("selects a spec one hop past a direct importer, and says how far out it is", () => {
