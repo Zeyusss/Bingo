@@ -19,8 +19,19 @@ import { WalletFiguresUnreadable } from "@packages/utils/seller-ledger";
 import { withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import { sumCountedTowardCaps } from "../../apps/order-service/src/utils/withdrawal-caps";
 
-const clientOf = (rows: Array<Record<string, unknown>>) => ({
-  withdrawal_requests: { findMany: jest.fn(async () => rows) },
+const SHOP = "0123456789abcdef01234567";
+
+/**
+ * A client whose rows the case decides, and which honours the shop the caller asks about - so a case
+ * about two shops sharing a destination is a case rather than a fixture that answers whatever it was
+ * handed.
+ */
+const clientOf = (rows: Array<Record<string, unknown>>, shopId: string = SHOP) => ({
+  withdrawal_requests: {
+    findMany: jest.fn(async ({ where }: any = {}) =>
+      (rows as any[]).filter((row) => (where?.shopId === undefined ? true : String(row.shopId ?? shopId) === String(where.shopId))),
+    ),
+  },
 });
 
 describe("withdrawalWaitSplitOf, the figure the wallet, the admin row and the pay guard subtract", () => {
@@ -57,7 +68,7 @@ describe("withdrawalWaitSplitOf, the figure the wallet, the admin row and the pa
 describe("sumCountedTowardCaps, the rail's own counter", () => {
   it("refuses a row whose amount was not read", async () => {
     const client = clientOf([{ amountMinor: undefined }]);
-    const error = await sumCountedTowardCaps("hash", new Date(), client as any).catch((thrown) => thrown);
+    const error = await sumCountedTowardCaps(SHOP, "hash", new Date(), client as any).catch((thrown) => thrown);
 
     expect(error).toBeInstanceOf(WalletFiguresUnreadable);
     expect(error.detail).toContain("sumCountedTowardCaps");
@@ -65,6 +76,25 @@ describe("sumCountedTowardCaps, the rail's own counter", () => {
 
   it("still sums rows that state their amounts", async () => {
     const client = clientOf([{ amountMinor: 5000 }, { amountMinor: 2500 }]);
-    await expect(sumCountedTowardCaps("hash", new Date(), client as any)).resolves.toBe(7500);
+    await expect(sumCountedTowardCaps(SHOP, "hash", new Date(), client as any)).resolves.toBe(7500);
+  });
+
+  it("counts one shop's payouts, not every shop that pays out to the same destination", async () => {
+    // Two shops paying out to one wallet are two caps. Zeyad's decision of 1 January: a cap one shop
+    // consumes for another is a limit on the marketplace wearing a seller's name. The where names the
+    // shop, so another shop's rows are not in this sum - and dropping shopId from the where reds this
+    // case and nothing else.
+    const other = "0123456789abcdef0123beef";
+    const client = clientOf(
+      [
+        { amountMinor: 5000, shopId: SHOP },
+        { amountMinor: 7000, shopId: other },
+      ],
+      SHOP,
+    );
+    await expect(sumCountedTowardCaps(SHOP, "hash", new Date(), client as any)).resolves.toBe(5000);
+    await expect(sumCountedTowardCaps(other, "hash", new Date(), client as any)).resolves.toBe(7000);
+    // And the query asked for the shop rather than filtering afterwards.
+    expect((client.withdrawal_requests.findMany as jest.Mock).mock.calls[0][0].where.shopId).toBe(SHOP);
   });
 });

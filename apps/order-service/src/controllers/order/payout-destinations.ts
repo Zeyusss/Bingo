@@ -89,12 +89,12 @@ export const listPayoutDestinations = async (req: any, res: Response, next: any)
     // dropping the archived ones is the version that cannot silently hide a live row.
     const live = rows.filter((row: any) => !row.archivedAt);
 
-    // What each recipient has already taken today and this month, so the withdrawals screen
-    // can state a ceiling the request route will honour. The caps are the number's, counted
-    // across every shop, so only the server can answer this: a screen adding up its own
-    // shop's payouts would offer an amount the route refuses for another shop's payout to the
-    // same wallet, which is the same dead end in a rarer disguise. Two sums on each of the few
-    // rows a seller has, and only the figures leave here - the hash stays in the database.
+    // What this shop has already sent to each recipient today and this month, so the withdrawals
+    // screen can state a ceiling the request route will honour. The caps are the shop's, so the
+    // screen's own shop is the whole population - and the sum is still computed here rather than in
+    // the page, because the page does not read withdrawal rows and the two must not be able to
+    // disagree. Two sums on each of the few rows a seller has, and only the figures leave here - the
+    // hash stays in the database.
     const now = new Date();
     // The hold the screen states, read from the setting rather than from the constant: a screen
     // promising a day while the platform holds three would describe someone else's rule.
@@ -102,12 +102,11 @@ export const listPayoutDestinations = async (req: any, res: Response, next: any)
     const destinations = await Promise.all(
       live.map(async (row: any) => {
         const committed = row.identifierHash
-          ? await capsCommittedFor(String(row.identifierHash), now)
+          ? await capsCommittedFor(shopId, String(row.identifierHash), now)
           : { sentTodayMinor: 0, sentThisMonthMinor: 0 };
-        // The remainder, not the sum. The committed figure is cross-shop - how much every
-        // seller in the marketplace has sent to this number today - and a screen that states
-        // its own ceiling needs the room that is left, not a statement about other people's
-        // payouts. The raw number stays on the server.
+        // The remainder, not the sum. The committed figure is this shop's own payouts to this
+        // number today, and a screen that states its own ceiling needs the room that is left. The
+        // raw number stays on the server.
         return { ...destinationSummaryOf(row), ...remainingCapsOf(row.type, committed) };
       }),
     );

@@ -398,9 +398,11 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
 
     // One function for the cap sums, called by this route and by the destinations list the
     // page builds its ceiling from: two readers of one number, so a paid payout that still
-    // occupies the cap cannot count for the screen and not for the refusal.
+    // occupies the cap cannot count for the screen and not for the refusal. Both pass this shop,
+    // because the cap is the shop's: another shop paying out to the same wallet is another seller's
+    // money and does not narrow this one's room.
     const { sentTodayMinor, sentThisMonthMinor } = destinationRow
-      ? await capsCommittedFor(String((destinationRow as any).identifierHash), now)
+      ? await capsCommittedFor(shopId, String((destinationRow as any).identifierHash), now)
       : { sentTodayMinor: 0, sentThisMonthMinor: 0 };
 
     const decision = decideWithdrawalRequest({

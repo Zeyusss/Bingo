@@ -544,13 +544,10 @@ type Destination = {
   masked?: string;
   identifierMasked?: string;
   payableAfter?: string | null;
-  // What this recipient has already taken today and this month, counted by the endpoint over
-  // every payout to the number rather than over this shop's own rows. The wallet caps are the
-  // number's, so the screen cannot add these up itself: it would offer an amount the request
-  // route refuses because another shop paid the same wallet this morning.
-  // What is left of the wallet caps for this recipient, as the destinations list sends it.
-  // The committed sums are cross-shop and stay on the server; the page needs the room that is
-  // left to state a ceiling it can keep. Null on a rail that has no caps.
+  // What is left of the wallet caps for this recipient, as the destinations list sends it: this
+  // shop's own payouts to the number, subtracted from the rail's day and month limits. The sums stay
+  // on the server - the page does not read withdrawal rows, so it prints the room that is left rather
+  // than adding anything up itself. Null on a rail that has no caps.
   remainingTodayMinor?: number | null;
   remainingThisMonthMinor?: number | null;
   // The name on the account and whether the platform has checked it. A payout to an
@@ -1296,12 +1293,11 @@ const WithdrawalsPage = () => {
         if (sentence) toast.error(sentence);
       }
       // A refusal is the moment the page learns its figures are stale. The ceiling under the
-      // field is computed from the balance and from what is left of the recipient wallet's
-      // caps, and both are read once at load: this app's query client turns off refetch on
-      // focus and on mount. The caps belong to the number, not the shop, so a second tab or
-      // another shop paying the same wallet moves them while the page sits open, and without
-      // this the field kept stating a ceiling the server had just refused. Not on a declined
-      // password prompt: nothing was sent, so nothing was learned.
+      // field is computed from the balance and from what is left of this shop's caps, and both
+      // are read once at load: this app's query client turns off refetch on focus and on mount. A
+      // second tab of this shop, or a payout of its own that settles while the page sits open,
+      // moves them, and without this the field kept stating a ceiling the server had just
+      // refused. Not on a declined password prompt: nothing was sent, so nothing was learned.
       if (!reauthWasDeclined(error)) {
         queryClient.invalidateQueries({ queryKey: ["seller-payout-destinations"] });
         queryClient.invalidateQueries({ queryKey: SELLER_WALLET_QUERY_KEY });

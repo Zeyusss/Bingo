@@ -69,12 +69,18 @@ export const SETTLED_CAP_STATUSES: readonly WithdrawalStatus[] = WITHDRAWAL_STAT
 );
 
 /**
- * Every payout already spent against one recipient's caps since a moment.
+ * Every payout one SHOP has already spent against one recipient's caps since a moment.
  *
- * The caps are the recipient number's, not the shop's: a number that has taken 60,000 today
- * cannot take another payout today from anyone. So this sums across every shop, keyed by the
- * identifier hash the request row keeps, and it is the same sum the request route refuses on
- * and the same one the withdrawals page needs to state a ceiling it can keep.
+ * The caps are the shop's, counted against the destination it pays to. Zeyad's decision of 1 January:
+ * a cap that one shop's payouts consume for another shop is a limit on the marketplace, not on a
+ * seller - and it is the wrong shape besides, because two shops paying out to one bank account are
+ * two sellers with two balances and two records. Etsy's own rules key every limit to the payment
+ * account, which is one per shop, and say in as many words that several shops may share one bank
+ * account; nothing there links two shops because they share one.
+ *
+ * So the sum is keyed by the identifier hash the request row keeps AND the shop, and it is the same
+ * sum the request route refuses on and the same one the withdrawals page needs to state a ceiling it
+ * can keep.
  *
  * The window starts at Cairo midnight rather than UTC's: the rail counts the recipient's day,
  * and a UTC boundary at 03:00 Cairo lets a seller straddle the day the rail counts on. The
@@ -93,12 +99,17 @@ export const SETTLED_CAP_STATUSES: readonly WithdrawalStatus[] = WITHDRAWAL_STAT
  * becomes paid moves from one arm to the other rather than counting twice.
  */
 export const sumCountedTowardCaps = async (
+  shopId: string,
   methodIdentifierHash: string,
   since: Date,
   client: any = prisma,
 ): Promise<number> => {
   const rows = await client.withdrawal_requests.findMany({
     where: {
+      // The shop as well as the destination. Without it a shop paying out to a wallet every shop in
+      // the marketplace uses is capped by their payouts, and its own screen offers a ceiling the
+      // route then refuses - a limit on the marketplace presented as a limit on the seller.
+      shopId,
       methodIdentifierHash,
       OR: [
         { status: { in: [...OPEN_CAP_STATUSES] }, requestedAt: { gte: since } },
@@ -112,14 +123,21 @@ export const sumCountedTowardCaps = async (
   return rows.reduce((total: number, row: any) => total + rowAmountMinor(row.amountMinor, "sumCountedTowardCaps"), 0);
 };
 
-/** The two sums the wallet caps are checked against, for one recipient. */
+/** The two sums the wallet caps are checked against, for one shop and one recipient. */
 export const capsCommittedFor = async (
+  shopId: string,
   methodIdentifierHash: string,
   now: Date = new Date(),
   client: any = prisma,
 ): Promise<{ sentTodayMinor: number; sentThisMonthMinor: number }> => ({
-  sentTodayMinor: await sumCountedTowardCaps(methodIdentifierHash, startOfDayIn(MARKETPLACE_TIME_ZONE, now), client),
+  sentTodayMinor: await sumCountedTowardCaps(
+    shopId,
+    methodIdentifierHash,
+    startOfDayIn(MARKETPLACE_TIME_ZONE, now),
+    client,
+  ),
   sentThisMonthMinor: await sumCountedTowardCaps(
+    shopId,
     methodIdentifierHash,
     startOfBusinessMonthIn(MARKETPLACE_TIME_ZONE, now),
     client,
@@ -129,9 +147,9 @@ export const capsCommittedFor = async (
 /**
  * What is left of the caps, which is the only part of that sum a seller's screen needs.
  *
- * The committed figure is cross-shop: it says how much every seller in the marketplace has
- * sent to this number today. The page needs a ceiling, not a statement about other people's
- * payouts, so the endpoint sends the remainder and the raw figure stays on the server. A
+ * The committed figure is this shop's: it says how much the seller has sent to this number today,
+ * which is the number their own ceiling is computed from. The endpoint sends the remainder and the
+ * raw figure stays on the server. A
  * rail with no caps gets nulls rather than the full caps, because "you can send 60,000" on a
  * bank transfer is a limit that does not exist.
  */

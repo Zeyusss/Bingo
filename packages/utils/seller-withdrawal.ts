@@ -276,10 +276,14 @@ export const settlementChoiceHelper = (issuer: string | null | undefined): strin
 };
 
 /**
- * The wallet caps, per recipient number rather than per shop: a number that has taken
- * 60,000 EGP today cannot take another payout today from anyone, and the rail refuses it
- * when it does. So the day and month figures are checked against a sum over every payout
- * to the same identifier, which is why the request row keeps that identifier.
+ * The wallet caps, per shop: a shop that has taken 60,000 EGP today cannot take another payout
+ * today, and the rail refuses it when it does. So the day and month figures are checked against a
+ * sum over that shop's payouts to the same identifier - the shop and the destination together, which
+ * is why the request row keeps both.
+ *
+ * Per shop and not per recipient number: two shops paying out to one bank account are two sellers
+ * with two balances and two records, and a cap one consumes for the other is a limit on the
+ * marketplace wearing a seller's name. Zeyad's decision of 1 January.
  */
 export const WALLET_CAP_MINOR = {
   perTransaction: 60_000 * EGP,
