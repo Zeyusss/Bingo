@@ -23,7 +23,7 @@ const ROOT = path.join(__dirname, "../..");
 const withAllowanceCalls = (reason: string, actual: string): string[] => {
   process.env.ALLOW_UNSUPPORTED_NODE = reason;
   const printed: string[] = [];
-  const error = jest.spyOn(console, "error").mockImplementation((line: unknown) => {
+  const error = jest.spyOn(console, "log").mockImplementation((line: unknown) => {
     printed.push(String(line));
   });
   try {
@@ -106,7 +106,7 @@ describe("the Node version guard", () => {
     // run that was exactly that evidence. Both are false statements about a run that was fine.
     for (const value of ["1", "on", "no nvm on this box"]) {
       process.env.ALLOW_UNSUPPORTED_NODE = value;
-      const error = jest.spyOn(console, "error").mockImplementation(() => undefined);
+      const error = jest.spyOn(console, "log").mockImplementation(() => undefined);
       let refusal: string | null;
       let printed = 0;
       try {
@@ -152,13 +152,16 @@ describe("the Node version guard", () => {
     expect(warning).toContain("targets Node 24");
     expect(warning).toContain("no nvm on this box");
     expect(warning).toContain("not evidence about the pinned runtime");
+    // The token `tools/run-main-gates.mjs` reads to count the override, and the variable it names: the
+    // guard and the tool agree on one phrase rather than the tool matching a sentence it hopes is stable.
+    expect(warning).toContain("ALLOW_UNSUPPORTED_NODE overrode the runtime");
   });
 
   it("prints that warning once for the same runtime and reason", () => {
     // Memoised per worker: a jest run shows one per worker, not one per spec. Two identical calls in
     // one process are one line, and a different reason is a second one.
     process.env.ALLOW_UNSUPPORTED_NODE = "no nvm on this box";
-    const error = jest.spyOn(console, "error").mockImplementation(() => undefined);
+    const error = jest.spyOn(console, "log").mockImplementation(() => undefined);
     let first = 0;
     let second = 0;
     try {

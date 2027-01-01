@@ -315,6 +315,7 @@ const reasonOf = (step) => {
 
 let failed = 0;
 let allowed = 0;
+let overrode = 0;
 let skipped = 0;
 let refusedRuntime = 0;
 let ran = 0;
@@ -339,24 +340,46 @@ for (const step of selected) {
   }
   const ms = Date.now() - started;
   ran += 1;
+  // A step that ran under the escape is not the same fact as one that ran on the pinned Node, and a
+  // PASS line cannot say so: the escape's own warning goes to the step's output, which this tool prints
+  // only when the step fails. So the override is a label of its own, on the PASS line and in the
+  // summary beside the refusal it stands in for - a reader scanning either one sees it without opening
+  // the step. The sentence is the guard's, not a second copy of its numbers.
+  const override = output.split("\n").map((entry) => entry.trim()).find((entry) => entry.includes("ALLOW_UNSUPPORTED_NODE overrode the runtime"));
+  if (override) overrode += 1;
+  // One decision, printed by every branch that emits a line. The count is taken here and the sentence
+  // is printed here, so a branch cannot add to the number without saying what it counted: the first
+  // version incremented before the branch and printed only on PASS and FAIL, so an allowed step under
+  // the escape read as "ALLOW ... named on the command line" while the summary claimed an override
+  // nobody had been shown, and the RUNTIME branch did the same. `overrideNote` is the sentence without
+  // the runner's workflow-command prefix; `overrideLine` is how a branch that is not a PASS shows it.
+  const overrideNote = override ? override.replace(/^::warning::/, "") : null;
+  const overrideLine = overrideNote ? `    ${overrideNote}` : null;
   if (ok) {
-    console.log(`PASS  ${step.name}  (${ms}ms)`);
+    console.log(
+      overrideNote ? `PASS  ${step.name}  (${ms}ms) - overrode the runtime: ${overrideNote}` : `PASS  ${step.name}  (${ms}ms)`,
+    );
     continue;
   }
   if (/This repository targets Node \d+/.test(output)) {
     refusedRuntime += 1;
     const why = output.split("\n").find((line) => /This repository targets Node \d+/.test(line))?.trim() ?? "";
     console.log(`RUNTIME ${step.name} - it refused this runtime rather than judging the tree:\n      ${why}`);
+    if (overrideLine) console.log(overrideLine);
     continue;
   }
   const exempt = allow.some((needle) => `${step.name} ${step.run}`.toLowerCase().includes(needle.toLowerCase()));
   if (exempt) {
     allowed += 1;
     console.log(`ALLOW ${step.name}  (${ms}ms) - named on the command line`);
+    // Named and allowed is still not judged on the pinned Node, and this is the reachable arm: a
+    // documented flag on the step most likely to carry the escape.
+    if (overrideLine) console.log(overrideLine);
     continue;
   }
   failed += 1;
   console.log(`FAIL  ${step.name}  (${ms}ms)\n    ${step.run.split("\n").map((line) => line.trim()).join("\n    ")}`);
+  if (overrideLine) console.log(overrideLine);
   // The case names come first, from the same parser the workflows use. Until this line existed the
   // only view of a failure was the last twelve lines of output, and jest prints its
   // "Summary of all failing tests" ABOVE the closing counts - so those twelve lines were the counts,
@@ -374,7 +397,15 @@ for (const step of selected) {
         ? `    (the ${flavour} parser named no failing case in this output; last 12 lines follow)`
         : "    (this step has no case parser - it is not jest, the flows runner or the identity gate - so the last 12 lines follow)",
     );
-    for (const line of output.trim().split("\n").slice(-12)) console.log(`    ${line}`);
+    for (const line of output.trim().split("\n").slice(-12)) {
+      // The override sentence is printed above as the reason; repeating it here because it happens to
+      // fall inside the tail is the duplication that made the FAIL arm look covered when it was not.
+      // Compared against the RAW line, which still carries the `::warning::` prefix: comparing the
+      // stripped note against it never matched, so the sentence printed twice on every failure whose
+      // tail reached it - measured on a one-step tree, and pinned by the case beside this file.
+      if (override && line.trim() === override) continue;
+      console.log(`    ${line}`);
+    }
   }
 }
 
@@ -382,6 +413,7 @@ console.log(
   `\nrun-main-gates: ${selected.length} selected from the workflow's main job, ${ran} run, ${failed} failed` +
     (allowed ? `, ${allowed} allowed by name` : "") +
     (refusedRuntime ? `, ${refusedRuntime} refused the runtime` : "") +
+    (overrode ? `, ${overrode} overrode the runtime` : "") +
     (skipped ? `, ${skipped} not run and named above` : "") +
     ".",
 );

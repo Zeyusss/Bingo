@@ -80,7 +80,10 @@ On a box that is not the pinned Node, every check that shells into jest fails fo
 for the code, and **the spec a cut adds is unverified until CI runs it**. Two red checks and a suite
 that will not start look like a broken sandbox, and the easy reading - "these are probably fine" - is
 the one that ships a spec nobody ran. `ALLOW_UNSUPPORTED_NODE` is for a deliberate exception and is
-not a way to make the `RUNTIME` label go away.
+not a way to make the `RUNTIME` label go away: a step that runs under it prints `overrode the runtime`
+on its own `PASS` line, naming the Node it found and the Node the repository pins, and the closing
+summary counts it beside the refusals - so a green that was not judged on the pinned Node reads as
+that and not as an ordinary green.
 
 The next increment is those four: the job already names their commands, so the work is deciding what
 a local run of jest, tsc and ESLint can stand for without the artifacts the job produces around

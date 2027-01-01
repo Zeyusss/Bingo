@@ -120,8 +120,11 @@ const announce = (reason, actual) => {
   const pinned = required.minor === null ? `${required.major}` : `${required.major}.${required.minor}`;
   // The leading newline is load-bearing: jest prints its own output mid-line, and a workflow command
   // is only read as one at the start of a line.
-  console.error(
-    `\n::warning::the unit suite is running on Node ${String(actual)} and this repository targets Node ${pinned}; ALLOW_UNSUPPORTED_NODE says why: ${reason}. This run is not evidence about the pinned runtime.`,
+  // stdout, not stderr: the override is read off a step's output by tools/run-main-gates.mjs, which
+  // captures stdout and discards stderr on a step that passed - the one case this line exists for.
+  // A workflow command is read from either stream, so nothing is lost by printing it here.
+  console.log(
+    `\n::warning::ALLOW_UNSUPPORTED_NODE overrode the runtime: the unit suite is running on Node ${String(actual)} and this repository targets Node ${pinned}; the variable says why: ${reason}. This run is not evidence about the pinned runtime.`,
   );
 };
 

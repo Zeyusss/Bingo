@@ -1,7 +1,9 @@
 // The gates tool prints five labels and a cutter acts on them: PASS means a gate judged the tree and
 // passed it, FAIL means it judged and refused, RUNTIME means it refused the Node it was given rather
 // than the tree, SKIP means it was selected and could not run, and ALLOW means it failed and someone
-// named that failure on the command line. Every case beside this file reads a workflow the tool chose
+// named that failure on the command line. A PASS carries a sixth state on the same line where it
+// applies - a step that ran under ALLOW_UNSUPPORTED_NODE overrode the runtime, so its green is not a
+// judgement on the Node CI uses, and the summary counts it beside the refusals. Every case beside this file reads a workflow the tool chose
 // for itself - this repo's `ci.yml` - so no case has ever made the tool print a FAIL or an ALLOW.
 //
 // A case cannot make this repository's own workflow fail on demand, which is why the tool takes
@@ -92,6 +94,68 @@ const makeSuiteTree = (withMute = false): string => {
   return root;
 };
 
+/** A tree whose main job has one ordinary step and one that ran under the runtime escape. */
+const makeOverrideTree = (): string => {
+  const root = mkdtempSync(join(tmpdir(), "gates-override-"));
+  mkdirSync(join(root, "scripts"), { recursive: true });
+  mkdirSync(join(root, ".github/workflows"), { recursive: true });
+  writeFileSync(join(root, "scripts/pass.mjs"), "console.log('the step did its work');\n");
+  // The guard's own sentence, on stdout the way scripts/check-node-version.js prints it: the tool
+  // reads the override off the step's output rather than being told about it a second time.
+  writeFileSync(
+    join(root, "scripts/overrode.mjs"),
+    [
+      "console.log('');",
+      "console.log('::warning::ALLOW_UNSUPPORTED_NODE overrode the runtime: the unit suite is running on Node 22.24.0 and this repository targets Node 24; the variable says why: no nvm on this box. This run is not evidence about the pinned runtime.');",
+      "console.log('the suite ran');",
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(root, ".github/workflows/ci.yml"),
+    [
+      "jobs:",
+      "  main:",
+      "    steps:",
+      "      - name: known pass",
+      "        run: node scripts/pass.mjs",
+      "      - name: overrode the runtime",
+      "        run: node scripts/overrode.mjs",
+    ].join("\n"),
+  );
+  return root;
+};
+
+/** A tree whose only step ran under the runtime escape and then refused the tree. */
+const makeOverrideFailTree = (): string => {
+  const root = mkdtempSync(join(tmpdir(), "gates-override-fail-"));
+  mkdirSync(join(root, "scripts"), { recursive: true });
+  mkdirSync(join(root, ".github/workflows"), { recursive: true });
+  writeFileSync(
+    join(root, "scripts/overrode-and-failed.mjs"),
+    [
+      "console.log('::warning::ALLOW_UNSUPPORTED_NODE overrode the runtime: the unit suite is running on Node 22.24.0 and this repository targets Node 24; the variable says why: no nvm on this box. This run is not evidence about the pinned runtime.');",
+      // Twenty lines after it, so the sentence is outside the twelve-line tail the FAIL branch prints
+      // for a step with no case parser. Without that, the tail carries the sentence and the assertion
+      // passes whether the tool prints it as the reason or not - measured, that is how the first draft
+      // of this case survived a mutation.
+      "for (let i = 1; i <= 20; i += 1) console.log(`line ${i} of the step's own output`);",
+      "console.error('the step refused the tree');",
+      "process.exit(1);",
+    ].join("\n"),
+  );
+  writeFileSync(
+    join(root, ".github/workflows/ci.yml"),
+    [
+      "jobs:",
+      "  main:",
+      "    steps:",
+      "      - name: overrode and failed",
+      "        run: node scripts/overrode-and-failed.mjs",
+    ].join("\n"),
+  );
+  return root;
+};
+
 /** A tree with one failing step whose command mentions jest without being a suite run. */
 const makeJestWordTree = (): string => {
   const root = mkdtempSync(join(tmpdir(), "gates-jest-word-"));
@@ -166,6 +230,133 @@ describe("the gates tool's labels say what it did with each step", () => {
     // Refused and failed are different answers, so a run whose only trouble is a refusal is a pass.
     expect(summary(out)).toContain("1 refused the runtime");
     expect(summary(out)).toContain("0 failed");
+  });
+
+  it("does not let a step that overrode the runtime read as an ordinary pass", () => {
+    const overridden = makeOverrideTree();
+    try {
+      const { status, out } = run(overridden);
+      // It passed, so the run is green - and the line that says so is not the ordinary one, because
+      // the warning that explains it goes to the step's own output, which the tool prints only on a
+      // failure. A reader of the PASS line alone would otherwise read a judgement on the pinned Node.
+      expect(status).toBe(0);
+      const pass = line(out, "overrode the runtime");
+      expect(pass.startsWith("PASS  overrode the runtime")).toBe(true);
+      expect(pass).toContain("ALLOW_UNSUPPORTED_NODE");
+      expect(pass).toContain("Node 22.24.0");
+      expect(pass).toContain("Node 24");
+      // The workflow-command prefix is for the runner, not for the person reading the summary.
+      expect(pass).not.toContain("::warning::");
+      // The summary carries it as its own state, and it is never the refusal it stands in for: this
+      // run's only trouble is the override, so it says nothing about refusing.
+      expect(summary(out)).toContain("1 overrode the runtime");
+      expect(summary(out)).not.toContain("refused the runtime");
+      // And the ordinary PASS in the same run stays plain, so the suffix means something.
+      expect(line(out, "known pass")).toMatch(/^PASS {2}known pass {2}\(\d+ms\)$/);
+    } finally {
+      rmSync(overridden, { recursive: true, force: true });
+    }
+  });
+
+  it("prints the override sentence under a FAIL too, because a red under the escape was not judged on the pinned Node", () => {
+    // The reviewer's gap: the PASS line and the summary were pinned, the failure arm was not. A step
+    // that fails while the escape is set is a red about the tree on a runtime CI does not use, and the
+    // reader of that red needs the same sentence as the reader of the green - otherwise the only place
+    // it appears is the step's own output, which this tool prints as a tail rather than as the reason.
+    const overridden = makeOverrideFailTree();
+    try {
+      const { status, out } = run(overridden);
+      expect(status).toBe(1);
+      const lines = out.split("\n");
+      const failed = lines.find((entry) => entry.includes("FAIL  overrode and failed")) ?? "";
+      expect(failed.startsWith("FAIL  overrode and failed")).toBe(true);
+      // The sentence has to come from this step's own print, so the tree has one step and no other
+      // line could supply it: an assertion that only asks whether the output contains it is satisfied
+      // by a passing step beside it, which is how the first draft of this case passed a mutation.
+      const at = lines.findIndex((entry) => entry.includes("ALLOW_UNSUPPORTED_NODE overrode the runtime"));
+      expect(at).toBeGreaterThan(lines.indexOf(failed));
+      expect(lines[at]).toContain("Node 22.24.0");
+      // The state counts the step, and the step is still a failure: overriding the runtime says the
+      // green was not judged on the pinned Node, not that the red is anything but a red.
+      expect(summary(out)).toContain("1 overrode the runtime");
+      expect(summary(out)).toContain("1 failed");
+    } finally {
+      rmSync(overridden, { recursive: true, force: true });
+    }
+  });
+
+  it("prints the override sentence once on a failure, even when the tail reaches it", () => {
+    // The skip in the FAIL branch compares the tail's line to the sentence it has already printed, and
+    // the first version compared a stripped sentence to an unstripped line: it never matched, so a
+    // failure whose tail reached the sentence printed it twice - once as the reason, once as output.
+    // This tree is one step printing the sentence and one line, so the tail always reaches it, and the
+    // count is the whole assertion.
+    const root = mkdtempSync(join(tmpdir(), "gates-override-dupe-"));
+    mkdirSync(join(root, "scripts"), { recursive: true });
+    mkdirSync(join(root, ".github/workflows"), { recursive: true });
+    writeFileSync(
+      join(root, "scripts/short-fail.mjs"),
+      [
+        "console.log('::warning::ALLOW_UNSUPPORTED_NODE overrode the runtime: the unit suite is running on Node 22.24.0 and this repository targets Node 24; the variable says why: no nvm on this box. This run is not evidence about the pinned runtime.');",
+        'console.log("one line of the step\'s own output");',
+        "process.exit(1);",
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(root, ".github/workflows/ci.yml"),
+      ["jobs:", "  main:", "    steps:", "      - name: short failure", "        run: node scripts/short-fail.mjs"].join("\n"),
+    );
+    try {
+      const { out } = run(root);
+      const occurrences = out.split("\n").filter((entry) => entry.includes("ALLOW_UNSUPPORTED_NODE overrode the runtime")).length;
+      expect(occurrences).toBe(1);
+      // And it is the reason, printed above the tail rather than only surviving inside it.
+      const lines = out.split("\n");
+      const at = lines.findIndex((entry) => entry.includes("ALLOW_UNSUPPORTED_NODE overrode the runtime"));
+      expect(lines[at].startsWith("    ")).toBe(true);
+      expect(at).toBeGreaterThan(lines.findIndex((entry) => entry.startsWith("FAIL  short failure")));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("prints the override sentence on an allowed step too, because the summary counts it", () => {
+    // The reachable arm: a documented flag on the step most likely to carry the escape. The count is
+    // taken before the branch, so a branch that does not print the sentence adds to a number nobody
+    // has been shown - which is the defect this whole cut exists to remove, one level up.
+    const overridden = makeOverrideFailTree();
+    try {
+      const { status, out } = run(overridden, ["--allow", "overrode and failed"]);
+      expect(status).toBe(0);
+      expect(line(out, "ALLOW overrode and failed")).toMatch(/^ALLOW overrode and failed {2}\(\d+ms\) - named on the command line$/);
+      expect(out).toContain("ALLOW_UNSUPPORTED_NODE overrode the runtime");
+      expect(out).toContain("Node 22.24.0");
+      expect(summary(out)).toContain("1 allowed by name, 1 overrode the runtime");
+    } finally {
+      rmSync(overridden, { recursive: true, force: true });
+    }
+  });
+
+  it("prints the override sentence on a step that refused the runtime, which also counts it", () => {
+    // Both facts at once: the step was overridden and then refused the runtime. RUNTIME is the label
+    // and the refusal sentence is the reason; the override sentence is the other half of why the run
+    // says nothing about the pinned Node, so it is printed rather than only counted.
+    const overridden = makeOverrideFailTree();
+    try {
+      const refusal = [
+        "console.log('::warning::ALLOW_UNSUPPORTED_NODE overrode the runtime: the unit suite is running on Node 22.24.0 and this repository targets Node 24; the variable says why: no nvm on this box. This run is not evidence about the pinned runtime.');",
+        "console.error('This repository targets Node 24.9.0, this box runs 22.0.0');",
+        "process.exit(1);",
+      ].join("\n");
+      writeFileSync(join(overridden, "scripts/overrode-and-failed.mjs"), refusal);
+      const { out } = run(overridden);
+      expect(line(out, "RUNTIME overrode and failed")).toMatch(/^RUNTIME overrode and failed - it refused this runtime rather than judging the tree:$/);
+      expect(out).toContain("This repository targets Node 24.9.0");
+      expect(out).toContain("ALLOW_UNSUPPORTED_NODE overrode the runtime");
+      expect(summary(out)).toContain("1 refused the runtime, 1 overrode the runtime");
+    } finally {
+      rmSync(overridden, { recursive: true, force: true });
+    }
   });
 
   it("labels a step it selected and could not run SKIP, with the condition that stopped it", () => {
