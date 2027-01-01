@@ -591,6 +591,9 @@
   "scripts/check-csrf-callers.js": [
     "tests/unit/csrf-callers.spec.ts"
   ],
+  "scripts/check-guard-manifest.js": [
+    "tests/unit/guard-manifest.spec.ts"
+  ],
   "scripts/check-jsx-text-comments.js": [
     "tests/unit/jsx-text-comments-guard.spec.ts"
   ],
