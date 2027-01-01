@@ -18,6 +18,7 @@ import toast from "react-hot-toast";
 import { AlertCircle, CheckCircle, Clock, MessageSquare } from "lucide-react";
 import enhancedAxiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import { toastErrorOnce } from "apps/seller-ui/src/utils/error-toast";
+import { refusalSentenceOf } from "apps/seller-ui/src/utils/refusal";
 
 interface HelpRequest {
   id: string;
@@ -78,8 +79,17 @@ export default function HelpRequestsPage() {
     } catch (error: any) {
       // A read that failed says so. An empty list here would read as "nobody
       // needs help", which is the one thing this screen must never say wrongly.
+      //
+      // The sentence is the shared reader's, not this file's: a raw
+      // `data.message || "Try again in a moment"` answers a `RECORD_UNREADABLE` refusal - the
+      // middleware's Prisma branch, a retry that cannot clear it - with the retry prompt, because a
+      // fallback written for a transient failure is the only sentence a raw reader has. The seller
+      // surfaces that answer a failure are enumerated in
+      // tests/unit/seller-refusal-surfaces-read-shared.spec.ts, and this page sat outside the cut that
+      // converted the four before it (row 4396); it is in that list now. The fallback stays here, so a
+      // transient failure still reads as one.
       setLoadError(
-        error?.response?.data?.message || "Could not load your help requests. Try again in a moment."
+        refusalSentenceOf(error, "Could not load your help requests. Try again in a moment.")
       );
     } finally {
       setLoading(false);

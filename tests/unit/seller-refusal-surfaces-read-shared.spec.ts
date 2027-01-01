@@ -2,7 +2,9 @@
 //
 // The other cases in this cut drive `refusalSentenceOf` with each surface's fallback string, and that
 // is a claim about the RULE, not about the surfaces: reverting one of them to the raw read it used to
-// have left every one of them green. So this case reads the five files and fails on a raw read.
+// have left every one of them green. So this case reads the files listed in SURFACES and fails on a
+// raw read - and the list is the enumeration, so a surface that answers a failure joins it here rather
+// than being described as converted somewhere else (row 4396 was the sixth file and the fifth surface).
 import fs from "fs";
 import path from "path";
 
@@ -12,6 +14,9 @@ const SURFACES = [
   "apps/seller-ui/src/app/(routes)/dashboard/withdrawals/PayoutDestinationArchive.tsx",
   "apps/seller-ui/src/app/(routes)/order/[id]/page.tsx",
   "apps/seller-ui/src/app/(routes)/settings/payments/page.tsx",
+  // Row 4396: the help queue's load failure. It sat outside the cut that converted the four above and
+  // kept the raw read, which is why the count in the prose was five files and four surfaces.
+  "apps/seller-ui/src/app/(routes)/dashboard/help-requests/page.tsx",
 ];
 
 // One entry, and it is the reader itself: `error-toast` is where the shared decision is implemented
