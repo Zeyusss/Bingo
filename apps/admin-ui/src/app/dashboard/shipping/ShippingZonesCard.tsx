@@ -192,11 +192,15 @@ export const ShippingZonesCard: React.FC = () => {
   });
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["shipping-zone-audit"] });
 
+  // The prompt is reached during render, like the two rows that work (`:41` and `:98`), not from
+  // inside the mutation. `useAdminStepUp` is `useContext`, and a hook called from a callback runs with
+  // no dispatcher: it throws inside `mutationFn`, react-query swallows it because there is no onError,
+  // and the button answers nothing at all - no request, no dialog, no error. That is the shape a
+  // verifier found by clicking it on a running stack.
+  const stepUp = useAdminStepUp();
   const seed = useMutation({
     mutationFn: async () =>
-      withStepUp(useAdminStepUp().ensure, () =>
-        axiosInstance.post("/admin/api/shipping-zones/seed", {}),
-      ),
+      withStepUp(stepUp.ensure, () => axiosInstance.post("/admin/api/shipping-zones/seed", {})),
     onSuccess: () => refresh(),
   });
 
@@ -234,6 +238,18 @@ export const ShippingZonesCard: React.FC = () => {
           <Button onClick={() => seed.mutate()} disabled={seed.isPending}>
             {seed.isPending ? "Creating zones" : "Create the zone rows"}
           </Button>
+        )}
+        {/* The failure half. The mutation had no onError and the card had no branch for it, so a
+            refused or failed seed left the button reading "Create the zone rows" and nothing else -
+            the administrator clicks again and learns nothing. */}
+        {seed.isError && (
+          <p className="mt-2 text-xs text-red-300">
+            The zone rows were not created.{" "}
+            {seed.error instanceof Error && seed.error.message
+              ? seed.error.message
+              : "The request did not answer."}{" "}
+            Try again.
+          </p>
         )}
         {data.unpricedZones.map((zone) => (
           <ZoneRow key={zone.key} zone={zone} onSaved={refresh} />
