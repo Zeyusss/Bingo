@@ -133,6 +133,12 @@ character for character. Copy the line above; do not retype it.
   checks are already green, so a cut lands by updating `refs/heads/master` to the head. What survives
   of the push route is the run: `ci.yml` still runs on `master` and on `merge/**`, and the push run on
   the new master head is the record after a landing.
+- The message of the commit that lands carries the verdict lines, not only the thread. Append one
+  `Reviewed-by: <name>, patch-id <full id>` trailer per lane, copied verbatim from the comment it was
+  posted in, in the order the lanes posted them, and report those comment ids. It is a message-only
+  amend, so the patch-id does not move and the lines still hold, but the head's sha does: amend before
+  the final read, push, and read the checks on the sha actually being merged. `docs/commit-identity.md`
+  step 6 has the reasoning.
 - A replay keeps the reviewer's patch-id only if no landing since has edited a file the cut edits.
   The id is hashed over the diff with its hunk context, so a landing in the same file moves it and the
   verdict has to be re-signed. `git log --oneline <old base>..<new base> -- <the cut's files>` answers

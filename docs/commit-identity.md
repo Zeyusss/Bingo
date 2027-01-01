@@ -206,6 +206,27 @@ Until 2026-12-09 the protocol cut a merge commit and pushed that instead, becaus
 the only way to get the landing commit tested as itself. It put every change on `master` twice.
 Pushing the branch head to `merge/pr-<number>` gets it the same run without rebuilding it.
 
+6. Carry the verdict lines into the message of the commit that lands. The head is the commit `master`
+   keeps, so its message is the whole of the audit trail after the pull request stops being read, and
+   a message with no verdict line reads months later as a commit nobody signed. Twelve landings on
+   2027-01-01 were in that state at once - every one of them signed in its thread, none carrying a
+   line - because no step here said the message was where the lines have to end up.
+
+   Append one trailer per lane, `Reviewed-by: <name>, patch-id <full id>`, copied verbatim from the
+   comment the lane posted it in, in the order the lanes posted them, and report the comment ids so a
+   reader can reach the lane's own words rather than a summary of them. The id is the one recomputed
+   at the ref being merged, against the base that will be master; a trailer naming an id that no
+   longer resolves to this diff is worse than no trailer, because it claims a signature over
+   something else.
+
+   This is a message-only amend, so the patch-id does not move and every `Reviewed-by:` line naming
+   the id still holds - which is the reason the lines name an id rather than a head. The head's sha
+   does move, so do the amend before the read in step 4, push the amended head, and read the check
+   runs on the sha that is actually being merged. The runs on the pre-amend sha are the wrong sha's
+   and are not carried over; the extra cycle this costs is the price of the trailer, and it is
+   cheaper than a history where the signature lives only in a thread nobody re-reads.
+
+
 ### When a replay moves the patch-id
 
 The id hashes the diff with each hunk's context lines, so a replay onto a `master` that touched the
