@@ -122,6 +122,19 @@ const RefundsTable = ({
         // The loss the bank took, on the row listed only so it can be seen (row 4328). Zero on every
         // row that recorded none, which is every row that is not a lost chargeback.
         const loss = chargebackLossOf(row);
+        // The arms below, read once. `handPayoutArm` is the reach of the last of them: not the
+        // chargeback loss button, which records a loss and takes no reference; not a blocked row,
+        // which has no control at all; not a row that settles through its case, which is a link.
+        // The control arm is written against it so the two cannot disagree about which rows get
+        // here, and the marker below asks the same question about the one control it names.
+        const handPayoutArm =
+          !(row.settleKind === "close_chargeback_loss" && onSettle) &&
+          !row.handPayoutBlocked &&
+          !row.settleThroughCase;
+        // The payout button itself, which the last arm draws only where the row can be settled and
+        // the panel handed a handler - and which is the only control on this screen that asks for a
+        // reference (`settleNeedsReference`, passed to it below).
+        const handPayoutControl = handPayoutArm && Boolean(row.canSettle) && Boolean(onSettle);
         return (
           <li
             key={row.id}
@@ -172,21 +185,34 @@ const RefundsTable = ({
                   fast. Two sentences, because there are two facts and they are different - the order
                   has nothing on record, or the read that would have told us did not answer.
 
-                  It claims no cause. "Nothing here says why" is the whole of what the row supports:
-                  a seed, a hand insert and a lost history look identical from here, and a sentence
-                  that picked one would be a guess about somebody's money.
+                  It states the log and stops there. `historyMissing` is the server's
+                  `!ordersWithHistory.has(String(order.id))` (apps/order-service
+                  src/controllers/order/orders.ts), the absence of a row in order_events - so what
+                  the marker knows is that the order's event log is empty, and what follows is that
+                  there is no record of the steps that led here. That is a fact about the LOG, and
+                  only about the log: the row's own sentence beside it often gives the reason
+                  (a payment taken back through a chargeback, a case decided with its payout not
+                  fully recorded), and "Nothing here says why" printed in the same card contradicted
+                  it - row todo-01MAAERF14FV07M9T8FX25W69M, ORD-1160 and ORD-1123. A seed, a hand
+                  insert and a lost history still look identical from here, so nothing here names
+                  one.
 
-                  It is not a guard and it is not a second warning beside the reference field: the
-                  reference is what keeps the action safe while the history is unexplained, so the
-                  marker names it in the same breath instead of standing apart from it. Nothing is
-                  disabled, nothing asks for an extra click. */}
+                  The advice names the reference field and prints only where that field's control
+                  renders. A blocked row has no control at all ("Not payable by hand"), a row
+                  settling through its case has a link, and the chargeback loss button takes no
+                  reference - so a sentence telling the person to record one on those rows describes
+                  an action the row does not offer, which is the second half of the same row.
+                  `handPayoutControl` above is that control's own condition, so the sentence cannot
+                  drift away from the thing it names. Nothing is disabled, nothing asks for an extra
+                  click. */}
               {row.historyMissing === true ? (
                 <div
                   data-history-missing
                   className="max-w-[42ch] text-xs text-amber-700 whitespace-normal"
                 >
-                  This order has no history on record. Nothing here says why - record the reference
-                  when you move money on it.
+                  This order has no history on record: its event log is empty, so there is no
+                  record of the steps that led here.
+                  {handPayoutControl ? " Record the reference when you move money on it." : null}
                 </div>
               ) : row.historyMissing === null ? (
                 <div
@@ -194,7 +220,8 @@ const RefundsTable = ({
                   className="max-w-[42ch] text-xs text-amber-700 whitespace-normal"
                 >
                   This order's history could not be read just now, so nothing here says whether it
-                  has one. Record the reference when you move money on it.
+                  has one.
+                  {handPayoutControl ? " Record the reference when you move money on it." : null}
                 </div>
               ) : null}
               {row.handPayoutBlocked ? (
@@ -375,7 +402,7 @@ const RefundsTable = ({
                 >
                   Open the case
                 </Link>
-              ) : row.canSettle || row.canConfirmProvider ? (
+              ) : handPayoutArm && (row.canSettle || row.canConfirmProvider) ? (
                 <>
                   {row.canSettle && onSettle && (
                     <button
