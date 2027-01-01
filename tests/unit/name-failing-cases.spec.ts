@@ -12,16 +12,23 @@
 // list, and that a step which failed before any case ran reads differently from a suite that ran
 // and failed - which is the distinction the board was missing when it reported the teardown
 // instead of the spec.
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 type Found = { kind: string; file?: string; name: string; why?: string };
 
 const { annotationsFor, render, main } = require("../../scripts/name-failing-cases") as {
-  annotationsFor: (text: string, flavour: string) => Found[];
+
+  annotationsFor: (text: string, flavour: string, options?: { root?: string; specExists?: (file: string) => boolean }) => Found[];
   render: (found: Found[]) => { lines: string[]; cases: number };
   main: (argv: string[]) => number;
 };
+
+const ROOT = join(__dirname, "../..");
+// The parsing cases name specs that are not in this tree, on purpose: they are about shapes in the
+// printed text, not about the tree. The tree rule has its own cases below, against the real root.
+const PARSER_ONLY = { specExists: () => true };
 
 const FIXTURES = join(__dirname, "fixtures/e2e-failing-cases");
 const jestLog = () => readFileSync(join(FIXTURES, "integration.log"), "utf8");
@@ -43,7 +50,7 @@ const capture = (argv: string[]): string[] => {
 
 describe("the integration step's output", () => {
   it("names every failing case once, even though jest repeats its list", () => {
-    const cases = annotationsFor(jestLog(), "jest").filter((item: Found) => item.kind === "case");
+    const cases = annotationsFor(jestLog(), "jest", PARSER_ONLY).filter((item: Found) => item.kind === "case");
     expect(cases).toHaveLength(2);
     expect(cases[0].name).toBe(
       "a chargeback debit keyed per order › credits it once its order has one won dispute, and a second pass writes nothing",
@@ -54,7 +61,7 @@ describe("the integration step's output", () => {
   });
 
   it("attaches the spec file to each case, and not a console block", () => {
-    const cases = annotationsFor(jestLog(), "jest").filter((item: Found) => item.kind === "case");
+    const cases = annotationsFor(jestLog(), "jest", PARSER_ONLY).filter((item: Found) => item.kind === "case");
     for (const item of cases) {
       expect(item.file).toBe("tests/integration/seller-ledger-legacy-chargeback-credit.spec.ts");
     }
@@ -62,7 +69,7 @@ describe("the integration step's output", () => {
   });
 
   it("carries jest's own count as one line", () => {
-    const { lines } = render(annotationsFor(jestLog(), "jest"));
+    const { lines } = render(annotationsFor(jestLog(), "jest", PARSER_ONLY));
     expect(lines).toContain("::error::Tests: 8 failed, 195 passed, 203 total");
     expect(lines.filter((line) => line.startsWith("::error file="))).toHaveLength(2);
   });
@@ -95,7 +102,7 @@ const complaintAboveFailure = [
 
 describe("a complaint is not a case", () => {
   it("names the real case under a console complaint instead of the complaint", () => {
-    const cases = annotationsFor(complaintAboveFailure, "jest").filter((item: Found) => item.kind === "case");
+    const cases = annotationsFor(complaintAboveFailure, "jest", PARSER_ONLY).filter((item: Found) => item.kind === "case");
     expect(cases.map((item: Found) => item.name)).toEqual([
       "the seller ledger › credits the chargeback once, and a second pass writes nothing",
     ]);
@@ -116,7 +123,7 @@ describe("a complaint is not a case", () => {
     ];
     for (const complaint of complaints) {
       const log = ["FAIL tests/unit/c.spec.ts", `  ● ${complaint}`, "", "Tests: 1 failed, 0 passed, 1 total"].join("\n");
-      const found = annotationsFor(log, "jest");
+      const found = annotationsFor(log, "jest", PARSER_ONLY);
       expect(found.filter((item: Found) => item.kind === "case")).toEqual([]);
       expect(found.some((item: Found) => (item.name ?? "").includes(complaint.slice(0, 20)))).toBe(false);
     }
@@ -141,7 +148,7 @@ describe("a complaint is not a case", () => {
       "",
       "Tests: 1 failed, 0 passed, 1 total",
     ].join("\n");
-    const cases = annotationsFor(repeated, "jest").filter((item: Found) => item.kind === "case");
+    const cases = annotationsFor(repeated, "jest", PARSER_ONLY).filter((item: Found) => item.kind === "case");
     expect(cases.map((item: Found) => item.name)).toEqual(["the sweep retries a locked row"]);
   });
 
@@ -159,7 +166,7 @@ describe("a complaint is not a case", () => {
       "",
       "Tests: 1 failed, 0 passed, 1 total",
     ].join("\n");
-    const found = annotationsFor(loggedBullets, "jest");
+    const found = annotationsFor(loggedBullets, "jest", PARSER_ONLY);
     expect(found.filter((item: Found) => item.kind === "case")).toEqual([]);
   });
 
@@ -174,7 +181,7 @@ describe("a complaint is not a case", () => {
       "",
       "Tests: 1 failed, 0 passed, 1 total",
     ].join("\n");
-    const cases = annotationsFor(thrown, "jest").filter((item: Found) => item.kind === "case");
+    const cases = annotationsFor(thrown, "jest", PARSER_ONLY).filter((item: Found) => item.kind === "case");
     expect(cases.map((item: Found) => item.name)).toEqual(["the sweep retries a locked row"]);
   });
 
@@ -189,7 +196,7 @@ describe("a complaint is not a case", () => {
       "",
       "Tests: 1 failed, 0 passed, 1 total",
     ].join("\n");
-    const found = annotationsFor(noBody, "jest");
+    const found = annotationsFor(noBody, "jest", PARSER_ONLY);
     expect(found.filter((item: Found) => item.kind === "case")).toEqual([]);
   });
 
@@ -209,7 +216,7 @@ describe("a complaint is not a case", () => {
       "",
       "Tests:       1 failed, 0 passed, 1 total",
     ].join("\n");
-    const found = annotationsFor(bulletInsideBlock, "jest");
+    const found = annotationsFor(bulletInsideBlock, "jest", PARSER_ONLY);
     expect(found.filter((item: Found) => item.kind === "case").map((item: Found) => item.name)).toEqual([]);
     expect(found.some((item: Found) => /unique key prop/.test(item.name))).toBe(false);
   });
@@ -226,7 +233,7 @@ describe("a complaint is not a case", () => {
       "",
       "Tests:       1 failed, 0 passed, 1 total",
     ].join("\n");
-    const found = annotationsFor(complaintsOnly, "jest");
+    const found = annotationsFor(complaintsOnly, "jest", PARSER_ONLY);
     const cases = found.filter((item: Found) => item.kind === "case");
     expect(cases.map((item: Found) => item.name)).toEqual([]);
     expect(found.some((item: Found) => /Warning/.test(item.name))).toBe(false);
@@ -248,7 +255,7 @@ describe("a complaint is not a case", () => {
       "",
       "Tests:       1 failed, 0 passed, 1 total",
     ].join("\n");
-    const found = annotationsFor(log, "jest");
+    const found = annotationsFor(log, "jest", PARSER_ONLY);
     const cases = found.filter((item: Found) => item.kind === "case");
     expect(cases.map((item: Found) => item.name)).toEqual(["error: names the seller, and not the buyer"]);
     expect(cases[0].file).toBe("tests/unit/seller.spec.ts");
@@ -272,7 +279,7 @@ describe("a complaint is not a case", () => {
       "",
       "Tests:       1 failed, 0 passed, 1 total",
     ].join("\n");
-    const found = annotationsFor(log, "jest");
+    const found = annotationsFor(log, "jest", PARSER_ONLY);
     expect(found.filter((item: Found) => item.kind === "case")).toEqual([]);
   });
 
@@ -282,6 +289,7 @@ describe("a complaint is not a case", () => {
     const found = annotationsFor(
       ["FAIL tests/integration/a.spec.ts", "  ● Warning: nothing here is a case", "", "Tests: 1 failed, 0 passed, 1 total"].join("\n"),
       "jest",
+      PARSER_ONLY,
     );
     const { lines, cases } = render(found);
     expect(cases).toBe(1);
@@ -343,12 +351,12 @@ describe("a run that passed", () => {
   it("names no case out of a captured console block", () => {
     // `● this line is text a test printed` sits inside a console block, indented six spaces. A
     // header is indented exactly two, which is what separates them.
-    const cases = annotationsFor(passedLog(), "jest").filter((item: Found) => item.kind === "case");
+    const cases = annotationsFor(passedLog(), "jest", PARSER_ONLY).filter((item: Found) => item.kind === "case");
     expect(cases).toEqual([]);
   });
 
   it("does not print a passing summary as a finding", () => {
-    const { lines } = render(annotationsFor(passedLog(), "jest"));
+    const { lines } = render(annotationsFor(passedLog(), "jest", PARSER_ONLY));
     expect(lines).toEqual([]);
   });
 });
@@ -356,7 +364,7 @@ describe("a run that passed", () => {
 describe("a case whose name starts with Console", () => {
   it("is still named, because only the bare header is a console block", () => {
     const log = "FAIL tests/unit/x.spec.ts\n  ● Console output is escaped in the annotation body\n\n    expect(1).toBe(2)\n";
-    const cases = annotationsFor(log, "jest").filter((item: Found) => item.kind === "case");
+    const cases = annotationsFor(log, "jest", PARSER_ONLY).filter((item: Found) => item.kind === "case");
     expect(cases).toHaveLength(1);
     expect(cases[0].name).toBe("Console output is escaped in the annotation body");
   });
@@ -393,18 +401,78 @@ describe("the identity gate's refusal", () => {
   ].join("\n");
 
   it("names the commit and the field that is wrong", () => {
-    const { lines } = render(annotationsFor(refusal, "identity"));
+    const { lines } = render(annotationsFor(refusal, "identity", PARSER_ONLY));
     expect(lines[0]).toContain("be1ba5e4 refunds: the drain excludes only the orders a case still owns (#1828)");
     expect(lines[0]).toContain("committer is");
   });
 
+  // Row 4503, the sibling of the unit-summary reader's row 4494: the log is the step's whole
+  // printed output, so a spec that prints a sample failure block prints a FAIL line for a file that
+  // has never existed. The annotator reported three failures master did not have and cost an hour.
+
+  it("does not report a FAIL line for a spec this tree does not have", () => {
+    const log = [
+      "FAIL tests/unit/source-pin-admin-sellers.spec.ts",
+      "  ● source pins: the admin sellers controller reads the value it prints",
+      "",
+      "    expect(received).toContain(expected)",
+      "",
+      "FAIL tests/unit/name-failing-cases.spec.ts",
+      "  ● a real case",
+      "",
+      "    expect(received).toBe(expected)",
+      "",
+      "Tests:       2 failed, 10 passed, 12 total",
+    ].join("\n");
+    const found = annotationsFor(log, "jest", { root: ROOT });
+    const cases = found.filter((item: Found) => item.kind === "case");
+    expect(cases.map((item: any) => item.file)).toEqual(["tests/unit/name-failing-cases.spec.ts"]);
+    const dropped = found.find((item: any) => item.kind === "dropped") as any;
+    expect(dropped.names).toEqual(["tests/unit/source-pin-admin-sellers.spec.ts"]);
+  });
+
+  it("says on the page which name it dropped, so a reader is told what it did not report", () => {
+    const log = [
+      "FAIL tests/unit/source-pin-admin-sellers.spec.ts",
+      "  ● source pins: the admin sellers controller reads the value it prints",
+      "",
+      "    expect(received).toContain(expected)",
+      "",
+      "Tests:       1 failed, 10 passed, 11 total",
+    ].join("\n");
+    const at = join(tmpdir(), "name-failing-cases-dropped.log");
+    writeFileSync(at, log);
+    const printed = capture(["--log", at, "--flavour", "jest"]);
+    const text = printed.join("\n");
+    // The page's promise is this line: without it the reader is told nothing about what was left
+    // out, and the block can be deleted with every other case still green.
+    expect(text).toContain("1 FAIL line(s) in");
+    expect(text).toContain("tests/unit/source-pin-admin-sellers.spec.ts");
+    expect(text).not.toContain("::error file=tests/unit/source-pin-admin-sellers");
+  });
+
+  it("prints no error line for a spec it dropped", () => {
+    const log = [
+      "FAIL tests/unit/source-pin-admin-sellers.spec.ts",
+      "  ● source pins: the admin sellers controller reads the value it prints",
+      "",
+      "    expect(received).toContain(expected)",
+      "",
+      "Tests:       1 failed, 10 passed, 11 total",
+    ].join("\n");
+    const found = annotationsFor(log, "jest", { root: ROOT });
+    expect(found.filter((item: Found) => item.kind === "case")).toEqual([]);
+    const { lines } = render(found);
+    expect(lines.join("\n")).not.toContain("source-pin-admin-sellers");
+  });
+
   it("carries the gate's own count as one line", () => {
-    const { lines } = render(annotationsFor(refusal, "identity"));
+    const { lines } = render(annotationsFor(refusal, "identity", PARSER_ONLY));
     expect(lines[1]).toContain("1 of 1 commit(s) in 739fd5f3..be1ba5e4 refused");
   });
 
   it("keeps the repair command off the run page", () => {
-    const { lines } = render(annotationsFor(refusal, "identity"));
+    const { lines } = render(annotationsFor(refusal, "identity", PARSER_ONLY));
     expect(lines.join("\n")).not.toContain("GIT_AUTHOR_NAME");
   });
 

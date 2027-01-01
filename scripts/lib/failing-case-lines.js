@@ -13,10 +13,13 @@ const MAX_CASES = 25;
 /**
  * One line per failing case, and one sentence per spec the parser could not name a case in.
  *
- * `annotationsFor` returns four kinds: `case` (a `● <name>` block it read), `unnamed` (a `FAIL
- * <spec>` with no case block it recognises - the "1 failed of 101, unnamed" state), `summary`, and
- * the flows runner's own. The first two are printed here; the summary is the counts, which the
- * caller prints anyway.
+ * `annotationsFor` returns five kinds: `case` (a `● <name>` block it read), `unnamed` (a `FAIL
+ * <spec>` with no case block it recognises - the "1 failed of 101, unnamed" state), `summary`, the
+ * flows runner's own, and `dropped` (a `FAIL <spec>` naming a spec this tree does not have). The
+ * first two are printed here; the summary is the counts, which the caller prints anyway. `dropped`
+ * is filtered out here for the same reason the check is opt-in: this function formats a log it was
+ * handed and has no tree to check a name against, so the caller that reads a log beside a checkout
+ * is the one that asks for the check and the one that says what it dropped.
  */
 const caseLines = (output, flavour, { max = MAX_CASES } = {}) => {
   if (!flavour) return { lines: [], total: 0, named: false };

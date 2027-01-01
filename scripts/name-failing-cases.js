@@ -20,6 +20,7 @@
  *   node scripts/name-failing-cases.js --log /tmp/ci-logs/flows.log --flavour flows
  */
 const fs = require("node:fs");
+const path = require("node:path");
 
 /** More than this and the annotation list is a second wall of text; the artifact has the rest. */
 const MAX_ANNOTATIONS = 25;
@@ -48,7 +49,7 @@ const MAX_ANNOTATIONS = 25;
 // escaped" or "Error handling keeps the row" is still a case.
 const COMPLAINT_SHAPE = /^(warning:|deprecation warning|unhandled rejection|unhandled error|error:|console error)/i;
 
-function annotationsFor(text, flavour) {
+function annotationsFor(text, flavour, { root, specExists } = {}) {
   const lines = String(text).split(/\r?\n/);
   const found = [];
   const seen = new Set();
@@ -56,6 +57,26 @@ function annotationsFor(text, flavour) {
   if (flavour === "jest") {
     let file = "";
     const failedFiles = [];
+    // Whether a name the log blamed is a spec in this tree. The log is the step's whole printed
+    // output, so a spec that prints a sample failure block prints a `FAIL` line for a file that
+    // has never existed here - failing-cases-lines.spec.ts and run-main-gates-labels.spec.ts both
+    // carry one as a fixture - and reporting it puts a failure on the run page that no run
+    // produced. The sibling of the unit-summary reader's rule (row 4494): a file that is not in
+    // the tree cannot have failed in it.
+    const isSpecHere = (file) => {
+      if (typeof specExists === "function") return specExists(file);
+      // No root and no check means this call has no tree to speak of: a caller that formats a log
+      // it was handed - the gate runner's own `caseLines` - knows what the log says and nothing
+      // about the disk, so the check is off rather than quietly run against whatever directory the
+      // process happens to be in. Every case whose path is not on disk relative to that directory
+      // was dropped there, which is how this default red two specs that had been green.
+      if (!root) return true;
+      try {
+        return fs.existsSync(path.join(root, file));
+      } catch {
+        return false;
+      }
+    };
     // Jest prints a test's captured console output under a `● Console` header, and that body is
     // text a test printed, not a list of cases. A complaint formatted with a leading bullet
     // lands there at the same two-space indent a failure header uses, so indentation alone
@@ -134,6 +155,10 @@ function annotationsFor(text, flavour) {
       // error prints a stack and sometimes no expectation line, and dropping it is the wrong
       // answer this rule exists to avoid.
       if (body === "none") continue;
+      // A case header under a `FAIL` line for a file that is not in this tree is text a spec
+      // printed, not a failure: the sample blocks this annotator was reporting as real are exactly
+      // that shape, header and body included.
+      if (!file || !isSpecHere(file)) continue;
       const key = `${file}::${name}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -142,11 +167,16 @@ function annotationsFor(text, flavour) {
     // A spec that failed while its output named nothing this can read is reported as the spec
     // that failed, not as a case-shaped guess: a wrong name costs a reader a search for a case
     // nobody wrote, and naming nothing costs them one look at the log.
-    for (const failedFile of failedFiles) {
+    for (const failedFile of failedFiles.filter(isSpecHere)) {
       if (!found.some((item) => item.kind === "case" && item.file === failedFile)) {
         found.push({ kind: "unnamed", file: failedFile });
       }
     }
+    // Named once, as what it is: a line the log printed, not a failure. It is a warning rather
+    // than an error for the same reason the summary is - the run page should not carry a red for
+    // a file nobody wrote.
+    const dropped = [...new Set(failedFiles.filter((file) => !isSpecHere(file)))];
+    if (dropped.length > 0) found.push({ kind: "dropped", names: dropped });
     const summary = /^Tests:\s+(.+)$/m.exec(String(text));
     if (summary) {
       const counts = summary[1].trim();
@@ -249,9 +279,15 @@ function main(argv) {
     );
     return 0;
   }
-  const found = annotationsFor(fs.readFileSync(log, "utf8"), flavour);
+  const found = annotationsFor(fs.readFileSync(log, "utf8"), flavour, { root: process.cwd() });
   const { lines, cases } = render(found);
   for (const line of lines) console.log(line);
+  const dropped = found.find((item) => item.kind === "dropped");
+  if (dropped) {
+    console.log(
+      `::warning::${dropped.names.length} FAIL line(s) in ${log} name a spec this tree does not have, so they are not reported: ${dropped.names.join(", ")} - a spec that prints a sample failure block prints a line like that into the same log.`,
+    );
+  }
   if (cases > 0) return 0;
   // No case named. The log can show a run that passed - then there is nothing to say, and claiming
   // "the step failed" would be a false statement about a green step. It can show nothing at all,
