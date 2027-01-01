@@ -82,13 +82,18 @@ describe("the verdict gate's base", () => {
 // asks for; these two cases say what the script does when the pull request answers and when it does
 // not, which is the half a reader of the YAML cannot see.
 describe("the base the gate is handed", () => {
-  const runScript = (answers: string, payload: string) => {
+  const runScript = (answers: string, payload: string, options: { fail?: boolean } = {}) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pr-base-"));
     try {
       const gh = path.join(dir, "gh");
       // A `gh` that answers whatever this case wants, so the case measures the script's decision
-      // rather than the network.
-      fs.writeFileSync(gh, `#!/bin/sh\nprintf '%s' "${answers}"\n`, { mode: 0o755 });
+      // rather than the network. `fail` makes it exit non-zero with nothing on stdout, which is the
+      // shape a missing token or a rate limit has.
+      fs.writeFileSync(
+        gh,
+        options.fail ? "#!/bin/sh\nexit 1\n" : `#!/bin/sh\nprintf '%s' "${answers}"\n`,
+        { mode: 0o755 },
+      );
       const run = spawnSync(process.execPath, [path.join(ROOT, "scripts/pr-base-sha.mjs"), "--pr", "3071", "--payload", payload], {
         encoding: "utf8",
         cwd: ROOT,
@@ -110,6 +115,43 @@ describe("the base the gate is handed", () => {
     const run = runScript(live, older);
     expect(run.status).toBe(0);
     expect(run.stdout).toBe(live);
+  });
+
+  // The three fallback shapes the review drove by hand. Each is a decision the script makes when the
+  // live answer is not usable, and each has to be a case rather than a hand drive: a fallback nobody
+  // tests is a fallback that can be removed without anything going red.
+  it("falls back to the event's base when the pull request names a commit this clone cannot resolve", () => {
+    const payload = spawnSync("git", ["rev-parse", "HEAD~1"], { cwd: ROOT, encoding: "utf8" }).stdout.trim();
+    const run = runScript("1".repeat(40), payload);
+    expect(run.status).toBe(0);
+    expect(run.stdout).toBe(payload);
+    // And it says so: the base it printed came from the payload, and the stderr line says which.
+    expect(run.stderr).toContain("the event's value");
+  });
+
+  it("falls back to the event's base when gh fails outright", () => {
+    const payload = spawnSync("git", ["rev-parse", "HEAD~1"], { cwd: ROOT, encoding: "utf8" }).stdout.trim();
+    const run = runScript("", payload, { fail: true });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toBe(payload);
+    expect(run.stderr).toContain("could not be read");
+    expect(run.stderr).toContain("the event's value");
+  });
+
+  it("falls back when gh answers something that is not a sha", () => {
+    const payload = spawnSync("git", ["rev-parse", "HEAD~1"], { cwd: ROOT, encoding: "utf8" }).stdout.trim();
+    const run = runScript("main", payload);
+    expect(run.status).toBe(0);
+    expect(run.stdout).toBe(payload);
+    expect(run.stderr).toContain("the event's value");
+  });
+
+  it("refuses when the payload is not a sha either, and says what it could not read", () => {
+    const run = runScript("main", "also-not-a-sha");
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toContain("no base could be established");
+    expect(run.stderr).toContain("which is not a sha");
   });
 
   it("fails when neither the pull request nor the event names a commit this clone has", () => {

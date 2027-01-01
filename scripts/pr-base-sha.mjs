@@ -54,7 +54,12 @@ const git = (gitArgs) => {
 // this file exists to stop happening for the wrong reason.
 const resolves = (sha) => {
   if (!isSha(sha)) return false;
-  if (git(["cat-file", "-e", `${sha}^{commit}`]) !== "" || git(["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]) !== "") return true;
+  // `rev-parse --verify` is the question this asks: does this clone hold that commit. The `cat-file -e`
+  // that used to open this line could never answer it - the helper returns "" both when git prints
+  // nothing and when git fails, and `cat-file -e` prints nothing on success, so the comparison was
+  // always equal and the branch behind it was unreachable. A check that cannot fail reads as coverage,
+  // which is why it is gone rather than kept beside the one that works.
+  if (git(["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]) !== "") return true;
   try {
     execFileSync("git", ["fetch", "--no-tags", "origin", sha], { stdio: ["ignore", "pipe", "pipe"] });
   } catch {
