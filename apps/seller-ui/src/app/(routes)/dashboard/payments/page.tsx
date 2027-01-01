@@ -558,14 +558,26 @@ const SellerPayments = () => {
               point in opposite directions about the seller's money, so the line that prints
               the figure says which one it is. The count is the rows the platform gave the
               commission back on when it paid the refund itself, which is the rail the
-              card provider was not asked about. */}
+              card provider was not asked about.
+
+              Two silences closed beside it, both measured against the arithmetic rather than
+              the sentence (row 4,412): the share ROUNDS to the nearest piastre, so it can
+              differ from the provider's own reversal by one, and an order a coupon took to
+              nothing KEEPS its whole fee - `recordedFeeMinor` answers the recorded fee for
+              any row whose total is zero, because the commission is taken before the coupon.
+              The sentence's own rule ("counted on what the buyer kept") predicts zero there,
+              and a seller who reads it would expect a commission back that is not coming. */}
           <p className="basis-full text-xs text-gray-600 font-[Work Sans]" data-testid="platform-fee-rule">
             Fees on refunded orders are counted on what the buyer kept: a full refund returns the
-            commission, a part refund returns its share
+            commission, a part refund returns its share rounded to the nearest piastre
+            {/* The by-hand clause belongs to the refunded-order sentence, whose subject it counts:
+                below the coupon sentence, "them" sat one sentence away from its antecedent and read
+                as a count of coupon-zeroed orders. */}
             {(summary?.feeReturnedByHandCount || 0) > 0
               ? ` - on ${summary.feeReturnedByHandCount} of them the platform paid the refund by hand, so the commission came back from it rather than from the card provider`
               : ""}
-            .
+            . An order a coupon took to nothing keeps its whole fee, because the commission is taken
+            before the coupon and the discount is the shop's to carry.
           </p>
           {/* The deduction the headline made, and the part of it no row could absorb.
               A total can deduct less than the losses recorded, because a row gives up only

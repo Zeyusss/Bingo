@@ -160,3 +160,32 @@ describe("what the unknown-fee report leaves out", () => {
     });
   });
 });
+
+// Row 4,412: the two claims the Payments page's fee line now makes, pinned against the reader that
+// answers them. The sentence says a part refund's share ROUNDS and that an order a coupon took to
+// nothing KEEPS its whole fee; both are claims about money, and a copy case alone would let the
+// arithmetic move underneath the words.
+describe("what the fee line on the payments page claims", () => {
+  it("keeps the whole fee on an order a coupon took to nothing", () => {
+    // The buyer kept nothing, so the sentence's own rule ("counted on what the buyer kept")
+    // predicts a returned commission. The fee is taken on the pre-coupon total and the shop
+    // carries the discount by design, so the whole 65.00 stays taken.
+    const money = orderMoneyOf(
+      order({ total: 0, platformFeeMinor: 6500, refundedMinor: 0, refundStatus: "refunded" }),
+    );
+
+    expect(money.platformFee).toBe(65);
+    expect(money.feeRecorded).toBe(true);
+  });
+
+  it("returns a part refund's share rounded to the nearest piastre", () => {
+    // 3.00 charged, 2.00 back, 1.00 kept; a 1.00 fee. The share is 100 * 100 / 300 = 33.33 minor
+    // units, which is 0.33 and not 0.3333 - the sentence says "rounded to the nearest piastre"
+    // because the provider's own reversal can land a piastre away from this.
+    const money = orderMoneyOf(
+      order({ total: 3, platformFeeMinor: 100, refundedMinor: 200, refundStatus: "refunded" }),
+    );
+
+    expect(money.platformFee).toBe(0.33);
+  });
+});

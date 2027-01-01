@@ -10,6 +10,13 @@
 //
 // The page now prints the rule under the figure, and names the rail when the platform paid the
 // refund itself. These cases fail on the page that printed the figure alone.
+//
+// Row 4,412 measured the sentence against the arithmetic and found two cases its own rule does not
+// cover: a part refund's share ROUNDS to the nearest piastre (so it can differ from the provider's
+// reversal by one), and an order a coupon took to nothing KEEPS its whole fee, because the
+// commission is taken before the coupon - where the sentence's rule predicts zero. A seller reading
+// the old line on that order expected a commission back that was never coming. The sentence now
+// states both, and `order-money-recorded-zero.spec.ts` pins the two figures it claims.
 jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({
   __esModule: true,
   default: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), delete: jest.fn() },
@@ -58,8 +65,40 @@ describe("the fee line on a refunded order", () => {
 
     await waitFor(() => {
       expect(document.body.textContent || "").toContain(
-        "Fees on refunded orders are counted on what the buyer kept: a full refund returns the commission, a part refund returns its share.",
+        "Fees on refunded orders are counted on what the buyer kept: a full refund returns the commission, a part refund returns its share rounded to the nearest piastre.",
       );
+    });
+  });
+
+  it("says that an order a coupon took to nothing keeps its whole fee", async () => {
+    // The case the old sentence left out, and the one where its own rule points the wrong way: the
+    // buyer kept nothing, so "counted on what the buyer kept" reads as a commission returned.
+    http.get.mockResolvedValue(summaryWith({}));
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(document.body.textContent || "").toContain(
+        "An order a coupon took to nothing keeps its whole fee, because the commission is taken before the coupon and the discount is the shop's to carry",
+      );
+    });
+  });
+
+  it("keeps the by-hand count on the sentence whose subject it counts", async () => {
+    // The seam the money lane caught: with the clause after the coupon sentence, "them" sat one
+    // sentence away from its antecedent and read as a count of coupon-zeroed orders. The order of
+    // the two clauses is the fix, so the order is what this pins.
+    http.get.mockResolvedValue(summaryWith({ feeReturnedByHandCount: 2 }));
+
+    renderPage();
+
+    await waitFor(() => {
+      const text = document.body.textContent || "";
+      const byHand = text.indexOf("on 2 of them the platform paid the refund by hand");
+      const coupon = text.indexOf("An order a coupon took to nothing keeps its whole fee");
+      expect(byHand).toBeGreaterThan(-1);
+      expect(coupon).toBeGreaterThan(-1);
+      expect(byHand).toBeLessThan(coupon);
     });
   });
 
