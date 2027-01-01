@@ -43,8 +43,14 @@ jest.mock("@packages/libs/logs/structured-logger", () => ({
 }));
 jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
 
+// The raw command this file starts from. Named rather than written inline because the cases reassign
+// it - `makeRow` reseeds it to the row it just built - and an assignment like that is global: the
+// afterEach puts this value back, which is the only thing standing between one case's seed and the
+// next case's read.
+const defaultRawCommand = require("../helpers/raw-command").rawCommandDouble({ "64b7f0f0f0f0f0f0f0f0f0f0": 1 });
+
 const tx = asTransactionClient(asTransactionClient(asTransactionHandle({
-  $runCommandRaw: require("../helpers/raw-command").rawCommandDouble({ "64b7f0f0f0f0f0f0f0f0f0f0": 1 }),
+  $runCommandRaw: defaultRawCommand,
   order_events: { findMany: jest.fn(async () => []), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
   orders: { updateMany: jest.fn() , findUnique: jest.fn(async () => ({ stateVersion: 1 })) },
   help_requests: { updateMany: jest.fn() },
@@ -61,6 +67,15 @@ const tx = asTransactionClient(asTransactionClient(asTransactionHandle({
   coupon_user_usage: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
 
   ledger_entries: { findFirst: jest.fn().mockResolvedValue(null) },})));
+// Every case in this file shares one client, so the raw command is put back after each of them rather
+// than only inside the describe that needed it first. `makeRow` puts the store where the row it just
+// built is, and that is a property on the client rather than a mock: nothing resets it, so a case that
+// does not build its row inherits the last row another case did build and computes a version from a row
+// it never wrote. In an afterEach rather than at the end of a body, because the red path skips a tail.
+afterEach(() => {
+  tx.$runCommandRaw = defaultRawCommand;
+});
+
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
@@ -278,6 +293,7 @@ describe("a cancellation whose key the log already carries", () => {
     // The log's double answers by key in the case below; left in place it would answer every later
     // case in this file with "not recorded" for a key it was never given.
     tx.order_events.findUnique.mockReset();
+
   });
 
   it("is refused, and the row keeps the status and the refund columns it had", async () => {
@@ -737,5 +753,27 @@ describe("the fallback sentence for a row that moved again", () => {
     expect(error.message).toContain("another case");
     expect(error.message).toContain("Cancelled");
     expect(error.message).toContain("refund");
+  });
+});
+
+// The leak the restore above closes, pinned in the only way an order-dependent leak can be: two cases
+// in one describe, the first building a row whose id is not the module default's, the second asking the
+// default id for its version. Without the afterEach the second read finds nothing, because the store
+// it queries is the first case's row.
+describe("a case that builds its row leaves nothing behind", () => {
+  it("seeds the raw store to its own row", () => {
+    // The default id, at a version no other case uses: the store this leaves behind answers 8 for the
+    // next case's write, which is what makes the second case below able to tell the two apart.
+    makeRow({ id: "64b7f0f0f0f0f0f0f0f0f0f0", stateVersion: 7, status: "Paid" });
+  });
+
+  it("answers from the module default again in the next case", async () => {
+    const answer = await (tx as any).$runCommandRaw({
+      findAndModify: "orders",
+      query: { _id: { $oid: "64b7f0f0f0f0f0f0f0f0f0f0" } },
+    });
+    // The default's store holds that id at 1, so its first write answers 2. Without the afterEach this
+    // reads 8 - the case above's seed, inherited by a case that never built it.
+    expect(answer.value.stateVersion).toBe(2);
   });
 });
