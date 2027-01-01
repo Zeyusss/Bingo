@@ -120,6 +120,9 @@ describe("a verdict line naming a range this checkout cannot read", () => {
     expect(result.status).toBe(1);
     expect(said).toContain("the diff being merged is not the diff this verdict names");
     expect(said).not.toContain("a verdict line names a head this checkout does not have");
+    // This refusal is the one that tells a lane why a line it believed was right is refused, so the
+    // comparison it names has to be the one the code runs - including the code beside the lines.
+    expect(said).toContain("with the code they sit beside and no line numbers");
   });
 
   it("leaves a line that names no head with the answer it has now", () => {

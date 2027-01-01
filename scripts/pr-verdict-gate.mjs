@@ -1668,7 +1668,7 @@ if (stale.length > 0 && !landingBase) {
       `\nThe diff being merged is ${patchIdRange || `${landingBase}..${head}`}.` +
       stale.map((entry) => `\nVerdict: ${entry.field} ${entry.sha} (${entry.reviewer}), signed ${entry.range.base}..${entry.range.head}`).join("") +
       (reasons.length ? `\n${reasons.join("; ")}.` : "") +
-      "\nA patch-id would not settle this: it drops the hunk header, so the same lines moved to a different function carry the same id. What the gate compares instead is the file set, then the changed lines of each file in order with no line numbers, then the file blobs when both sides were cut from the same base. Review the head and write a new line."
+      "\nA patch-id would not settle this: it drops the hunk header, so the same lines moved to a different function carry the same id. What the gate compares instead is the file set, then the changed lines of each file in order with the code they sit beside and no line numbers, then the file blobs when both sides were cut from the same base. Review the head and write a new line."
   );
 }
 
@@ -1736,7 +1736,7 @@ fail(
   verdicts.map((v) => `Verdict: ${v.reviewer}: ${v.fields.map((f) => `${f.field} ${f.sha}`).join(", ")}`).join("\n") +
     `\nHead: ${head}${headTree ? ` (tree ${headTree})` : " (its tree was not given, so a verdict naming a tree could not match)"}` +
     `\nNone of those shas is the head, the head's tree, or one of the ${commits.length} commit(s) this pull request would merge.` +
-    "\nA patch-id on the line is compared, not recorded: a line whose id is the one this gate computes is admitted on it. The form that survives a replay names the head and the base together: `head <sha>, base <sha>` is accepted when the diff it names matches the diff being merged - same files, then the changed lines of each file in order - so it stays valid when master moves under it." +
+    "\nA patch-id on the line is compared, not recorded: a line whose id is the one this gate computes is admitted on it. The form that survives a replay names the head and the base together: `head <sha>, base <sha>` is accepted when the diff it names is the diff being merged - the same file set, the same changed lines of each file in order with the same code beside them, and the same file blobs when both sides were cut from the same base. A re-parent that leaves all three alone keeps the line. A move that changes what the changed lines sit beside, or that changes a file's blob, voids it - the line then names a diff this pull no longer carries - and a voided line is refused by name rather than dropped from the count." +
     (base ? "" : " Pass --base so a range can be compared.") +
       movedHeadSentence() +
       // A refusal that is about one line must not leave another line unreadable in silence: a body

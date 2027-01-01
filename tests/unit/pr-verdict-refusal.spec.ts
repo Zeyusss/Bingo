@@ -1498,3 +1498,42 @@ describe("a body with a line that did not parse and no line that matched", () =>
     expect(result.stderr).not.toContain("The separator is named above");
   });
 });
+
+// The gate's own sentences are claims, and a claim nobody asserts can say anything. Two of them were
+// describing something other than what the code does: one overclaimed that a head+base line survives
+// any move of master, and the manifest did not say at all that a line naming another diff is refused
+// by name rather than dropped.
+describe("what the gate says about itself", () => {
+  it("says what a re-parent must leave alone, in all three parts the comparison reads", () => {
+    // The comparison reads the file set, the changed lines with the code they sit beside, and the
+    // blobs when both sides share a base. A sentence that names only the changed lines is the
+    // overclaim a lane then measures: a move that shifts the code beside the lines voids the line
+    // with the hunks unchanged, and twice in one night a lane read that as the gate misbehaving.
+    const { dir } = repo();
+    const elsewhere = "1".repeat(40);
+
+    const result = runGate(dir, `Reviewed-by: a lane, head ${elsewhere}\n`, ["--require-signatures", "1"]);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("with the same code beside them");
+    expect(result.stderr).toContain("the same file blobs when both sides were cut from the same base");
+    expect(result.stderr).toContain("A move that changes what the changed lines sit beside, or that changes a file's blob, voids it");
+    expect(result.stderr).not.toContain("leaves the change itself alone");
+  });
+
+  it("says the same three parts in the doc paragraph the lane reads first", () => {
+    const doc = fs.readFileSync(path.join(__dirname, "../../docs/WORKFLOW.md"), "utf8");
+    const start = doc.indexOf("**Name the head and the base together");
+    const paragraph = doc.slice(start, doc.indexOf("**The pair has a limit", start)).replace(/\s+/g, " ");
+
+    expect(paragraph).toContain("the changed lines of each file in order with the code they sit beside");
+    expect(paragraph).toContain("the file blobs when both sides were cut from the same base");
+    expect(paragraph).toContain("What it does not survive is a move that changes the code those lines sit beside");
+  });
+
+  it("records in the manifest that a line naming another diff is refused by name", () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "../../scripts/guard-manifest.json"), "utf8"));
+
+    expect(manifest.scripts["pr-verdict-gate.mjs"].covers).toContain("A line naming another diff is refused by name");
+  });
+});

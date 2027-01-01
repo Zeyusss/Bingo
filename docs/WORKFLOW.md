@@ -115,11 +115,14 @@ rather than written into the body: `pr-verdict` reads both, and a line means the
 place.
 
 **Name the head and the base together: `Reviewed-by: <name>, head <sha>, base <sha>`.** That pair is
-what the gate replays - it takes the diff `<base>..<head>`, compares the files and the changed lines
-in order against the diff being merged, and admits the line when they are the same change. It survives
-the thing that strands every other shape: a re-parent changes the head, changes the tree and leaves the
-change alone, so a line naming a tree stops being true the moment `master` moves under it, while a
-line naming a base keeps meaning the same diff. #2998 is the case it was learned on - one file of test
+what the gate replays - it takes the diff `<base>..<head>` and compares it against the diff being
+merged: the file set, the changed lines of each file in order with the code they sit beside, and the
+file blobs when both sides were cut from the same base. It survives the thing that strands every other
+shape: a re-parent changes the head, changes the tree and leaves the change alone, so a line naming a
+tree stops being true the moment `master` moves under it, while a line naming a base keeps naming the
+same diff. What it does not survive is a move that changes the code those lines sit beside, or a file
+whose blob changes: the line then names a diff the pull no longer carries, and the gate refuses it by
+name rather than dropping it. #2998 is the case it was learned on - one file of test
 added to a signed cut moved the head and the tree and left the change exactly as it was.
 
 **The pair has a limit, and it is the one that strands: it dies when the head is deleted.** The gate

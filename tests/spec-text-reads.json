@@ -491,6 +491,7 @@
     "tests/unit/listing-category-headline.spec.ts"
   ],
   "docs/WORKFLOW.md": [
+    "tests/unit/pr-verdict-refusal.spec.ts",
     "tests/unit/workflow-doc-triggers.spec.ts"
   ],
   "jest.integration.config.js": [
@@ -647,6 +648,7 @@
     "tests/unit/guard-manifest.spec.ts",
     "tests/unit/objectid-guard-and-repair-agree.spec.ts",
     "tests/unit/order-number-counter-raise.spec.ts",
+    "tests/unit/pr-verdict-refusal.spec.ts",
     "tests/unit/spec-text-reads.spec.ts"
   ],
   "scripts/jest-node-floor.js": [
