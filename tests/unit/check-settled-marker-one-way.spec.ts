@@ -46,11 +46,50 @@ describe("the settled-marker check", () => {
     expect(ALLOW.length).toBeGreaterThan(0);
     for (const entry of ALLOW) {
       expect(entry.file).toMatch(/^apps\//);
-      // The two writers, named: the marker rises only through settledMarkerFor and falls only
-      // through the lowering, and an entry naming any other function is a third writer.
-      expect(["settledMarkerFor", "lowerSettledMarkerForFailedRefund"]).toContain(entry.fn);
+      // The writers, named. Two of them own the column's direction - the marker rises through
+      // settledMarkerFor and falls through the lowering - and the closes are the third kind (row
+      // 4,439): an order that ends with a refund the row itself records keeps it priced, and that
+      // figure has to reach the marker or every reader that prices a payout reads zero. Each close
+      // has its own entry with its own argument, so a fourth kind of writer still lands here as a
+      // name this list does not carry.
+      expect([
+        "settledMarkerFor",
+        "lowerSettledMarkerForFailedRefund",
+        "reopenCase",
+        "closeLostChargeback",
+        "settleManualRefund",
+        "decideCase",
+        "cancelOrderClaim",
+      ]).toContain(entry.fn);
       expect(entry.reason.length).toBeGreaterThan(80);
     }
+  });
+
+  it("reports a write handed to a helper that performs it", () => {
+    // The blind spot this cut found: the data object is built at the call site, but the call that
+    // writes it is `recordOrderEvent` rather than `updateMany`, and the scan walked up to that call,
+    // found a name it did not know, and stopped. The tree carried ten writes and the scan reported
+    // nine - and the missing one was a money write in the arm this cut exists for.
+    const result = run("caught-through-helper");
+    expect(result.findings).toHaveLength(1);
+    expect(result.findings[0].how).toBe("recordOrderEvent via data");
+    expect(result.findings[0].fn).toBe("closeTheArm");
+  });
+
+  it("lets one entry cover two arms of one statement, and reds when a third appears", () => {
+    // Two arms of one `data` object are one statement, so separate entries cannot be written for
+    // them - the second entry would match the same statement and the first would answer for both.
+    // The entry declares how many it covers instead, which is the shape the refundedMinor census
+    // already uses, and a statement that grows a third write still fails.
+    const result = run("two-writes-one-statement");
+    expect(result.findings).toHaveLength(2);
+    const entry = entryFor(result.findings[0], { count: 2 });
+    expect(scan({ rootDir: materialise("two-writes-one-statement"), roots: ["."], allow: [entry] }).problems).toEqual(
+      [],
+    );
+    const oneOnly = entryFor(result.findings[0], { count: 1 });
+    const strict = scan({ rootDir: materialise("two-writes-one-statement"), roots: ["."], allow: [oneOnly] });
+    expect(strict.problems.join(" ")).toContain("declares 1");
   });
 
   it("reports a decrement in the data of a write", () => {

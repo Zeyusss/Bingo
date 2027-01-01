@@ -5247,6 +5247,13 @@ const ORDER_ADMIN_REFUND_VIEW = {
   // seller's own figure values at zero - the same disagreement the settled marker fixed. The
   // stamp, not a figure: it says a refund happened without claiming an amount.
   refundUnattributedAt: true,
+  // The provider answered none on a row whose own figure records a refund that really went back
+  // (row 4,439). The close keeps the refund priced instead of erasing it, and this stamp is what
+  // stops the row reading as an ordinary refund the provider confirmed: the two facts are both
+  // true, and a person acting on the row has to be able to see that the provider disagrees. Without
+  // a reader here the marker would be a flag nobody sees, and the contradiction would live only in
+  // the log the row's own screen never shows.
+  refundProviderSaidNoneAt: true,
 } as const;
 
 /**

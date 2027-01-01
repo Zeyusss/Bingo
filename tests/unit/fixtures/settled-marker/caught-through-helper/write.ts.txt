@@ -1,0 +1,9 @@
+// A write handed to a helper that performs it. The data object is built here and the call that
+// writes it is a helper rather than `updateMany`, which is how this column had a blind spot the
+// size of one arm: the scan read the tree, saw nine writes, and the tree carried ten.
+export const closeTheArm = async (tx: any, orderId: string, close: any) => {
+  await recordOrderEvent(tx, { orderId }, {
+    where: { id: orderId },
+    data: { refundStatus: "refunded", refundSettledMinor: close.settledMinor },
+  });
+};

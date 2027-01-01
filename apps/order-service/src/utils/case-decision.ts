@@ -24,6 +24,7 @@ import {
 import { LEDGER_DIRECTION } from "@packages/utils/seller-ledger";
 import { handPayoutBlockedByDispute, lostChargebackProviderRefusal } from "@packages/utils/reconciliation-chargeback";
 import { refundCapThisCancelQueues } from "./order-cancel";
+import { refundCloseWrite } from "./refund-close-write";
 import { caseHandRefundPrice, refundOwedReading } from "@packages/utils/order-status";
 import {
   HAND_PAYOUT_REFERENCE_REQUIRED,
@@ -1086,6 +1087,12 @@ export const settleManualRefund = async (input: {
       // the decision's lifetime may not be taken below what actually moved.
       const movedMinor = Math.max(0, Math.round(Number(fresh?.refundSettledMinor ?? 0)));
       const committedAfterRelease = Math.max(reserved - release, movedMinor);
+      // The figure this write leaves on the row, priced by the shared close write (row 4,439): a
+      // reservation that came off a row whose refund is real leaves the money priced.
+      const refundClose = refundCloseWrite({
+        refundedMinor: committedAfterRelease,
+        refundSettledMinor: fresh?.refundSettledMinor ?? null,
+      });
       const released = await tx.orders.updateMany({
         where: {
           id: orderCase.orderId,
@@ -1118,10 +1125,22 @@ export const settleManualRefund = async (input: {
         // write covers both.
         data: {
           refundedMinor: committedAfterRelease,
+          // The refund status through the shared close write, so a figure that really moved keeps
+          // the status that makes it priced: nulling `refundStatus` on a row whose `refundedMinor`
+          // is above zero is what credited the seller for money that went back to the buyer (row
+          // 4,439). No provider marker here - this close recorded the refund itself, so no provider
+          // was asked and none disagreed. The status is spelled here rather than spread from the
+          // helper for the reason that file states: a spread status is a write neither refund
+          // census can see.
+          ...(refundClose.keepsStatus
+            ? { refundStatus: "refunded", refundSettledMinor: refundClose.settledMinor }
+            : { refundStatus: null }),
+          // The obligations this release ends, as this arm has always ended them: the cap, the base
+          // the cap was priced from, and the sentence. Only the status and the settled figure are
+          // the helper's to decide.
           refundOwedMinor: null,
           refundSettledBaseMinor: null,
           refundNote: null,
-          refundStatus: null,
           refundNotifiedAt: null,
         },
       });
@@ -3010,6 +3029,16 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
               reserved,
               Math.max(0, Math.round(Number(existing.decisionAmountMinor ?? 0))),
             );
+            // What the release below leaves on the row, computed once. The status write at the end
+            // of this arm prices from this figure and not from the read above it: a close that
+            // takes the whole reservation off a row leaves nothing refunded, and pricing the status
+            // from the pre-release read wrote "refunded" with the released amount settled beside a
+            // column the same close had just emptied - a refund on a row where nothing went back,
+            // and the drift the nightly replay reports. The other three closes already price this
+            // way (the reconciliation arms from `refundedMinor - releaseMinor`, the reopen clear
+            // from a re-read inside the transaction, the settle arm from `committedAfterRelease`).
+            const committedAfterRelease =
+              releaseMinor > 0 ? Math.max(reserved - releaseMinor, movedMinor) : reserved;
             if (releaseMinor > 0) {
               // Row 2035, the same clause as the settle arm above and for the same reason.
               // The guards above read the status from a read outside this transaction and
@@ -3027,7 +3056,7 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                 // figures rather than on one.
                 expectMinor: reserved,
                 where: { refundStatus: reservationHoldingStatusClause(freshOrder?.refundStatus) },
-                value: Math.max(reserved - releaseMinor, movedMinor),
+                value: committedAfterRelease,
                 atLeastMinor: movedMinor,
                 data: {
                   refundOwedMinor: null,
@@ -3076,9 +3105,26 @@ export const decideCase = async (input: DecideInput): Promise<DecideResult> => {
                   `the notice stamp on order ${existing.orderId} could not be cleared: the row was not the one this transaction read`,
                 );
               }
+              // The status this close writes, decided from the row's own figure (row 4,439): a
+              // `manual_pending` row that carries a real refund keeps it priced, and the marker
+              // records that the provider reported none while the row's own record says there was
+              // one. A row with no figure is cleared exactly as before.
+              const refundClose = refundCloseWrite({
+                refundedMinor: committedAfterRelease,
+                refundSettledMinor: freshOrder?.refundSettledMinor ?? null,
+                providerSaidNone: true,
+              });
               const cleared = await tx.orders.updateMany({
                 where: { id: existing.orderId, refundStatus: refundStatusRead },
-                data: { refundStatus: null },
+                data: {
+                  ...(refundClose.keepsStatus
+                    ? {
+                        refundStatus: "refunded",
+                        refundSettledMinor: refundClose.settledMinor,
+                        ...(refundClose.saidNoneAt ? { refundProviderSaidNoneAt: refundClose.saidNoneAt } : {}),
+                      }
+                    : { refundStatus: null }),
+                },
               });
               if (cleared.count !== 1) {
                 throw new Error(

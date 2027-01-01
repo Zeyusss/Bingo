@@ -589,7 +589,7 @@ describe("every lowering write of refundedMinor this scan can see compares the s
     expect(lowering.map(anchor).sort()).toEqual(
       [
         "apps/order-service/src/controllers/order/reconciliation.ts:closeLostChargeback | order.refundSettledMinor === null || order.refundSettledMinor === undefined ? null : Math.max(0, Math.round(Number(order.refundSettledMinor)))",
-        "apps/order-service/src/utils/case-decision.ts:decideCase | Math.max(reserved - releaseMinor, movedMinor)",
+        "apps/order-service/src/utils/case-decision.ts:decideCase | releaseMinor > 0 ? Math.max(reserved - releaseMinor, movedMinor) : reserved",
         "apps/order-service/src/utils/case-decision.ts:settleManualRefund | Math.max(reserved - release, movedMinor)",
         "apps/order-service/src/utils/case-decision.ts:settleManualRefund | Math.max(reserved - settledSinceDecisionMinor, markerAfterMinor)",
         "apps/order-service/src/utils/order-refund-record.ts:releaseRefundedMinor | Math.max(recorded - input.amountMinor, movedMinor)",

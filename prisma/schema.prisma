@@ -755,6 +755,15 @@ model orders {
   // shown to an operator as the wrong diagnosis until the next pass replaced it. This column is the
   // outcome; the sentence a person reads is the queue's to compose from it.
   refundProviderReportedAt DateTime?
+  // Set when a close was told by the payment provider that nothing was refunded, on a row whose
+  // own `refundedMinor` records a refund that really happened. Without it the close erased the
+  // refund: it nulled `refundStatus`, and `netRevenueOf` only subtracts the figure when the status
+  // says "refunded", so the seller was credited for money that went back to the buyer. The close
+  // now keeps the status and the figure and stamps this, so a person reading "refunded" can see
+  // that the provider disagreed - the row carries the disagreement instead of the log holding it
+  // alone. A timestamp and not prose: `refundNote` is the sentence the settle escalation owns, and
+  // a second writer there would make two writers fight over one column.
+  refundProviderSaidNoneAt DateTime?
   // What has been refunded on this order so far, in minor units: a case decision,
   // a charge.refunded webhook and the admin clear above all write it, so a later
   // decision is capped at what is left rather than at the order total.

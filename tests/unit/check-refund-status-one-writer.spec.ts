@@ -286,10 +286,25 @@ describe("the refund-status check", () => {
     // another writer moved keeps its state. It is a declared writer rather than a re-key, because
     // the catch used to write a note and leave the row `pending` - a refusal the queue could not
     // tell from a row nobody had managed to ask about.
-    expect(declared).toBe(33);
+    // The thirty-ninth is row 4,439's closes: four of the statements above now write the column on
+    // two arms - refunded when the row's own figure records a refund that really went back, null
+    // when it does not - so each declares the two writes its one statement makes, and the disputed
+    // stamp's clear in closeLostChargeback is a second statement in that function with its own
+    // entry. Six more declarations, one more entry: four counts widened, one added, one stale entry
+    // removed because the statement it named no longer exists.
+    expect(declared).toBe(39);
+    // The entries whose one statement writes the column more than once, and how many times. The
+    // count is how the census says "one statement, two arms", and it is what lets a two-arm write be
+    // a single entry - the alternative, two entries over one statement, is the shape this check
+    // reads as a second writer.
     const doubled = ALLOW.filter((entry: any) => entry.count);
-    expect(doubled).toHaveLength(1);
-    expect(doubled[0].fn).toBe("closeLostChargeback");
+    expect(doubled.map((entry: any) => [entry.fn, entry.count]).sort()).toEqual([
+      ["closeLostChargeback", 2],
+      ["closeLostChargeback", 4],
+      ["decideCase", 2],
+      ["reopenCase", 2],
+      ["settleManualRefund", 2],
+    ]);
   });
 
   it("finds nothing to object to in the real tree, which is the half the fixtures cannot see", () => {

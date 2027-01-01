@@ -291,7 +291,11 @@ describe("on the tree it runs against", () => {
     // 33 on 2026-12-26: the sweep's catch writes `manual` when the throw it caught was a provider
     // refusal, so the tree writes one more statement of the column, and the entry beside it says
     // why a refusal the provider named is an answer rather than a row nobody managed to ask about.
-    expect(rs1.findings.length).toBe(33);
+    // 39 since row 4,439: four closes now write the column on two arms each, and the
+    // lost-chargeback close's disputed-stamp clear is a second statement in that function. The
+    // number is the tree's, not the register's - this case exists so the two rules cannot disagree
+    // about what a write is, and it moves with the tree rather than with an entry.
+    expect(rs1.findings.length).toBe(39);
   });
 
   it("would catch the word if a writer put it there", () => {

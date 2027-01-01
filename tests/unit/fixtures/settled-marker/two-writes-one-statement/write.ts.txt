@@ -1,0 +1,12 @@
+// Two arms of one `data` object, which is one decision written twice in one place. The statement is
+// one statement, so the allow-list cannot give the two writes separate entries - the entry declares
+// how many it covers, and a third write in the same statement reds.
+export const closeBothArms = async (tx: any, orderId: string, first: any, second: any) => {
+  await tx.orders.updateMany({
+    where: { id: orderId },
+    data: {
+      ...(first ? { refundStatus: "refunded", refundSettledMinor: first.settledMinor } : {}),
+      ...(second ? { refundStatus: "refunded", refundSettledMinor: second.settledMinor } : {}),
+    },
+  });
+};

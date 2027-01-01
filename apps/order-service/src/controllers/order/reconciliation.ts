@@ -15,6 +15,7 @@ import { writeAuditLog } from "@packages/libs/audit/audit-log";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 import { releaseExcessUnits } from "../../utils/stock-reservation";
 import { appendRefundSettledIn } from "../../utils/order-refund-record";
+import { refundCloseWrite } from "../../utils/refund-close-write";
 import { chargebackLossIdsOf, chargebackLossIdsToName, lostChargebackProviderRefusal } from "@packages/utils/reconciliation-chargeback";
 import { chargebackShareMinorOf } from "@packages/utils/seller-ledger";
 import { orderMoneyOf } from "@packages/utils/order-money";
@@ -1507,6 +1508,36 @@ export const closeLostChargeback = async (
       // `chargebackDisputeId`, so that loss stays in the roll-up instead of being replaced by this one.
       const lossIdsToName = disputeId ? chargebackLossIdsToName(order, disputeId) : [];
 
+      // The status each arm below writes, decided from the figure that arm leaves on the row (row
+      // 4,439). One helper, three arms: a row whose own record says a refund happened keeps it
+      // priced, a row with no figure is cleared exactly as it was.
+      const settledToRecord =
+        order.refundSettledMinor === null || order.refundSettledMinor === undefined
+          ? null
+          : Math.max(0, Math.round(Number(order.refundSettledMinor)));
+      const abandonedClose = refundCloseWrite({
+        refundedMinor: settledToRecord,
+        refundSettledMinor: settledToRecord,
+        now,
+        providerSaidNone: true,
+      });
+      const reservationClose = refundCloseWrite({
+        // The figure this close LEAVES, not the one it read: the release above takes `releaseMinor`
+        // off the column before this write runs, so a row whose whole reservation came off ends at
+        // zero and is cleared, while a row the release left alone (no base marker to price from)
+        // keeps its figure and therefore its status. Pricing the guard from the read would have
+        // kept a refund priced on a row the close had just emptied.
+        refundedMinor: Math.max(0, Math.round(Number(order.refundedMinor ?? 0)) - releaseMinor),
+        refundSettledMinor: order.refundSettledMinor ?? null,
+        now,
+        providerSaidNone: true,
+      });
+      const disputedClose = refundCloseWrite({
+        refundedMinor: order.refundedMinor ?? null,
+        refundSettledMinor: order.refundSettledMinor ?? null,
+        now,
+        providerSaidNone: true,
+      });
       const closed = await tx.orders.updateMany({
         where: closeWhere,
         data: {
@@ -1531,7 +1562,18 @@ export const closeLostChargeback = async (
           // queue asking a person to pay money the bank already returned.
           ...(abandonedRefund
             ? {
-                refundStatus: null,
+                // The row's own figure decides the status (row 4,439): the committed figure below
+                // is what the marker says moved, and when it is real the close keeps the refund
+                // priced instead of erasing it, with the marker saying the provider reported none.
+                ...(abandonedClose.keepsStatus
+                  ? {
+                      refundStatus: "refunded",
+                      refundSettledMinor: abandonedClose.settledMinor,
+                      ...(abandonedClose.saidNoneAt
+                        ? { refundProviderSaidNoneAt: abandonedClose.saidNoneAt }
+                        : {}),
+                    }
+                  : { refundStatus: null }),
                 refundOwedMinor: null,
                 refundSettledBaseMinor: null,
                 // The committed figure ends at what the marker says actually moved - the
@@ -1543,10 +1585,7 @@ export const closeLostChargeback = async (
                 // arm prices its release from. An absent marker means no refunded money is on
                 // record and the figure goes with it; a marker at zero says the same thing
                 // written down; a marker above zero is the money that moved, and it stays.
-                refundedMinor:
-                  order.refundSettledMinor === null || order.refundSettledMinor === undefined
-                    ? null
-                    : Math.max(0, Math.round(Number(order.refundSettledMinor))),
+                refundedMinor: settledToRecord,
                 refundNote:
                   `The refund queued on this order was not sent: the bank took the payment back through a chargeback and the payment provider shows no refund on it. Abandoned by the reconciliation close: ${reason}`.slice(
                     0,
@@ -1571,7 +1610,17 @@ export const closeLostChargeback = async (
           // the same sentence about the same event.
           ...(reservationRefund
             ? {
-                refundStatus: null,
+                // Same rule, same guard (row 4,439): a row whose own figure records money that
+                // went back keeps it priced when the reservation comes off.
+                ...(reservationClose.keepsStatus
+                  ? {
+                      refundStatus: "refunded",
+                      refundSettledMinor: reservationClose.settledMinor,
+                      ...(reservationClose.saidNoneAt
+                        ? { refundProviderSaidNoneAt: reservationClose.saidNoneAt }
+                        : {}),
+                    }
+                  : { refundStatus: null }),
                 refundOwedMinor: null,
                 refundSettledBaseMinor: null,
                 refundNote: CHARGEBACK_LOSS_NO_REFUND_NOTE,
@@ -1657,7 +1706,18 @@ export const closeLostChargeback = async (
       if (String(order.refundStatus ?? "").trim() === "disputed") {
         const unstamped = await tx.orders.updateMany({
           where: { id: order.id, refundStatus: "disputed" },
-          data: { refundStatus: null },
+          // The figure decides, as it does in the two arms above (row 4,439): a disputed row that
+          // records a refund which really went back keeps it priced rather than losing it with the
+          // stamp, and the marker records that the provider reported none on it.
+          data: {
+            ...(disputedClose.keepsStatus
+              ? {
+                  refundStatus: "refunded",
+                  refundSettledMinor: disputedClose.settledMinor,
+                  ...(disputedClose.saidNoneAt ? { refundProviderSaidNoneAt: disputedClose.saidNoneAt } : {}),
+                }
+              : { refundStatus: null }),
+          },
         });
         if (unstamped.count !== 1) {
           // The write is scoped to `{ id, refundStatus: "disputed" }`, so it can miss for two

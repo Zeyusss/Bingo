@@ -554,7 +554,13 @@ describe("the lost chargeback close, on a hand refund still held as a reservatio
       }),
     );
     expect(status).toBe(200);
-    expect(row.refundStatus).toBeNull();
+    // The status is NOT cleared here, and that is row 4,439: the figure stays where it was, so the
+    // refund stays priced. Clearing the status on a row that still records 200.00 is what erased it
+    // from every revenue reader - `netRevenueOf` subtracts only when the status says "refunded" -
+    // and credited the seller for money the buyer had back. The close keeps it and stamps that the
+    // provider reported no refund, which is the other half of the same fact.
+    expect(row.refundStatus).toBe("refunded");
+    expect(row.refundProviderSaidNoneAt).toBeInstanceOf(Date);
     expect(row.refundOwedMinor).toBeNull();
     expect(row.refundNote).toBe(CHARGEBACK_LOSS_NO_REFUND_NOTE);
     // Not corrected, and deliberately: the figure stays where it was.

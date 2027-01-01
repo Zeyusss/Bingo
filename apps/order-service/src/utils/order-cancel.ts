@@ -31,6 +31,7 @@ import { noCaseHoldsTheMoney } from "./case-rules";
 import { refundStateAllowsCancelWhere } from "@packages/utils/cancel-refusal";
 import { isCashOnDelivery as isCashOnDeliveryOrder } from "./payment-method";
 import { orderTotalMinor, sameNumberAsRead } from "./order-refund-record";
+import { refundCloseWrite } from "./refund-close-write";
 import { giveBackCouponUse } from "./coupon-claim";
 import type { Prisma } from "@prisma/client";
 
@@ -401,6 +402,13 @@ export const cancelOrderClaim = async (
   // claim's data and the undo's release arms cannot state different numbers.
   const queuedCap = refundCapThisCancelQueues(order);
   const { unitsAlreadyReturned } = options;
+  // The status the loss arm below writes, decided from the row's own figure (row 4,439): a
+  // cancellation of a row whose refund really went back must not be the write that erases it.
+  const refundClose = refundCloseWrite({
+    refundedMinor: order.refundedMinor ?? null,
+    refundSettledMinor: (order as { refundSettledMinor?: number | null }).refundSettledMinor ?? null,
+    providerSaidNone: true,
+  });
   const result = await recordOrderEvent(
     tx,
     {
@@ -449,11 +457,20 @@ export const cancelOrderClaim = async (
         ? !pricesARefund(order)
           ? {
               // The bank already returned this payment when the chargeback was lost, so
-              // the cancellation owes nothing. No refund status, no owed amount, and the
-              // sentence that says why: the close writes the same shape when it abandons a
-              // queued refund, and the sweep excludes a row carrying a loss, so no refund
-              // is ever sent on this payment.
-              refundStatus: null,
+              // the cancellation owes nothing. No owed amount, and the sentence that says why:
+              // the close writes the same shape when it abandons a queued refund, and the sweep
+              // excludes a row carrying a loss, so no refund is ever sent on this payment.
+              //
+              // The status is the row's own figure's to decide (row 4,439): a row that records a
+              // refund which really went back keeps it priced, with the marker saying the provider
+              // reported none on it; a row with no figure is cleared as before.
+              ...(refundClose.keepsStatus
+                ? {
+                    refundStatus: "refunded",
+                    refundSettledMinor: refundClose.settledMinor,
+                    ...(refundClose.saidNoneAt ? { refundProviderSaidNoneAt: refundClose.saidNoneAt } : {}),
+                  }
+                : { refundStatus: null }),
               refundOwedMinor: null,
               refundSettledBaseMinor: null,
               refundNote: CHARGEBACK_LOSS_NO_REFUND_NOTE,

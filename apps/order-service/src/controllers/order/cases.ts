@@ -80,6 +80,7 @@ import { orderOpenForACaseArms } from "../../utils/case-order-filters";
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
 import { pickCaseOwner } from "../../utils/case-owner";
 import { orderTotalMinor, refundRecord, refundStatusPromotion, refundedMinorRefusal, releaseRefundedMinor, sameNumberAsRead, settledMarkerFor, withRefundedMinor } from "../../utils/order-refund-record";
+import { refundCloseWrite } from "../../utils/refund-close-write";
 import { settledRefundMovement } from "@packages/utils/settled-refund-movement";
 import { recordOrderEventIn, recordOrderEventOnly } from "../../utils/order-events";
 import { SELLER_ENTRY, rowAmountMinor, walletBalanceOf } from "@packages/utils/seller-ledger";
@@ -2429,9 +2430,36 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
           );
         }
       }
+      // The figure the order carries now, read inside this transaction: the reopen decides the
+      // status from it (row 4,439), and a figure read outside would be a second instant. The
+      // reservation above has already come off, so this is what the row keeps.
+      const closingRow = await tx.orders.findUnique({
+        where: { id: orderCase.orderId },
+        select: { refundedMinor: true, refundSettledMinor: true },
+      });
+      const refundClose = refundCloseWrite({
+        refundedMinor: closingRow?.refundedMinor ?? null,
+        refundSettledMinor: closingRow?.refundSettledMinor ?? null,
+        now,
+        providerSaidNone: true,
+      });
       const cleared = await tx.orders.updateMany({
         where: { id: orderCase.orderId, refundStatus: "manual_pending" },
-        data: { refundStatus: null, refundOwedMinor: null, refundSettledBaseMinor: null, refundNote: null },
+        data: {
+          // A row whose own figure records money that went back keeps the refund priced: the
+          // reopen withdraws the decision, not the money (row 4,439). The marker says the provider
+          // reported none on a row that says otherwise.
+          ...(refundClose.keepsStatus
+            ? {
+                refundStatus: "refunded",
+                refundSettledMinor: refundClose.settledMinor,
+                ...(refundClose.saidNoneAt ? { refundProviderSaidNoneAt: refundClose.saidNoneAt } : {}),
+              }
+            : { refundStatus: null }),
+          refundOwedMinor: null,
+          refundSettledBaseMinor: null,
+          refundNote: null,
+        },
       });
       if (cleared?.count !== 1) {
         // What the order carries instead decides this. Nothing at all is the

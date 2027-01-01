@@ -4761,9 +4761,20 @@ describe("a chargeback outranks a refunding decision", () => {
     // refund that will never be sent.
     const writes = prisma.__tx.orders.updateMany.mock.calls.map((c: any[]) => c[0]);
     expect(writes.some((w: any) => w.data?.refundedMinor === 0)).toBe(true);
-    expect(
-      writes.some((w: any) => w.where?.refundStatus === "manual_pending" && w.data?.refundStatus === null),
-    ).toBe(true);
+    // The release takes the row to zero, so this close clears the status - and it has to price that
+    // from what the release LEFT, not from the read above it. Pricing from the read wrote "refunded"
+    // with 30.00 settled beside a column the same close had just emptied: a refund recorded on a row
+    // where nothing went back, which is the inversion `writeRefundedMinor`'s floor exists to prevent
+    // and the shape the nightly replay reports as drift. Both halves are asserted here on purpose -
+    // the column at zero and the status that agrees with it.
+    // The re-arm above this write carries the same clause and only the notice stamp, so the finder
+    // takes the write that names the status.
+    const statusWrite = writes.find(
+      (w: any) => w.where?.refundStatus === "manual_pending" && "refundStatus" in (w.data ?? {}),
+    );
+    expect(statusWrite?.data?.refundStatus).toBeNull();
+    expect(statusWrite?.data?.refundSettledMinor).toBeUndefined();
+    expect(statusWrite?.data?.refundProviderSaidNoneAt).toBeUndefined();
     const caseWrite = prisma.__tx.order_cases.updateMany.mock.calls[0][0];
     expect(caseWrite.data.refundStatus).toBe("manual_settled");
     expect(String(caseWrite.data.refundReference)).toContain("not paid by hand");
@@ -4906,6 +4917,44 @@ describe("the lost-chargeback close reads the count of every write it guards", (
     });
   };
 
+  it("keeps a refund priced when the release leaves part of it on the row", async () => {
+    // The other side of the same rule: the row records 50.00, this case decided 30.00, so the
+    // release leaves 20.00 behind - money that really went back. The close keeps it priced and
+    // stamps that the provider reported none, and the settled figure it writes is the 20.00 the
+    // release left, not the 30.00 it took off.
+    prisma.order_cases.findUnique.mockResolvedValue({
+      ...openCase,
+      status: "open",
+      refundStatus: "manual_pending",
+      decisionAmountMinor: 30_00,
+    });
+    prisma.orders.findUnique.mockResolvedValue({
+      ...order,
+      refundedMinor: 50_00,
+      chargebackLostAt: new Date(),
+      chargebackLostMinor: 80_00,
+    });
+    prisma.__tx.orders.findUnique.mockResolvedValue({
+      refundedMinor: 50_00,
+      refundStatus: "manual_pending",
+      refundSettledMinor: null,
+    });
+    prisma.__tx.orders.updateMany.mockImplementation(async (args: any) => ({ count: 1 }));
+
+    const result = await decideCase({ caseId: "case-1", actorId: "admin-1", outcome: "full_refund" });
+    expect(result).toMatchObject({ ok: true, closedWithoutPayout: "chargeback" });
+
+    const writes = prisma.__tx.orders.updateMany.mock.calls.map((c: any[]) => c[0]);
+    // The release leaves the difference, floored at the money that moved.
+    expect(writes.some((w: any) => w.data?.refundedMinor === 20_00)).toBe(true);
+    const statusWrite = writes.find(
+      (w: any) => w.where?.refundStatus === "manual_pending" && "refundStatus" in (w.data ?? {}),
+    );
+    expect(statusWrite?.data?.refundStatus).toBe("refunded");
+    expect(statusWrite?.data?.refundSettledMinor).toBe(20_00);
+    expect(statusWrite?.data?.refundProviderSaidNoneAt).toBeInstanceOf(Date);
+  });
+
   it("rolls the whole close back when the status clear matches no row", async () => {
     // A zero count there means the row is not the one this decision read, and carrying
     // on would record the loss and the debit over an order still asking for a refund
@@ -4953,11 +5002,17 @@ describe("the lost-chargeback close reads the count of every write it guards", (
       amountMinor: 0,
       refundStatus: "manual_settled",
     });
-    // The clause carried what the transaction read, and that is why the write landed.
+    // The clause carried what the transaction read, and that is why the write landed. Found by the
+    // clause rather than by a null status: on a row that records 30.00 the close keeps the refund
+    // priced now (row 4,439), so the value it writes is not the one this case is about - the where
+    // is.
     const clearWrite = prisma.__tx.orders.updateMany.mock.calls
       .map((c: any[]) => c[0])
-      .find((w: any) => w.data?.refundStatus === null);
+      .find((w: any) => w.where?.refundStatus === stored && "refundStatus" in (w.data ?? {}));
     expect(clearWrite?.where).toEqual({ id: ORDER_ID, refundStatus: stored });
+    // The release emptied the row, so the status that agrees with it is the clear. Found by the
+    // where rather than by the value, because the value is what this case is not about.
+    expect(clearWrite?.data?.refundStatus).toBeNull();
     // And the rest of the close ran on the back of it: a clear that refused would have
     // rolled the transaction back before either of these.
     expect(prisma.__tx.order_cases.updateMany).toHaveBeenCalledTimes(1);

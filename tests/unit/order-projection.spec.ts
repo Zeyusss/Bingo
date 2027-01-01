@@ -383,7 +383,11 @@ const SELLER_REFUND_FIGURE_KEYS = SELLER_REFUND_KEYS.filter(
 // What the admin's detail carries off that list: the bank's loss record and, since row
 // 1354, what a refund committed. A refunded order, a half-refunded one and a paid one
 // printed the same gross total otherwise.
-const ADMIN_REFUND_KEYS = ["chargebackLostAt", "refundedMinor"];
+// `refundProviderSaidNoneAt` joined them with row 4,439: the admin's page is the reader for the
+// marker a close writes when the provider reported no refund on a row whose own figure records one,
+// and the two facts only mean something together - the refund above the line, and this saying who
+// disagreed with it and when.
+const ADMIN_REFUND_KEYS = ["chargebackLostAt", "refundedMinor", "refundProviderSaidNoneAt"];
 
 /**
  * The receipt-reminder pair, and the admin is the only audience that gets it.
@@ -1331,7 +1335,9 @@ describe("the projection itself", () => {
     // `deliveryConfirmedAt` is in the set because the admin reads it and the seller does not - the
     // buyer does, for its own cash line, which is why it is named here rather than added to
     // `ADMIN_RECEIPT_KEYS`: that const is the pair the loop below holds off the buyer's query.
-    const adminOnly = new Set(["shop", "deliveryConfirmedAt", ...ADMIN_RECEIPT_KEYS, ...ADMIN_HAND_PAYOUT_KEYS, ...ADMIN_CLOSE_NOTE_KEYS]);
+    // `refundProviderSaidNoneAt` is here for the same reason: it is the admin's own disagreement
+    // note (row 4,439), read by the person settling the refund and by neither other audience.
+    const adminOnly = new Set(["refundProviderSaidNoneAt", "shop", "deliveryConfirmedAt", ...ADMIN_RECEIPT_KEYS, ...ADMIN_HAND_PAYOUT_KEYS, ...ADMIN_CLOSE_NOTE_KEYS]);
     const adminWithoutShop = Object.keys(admin).filter((key) => !adminOnly.has(key));
     expect(Object.keys(admin)).toContain("shop");
     for (const key of ADMIN_RECEIPT_KEYS) expect(Object.keys(admin)).toContain(key);

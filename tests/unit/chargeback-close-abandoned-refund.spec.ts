@@ -222,17 +222,61 @@ describe("the lost chargeback close, on a queued refund", () => {
     expect(data.refundedMinor).toBe(10000);
   });
 
+  // Row 4,439: this close ends a queued refund, and it used to end it by nulling the status - which
+  // erased a refund the row's own figure records. `netRevenueOf` subtracts a refund only when the
+  // status says "refunded", so a row carrying real money with a null status was priced as though
+  // nothing had gone back and the seller was credited for it. The guard is the figure, not the path:
+  // above zero the close keeps the refund priced and says on the row that the provider reported none.
+  it("keeps a real refund priced, and stamps that the provider said none", async () => {
+    const { txOrders } = await closeOnce(
+      stampedOrder({ refundedMinor: 30000, refundSettledMinor: 10000 }),
+    );
+    const data = txOrders.updateMany.mock.calls[0][0].data;
+    // The two facts on one row: the money the marker says moved, and the provider's answer that
+    // contradicts it. Both are true and both are the record.
+    expect(data.refundStatus).toBe("refunded");
+    expect(data.refundSettledMinor).toBe(10000);
+    expect(data.refundProviderSaidNoneAt).toBeInstanceOf(Date);
+    // And the obligations this close ends are still ended.
+    expect(data.refundOwedMinor).toBeNull();
+    expect(data.refundSettledBaseMinor).toBeNull();
+  });
+
+  it("clears the status exactly as before on a row that records no refund", async () => {
+    // Zero on the row, a queued cap still owed: nothing went back, so there is nothing to keep
+    // priced and the plain clear is still the right write - the guard is on the figure, and this is
+    // the arm that proves it did not become a path rule.
+    const { txOrders } = await closeOnce(
+      stampedOrder({ refundedMinor: 0, refundSettledMinor: null }),
+    );
+    const data = txOrders.updateMany.mock.calls[0][0].data;
+    expect(data.refundStatus).toBeNull();
+    expect(data.refundSettledMinor).toBeUndefined();
+    expect(data.refundProviderSaidNoneAt).toBeUndefined();
+    expect(data.refundOwedMinor).toBeNull();
+    expect(data.refundSettledBaseMinor).toBeNull();
+  });
+
   it("ends the committed figure at the marker even when the marker is the whole figure", async () => {
     const { txOrders } = await closeOnce(
       stampedOrder({ refundedMinor: 30000, refundSettledMinor: 30000 }),
     );
     const data = txOrders.updateMany.mock.calls[0][0].data;
     expect(data.refundedMinor).toBe(30000);
-    // And the three fields this branch already cleared are still cleared: the release is
-    // not conditional on the figures differing, or the ordinary row would skip it.
-    expect(data.refundStatus).toBeNull();
+    // The obligations this branch ends are still ended: the release is not conditional on the
+    // figures differing, or the ordinary row would skip it.
     expect(data.refundOwedMinor).toBeNull();
     expect(data.refundSettledBaseMinor).toBeNull();
+    // And the status is NOT cleared here any more, which is row 4,439. This case used to assert
+    // `null` on this exact row - the marker says the whole 300.00 moved - and that assertion was
+    // the erasure in miniature: `netRevenueOf` subtracts a refund only when the status says
+    // "refunded", so a row whose own record says 300.00 went back was priced as though nothing
+    // had, and the seller was credited for money the buyer had. The close keeps the refund priced
+    // now, and stamps that the provider reported none so the contradiction is on the row rather
+    // than only in the log.
+    expect(data.refundStatus).toBe("refunded");
+    expect(data.refundSettledMinor).toBe(30000);
+    expect(data.refundProviderSaidNoneAt).toBeInstanceOf(Date);
   });
 
   it("takes the committed figure with it when there is no marker at all", async () => {
@@ -281,13 +325,18 @@ describe("the lost chargeback close, on a queued refund", () => {
     expect(where.AND).toEqual([unset("refundSettledMinor")]);
   });
 
-  it("clears the queued refund on the order in the same commit", async () => {
+  it("ends the queued refund on the order in the same commit", async () => {
     const { txOrders } = await closeOnce(
       stampedOrder({ refundedMinor: 30000, refundSettledMinor: 10000 }),
     );
     const data = txOrders.updateMany.mock.calls[0][0].data;
+    // What this close ends is the queue's row: the cap and the base go. The refund itself stays
+    // priced, because the row's own marker says 100.00 really went back (row 4,439) - the status
+    // that used to be cleared here is what erased it from every revenue reader.
     expect(data.refundOwedMinor).toBeNull();
-    expect(data.refundStatus).toBeNull();
+    expect(data.refundSettledBaseMinor).toBeNull();
+    expect(data.refundStatus).toBe("refunded");
+    expect(data.refundSettledMinor).toBe(10000);
     expect(data.chargebackLostMinor).toBe(30000);
   });
 });

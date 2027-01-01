@@ -132,6 +132,13 @@ interface Order {
    * reading the columns again - the same rule the word above it follows. */
   paymentCaveat?: string | null;
   /**
+   * When a close asked the provider and it answered none, on a row whose own figure records a
+   * refund. The row then says both things - the money went back by the order's record, and the
+   * provider holds no refund for it - and this stamp is the only place the second half reaches a
+   * person. Read for the admin audience only.
+   */
+  refundProviderSaidNoneAt?: string | null;
+  /**
    * The refunds the payment provider answered and this order refused to record, from the order's
    * own log. No column says so - the refund is real at the provider and the row still does not
    * carry it - so the screen that answers "what happened to this order" reads them here. Admin
@@ -1079,6 +1086,20 @@ const Page = () => {
                 // refused row that was settled since carries nothing.
                 <div className='mt-1 text-[11px] leading-snug text-amber-400'>
                   {order.paymentCaveat}
+                </div>
+              ) : null}
+              {order?.refundProviderSaidNoneAt ? (
+                // Both facts on one row, and neither is the other's negation: the order's own
+                // figure records a refund that went back, and the provider said it holds none. The
+                // close used to settle that disagreement by erasing the refund, which credited the
+                // seller for money the buyer had back (row 4,439); now the row keeps the refund and
+                // says who disagreed and when. A person reading "refunded" here needs this line
+                // before treating the money as still owed.
+                <div className='mt-1 text-[11px] leading-snug text-amber-400' data-testid="provider-said-none">
+                  The payment provider reported no refund on this payment on{" "}
+                  {formatMoment(order.refundProviderSaidNoneAt)}, while this order's own record says
+                  money went back. The refund above stands; check the provider before treating it as
+                  not sent.
                 </div>
               ) : null}
               {order?.refundNote ? (
