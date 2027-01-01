@@ -117,6 +117,92 @@ describe("the Prisma stub a spawned script sees", () => {
     expect(result.stdout).toContain("$runCommandRaw only");
   });
 
+  it("says on stderr when a case reaches the client, so a swallowed reach is not silent", () => {
+    // The hole this closes: the throw above lands in whatever `catch` the script under test already
+    // has, and a script that catches, reports and exits is the normal shape here - a case asserting
+    // "exits 1 when it could not finish" then passes for the reason it exists to test, having read
+    // nothing. Measured before this line existed: that run and a run that never touched the client
+    // are byte-for-byte identical on stderr. The write is before the throw because a throw exits the
+    // getter, and on stderr because that is the one place the catch cannot reach. Remove the write
+    // and this case reds.
+    const dir = scratch();
+    const probe = path.join(dir, "probe.mjs");
+    fs.writeFileSync(
+      probe,
+      [
+        'import { PrismaClient } from "@prisma/client";',
+        "const client = new PrismaClient();",
+        "try { await client.users.findMany(); } catch { /* a script that reports and moves on */ }",
+        'console.log("finished");',
+      ].join("\n"),
+    );
+
+    const result = run(["--import", REGISTER, probe]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("finished");
+    expect(result.stderr).toContain("prisma stub: users reached the client at run time");
+    expect(result.stderr).toContain("this run is not measuring it");
+  });
+
+  it("says on stderr when the client is reached with no scenario, so a swallowed run is not silent", () => {
+    // The inventory script that produced this stub is this shape exactly: it calls `$runCommandRaw`,
+    // its catch reports "could not finish", and a case asserting that exit code passes identically
+    // with and without a database. Before the line, this probe printed nothing at all.
+    const dir = scratch();
+    const probe = path.join(dir, "probe.mjs");
+    fs.writeFileSync(
+      probe,
+      [
+        'import { PrismaClient } from "@prisma/client";',
+        "const client = new PrismaClient();",
+        'try { await client.$runCommandRaw({ listIndexes: "users" }); } catch { /* reports and moves on */ }',
+        'console.log("finished");',
+      ].join("\n"),
+    );
+
+    const result = run(["--import", REGISTER, probe], { PRISMA_STUB_SCENARIO: "" });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("finished");
+    expect(result.stderr).toContain("$runCommandRaw reached the client at run time with no scenario scripted");
+  });
+
+  it("says on stderr when the command itself is one the stub does not model", () => {
+    const dir = scratch();
+    const probe = path.join(dir, "probe.mjs");
+    fs.writeFileSync(
+      probe,
+      [
+        'import { PrismaClient } from "@prisma/client";',
+        "const client = new PrismaClient();",
+        'try { await client.$runCommandRaw({ ping: 1 }); } catch { /* reports and moves on */ }',
+        'console.log("finished");',
+      ].join("\n"),
+    );
+
+    const result = run(["--import", REGISTER, probe], { PRISMA_STUB_SCENARIO: scenarioFile(dir, {}) });
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain('with {"ping":1}, which this stub does not model');
+  });
+
+  it("says on stderr when the scenario scripts nothing for the command asked for", () => {
+    const dir = scratch();
+    const scenario = scenarioFile(dir, { sellers: { listIndexes: EMPTY_INDEXES } });
+    const probe = path.join(dir, "probe.mjs");
+    fs.writeFileSync(
+      probe,
+      [
+        'import { PrismaClient } from "@prisma/client";',
+        "const client = new PrismaClient();",
+        'try { await client.$runCommandRaw({ listIndexes: "users" }); } catch { /* reports and moves on */ }',
+        'console.log("finished");',
+      ].join("\n"),
+    );
+
+    const result = run(["--import", REGISTER, probe], { PRISMA_STUB_SCENARIO: scenario });
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain("no reply scripted for listIndexes on users");
+  });
+
   it("drives the duplicate refusal and the half-applied exit through the real script", () => {
     const dir = scratch();
     const scenario = scenarioFile(dir, {
