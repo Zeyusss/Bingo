@@ -682,10 +682,14 @@ try {
     commits: [],
     requireSignatures: 1,
   });
+  // Matched case-insensitively, because the sentence's capital is decided by where it sits: it used to
+  // open a stdout line of its own, and it now closes the OK line, so the same words start a sentence.
+  // This check is about the fact being said, not about the letter it starts with - the cut that moved
+  // the sentence redded here on the capital alone.
   check(
     "says the identity rule did not run when the commits file names no commits, rather than counting in silence",
     noCommits.status === 0 &&
-      /the commits file named no commits, so no label was checked against an author of this pull/.test(noCommits.output),
+      /the commits file named no commits, so no label was checked against an author of this pull/i.test(noCommits.output),
     `exit ${noCommits.status}: ${noCommits.output.trim().slice(0, 400)}`
   );
 
