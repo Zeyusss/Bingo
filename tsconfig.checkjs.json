@@ -33,6 +33,11 @@
     "scripts/lint-summary.mjs",
     "scripts/measure-public-verification-files.mjs",
     "scripts/pr-base-sha.mjs",
-    "scripts/checkjs-coverage.mjs"
+    "scripts/checkjs-coverage.mjs",
+    // The script that builds the delivery table from the carrier's CSV: it parses, it hashes and it
+    // does arithmetic over day counts, and every promise the platform makes is computed from what it
+    // writes. Leaving it out of the only check that reads the code would put the one file whose
+    // numbers everything else trusts outside every lane.
+    "scripts/build-shipping-pairs.mjs"
   ]
 }
