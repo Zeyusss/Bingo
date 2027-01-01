@@ -409,6 +409,35 @@ const sendCheckoutClosed = async (
   });
 };
 
+/**
+ * The checkout session as this file writes it and reads it back.
+ *
+ * Declared rather than left as `any` for one reason: the writer below and the readers here are two
+ * ends of a JSON blob, so without a type the only thing tying the field names together is a string -
+ * rename one end and the other falls through to a default with no error anywhere. That is not
+ * hypothetical: `goodsTotal` decides whether the platform's commission is taken on the goods or on
+ * the postage the shop hands to a carrier, and a fall-through would put it back on the postage
+ * silently. With the type, a rename is a compile error at both ends.
+ *
+ * `goodsTotal` and `shippingTotalMinor` are optional because a session created before delivery was
+ * priced carries neither, and both readers have a stated answer for that shape.
+ */
+type CheckoutSession = {
+  userId: string;
+  cart: any[];
+  sellers: Array<{ sellerId?: string | null; stripeAccountId?: string | null }>;
+  /** What the buyer pays: goods less the coupon, plus delivery. */
+  totalAmount: number;
+  /** Goods less the coupon, before delivery. Absent on a session created before delivery was priced. */
+  goodsTotal?: number;
+  /** Delivery in piasters, charged once per shipment. Absent on the same pre-delivery sessions. */
+  shippingTotalMinor?: number;
+  paymentIntentId?: string;
+  shippingAddressId?: string | null;
+  coupon?: { code?: string; discountAmount?: number } | null;
+  startedAt?: string;
+};
+
 export const createPaymentIntent = async (
   req: AuthenticatedRequest,
   res: Response,
@@ -444,7 +473,7 @@ export const createPaymentIntent = async (
       return await sendSessionGone(res, sessionId, req.user.id);
     }
 
-    const session = JSON.parse(sessionData);
+    const session: CheckoutSession = JSON.parse(sessionData);
     if (session.userId !== req.user.id) {
       return sendApiError(res, 403, MONEY_REFUSALS.checkoutOtherAccount);
     }
@@ -511,6 +540,11 @@ export const createPaymentIntent = async (
     }
 
     const expectedTotal = session.totalAmount;
+    // The figure the commission and the minimum order are taken on: the goods alone. A session created
+    // before delivery was priced carries no `goodsTotal`, and on that session `totalAmount` IS the
+    // goods figure - the delivery component did not exist yet - so the fallback is not a subtraction
+    // and cannot be wrong about the arithmetic it replaces.
+    const goodsTotal = Number(session.goodsTotal ?? session.totalAmount);
     if (
       typeof amount !== "number" ||
       Math.abs(amount - expectedTotal) > 0.01
@@ -523,11 +557,13 @@ export const createPaymentIntent = async (
       });
     }
 
+    // A minimum order is a minimum of goods. Read off the total, 40 EGP of goods plus 15 of delivery
+    // would clear a 50 floor and the shop would sell below the rule the dashboard sets.
     const minimumAmount = 50;
-    if (expectedTotal < minimumAmount) {
+    if (goodsTotal < minimumAmount) {
       return res.status(400).json({
         status: "error",
-        message: `The minimum order is ${minimumAmount} EGP. This checkout is ${expectedTotal} EGP.`,
+        message: `The minimum order is ${minimumAmount} EGP of goods. This checkout is ${goodsTotal} EGP of goods, before delivery.`,
         code: "below_minimum",
       });
     }
@@ -551,7 +587,9 @@ export const createPaymentIntent = async (
     // pre-coupon value above the whole charge - a 950 code on a 1,000 order,
     // which this checkout's 50 floor allows - would otherwise record a fee bigger
     // than the charge.
-    const preCouponTotal = expectedTotal + Number(session.coupon?.discountAmount ?? 0);
+    // Goods before the coupon, never the buyer's total: postage is not sales, and a fee taken on it
+    // is commission the shop pays for money a carrier received.
+    const preCouponTotal = goodsTotal + Number(session.coupon?.discountAmount ?? 0);
     const platformFee = Math.min(
       platformFeeMinorUnits(
         preCouponTotal,
@@ -1370,18 +1408,30 @@ export const createPaymentSession = async (
     const shippingTotalMinor = destination.feeMinor * uniqueShopIds.length;
 
     // What the buyer pays: goods less the coupon, plus delivery. The order rows keep their goods
-    // total and carry the delivery figure in their own column, so the platform fee, the seller's
-    // share and every refund keep being computed on goods and never on postage.
+    // total and carry the delivery figure in their own column.
+    //
+    // The goods figure is carried on the session BESIDE the delivery one, because two readers take a
+    // share of it and neither may see the postage: the platform's commission and the minimum order are
+    // both measured on what the shop sells, and delivery is money the shop hands to a carrier and
+    // never keeps. Both of those read `session.totalAmount` until delivery was added to it, which is
+    // how a fee came to be taken on postage. Re-deriving the goods figure there by subtracting the
+    // delivery back out of the total would be the same substitution inverted - right for one extra
+    // component and wrong the day a second one arrives - so the figure the charge is priced from is
+    // written here, once, next to the total it is part of.
+    const goodsTotal = sessionTotalFromSubtotal(subtotal, validatedCoupon);
     // `shippingTotalMinor` is piasters and the session total is pounds, so the delivery figure is
     // divided once, here, and nowhere else: the order column keeps the piasters it was priced in.
-    const totalAmount =
-      sessionTotalFromSubtotal(subtotal, validatedCoupon) + shippingTotalMinor / 100;
+    const totalAmount = goodsTotal + shippingTotalMinor / 100;
 
-    const sessionData = {
+    const sessionData: CheckoutSession = {
       userId,
       cart: resolvedCart,
       sellers: sellerData,
       totalAmount,
+      // What the buyer pays for goods: the commission and the minimum order are taken on this, not on
+      // `totalAmount`, which carries the delivery figure too. Stored rather than re-derived at the
+      // charge, because a subtraction there is the same mistake inverted.
+      goodsTotal,
       // Stored so the total check at payment time compares against the same figure the buyer was
       // shown, rather than re-reading a zone table an admin may have edited since.
       shippingTotalMinor,

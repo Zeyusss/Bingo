@@ -1698,6 +1698,72 @@ describe("createPaymentIntent", () => {
     expect(res.status).toHaveBeenCalledWith(400);
   });
 
+  // The commission is a share of what the shop sells. Delivery is money the shop hands to a carrier
+  // and never keeps, so a fee taken on it is commission on somebody else's charge - and the shop pays
+  // it out of the goods. Nothing caught this because no case in the file priced a delivery at all:
+  // every session here carries no `shippingTotalMinor`, so `totalAmount` was the goods figure in all
+  // of them and the two bases were the same number.
+  it("takes the platform's cut on the goods, not on the delivery the shop hands to a carrier", async () => {
+    // Two shops, two parcels: the destination's 45 EGP is charged once per shipment, so the buyer pays
+    // 100 of goods plus 90 of delivery, and the session says both figures the way checkout wrote them.
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, totalAmount: 190, goodsTotal: 100, shippingTotalMinor: 9000 }),
+    );
+    db.orders.findMany.mockResolvedValue([
+      { id: "order-a", total: 50, discountAmount: 0 },
+      { id: "order-b", total: 50, discountAmount: 0 },
+    ]);
+
+    const { res } = await call({ ...validBody, amount: 190 });
+
+    const create = (globalThis as any).__stripe.paymentIntents.create.mock.calls[0][0];
+    // The buyer pays both figures - goods and postage - so the charge is the total.
+    expect(create.amount).toBe(19000);
+    // And the commission is 10% of the 100 of goods: 1000 minor units. 1900 is what the same
+    // arithmetic gives on the total, which is 9 EGP of commission on postage the shop never saw.
+    expect(Number(create.metadata.platformFeeMinor)).toBe(1000);
+    // The split is over the goods each shop sold, so the fee the two rows carry still sums to the fee
+    // the intent charges - the delivery figure is in neither row's base.
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-a", status: "pending_payment" },
+      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 500, fundsHeldBy: "platform" },
+    });
+    expect(db.orders.updateMany).toHaveBeenCalledWith({
+      where: { id: "order-b", status: "pending_payment" },
+      data: { platformFeeRecordedAt: expect.any(Date), platformFeeMinor: 500, fundsHeldBy: "platform" },
+    });
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+  });
+
+  it("prices a session written before delivery was priced on its total, which was the goods figure then", async () => {
+    // The fallback arm, and the only shape that reaches it: a session stored before delivery was
+    // priced carries no `goodsTotal`, and on that session `totalAmount` IS the goods figure because the
+    // delivery component did not exist. Nothing is subtracted, so a checkout that began before the
+    // deploy is priced exactly as it was when it began - 100 of goods, 1000 minor units of commission.
+    mockedRedis.get.mockResolvedValue(JSON.stringify({ ...session, totalAmount: 100 }));
+
+    const { res } = await call({ ...validBody, amount: 100 });
+
+    const create = (globalThis as any).__stripe.paymentIntents.create.mock.calls[0][0];
+    expect(Number(create.metadata.platformFeeMinor)).toBe(1000);
+    expect(res.send).toHaveBeenCalledWith({ clientSecret: "secret_123" });
+  });
+
+  it("measures the minimum order on the goods, not on goods plus delivery", async () => {
+    // 40 of goods and 15 of delivery clears a 50 floor if the floor is read off the total, and the
+    // floor is a rule about what the shop sells. The buyer is refused, and told which figure is short.
+    mockedRedis.get.mockResolvedValue(
+      JSON.stringify({ ...session, totalAmount: 55, goodsTotal: 40, shippingTotalMinor: 1500 }),
+    );
+
+    const { res } = await call({ ...validBody, amount: 55 });
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json.mock.calls[0][0].code).toBe("below_minimum");
+    expect(res.json.mock.calls[0][0].message).toContain("40");
+    expect((globalThis as any).__stripe.paymentIntents.create).not.toHaveBeenCalled();
+  });
+
 
   it("never asks Stripe about the seller's account, so a disabled account cannot block a card order", async () => {
     // Bingo collects the payment; the seller's Connect state is not part of the
