@@ -242,6 +242,9 @@ that is the only check there is.
   request body, a commit message, a comment, a doc and a note attached to a rule: the quote is the part
   that cannot be taken back.
 - Touch only the faulty line. Pin the current behaviour with a test before you change it.
+  A cut that adds or changes a spec runs the five registers that count specs before it goes up - they
+  compare tables against the tree, so the cut's own new spec is what moves them, and two of the five run
+  only inside `npm run test:unit`. `docs/gates-before-a-cut.md`, "The registers that count specs".
 - Nothing is paid for without Zeyad's explicit yes. That covers purchases, plans, and any dependency
   upgrade that costs money.
   The first version of this line said "dependency upgrades" without qualification, which read as

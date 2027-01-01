@@ -116,6 +116,11 @@ precisely it was named. On 2026-12-29 the landing hand reported searching 45 rep
 bundles on its own side and finding none of three cuts, because the paths looked the same and the
 filesystems were not.
 
+**A body carries no sha.** It says what the cut does, why, what was measured and the file list; the head,
+the tree and the patch-id belong to whoever serves the cut. A sha in a body goes stale on every re-parent,
+and the body-shas check refuses any sha that is not the one being served, so each one costs a
+serve-and-recheck cycle - four of five bodies written one afternoon carried one.
+
 Run the tool, then the suites and type gates above, then write the gates line from what the commands
 printed - not from what was run last time. A gates line is a claim a reviewer will check by running
 the same commands, and the only way it stays true is if it is copied from their output.
@@ -129,6 +134,40 @@ in the body had to be false for that - no gates line was missing, because no gat
 The requirement is the pair: the command, quoted as it was run, and the exit code it printed. A command
 without its exit code is indistinguishable from a command carried in a note, and a body that pastes a
 command nobody ran reads exactly like one that ran it.
+
+## The registers that count specs
+
+Five checks compare a table against the tree, and a cut that adds or changes a spec is what moves them.
+They are cheap, local and runnable in one pass, and until this section existed no document named any of
+them: a lane learned each one by being refused by it, and the workaround was one person's memory.
+
+- `node scripts/spec-text-reads.js --check` - `tests/spec-text-reads.json` maps which spec reads which
+  script's text, and `tests/spec-text-reads-blind.json` records the sites a spec reads through a path the
+  scanner cannot resolve. A spec that constructs the path it reads lands in the blind record; `--write`
+  adds the line.
+- `node scripts/check-mjs-coverage.mjs` - every `.mjs` in `scripts/` is named by a CI step, by a spec, or
+  listed with a reason, and a stale allowance fails rather than passes.
+- `node scripts/check-guard-manifest.js` - it takes no flag and needs none: it fails closed by default.
+  Every guard script is wired to a step or a spec, or declared manual, and a manifest entry that is no
+  longer wired fails the check.
+- `node scripts/check-collected-specs.mjs` - the specs on disk under `tests/unit` and `tests/integration`
+  are exactly what each jest config collects. A spec in a subdirectory, or one named so a config's
+  pattern misses it, is on disk and never run.
+- `node scripts/check-once-queue-hygiene.js --strict` - the once-queue's entries stay one-way.
+
+Three of the five are CI steps in their own right, which is why a lane meets them as a refusal after the
+pull is up. Two - `check-collected-specs` and `check-mjs-coverage` - run only inside `npm run test:unit`,
+so a lane that runs `npx jest` directly, which is what the suites step above tells it to do, skips both.
+Run all five before the pull goes up; the green they produce is the one CI cannot give you.
+
+**A guard and the spec beside it are two instruments, and only one catches a stale number.** Set the
+recorded once-queue population one below the number the tree produces, in
+`scripts/check-once-queue-hygiene.js`, and `--strict` still exits 0 while
+`tests/unit/once-queue-hygiene.spec.ts` reds on the two lengths. One below rather than a figure of its
+own: the relation holds at every base, and a number written here would be a measurement with no command
+beside it - which is the defect this document is about. The guard checks the shape of the population; the
+spec checks the number against the tree. A green guard is a statement about shape only, so run the spec as
+well, and the same holds for every register here that has a spec pinning its figures.
 
 **Look for the file that already does the job before you add one.** This is a grep, not a step: before
 a pull goes up, search the tree for the thing being added - the helper, the stub, the guard, the spec -
