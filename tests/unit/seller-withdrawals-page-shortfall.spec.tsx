@@ -178,13 +178,15 @@ it("names reserved refunds and a hold in one sentence when both are present", as
 
   renderPage();
 
-  await waitFor(() =>
-    expect(
-      screen.getByText(
-        /180\.00 EGP of your earnings is going back to buyers in refunds that have not finished processing, and 50\.00 EGP is on hold for an open case on one of your orders\. Neither is part of the figure above\./,
-      ),
-    ).toBeTruthy(),
-  );
+  // A snapshot of the sentence is not a pin of the claim: it follows the code wherever the code goes,
+  // including into a wrong statement. What this paragraph must say is the hedged half - the money CAN go
+  // to the buyer, because three of the four decision outcomes do not send all of it there - so the
+  // assertion is on the claim and its absence in the flat form.
+  const paragraph = await screen.findByText(/is on hold for an open case on one of your orders\./);
+  expect(paragraph.textContent).toContain("can go to the buyer");
+  expect(paragraph.textContent).not.toMatch(/goes to the buyer/);
+  expect(paragraph.textContent).toContain("180.00 EGP of your earnings is going back to buyers");
+  expect(paragraph.textContent).toContain("Neither is part of the figure above.");
   // The standalone grey sentence is gone, and so is the clause: one explanation, not three.
   expect(screen.queryByText(/processing\. It is not part of the figure above\./)).toBeNull();
   expect(screen.queryByText(/is on hold while we settle a case/)).toBeNull();
@@ -356,4 +358,20 @@ it("quotes no ceiling when there is money to withdraw and nothing that can recei
   await waitFor(() => expect(screen.getByText("450.00 EGP")).toBeTruthy());
   expect(screen.getByText("Add a payout destination first")).toBeTruthy();
   expect(screen.queryByText(/You can withdraw up to/)).toBeNull();
+});
+
+// The three shortfall sites used to state the buyer's half flatly, which is true only for a full refund:
+// a no-refund or replacement decision sends nothing to the buyer, and a partial refund sends part. The
+// hedge is the claim, so it is pinned as one - a snapshot of the sentence would follow the code into
+// the flat form and pass.
+describe("the shortfall sentence hedges the buyer's half", () => {
+  it("says the money can go to the buyer, not that it does", async () => {
+    serve({ availableMinor: 0, owedMinor: 5000, heldMinor: 5000 });
+
+    renderPage();
+
+    const sentence = await screen.findByText(/is on hold while we settle a case/);
+    expect(sentence.textContent).toContain("can go to the buyer");
+    expect(sentence.textContent).not.toMatch(/goes to the buyer/);
+  });
 });

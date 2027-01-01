@@ -279,3 +279,15 @@ describe("on the page, with one of the two figures missing from the payload", ()
     expect(screen.queryByText(SENTENCE)).toBeNull();
   });
 });
+
+// The clause is the site that hedged first, and the other three follow it. Pinned as a claim rather than
+// as a sentence: the money can go to the buyer, because a no-refund or replacement decision sends none of
+// it and a partial refund sends part, so "goes to the buyer" would be false in three of four outcomes.
+describe("the held clause hedges the buyer's half", () => {
+  it("says the money can go to the buyer, not that it does", () => {
+    const sentence = availableClauseOf("held", "180.00 EGP");
+    expect(sentence).toContain("stops being held");
+    expect(sentence).toContain("can go to them");
+    expect(sentence).not.toMatch(/goes to the buyer/);
+  });
+});
