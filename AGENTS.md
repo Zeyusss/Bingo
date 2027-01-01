@@ -126,19 +126,38 @@ character for character. Copy the line above; do not retype it.
      a stale `completed/failure` from before the line sits beside the new run in the same list;
   2. then retry the merge pinned to the same sha.
   Do not retry into a queued check: a merge call against a check that has not finished cannot tell
-  you the head is green. Do not move the head to make the refusal go away - moving it invalidates the
-  line, which is a worse outcome than waiting, and the line has to be re-issued at the new head.
+  you the head is green. Do not move the head to make the refusal go away - moving it queues a fresh
+  `verdict` run on the new sha, and if the move changes the diff it voids the line as well, so it is a
+  worse outcome than waiting: wait for the newest run on that head and retry pinned to the same sha.
 - The push route - pushing the sha to `merge/pr-<n>`, waiting for that push run, fast-forwarding
   `master` - is not a route any more: a direct push is taken only from a commit whose four required
   checks are already green, so a cut lands by updating `refs/heads/master` to the head. What survives
   of the push route is the run: `ci.yml` still runs on `master` and on `merge/**`, and the push run on
   the new master head is the record after a landing.
-- The message of the commit that lands carries the verdict lines, not only the thread. Append one
-  `Reviewed-by: <name>, patch-id <full id>` trailer per lane, copied verbatim from the comment it was
-  posted in, in the order the lanes posted them, and report those comment ids. It is a message-only
-  amend, so the patch-id does not move and the lines still hold, but the head's sha does: amend before
-  the final read, push, and read the checks on the sha actually being merged. `docs/commit-identity.md`
-  step 6 has the reasoning.
+- The subject of the commit that lands ends with the pull request's number and carries no trailers; the
+  body carries the description of the change. His name is on the commit as its author and committer
+  identity, not a field in the subject. The signatures are comments on the pull, and `pr-verdict.yml`
+  reads the body and
+  the comments in one pass and refuses a line that does not resolve to the diff, so the gate is the
+  record of what was signed. There is no amend for trailers: it moves the head, the runs on the
+  pre-amend sha are not the merged sha's, so it costs a whole check cycle for a copy of a line the gate
+  already gates on. The rule that amend was there for still holds, and it is why a moved head is not
+  automatically a lost signature: a verdict line names the diff and not the head, so a message-only
+  amend would not void one - the landing simply does not use one. `docs/commit-identity.md` step 6 has
+  the reasoning.
+
+  This paragraph and the merge instruction above it used to disagree. That one said a moved head
+  invalidates the line and it has to be re-issued at the new head, thirteen lines away from this one,
+  and a hand reading it while deciding whether a move means a re-sign had to pick. The expensive
+  reading won: one pull this afternoon moved its head five times after the first cut - one re-cut
+  answering a refusal, two message amends, and two pure re-parents. The line survives a re-parent,
+  because the patch-id does not change, and one lane's re-read after a re-parent cost it nothing: what
+  it found was two typecheck errors the re-parent had not introduced, which the cut could not have
+  landed with anyway. A re-read is still worth taking when the base moved into code the cut depends
+  on - another lane's re-parent there did cost it a re-posted signature, and that is the case to watch
+  for rather than the move itself. A moved head that leaves the diff alone needs no new line; only a
+  content move does, and `docs/commit-identity.md` step 1 is where the base-and-id rule that makes it
+  so is written.
 - A replay keeps the reviewer's patch-id only if no landing since has edited a file the cut edits.
   The id is hashed over the diff with its hunk context, so a landing in the same file moves it and the
   verdict has to be re-signed. `git log --oneline <old base>..<new base> -- <the cut's files>` answers
