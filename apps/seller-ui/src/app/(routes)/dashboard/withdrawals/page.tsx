@@ -785,9 +785,9 @@ export const shortfallSentenceOf = (input: {
       reservedMinor > 0
         ? "Neither the hold nor the refund money set aside for buyers is a movement, so neither is in the list below."
         : "A hold is not a movement, so it is not in the list below.";
-    return `You are ${owed} short: ${held} of your earnings is on hold while we settle a case on one of your orders, and it comes back if the case goes your way${refundsClauseOf("separately ")}. ${notAMovement}`;
+    return `You are ${owed} short: ${held} of your earnings is on hold while we settle a case on one of your orders, and it comes back if the case goes your way, and can go to the buyer if it does not${refundsClauseOf("separately ")}. ${notAMovement}`;
   }
-  return `You are ${owed} short: more has come off your balance than your orders have earned, and ${held} of your earnings is on hold while we settle a case on one of your orders${refundsClauseOf("separately ")}. The movements below show the rest, and the held part comes back if the case goes your way.`;
+  return `You are ${owed} short: more has come off your balance than your orders have earned, and ${held} of your earnings is on hold while we settle a case on one of your orders${refundsClauseOf("separately ")}. The movements below show the rest. The held part comes back if the case goes your way, and can go to the buyer if it does not.`;
 };
 
 // What the closed panel says, and why it is not the route's refusal.
@@ -841,7 +841,7 @@ export const availableClauseOf = (
       // that bucket has money in it, so a sentence naming it would assert a fact nobody has.
       return "An amount behind this figure could not be read just now, so we cannot say which part of your earnings it leaves out. Reload the page to read it again.";
     case "held":
-      return `${amount} is on hold while we settle a case on one of your orders. If the case goes your way, it stops being held.`;
+      return `${amount} is on hold while we settle a case on one of your orders. If the case goes your way, it stops being held; if it goes the buyer's way, that money can go to them instead.`;
     case "awaitingRemittance":
       return `${amount} is cash a courier has not handed over yet. It becomes available once we record the remittance.`;
     case "pendingRelease":
@@ -1751,7 +1751,7 @@ const WithdrawalsPage = () => {
           {owedMinor > 0 ? null : refundReservedMinor > 0 ? (
             <p className="mt-2 text-sm leading-relaxed text-gray-600">
               {heldMinor > 0
-                ? `${formatEgp((refundReservedMinor) / 100)} of your earnings is going back to buyers in refunds that have not finished processing, and ${formatEgp((heldMinor) / 100)} is on hold for an open case on one of your orders. Neither is part of the figure above.`
+                ? `${formatEgp((refundReservedMinor) / 100)} of your earnings is going back to buyers in refunds that have not finished processing, and ${formatEgp((heldMinor) / 100)} is on hold for an open case on one of your orders. It comes back if the case goes your way, and can go to the buyer if it does not. Neither is part of the figure above.`
                 : `${formatEgp((refundReservedMinor) / 100)} of your earnings is going back to buyers in refunds that have not finished processing. It is not part of the figure above.`}
             </p>
           ) : availableClause && !wallet.isPending ? (
