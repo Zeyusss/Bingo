@@ -5,6 +5,13 @@
 // read as a suite with nothing to report, and a count must be the one the run printed rather than
 // one this code added up. The fixture text is jest's own closing block, including the shapes it
 // prints for skipped and failed cases, because the parser reads text rather than a JSON report.
+//
+// Row 4494. The log is the suite's whole captured output, not only its report: a spec that prints a
+// sample failure block prints it into the same text, and a reader that took any line shaped like one
+// put `tests/unit/source-pin-admin-sellers.spec.ts` - a file that has never existed here - on the
+// page over a run whose own counts said everything passed. The fixtures below name real specs for
+// the run's own lines, and the `sample` fixture is the block the suite prints, naming a spec that is
+// not in this tree.
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -12,7 +19,7 @@ import path from "path";
 const { parseJestSummary, summaryLines, main } = require("../../scripts/unit-summary");
 
 const green = [
-  "PASS tests/unit/date-format.spec.ts",
+  "PASS tests/unit/failing-case-lines.spec.ts",
   "",
   "Test Suites: 106 passed, 106 total",
   "Tests:       1400 passed, 1400 total",
@@ -21,17 +28,28 @@ const green = [
 ].join("\n");
 
 const red = [
-  "FAIL tests/unit/refund-cap.spec.ts",
+  "FAIL tests/unit/failing-case-lines.spec.ts",
   "  ● the cap is read before it is written",
   "",
   "    expect(received).toBe(expected)",
   "",
-  "PASS tests/unit/date-format.spec.ts",
+  "PASS tests/unit/unit-suite-summary.spec.ts",
   "",
   "Test Suites: 1 failed, 105 passed, 106 total",
   "Tests:       3 failed, 1397 passed, 1400 total",
   "Snapshots:   0 total",
   "Time:        418.004 s",
+].join("\n");
+
+/** The sample failure block the suite prints, verbatim: a spec that has never existed, with counts. */
+const sample = [
+  "FAIL tests/unit/source-pin-admin-sellers.spec.ts",
+  "  ● source pins: the admin sellers controller reads the value it prints",
+  "",
+  "    expect(received).toContain(expected)",
+  "",
+  "Test Suites: 1 failed, 12 passed, 13 total",
+  "Tests:       1 failed, 100 passed, 101 total",
 ].join("\n");
 
 describe("the unit summary says what the run said", () => {
@@ -46,9 +64,40 @@ describe("the unit summary says what the run said", () => {
     const lines = summaryLines(red);
     expect(lines).toContain("**Tests:** 3 failed, 1397 passed, 1400 total");
     expect(lines).toContain("**Suites:** 1 failed, 105 passed, 106 total");
-    expect(lines).toContain("- `tests/unit/refund-cap.spec.ts`");
+    expect(lines).toContain("- `tests/unit/failing-case-lines.spec.ts`");
     // The passing spec in the same log is not a failing one.
-    expect(lines).not.toContain("- `tests/unit/date-format.spec.ts`");
+    expect(lines).not.toContain("- `tests/unit/unit-suite-summary.spec.ts`");
+  });
+
+  it("does not put a sample line the suite printed on the page as a failing spec", () => {
+    // The row's own shape: a green run, and a spec's printed sample riding along in the log. The page
+    // reported the sample as a failure of a spec that has never existed in this repository.
+    const text = summaryLines([sample, "", green].join("\n")).join("\n");
+    expect(text).not.toContain("source-pin-admin-sellers");
+    expect(text).not.toContain("Failing specs");
+    expect(text).toContain("**Tests:** 1400 passed, 1400 total");
+  });
+
+  it("takes the counts from the run's closing block, not from a sample earlier in the log", () => {
+    // The sample carries its own `Tests:` line. Reading the first match put its 1 failed over a run
+    // of 1400 passing cases; jest prints its closing block once, at the end.
+    const lines = summaryLines([sample, "", green].join("\n"));
+    expect(lines).toContain("**Tests:** 1400 passed, 1400 total");
+    expect(lines).toContain("**Suites:** 106 passed, 106 total");
+    expect(lines.join("\n")).not.toContain("101 total");
+  });
+
+  it("keeps the spec that failed when a sample rides along in a red run, and says what it dropped", () => {
+    const text = summaryLines([sample, "", red].join("\n")).join("\n");
+    expect(text).toContain("- `tests/unit/failing-case-lines.spec.ts`");
+    expect(text).not.toContain("source-pin-admin-sellers");
+    // The counts say one suite failed and the log named two. The page says the extra name is not a
+    // spec here rather than listing fewer specs than the count it printed a line above.
+    expect(text).toContain("1 more failing suite in the counts above");
+  });
+
+  it("says nothing about dropped names when every name in the log is a spec here", () => {
+    expect(summaryLines(red).join("\n")).not.toContain("more failing suite");
   });
 
   it("prints a category it does not interpret exactly as the run printed it", () => {
