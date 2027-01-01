@@ -133,12 +133,15 @@ character for character. Copy the line above; do not retype it.
   checks are already green, so a cut lands by updating `refs/heads/master` to the head. What survives
   of the push route is the run: `ci.yml` still runs on `master` and on `merge/**`, and the push run on
   the new master head is the record after a landing.
-- The message of the commit that lands carries the verdict lines, not only the thread. Append one
-  `Reviewed-by: <name>, patch-id <full id>` trailer per lane, copied verbatim from the comment it was
-  posted in, in the order the lanes posted them, and report those comment ids. It is a message-only
-  amend, so the patch-id does not move and the lines still hold, but the head's sha does: amend before
-  the final read, push, and read the checks on the sha actually being merged. `docs/commit-identity.md`
-  step 6 has the reasoning.
+- The message of the commit that lands carries his name and the pull request's number in its subject,
+  and nothing else. The signatures are comments on the pull, and `pr-verdict.yml` reads the body and
+  the comments in one pass and refuses a line that does not resolve to the diff, so the gate is the
+  record of what was signed. There is no amend for trailers: it moves the head, the runs on the
+  pre-amend sha are not the merged sha's, so it costs a whole check cycle for a copy of a line the gate
+  already gates on. The rule that amend was there for still holds, and it is why a moved head is not
+  automatically a lost signature: a verdict line names the diff and not the head, so a message-only
+  amend would not void one - the landing simply does not use one. `docs/commit-identity.md` step 6 has
+  the reasoning.
 - A replay keeps the reviewer's patch-id only if no landing since has edited a file the cut edits.
   The id is hashed over the diff with its hunk context, so a landing in the same file moves it and the
   verdict has to be re-signed. `git log --oneline <old base>..<new base> -- <the cut's files>` answers

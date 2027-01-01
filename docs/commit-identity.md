@@ -206,25 +206,23 @@ Until 2026-12-09 the protocol cut a merge commit and pushed that instead, becaus
 the only way to get the landing commit tested as itself. It put every change on `master` twice.
 Pushing the branch head to `merge/pr-<number>` gets it the same run without rebuilding it.
 
-6. Carry the verdict lines into the message of the commit that lands. The head is the commit `master`
-   keeps, so its message is the whole of the audit trail after the pull request stops being read, and
-   a message with no verdict line reads months later as a commit nobody signed. Twelve landings on
-   2027-01-01 were in that state at once - every one of them signed in its thread, none carrying a
-   line - because no step here said the message was where the lines have to end up.
+6. The message of the commit that lands carries Zeyad's name and the pull request's number in its
+   subject, and nothing else. The signatures are comments on the pull request, and `pr-verdict.yml`
+   reads them there: it takes the body and the comments in one read and refuses a line that does not
+   resolve to the diff, so the gate is the record of what was signed. That is where a reader months
+   later should be pointed, not at a copy of the line inside the commit.
 
-   Append one trailer per lane, `Reviewed-by: <name>, patch-id <full id>`, copied verbatim from the
-   comment the lane posted it in, in the order the lanes posted them, and report the comment ids so a
-   reader can reach the lane's own words rather than a summary of them. The id is the one recomputed
-   at the ref being merged, against the base that will be master; a trailer naming an id that no
-   longer resolves to this diff is worse than no trailer, because it claims a signature over
-   something else.
+   Until 2027-01-01 this step also amended the head to append a `Reviewed-by:` trailer per lane. The
+   amend moves the head, the check runs on the pre-amend sha are not the merged sha's, so every
+   landing paid a whole extra check cycle for a copy of a signature the verdict line already gates
+   on - which is the cost Zeyad's December complaint about landings reaching the repo an hour apart
+   was about. The amend is not part of the landing now.
 
-   This is a message-only amend, so the patch-id does not move and every `Reviewed-by:` line naming
-   the id still holds - which is the reason the lines name an id rather than a head. The head's sha
-   does move, so do the amend before the read in step 4, push the amended head, and read the check
-   runs on the sha that is actually being merged. The runs on the pre-amend sha are the wrong sha's
-   and are not carried over; the extra cycle this costs is the price of the trailer, and it is
-   cheaper than a history where the signature lives only in a thread nobody re-reads.
+   The signature binds the diff rather than the head, which is why the trailer was never what made a
+   landing safe: a verdict line names the patch-id recomputed against the base that will be master,
+   so a head moved by a replay with the id unchanged needs no re-sign, and a moved id always does.
+   That rule is in step 1, and with the trailer gone it is the whole mechanism rather than half of
+   one.
 
 
 ### When a replay moves the patch-id
