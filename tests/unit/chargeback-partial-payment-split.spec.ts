@@ -15,6 +15,7 @@
 // These drive the real writer with a stateful fake database, so what they assert is the rows
 // it wrote rather than the shape of a plan.
 jest.mock("@packages/libs/prisma", () => {
+  const { ledgerRefusalsDouble } = require("../helpers/ledger-refusals-double");
   const state: any = {
     orders: new Map(),
     disputes: new Map(),
@@ -136,23 +137,7 @@ if (set?.orderId !== undefined && typeof set.orderId?.$oid !== "string") {
         return data;
       },
     },
-    ledger_refusals: {
-      create: async ({ data }: any) => {
-        const duplicate = state.refusals.some(
-          (row: any) =>
-            row.orderId === data.orderId &&
-            row.movementKey === data.movementKey &&
-            row.reason === data.reason,
-        );
-        if (duplicate) {
-          const error: any = new Error("duplicate key");
-          error.code = "P2002";
-          throw error;
-        }
-        state.refusals.push({ ...data });
-        return data;
-      },
-    },
+    ledger_refusals: ledgerRefusalsDouble(() => state.refusals),
   };
   (globalThis as any).__split = state;
   return { __esModule: true, default: api };

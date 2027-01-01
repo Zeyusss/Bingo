@@ -123,21 +123,11 @@ if (set?.orderId !== undefined && typeof set.orderId?.$oid !== "string") {
       findFirst: async ({ where }: any) =>
         mockDb.ledger.find((row) => row.idempotencyKey === where.idempotencyKey) ?? null,
     },
-    ledger_refusals: {
-      create: async ({ data }: any) => {
-        const key = `${data.orderId}:${data.movementKey}:${data.reason}`;
-        if (mockDb.keys.has(`refusal:${key}`)) {
-          throw Object.assign(new Error("duplicate key"), { code: "P2002" });
-        }
-        mockDb.keys.add(`refusal:${key}`);
-        mockDb.refusals.push(data);
-        return data;
-      },
-      findMany: async () => mockDb.refusals,
-    },
+    ledger_refusals: mockLedgerRefusalsDouble(() => mockDb.refusals),
   },
 }));
 
+import { ledgerRefusalsDouble as mockLedgerRefusalsDouble } from "../helpers/ledger-refusals-double";
 import { syncSellerLedgerForOrder } from "../../apps/order-service/src/utils/seller-ledger-write";
 import { walletBalanceOf } from "@packages/utils/seller-ledger";
 

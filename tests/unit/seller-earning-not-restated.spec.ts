@@ -10,6 +10,7 @@
 // no trust facts at all. That is the common path - every webhook and every sweep touches orders that
 // earned days ago - and it is why the entry is built twice rather than once.
 jest.mock("@packages/libs/prisma", () => {
+  const { ledgerRefusalsDouble } = require("../helpers/ledger-refusals-double");
   const state: any = { rows: [] as any[], order: null as any, refusals: [] as any[] };
   const api = {
     orders: { findUnique: async () => state.order, findMany: async () => [] },
@@ -35,12 +36,7 @@ jest.mock("@packages/libs/prisma", () => {
     },
     // A write the writer refuses lands here rather than throwing, so a case that trips a refusal
     // reads the reason instead of a TypeError.
-    ledger_refusals: {
-      create: async ({ data }: any) => {
-        state.refusals.push(data);
-        return data;
-      },
-    },
+    ledger_refusals: ledgerRefusalsDouble(() => state.refusals),
     ledger_entries: {
       findFirst: async ({ where }: any) =>
         state.rows.find((row: any) => row.idempotencyKey === where?.idempotencyKey) ?? null,

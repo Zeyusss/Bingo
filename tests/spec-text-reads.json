@@ -304,6 +304,7 @@
     "tests/unit/absent-field-read-is-one-read.spec.ts"
   ],
   "apps/order-service/src/utils/seller-ledger-write.ts": [
+    "tests/unit/ledger-refusal-write-cannot-abort.spec.ts",
     "tests/unit/seller-ledger-direction.spec.ts"
   ],
   "apps/product-service/src/controllers/abandoned-cart.ts": [
@@ -568,6 +569,7 @@
   "prisma/schema.prisma": [
     "tests/helpers/prisma-double.ts",
     "tests/unit/case-sweep-index-shape.spec.ts",
+    "tests/unit/ledger-refusal-write-cannot-abort.spec.ts",
     "tests/unit/message-unique-read-shape.spec.ts",
     "tests/unit/objectid-id-column-acceptance.spec.ts",
     "tests/unit/open-case-duplicate-close.spec.ts",

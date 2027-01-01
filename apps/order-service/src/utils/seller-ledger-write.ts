@@ -364,14 +364,32 @@ const recordRefusal = async (
   refusal: LedgerRefusal,
   client: any = prisma,
 ): Promise<LedgerRefusal> => {
-  try {
-    await client.ledger_refusals.create({ data: { ...refusal, at: new Date() } });
-  } catch (error: any) {
-    // Already recorded: the movement is still refused, and the caller still reports
-    // it. Only the second row is what the key prevents.
-    if (!isDuplicateKey(error)) throw error;
-    logSwallowedDuplicate("ledger_refusals.create", refusal.movementKey, null, error);
-  }
+  // An upsert, not a create, and the difference is a whole transaction.
+  //
+  // This used to create and catch the duplicate. Inside a MongoDB transaction catching is not
+  // enough: the server aborts on the duplicate key regardless, so the client's catch keeps the
+  // process alive and the caller's NEXT statement fails with P2028 "Transaction ... has been
+  // aborted". Measured on 2027-01-01 on an order whose dispute arm writes one refusal per dispute
+  // row it reads: the second event re-planned a key that was already committed, duplicated it here,
+  // and the opening's transaction died on the read that followed - so the order was never stamped
+  // `disputed` and a payment the bank had clawed back could still have been shipped.
+  //
+  // An upsert on the row's own unique key matches the existing row instead of inserting, so there
+  // is no duplicate-key error left to abort anything, and the row that exists keeps what it says.
+  // A read-first would not close this: the window between a read and an insert is the one this
+  // file already documents over the earning credit.
+  const identity = {
+    orderId: refusal.orderId,
+    movementKey: refusal.movementKey,
+    reason: refusal.reason,
+  };
+  await client.ledger_refusals.upsert({
+    where: { orderId_movementKey_reason: identity },
+    create: { ...refusal, at: new Date() },
+    // Nothing to change: the first row for this identity is the record, and a later call is the
+    // same fact written twice.
+    update: {},
+  });
   return refusal;
 };
 

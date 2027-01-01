@@ -24,6 +24,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => {
   return { createLogger: () => logger };
 });
 jest.mock("@packages/libs/prisma", () => {
+  const { ledgerRefusalsDouble } = require("../helpers/ledger-refusals-double");
   const state: any = {
     order: null,
     dashboardOrders: [],
@@ -146,25 +147,7 @@ if (set?.orderId !== undefined && typeof set.orderId?.$oid !== "string") {
         return data;
       },
     },
-    ledger_refusals: {
-      // The unique index the service asserts at boot: (orderId, movementKey, reason). A fake
-      // that appended every create could not show the redelivery case this file asserts.
-      create: async ({ data }: any) => {
-        const duplicate = state.refusals.some(
-          (row: any) =>
-            row.orderId === data.orderId &&
-            row.movementKey === data.movementKey &&
-            row.reason === data.reason,
-        );
-        if (duplicate) {
-          const error: any = new Error("duplicate key");
-          error.code = "P2002";
-          throw error;
-        }
-        state.refusals.push({ ...data });
-        return data;
-      },
-    },
+    ledger_refusals: ledgerRefusalsDouble(() => state.refusals),
   };
   (globalThis as any).__ds = state;
   return { __esModule: true, default: api };

@@ -53,6 +53,7 @@ jest.mock("@packages/libs/logs/structured-logger", () => {
 });
 
 jest.mock("@packages/libs/prisma", () => {
+  const { ledgerRefusalsDouble } = require("../helpers/ledger-refusals-double");
   // The order's log, as a real table behaves for this writer: a row is claimable once, so
   // findFirst answers only after a create has stored it. A double that answered a fixed
   // count would make every case green whatever the append did.
@@ -106,7 +107,7 @@ jest.mock("@packages/libs/prisma", () => {
       findMany: jest.fn(async () => []),
       findFirst: jest.fn(),
     },
-    ledger_refusals: { create: jest.fn() },
+    ledger_refusals: ledgerRefusalsDouble(),
     // The dispute record the ledger writer reads to plan a chargeback per dispute
     // (rows 1434, 1437). Empty is the honest answer for every case in this file: the
     // hand-settle cases are cash payouts with no chargeback on the order at all, and the
