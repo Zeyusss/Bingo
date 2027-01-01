@@ -1,7 +1,7 @@
 // The columns below, checked for rows that are not an ObjectId - the ones where a typed read misses
 // a row and answers cleanly while doing it.
 //
-// Seventeen of the schema's 162 `@db.ObjectId` columns, chosen rather than derived. The failure the
+// Seventeen of the schema's 164 `@db.ObjectId` columns, chosen rather than derived. The failure the
 // set is for: a read filters on the column, so a value of the wrong type makes that read match
 // nothing and answer as if the row were absent - a refusal that reads empty instead of refusing, a
 // duplicate check that admits the duplicate, a list that comes back short.

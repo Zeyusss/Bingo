@@ -1,4 +1,3 @@
-import React from "react";
 import { ShippingZonesCard } from "./ShippingZonesCard";
 
 // Delivery pricing lives on its own page because it is a table an admin comes to change, not a

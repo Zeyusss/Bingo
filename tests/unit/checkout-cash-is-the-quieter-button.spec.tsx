@@ -65,7 +65,9 @@ const sessionBody = {
   },
 };
 
-const classesOf = (label: string) => {
+// The cash button prints the amount it collects, so it is found by what it says rather than by an
+// exact string: the treatment and the shape are what these cases are about.
+const classesOf = (label: string | RegExp) => {
   const node = screen.getByRole("button", { name: label });
   return node.className;
 };
@@ -87,9 +89,9 @@ afterEach(cleanup);
 
 it("gives the cash button the site's secondary treatment, not the primary fill", async () => {
   render(<CheckoutPage />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Pay cash on delivery" })).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole("button", { name: /cash on delivery/i })).toBeTruthy());
 
-  const cash = classesOf("Pay cash on delivery");
+  const cash = classesOf(/cash on delivery/i);
   // The mutation that decides this case: put the old string back and these three fail.
   expect(cash).toContain("bg-gray-100");
   expect(cash).toContain("border-gray-300");
@@ -111,11 +113,11 @@ it("keeps the primary fill on the card button, so the pair cannot both go quiet"
 
 it("keeps the secondary shape while the cash order is being placed", async () => {
   render(<CheckoutPage />);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Pay cash on delivery" })).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole("button", { name: /cash on delivery/i })).toBeTruthy());
 
   // The disabled state drops the contrast rather than turning blue: a blue-400 disabled button is
   // still the loudest thing on the page.
-  const cash = classesOf("Pay cash on delivery");
+  const cash = classesOf(/cash on delivery/i);
   expect(cash).toContain("border");
   expect(cash).not.toMatch(/bg-blue/);
 });

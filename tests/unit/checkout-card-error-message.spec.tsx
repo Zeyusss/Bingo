@@ -137,7 +137,7 @@ it("does not offer cash on delivery on a checkout the server closed", async () =
       screen.getByText("This checkout has closed. Please start again from your cart."),
     ).toBeTruthy(),
   );
-  expect(screen.queryByText("Pay cash on delivery")).toBeNull();
+  expect(screen.queryByRole("button", { name: /cash on delivery/i })).toBeNull();
 });
 
 // Any other refusal leaves the session alive, and cash is still a real option.
@@ -152,7 +152,7 @@ it("keeps cash on delivery when the refusal is not about the checkout closing", 
   render(<CheckoutPage />);
 
   await waitFor(() =>
-    expect(screen.getByText("Pay cash on delivery")).toBeTruthy(),
+    expect(screen.getByRole("button", { name: /cash on delivery/i })).toBeTruthy(),
   );
 });
 
@@ -178,7 +178,7 @@ it("says the checkout has closed, not that the payment failed, when the session 
   );
   expect(screen.queryByText("Payment Failed")).toBeNull();
   // Cash on delivery cannot work on a session that does not exist either.
-  expect(screen.queryByText("Pay cash on delivery")).toBeNull();
+  expect(screen.queryByRole("button", { name: /cash on delivery/i })).toBeNull();
 });
 
 // The screen is guarded on the state being non-empty, so a refusal that carries
@@ -199,7 +199,7 @@ it("still says the checkout has closed when the refusal carried the code and no 
     expect(screen.getByText(/no longer open, so nothing has been charged/)).toBeTruthy(),
   );
   expect(screen.queryByText("Payment Failed")).toBeNull();
-  expect(screen.queryByText("Pay cash on delivery")).toBeNull();
+  expect(screen.queryByRole("button", { name: /cash on delivery/i })).toBeNull();
 });
 
 // The retry is only offered for a hold that could not be extended. If the session
@@ -289,7 +289,7 @@ it("offers a retry when the checkout could not be held", async () => {
   const retry = await screen.findByRole("button", { name: "Try again" });
   // The session is alive and nothing was charged, so cash on delivery is still a
   // real option next to the retry.
-  expect(screen.getByText("Pay cash on delivery")).toBeTruthy();
+  expect(screen.getByRole("button", { name: /cash on delivery/i })).toBeTruthy();
 
   postMock.mockResolvedValue({ data: { clientSecret: "secret_1" } });
   fireEvent.click(retry);

@@ -133,7 +133,11 @@ it("mounts the write limiter after authorization on every real write registratio
   // The 43rd is the payout destination hold's write: shortening that hold is what makes a takeover
   // pay out before the seller notices, so it carries the same fresh session, CSRF, recent factor and
   // limiter as the other money settings.
-  expect(writes.length).toBe(43);
+  // The 44th to 46th are delivery pricing: setting a zone's price, seeding the zone table, and an
+  // admin's own figure for one directed pair. Each one moves a number a buyer is charged, so each
+  // carries the same chain - and the price write is the one that can take money from a buyer who is
+  // looking at a stale total.
+  expect(writes.length).toBe(46);
   for (const route of writes) {
     expect(route).toContain("adminWriteLimiter");
     const roleAt = Math.max(route.indexOf("isAdmin,"), route.indexOf("hasUserAccount,"));

@@ -201,7 +201,7 @@ describe("a session that expired with an order nobody paid for", () => {
 
     render(<CheckoutPage />);
 
-    const cod = await screen.findByRole("button", { name: "Pay cash on delivery" });
+    const cod = await screen.findByRole("button", { name: /cash on delivery/i });
     postMock.mockRejectedValueOnce({ response: { status: 409, data: orderExists } });
     fireEvent.click(cod);
 

@@ -213,6 +213,12 @@ const runDetail = async (role: "user" | "seller" | "admin", user = { id: BUYER_I
 };
 
 const BUYER_KEYS = [
+  // The delivery charge as it was copied onto the order at checkout, in piasters. Every audience
+  // reads it: the buyer's cash-on-delivery line prints it, the seller's order row prints it marked
+  // as collected for delivery rather than earned, and the admin's detail reads it beside the total.
+  // It is a column on the order and never a join - a zone's price an admin edits tomorrow must not
+  // re-price an order placed today.
+  "shippingFeeMinor",
   // Row 1357: the code string the order itself holds. It was the admin's alone (row 1355) until
   // the buyer's page needed a coupon fact that is true of the sale - the code row's terms are the
   // code's terms today, which stops being the sale's once a seller edits them.
