@@ -141,12 +141,22 @@ export const trustThresholdsOf = (stored: {
     : TRUST_RELEASE_BUFFER_DAYS,
 });
 
-/** The case rate in basis points. No delivered orders is a rate of zero, and the count criterion
- * refuses the rung on its own. */
-export const caseRateBpsOf = (deliveredOrders: number, casesInWindow: number): number => {
-  if (!Number.isFinite(deliveredOrders) || deliveredOrders <= 0) return 0;
+/**
+ * The case rate in basis points: cases opened in the window over the orders DELIVERED in that window.
+ *
+ * The denominator is the window's count and not the shop's whole record, and the parameter says so in
+ * its name because the two numbers are the same in every fixture with a young history - which is how
+ * the fold from one to the other stayed green through a whole review. Over the whole record a shop
+ * with one case this quarter and four hundred deliveries reads twenty-five basis points; over the
+ * window it reads five thousand, and only the second is a statement about how it is trading.
+ *
+ * No orders delivered in the window is a rate of zero, and the count criterion refuses the rung on its
+ * own - so a shop too new to have a denominator is not scored by a rate over nothing.
+ */
+export const caseRateBpsOf = (deliveredInWindow: number, casesInWindow: number): number => {
+  if (!Number.isFinite(deliveredInWindow) || deliveredInWindow <= 0) return 0;
   const cases = Number.isFinite(casesInWindow) ? Math.max(0, casesInWindow) : 0;
-  return Math.round((cases / deliveredOrders) * 10_000);
+  return Math.round((cases / deliveredInWindow) * 10_000);
 };
 
 /**
