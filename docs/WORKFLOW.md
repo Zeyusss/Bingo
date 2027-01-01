@@ -150,13 +150,15 @@ rather than read off it:
   compared; a `base` is refused by the base/range rule when it is the only field, and by the short-sha
   rule when it rides with a head.
   Below seven characters a sha is not a field at all, so the refusal is not about length: the line does
-  not parse. What that looks like depends on the rest of the body. Alone, it answers "a verdict line
-  starts with the label and carries nothing this gate can read". Beside a line that did parse, it
-  answers "fewer signatures than this cut requires" and lists yours under "these line(s) start with the
-  review label and did not become fields" - the parse sentence does not appear there, so a lane looking
-  for its own line should look for that list rather than for a message about length. The boundary a lane
-  meets first is therefore seven, not forty - driven at all three: six characters alone, six beside a
-  line that parsed, and seven.
+  not parse. Alone, it answers "a verdict line starts with the label and carries nothing this gate can
+  read". The boundary a lane meets first is therefore seven, not forty - driven at all three: six
+  characters alone, six beside a line that parsed, and seven.
+- A line that starts with the label and does not become fields is answered by its parse, whichever the
+  count. The answer names the line, the separator it used, and the lanes that did parse. On a run short
+  of signatures it is the refusal that speaks, so "fewer signatures than this cut requires" is not
+  printed beside it: the count is short because the line did not parse, and a lane told the count goes
+  looking for a reviewer that already signed. On a run whose count is met it is a note on stderr and the
+  run passes, because a signature that names nothing simply does not count. Driven at both counts.
 - `head <sha>` on its own is admitted when it names the head being merged, and it needs no base. A
   commit outside this pull named alone fails ("the verdict names neither the head nor its tree, and no
   range whose content matches"), and an older commit of the cut named alone stops the run ("a verdict

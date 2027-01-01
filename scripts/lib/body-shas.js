@@ -60,7 +60,14 @@ const SHA_TOKEN = /\b[0-9a-f]{7,40}\b/g;
  * line cannot be a signature to one reader and invisible to another. It was three rules in three
  * places, and each of the last three refusals on this pull was a site that had not been converted.
  */
-const REVIEW_LINE = /^\s*(reviewed-by|refused-by)\s*:\s*(.*)$/i;
+// A carriage return at the end of a line is not something the old pattern could cross: `.` does not
+// match a line terminator in JavaScript, and `$` does not match before one, so a line that arrived with
+// CRLF endings did not match at all - not counted, not compared, and not even refused as unparseable.
+// Three comments across two pulls were written that way by a browser edit box, which writes a CR where
+// the comment tool writes none, and each one's signature was invisible to every reader that calls this
+// pattern (row 4533). The tail is captured with `[\s\S]` so a CR inside the line's own text cannot make
+// the pattern fail, and `\s*$` eats the CR itself; the split in each reader stays the narrow one it was.
+const REVIEW_LINE = /^\s*(reviewed-by|refused-by)\s*:\s*([\s\S]*?)\s*$/i;
 
 /** Columns of indentation, a tab advancing to the next multiple of four. */
 const indentColumns = (line) => {

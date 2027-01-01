@@ -1533,6 +1533,20 @@ if (matching.length === 0 && selfSigned.length > 0) {
   );
 }
 
+// A line that starts with the label and did not become fields is not silence, and it is not a count
+// either: "fewer signatures than this cut requires" was printed over a body whose second signature was
+// sitting in it, unreadable, and the lane spent a cycle looking for a reviewer instead of a typo. The
+// fault the gate can name is the one it should name (row 4346). A carriage return at the end of a
+// comment line was the case that cost three cycles on 1 January; the split above now reads it, and
+// anything else that fails to parse still lands here.
+if (unreadable.length > 0 && matching.length > 0 && matching.length < requiredSignatures) {
+  fail(
+    "a verdict line did not parse, so this cut is short of the signatures it requires",
+    unreadableSentence().replace(/^\n/, "") +
+      `\nThis cut was checked with --require-signatures ${requiredSignatures} and ${matching.length} line(s) parsed as distinct reviewer(s): ${matching.map((v) => v.reviewer).join(", ")}. The line above did not, so it is not counted - and it is the line to fix, not a missing reviewer.`
+  );
+}
+
 if (matching.length > 0 && matching.length < requiredSignatures) {
   fail(
     "fewer signatures than this cut requires",

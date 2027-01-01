@@ -147,7 +147,7 @@ character for character. Copy the line above; do not retype it.
   the reasoning.
 
   This paragraph and the merge instruction above it used to disagree. That one said a moved head
-  invalidates the line and it has to be re-issued at the new head, thirteen lines away from this one,
+  invalidates the line and it has to be re-issued at the new head, in the landing list above,
   and a hand reading it while deciding whether a move means a re-sign had to pick. The expensive
   reading won: one pull this afternoon moved its head five times after the first cut - one re-cut
   answering a refusal, two message amends, and two pure re-parents. The line survives a re-parent,

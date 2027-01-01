@@ -329,19 +329,24 @@ try {
   );
 
   // The middle shape, which is the one a second lane actually meets: a short sha BESIDE a line that
-  // parsed answers the count refusal and lists the line under "did not become fields", and the parse
-  // sentence the document quotes is absent. The negative assertion is the load-bearing one - without it
-  // this check passes on either shape and is not about the middle at all.
+  // parsed, with the count not met. Row 4357 recorded what this path did - the count refusal spoke and
+  // the parse sentence was absent - and it closed on #3118 the morning it was filed, as a measurement
+  // of the path and not a decision that the parse sentence belonged hidden there. This cut changes that
+  // behaviour deliberately: the count is short BECAUSE the line did not parse, so the count is the
+  // neighbouring fault, and a lane told "fewer signatures" goes looking for a reviewer that already
+  // signed. The negative assertion is the load-bearing one - without it this check passes on either
+  // shape and is not about the middle at all - and it now runs against the count sentence, which is the
+  // assertion this check carried before the change.
   const shortHeadBesideAParsedLine = run({
     body: `Reviewed-by: reviewer-b, head ${HEAD}\nReviewed-by: reviewer-a, head ${HEAD.slice(0, 6)}\n`,
     requireSignatures: 2,
   });
   check(
-    "a short sha beside a line that parsed is named in the count refusal, not by the parse sentence",
+    "a short sha beside a line that parsed is refused for its parse, not for the count",
     shortHeadBesideAParsedLine.status === 1 &&
-      /fewer signatures than this cut requires/.test(shortHeadBesideAParsedLine.output) &&
+      /did not parse/.test(shortHeadBesideAParsedLine.output) &&
       /did not become fields/.test(shortHeadBesideAParsedLine.output) &&
-      !/carries nothing this gate can read/.test(shortHeadBesideAParsedLine.output),
+      !/fewer signatures than this cut requires/.test(shortHeadBesideAParsedLine.output),
     `exit ${shortHeadBesideAParsedLine.status}: ${shortHeadBesideAParsedLine.output.trim().slice(0, 300)}`,
   );
 

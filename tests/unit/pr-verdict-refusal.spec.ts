@@ -1003,7 +1003,7 @@ describe("the verdict gate and the separator a lane writes", () => {
     );
 
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain("fewer signatures than this cut requires");
+    expect(result.stderr).toContain("did not parse");
     expect(result.stderr).toContain("did not become fields");
     expect(result.stderr).toContain('the fields are separated by ";"');
     expect(result.stderr).toContain("A review line separates its fields with a comma or a space.");
@@ -1401,5 +1401,62 @@ describe("a commit the checkout does not have", () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toContain("The identity rule did not run");
     expect(result.stdout).toContain("1 of this pull's commit(s)");
+  });
+});
+
+// A verdict line written with CRLF endings never parsed, and the failure it produced named a short
+// count rather than the line. That is the mechanism behind three lost cycles on 1 January: the edit box
+// writes carriage returns and the comment tool does not, so editing a comment in place to fix a stale
+// sha destroyed the signature it was fixing, and the gate reported it as a missing signature.
+describe("a verdict line that arrives with carriage returns", () => {
+  it("reads the line rather than counting nothing", () => {
+    const { dir, head } = repo();
+    const body = `Reviewed-by: independent-reviewer, head ${head}\n`.replace(/\n/g, "\r\n");
+    const result = runGate(dir, body, ["--require-signatures", "1"]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("independent-reviewer reviewed");
+  });
+
+  it("accepts a comment whose every line ends CRLF, which is what a browser edit box writes", () => {
+    // The end-to-end shape: the comment has to be accepted before the gate can read it, and the
+    // selection that accepts it uses the same one definition of a review line. A CRLF comment was
+    // dropped there, so its signature was not counted, not compared and not refused - it was absent.
+    const { dir, patchId } = repo();
+    const comments = path.join(dir, "comments.json");
+    const body =
+      [`Reviewed-by: first lane, patch-id ${patchId}`, `Reviewed-by: second lane, patch-id ${patchId}`].join("\r\n") + "\r\n";
+    fs.writeFileSync(
+      comments,
+      JSON.stringify([{ author: { login: "independent-reviewer" }, authorAssociation: "MEMBER", body }]),
+    );
+    const result = runGate(dir, "nothing in the body\n", ["--require-signatures", "2", "--comments-file", comments]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("2 distinct reviewer(s) signed");
+  });
+
+  it("counts two lanes in a comment whose every line ends CRLF", () => {
+    const { dir, patchId } = repo();
+    // The two lines a real comment carries: one per lane, both with a CR at the end.
+    const body = [`Reviewed-by: first lane, patch-id ${patchId}`, `Reviewed-by: second lane, patch-id ${patchId}`]
+      .join("\r\n")
+      .concat("\r\n");
+    const result = runGate(dir, body, ["--require-signatures", "2"]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("2 distinct reviewer(s) signed");
+  });
+});
+
+// The gate printed "fewer signatures than this cut requires" over a body whose second line was there
+// and unreadable, and the lane went looking for a reviewer that had already signed. A gate that knows
+// enough to name the real fault must not name a neighbouring one.
+describe("a signature line that did not parse", () => {
+  it("names the line rather than a short count", () => {
+    const { dir, head } = repo();
+    const body = `Reviewed-by: first lane, head ${head}\nReviewed-by: second lane, head\n`;
+    const result = runGate(dir, body, ["--require-signatures", "2"]);
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("did not parse");
+    expect(result.stderr).toContain("second lane");
+    expect(result.stderr).not.toContain("fewer signatures than this cut requires");
   });
 });

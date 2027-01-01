@@ -635,3 +635,18 @@ describe("the wiring, driven the way the command line drives it", () => {
     expect(String(result.stderr)).toContain("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
   });
 });
+
+// A comment written by a browser edit box carries a CR at every line ending. In JavaScript `.` does not
+// match a line terminator and `$` does not match before one, so with the old pattern the line did not
+// read as a review line at all: this filter dropped the whole comment as prose and its shas were never
+// checked. Three comments across two pulls were written that way (row 4533).
+describe("a comment written with CRLF endings", () => {
+  it("is not dropped as prose, so its shas are checked", () => {
+    const body = "Reviewed-by: a lane, head deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\r\n";
+    const accepted = acceptedComments([
+      { author: { login: "a-lane" }, authorAssociation: "MEMBER", body },
+    ]);
+    expect(accepted).not.toBeNull();
+    expect(reviewComments(accepted!.accepted)).toHaveLength(1);
+  });
+});
