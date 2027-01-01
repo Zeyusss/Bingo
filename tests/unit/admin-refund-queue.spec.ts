@@ -841,6 +841,47 @@ describe("getRefundsNeedingAttention", () => {
     expect(inArms[0].id.in).toEqual([]);
   });
 
+  it("says why it lists a row whose PAYMENT drifted, and takes the settle control off it", async () => {
+    // The row this cut is about. The drift is the payment's, so `payment_drifts` holds it once and
+    // the order that shows it carries no `refundUnattributedAt` of its own - asking that column
+    // answered false and the row appeared in the queue with nothing on it saying why. A person was
+    // handed a row they had no reason to act on.
+    const representative = {
+      id: "order-representative",
+      paymentIntentId: "pi-drifted",
+      openCaseId: "case-drifted",
+      orderNumber: "ORD-9001",
+      isDeleted: false,
+      status: "Cancelled",
+      refundStatus: "manual",
+      refundOwedMinor: 30_00,
+      // The column the old reading used, and it is empty: the drift was never stamped on an order.
+      refundUnattributedAt: null,
+    };
+    // `Once` twice, not `mockResolvedValue`: the file's `beforeEach` clears mocks and does not reset
+    // them, so an implementation set here would answer the next case's reads too - the same leak this
+    // lane fixed in another spec today, and the reason these two are queued rather than installed.
+    db.payment_drifts.findMany.mockResolvedValueOnce([{ paymentIntentId: "pi-drifted" }]);
+    db.payment_drifts.findMany.mockResolvedValueOnce([{ paymentIntentId: "pi-drifted" }]);
+    db.orders.findMany.mockResolvedValueOnce([representative]);
+    db.orders.findMany.mockResolvedValueOnce([representative]);
+    db.orders.count.mockResolvedValueOnce(1);
+
+    const res = await call();
+    const rows = body(res).orders;
+    expect(rows).toHaveLength(1);
+    const row = rows[0];
+
+    // It says why it is here, from the selection rather than from a column that is empty on it.
+    expect(row.needsProviderCheck).toBe(true);
+    expect(String(row.providerCheckNote ?? "").length).toBeGreaterThan(0);
+    // And the control that sends money is not offered: nobody may send money before the provider has
+    // been read, which is the rule this queue already applies to a stamped row. This is the money
+    // path, not the copy - the same consequence the stamped arm has, on the row that used to be
+    // listed without it.
+    expect(row.canSettle).toBe(false);
+  });
+
   it("adds no exclusion when no case has refused a refund", async () => {
     db.order_cases.findMany.mockResolvedValue([]);
     db.orders.findMany.mockResolvedValue([]);

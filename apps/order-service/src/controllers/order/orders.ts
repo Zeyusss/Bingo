@@ -8565,6 +8565,12 @@ export const getRefundsNeedingAttention = async (
         }, new Map<string, string>())
         .values(),
     ];
+    // The rows the drift arm below lists on their PAYMENT's drift rather than on their own stamp.
+    // A payment-level drift is one fact about the payment, and the row that shows it is one order of
+    // it - an order whose own `refundUnattributedAt` is null, because the stamp was never written on
+    // an order. So the payload cannot ask that column and get the right answer: the row is here
+    // because of how it was selected, and the reason has to travel with the selection.
+    const driftedPaymentRepresentative = new Set(driftedPaymentRepresentativeOrderIds);
     // The cases a drifted payment's row can record a figure on, wherever on the payment they sit.
     // The row is built from the representative order and the case does not have to be that
     // order's: the clear route derives its order from the case and asks the drift of the payment,
@@ -8963,9 +8969,15 @@ export const getRefundsNeedingAttention = async (
         // record cannot place (the drift stamp); the provider answered and refused; and the
         // provider could not be read at all. Only the first was ever read here, so a refused or
         // unread row reached the person who sends the money with no warning on it.
-        const driftUnattributed = Boolean(
-          (order as { refundUnattributedAt?: unknown }).refundUnattributedAt,
-        );
+        //
+        // The second half is the selection: an order the drift arm listed because its payment
+        // drifted carries no stamp of its own, so asking the column alone answered false and the row
+        // said nothing about why it was in the queue - a person was handed a row with no reason on
+        // it. The reason is the payment's and it is already known here, which is why it is carried
+        // rather than re-derived: a third reading of the column would be a third thing to disagree.
+        const driftUnattributed =
+          driftedPaymentRepresentative.has(order.id) ||
+          Boolean((order as { refundUnattributedAt?: unknown }).refundUnattributedAt);
         // The stamp, read raw and deliberately not through `providerRefusedRefund`: this is the
         // admin queue's "nobody may send money before the provider has been read" flag, and at an
         // operator surface the safe direction is to show the warning and cost a look, not to hide
