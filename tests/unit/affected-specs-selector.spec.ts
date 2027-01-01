@@ -29,6 +29,7 @@ type Selection = {
   specCount: number;
   specFiles: string[];
   sources: string[];
+  readerSources: string[];
 };
 const { selectAffectedSpecs, report, IS_SPEC } = require("../../scripts/select-affected-specs") as {
   selectAffectedSpecs: (options: { root?: string; changed: string[]; maxHops?: number }) => Selection;
@@ -228,6 +229,23 @@ describe("the edges the import graph cannot carry", () => {
       console.log = write;
     }
     expect(lines.join("\n")).toMatch(/responds to this diff: [1-9]\d* \(changed \d+, dependency \d+, text [1-9]\d*;/);
+  });
+
+  it("selects the specs that import a helper which reads the changed file", () => {
+    // The hop the graph did not have. `tests/helpers/prisma-double.ts` reads `prisma/schema.prisma`,
+    // and its importers see a schema change through it: they were selected when the helper itself
+    // changed - the case above - and selected by nothing when the schema changed, which is a spec
+    // that reads the schema at one remove and no edge that says so. Measured before the fix: eight
+    // of the helper's twenty-six importers were missing from a schema change, this one among them.
+    const selection = selectAffectedSpecs({ changed: ["prisma/schema.prisma"] });
+    const throughHelper = selection.specs.find((spec) => spec.file === "tests/unit/guarded-write-counts.spec.ts");
+    expect(throughHelper?.reasons).toEqual(["closure(1)"]);
+    // The helper is walked as a changed file, and the tool names it, so a set that grew by eight
+    // has a line saying why rather than a number nobody can account for.
+    expect(selection.readerSources).toEqual(["tests/helpers/prisma-double.ts"]);
+    // And the spec that names the schema itself is still reached the way it was, by the map.
+    const direct = selection.specs.find((spec) => spec.file === "tests/unit/prisma-double-schema-fields.spec.ts");
+    expect(direct?.reasons).toContain("text(prisma/schema.prisma)");
   });
 
   it("selects the specs that import a changed helper", () => {

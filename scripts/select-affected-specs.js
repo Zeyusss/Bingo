@@ -198,27 +198,6 @@ const selectAffectedSpecs = ({ root = ROOT, changed, maxHops = Infinity }) => {
     }
   }
 
-  // The closure: the changed files, then their importers, until nothing new arrives.
-  const closure = new Map();
-  const changedSources = changed.filter((file) => sourceSet.has(file));
-  let frontier = changedSources;
-  for (const file of frontier) closure.set(file, 0);
-  let truncated = null;
-  for (let hops = 1; frontier.length > 0; hops++) {
-    if (hops > maxHops) {
-      truncated = { limit: maxHops, waiting: frontier.length };
-      break;
-    }
-    const next = new Set();
-    for (const file of frontier) {
-      for (const importer of importers.get(file) ?? []) {
-        if (!closure.has(importer)) next.add(importer);
-      }
-    }
-    for (const file of next) closure.set(file, hops);
-    frontier = [...next];
-  }
-
   // Which specs reach the closure, and at what distance. Each spec's targets are
   // resolved once here and reused by the fan-in below, which is the only reason this is
   // not a single loop.
@@ -261,6 +240,43 @@ const selectAffectedSpecs = ({ root = ROOT, changed, maxHops = Infinity }) => {
       const named = scriptPaths.filter((script) => text.includes(script));
       if (named.length > 0) textHits.set(file, named);
     }
+  }
+
+  // A reader that is not a spec is a source file - a helper under `tests/helpers`, a module under
+  // `apps/` or `packages/`. The closure starts from the changed files, so a helper that reads the
+  // changed file is never in it, and its importers are never walked: they see the change through
+  // the helper and no edge said so. Measured on `prisma/schema.prisma`, which
+  // `tests/helpers/prisma-double.ts` reads: eight of that helper's twenty-six importers were
+  // selected by nothing, `guarded-write-counts.spec.ts` and `prisma-double.spec.ts` among them. The
+  // map already names the helper as a reader, so this is the one hop the graph was missing, and it
+  // is one hop wide - the closure walks the helper's importers exactly as it walks any changed
+  // source's.
+  const readerSources = new Set();
+  for (const file of changed) {
+    for (const reader of readAsText[file] ?? []) {
+      if (!IS_SPEC(reader) && sourceSet.has(reader)) readerSources.add(reader);
+    }
+  }
+
+  // The closure: the changed files, then their importers, until nothing new arrives.
+  const closure = new Map();
+  const changedSources = changed.filter((file) => sourceSet.has(file));
+  let frontier = [...changedSources, ...readerSources];
+  for (const file of frontier) closure.set(file, 0);
+  let truncated = null;
+  for (let hops = 1; frontier.length > 0; hops++) {
+    if (hops > maxHops) {
+      truncated = { limit: maxHops, waiting: frontier.length };
+      break;
+    }
+    const next = new Set();
+    for (const file of frontier) {
+      for (const importer of importers.get(file) ?? []) {
+        if (!closure.has(importer)) next.add(importer);
+      }
+    }
+    for (const file of next) closure.set(file, hops);
+    frontier = [...next];
   }
 
   const specs = [];
@@ -314,6 +330,7 @@ const selectAffectedSpecs = ({ root = ROOT, changed, maxHops = Infinity }) => {
   return {
     sources,
     closure,
+    readerSources: [...readerSources],
     specs: specs.sort((a, b) => a.file.localeCompare(b.file)),
     fanIn,
     truncated,
@@ -345,7 +362,7 @@ const changedPaths = ({ base, files }) => {
   return [...new Set([...committed, ...working, ...untracked])].sort();
 };
 
-const report = ({ specs, closure, fanIn, truncated, specCount, sources }, { filesOnly, json }) => {
+const report = ({ specs, closure, fanIn, truncated, specCount, sources, readerSources = [] }, { filesOnly, json }) => {
   if (filesOnly) {
     for (const spec of specs) console.log(spec.file);
     return;
@@ -368,6 +385,11 @@ const report = ({ specs, closure, fanIn, truncated, specCount, sources }, { file
     spec.reasons.some((r) => r.startsWith("closure(") || r.startsWith("text(") || r === "changed"),
   ).length;
   console.log(`selected ${specs.length} of ${specCount} specs (unique set; a spec can carry more than one reason, so the counts below do not add up to it)`);
+  if (readerSources.length > 0) {
+    console.log(
+      `  walked as changed: ${readerSources.length} file(s) that read a changed file - ${readerSources.join(", ")}`,
+    );
+  }
   console.log(`  responds to this diff: ${responsive} (changed ${byChanged}, dependency ${byClosure}, text ${byText}; a spec with more than one is counted once above)`);
   console.log(`  fixed baseline by name: ${byFilename} - the filename area matches each spec's own name, so this count is the same for any change to this tree, including a diff with no source in it`);
   console.log(`  closure walked ${closure.size} of ${sources.length} sources`);
