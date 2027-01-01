@@ -165,6 +165,7 @@ import {
   sameNumberAsRead,
 } from "../../utils/order-refund-record";
 import {
+  chargedMinor,
   planRefundAllocation,
   type AllocatableRefund,
   type AllocationPlan,
@@ -1169,6 +1170,10 @@ export const createOrder = async (
             status: true,
             refundStatus: true,
             refundedMinor: true,
+          // What the buyer paid for delivery on this order, in minor units. The plan's cap is goods
+          // plus this, because the charge is both: without it a full refund of a shipped order is
+          // short by the delivery figure and the payment reads as unattributed.
+          shippingFeeMinor: true,
             refundOwedMinor: true,
             chargebackLostAt: true,
             chargebackLostMinor: true,
@@ -2955,13 +2960,22 @@ export const createOrder = async (
         return res.status(200).json({ received: true });
       }
 
+      // What the buyer was charged for one order: its goods plus the delivery copied onto it.
+      // One spelling of the sum, shared with the plan's own cap, because the full-refund test, the
+      // raise and the owed cap below all measure against the same figure - a charge is both, and a
+      // cap of the goods alone leaves the delivery with nowhere to land.
+      const chargedMinorOf = (order: { total?: unknown; shippingFeeMinor?: unknown }) =>
+        chargedMinor({
+          totalMinor: orderTotalMinor(order.total as any),
+          shippingFeeMinor: Math.round(Number(order.shippingFeeMinor ?? 0)),
+        });
       // One payment can cover several shops' orders, so the comparison is
       // against what the whole intent was worth rather than one order. A refund
       // for less than that says nothing about which order it belonged to, and
       // guessing would mark the wrong one refunded, so a partial refund changes
       // no order and asks a person to look.
       const intentTotalMinor = refundedOrders.reduce(
-        (sum, order) => sum + Math.round(Number(order.total ?? 0) * 100),
+        (sum, order) => sum + chargedMinorOf(order),
         0,
       );
       const refundedMinor = Number(charge.amount_refunded ?? 0);
@@ -3049,6 +3063,8 @@ export const createOrder = async (
         // no second write. The absent-field clause is there because Prisma on
         // Mongo does not match `notIn` against a missing refundStatus.
         for (const order of refundedOrders) {
+          // The order's own money: its goods. The delivery on the charge is placed against the
+          // charge by the plan, and never on this column - see refund-allocation.ts.
           const orderMinor = orderTotalMinor(order.total);
           // The amount is raised, never assigned. This order's own total is what
           // the write records, but the row can already hold more than that - a case
@@ -3191,6 +3207,8 @@ export const createOrder = async (
             ? "Stripe reports this payment refunded in full, but its refund list could not be read, so the money is not recorded as back."
             : `Stripe has a refund on this payment that has not settled (${unsettledStatuses.join(", ")}), so the money is not back yet.`;
         for (const order of refundedOrders) {
+          // What the shop owes back is the goods: the delivery is the platform's, so it cannot be
+          // part of the figure a person is asked to send for this order.
           const orderMinor = orderTotalMinor(order.total);
           // Which state to write is decided by who watches it. The reconciliation
           // job only sweeps orders that are Cancelled with refundStatus "pending",
@@ -3343,6 +3361,7 @@ export const createOrder = async (
           orders.map((order) => ({
             id: order.id,
             totalMinor: orderTotalMinor(order.total),
+            shippingFeeMinor: Math.round(Number((order as any).shippingFeeMinor ?? 0)),
             refundedMinor: Math.round(Number(order.refundedMinor ?? 0)),
             settledMinor: settledMinorOf(order),
             createdAt: (order as any).createdAt ?? new Date(0),

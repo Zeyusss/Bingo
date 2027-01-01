@@ -4,6 +4,11 @@
 //   - the same refund list, in any order or with a repeat, plans the same numbers,
 //     so a replayed webhook writes nothing new;
 //   - a refund that names an order goes to that order, not to a share.
+//
+// Which case holds the delivery cap: "places the delivery the buyer paid on a shipped order". It is
+// the one that fails when the capacity goes back to the goods total alone - measured by reverting
+// that line - because `byOrder(plan)` is what states the figure the order's column takes. The other
+// cases here are about the split, not about the cap.
 
 import { planRefundAllocation } from "../../apps/order-service/src/utils/refund-allocation";
 
@@ -15,10 +20,14 @@ const order = (
   totalMinor: number,
   refundedMinor = 0,
   day = 1,
-  settledMinor = refundedMinor
+  settledMinor = refundedMinor,
+  // What the buyer paid for delivery on this order. Zero is an order placed before delivery was
+  // priced, which is the shape every case here had before the cap learned about the charge.
+  shippingFeeMinor = 0
 ) => ({
   id,
   totalMinor,
+  shippingFeeMinor,
   refundedMinor,
   settledMinor,
   createdAt: new Date(Date.UTC(2026, 0, day)),
@@ -315,5 +324,32 @@ describe("planRefundAllocation", () => {
     const plan = planRefundAllocation([order("a", 0, 0, 1)], [refund("re_1", 500)]);
     expect(plan.allocatedMinor).toBe(0);
     expect(plan.unallocatedMinor).toBe(500);
+  });
+  it("places the delivery the buyer paid on a shipped order, so a full refund of it is not short", () => {
+    // The buyer is charged goods PLUS delivery (payment.ts mints the intent at goods + shipping), so
+    // the money a refund can place is both. Capping the order at its goods total left the delivery
+    // figure with nowhere to land: the plan reported it unallocated, orders.ts marked the payment
+    // unattributed, and a case held over a refund that had been placed perfectly well. The figure is
+    // the shippingFeeMinor copied onto the order at checkout - never the zone's price today.
+    const plan = planRefundAllocation(
+      [order("o1", 25_000, 0, 1, 0, 5_000)],
+      [refund("re_1", 30_000, "o1")]
+    );
+    // The whole charge is placed, so nothing reads as unattributed...
+    expect(plan.allocatedMinor).toBe(30_000);
+    expect(plan.unallocatedMinor).toBe(0);
+    // ...and the figure the order's own column takes stops at the goods. The delivery was never the
+    // shop's money: `netRevenueOf`, `sellerEarningMinorOf` and `reversalEntryFor` all price from this
+    // column, so recording the delivery there would debit a seller for postage the platform pays.
+    expect(byOrder(plan)).toEqual({ o1: 25_000 });
+    expect(plan.allocations[0].plannedMinor).toBe(30_000);
+  });
+
+  it("still caps an order placed before delivery was priced at its goods total", () => {
+    // Null shipping is zero, not a missing fact: an order that never carried a delivery charge can
+    // only ever place what it was sold for, and the difference stays reported rather than invented.
+    const plan = planRefundAllocation([order("o1", 25_000, 0, 1)], [refund("re_1", 30_000, "o1")]);
+    expect(byOrder(plan)).toEqual({ o1: 25_000 });
+    expect(plan.unallocatedMinor).toBe(5_000);
   });
 });

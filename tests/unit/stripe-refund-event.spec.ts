@@ -1,6 +1,12 @@
 // A refund made in the Stripe dashboard moved real money and left the order
 // saying Paid, so the shipping guard let the goods out. These checks pin what
 // the event does to the order and who is told.
+//
+// The delivery cap's case here is "keeps a shipped order's delivery on that order instead of
+// spilling it onto another one": with the room at the goods total the plan spills the delivery share
+// onto the payment's other order, and that case is the one that fails - measured by reverting the
+// capacity line. The mark the money lane expected to see is not reachable from this defect: the
+// money is placed, just on the wrong order, so nothing is ever marked unattributed.
 import { asTransactionHandle, transactionView } from "../helpers/interactive-transaction-fixture";
 
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
@@ -1285,6 +1291,65 @@ describe("charge.refunded", () => {
     expect(writes.some((w: any) => w.data.refundUnattributedAt)).toBe(false);
     expect(writes.some((w: any) => w.data.refundedMinor !== undefined)).toBe(false);
     expect(db.notifications.create).not.toHaveBeenCalled();
+  });
+
+  it("still records a goods-only refund on a shipped order, and does not call it the whole charge", async () => {
+    // The delivery was charged and has not come back, so this is a partial refund of that order even
+    // though it is the whole of the goods. The figure still has to be recorded - the defect the fix
+    // above is about is a refund with nowhere to land - so this case fails if the moved test above
+    // starts dropping money it used to record.
+    db.orders.findMany.mockResolvedValue([{ ...order, id: "o1", total: 250, shippingFeeMinor: 5000 }]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 25000, status: "succeeded", metadata: { orderId: "o1" } }] },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
+    // Each arm writes the figure its own way - one adds the movement, one raises to a total - so the
+    // question this asks is the one that matters: the goods figure reached the row, and no write took
+    // the row past what the buyer actually got back.
+    const figures = writes
+      .map((w: any) => w.data?.refundedMinor)
+      .filter((v: any) => v !== undefined)
+      .map((v: any) => (typeof v === "number" ? v : Number(v?.increment ?? 0)));
+    expect(Math.max(...figures)).toBe(250_00);
+    expect(Math.max(...figures)).toBeLessThan(300_00);
+  });
+
+  it("keeps a shipped order's delivery on that order instead of spilling it onto another one", async () => {
+    // The defect, in the shape that measures it. One payment covers a shipped order and a second one,
+    // and a refund covers the shipped order's whole charge - its goods plus its delivery - named to
+    // it. Measured on the base: with the order's room at its goods total alone, the delivery share
+    // has nowhere to land on the order it belongs to, so the plan spills it onto the OTHER order and
+    // writes 50.00 of this order's refund onto a shop that has nothing to do with it. The money is
+    // placed, which is why no mark fires and why the cases that watched the mark saw nothing; the
+    // defect is that it is placed on the wrong order.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, id: "o1", total: 250, shippingFeeMinor: 5000 },
+      { ...order, id: "o2", total: 400, shop: { sellerId: "seller-2" } },
+    ]);
+    charges.retrieve.mockResolvedValue({
+      id: "ch_1",
+      refunds: { data: [{ id: "re_1", amount: 30000, status: "succeeded", metadata: { orderId: "o1" } }] },
+    });
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 30000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
+    // Nothing of this order's refund is written against the other order...
+    expect(writes.filter((w: any) => w.where?.id === "o2")).toEqual([]);
+    // ...and the shipped order's own column takes the goods figure alone, because the delivery was
+    // never the shop's money and every seller-side reader prices from that column.
+    const figures = writes
+      .filter((w: any) => w.where?.id === "o1")
+      .map((w: any) => w.data?.refundedMinor)
+      .filter((v: any) => v !== undefined)
+      .map((v: any) => (typeof v === "number" ? v : Number(v?.increment ?? 0)));
+    expect(Math.max(...figures)).toBe(250_00);
   });
 
   it("does not mark the orders refunded when the charge reads refunded in full and its only refund failed", async () => {

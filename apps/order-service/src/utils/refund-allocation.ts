@@ -10,7 +10,7 @@
 //     which put a person in the middle of money that could be placed.
 //
 // What replaces both: each refund is placed once, on the order it names, up to
-// that order's own total. A refund that names no order - and any part of a named
+// what that order was charged for - its goods plus the delivery on it. A refund that names no order - and any part of a named
 // refund that will not fit - is split across the orders that still have room, in
 // proportion to what those orders were worth, in whole minor units, with the
 // remainder landing on the last order by creation so the sum is exact.
@@ -21,8 +21,19 @@
 
 export type AllocatableOrder = {
   id: string;
-  /** The order's own total, in minor units. */
+  /** The order's own total for the goods, in minor units. */
   totalMinor: number;
+  /**
+   * The delivery charge the buyer paid on this order, in minor units.
+   *
+   * It is part of what the buyer was charged - the payment intent is goods plus delivery - so it is
+   * part of what a refund can place. Capping an order at its goods total made a full refund of a
+   * shipped order short by exactly this figure: the money was on the charge, no order had room for
+   * it, and the payment was marked unattributed with a case held over a refund that had been placed
+   * perfectly well. Absent or null on an order placed before delivery was priced, which is zero and
+   * not a missing fact.
+   */
+  shippingFeeMinor?: number | null;
   /** What is already recorded on this order as refunded, in minor units. */
   refundedMinor: number;
   /**
@@ -66,6 +77,14 @@ export type AllocationPlan = {
   /** The refunded total the plan was built against. */
   refundedMinor: number;
 };
+
+/**
+ * What a refund may place on this order: the goods it was sold for plus the delivery the buyer paid
+ * on it. Never the order's `total` alone - the buyer's charge carries both, so a cap of one leaves
+ * the other with nowhere to land.
+ */
+export const chargedMinor = (order: Pick<AllocatableOrder, "totalMinor" | "shippingFeeMinor">): number =>
+  Math.max(0, wholeMinor(order.totalMinor)) + Math.max(0, wholeMinor(order.shippingFeeMinor ?? 0));
 
 const wholeMinor = (value: unknown): number => {
   const n = Math.round(Number(value ?? 0));
@@ -160,13 +179,13 @@ export const planRefundAllocation = (
   refunds: AllocatableRefund[]
 ): AllocationPlan => {
   const sorted = [...orders].sort(creationOrder);
-  // Capacity is each order's own total, never its remaining headroom: the plan is
-  // absolute and is computed from the refund list alone, so a replayed event plans
-  // the same targets. What is already recorded only decides whether a target is an
-  // increase (see `targetMinor`), never how much the refund list can place.
+  // Capacity is what this order was charged for - its goods plus the delivery the buyer paid on
+  // it - never its remaining headroom: the plan is absolute and is computed from the refund list
+  // alone, so a replayed event plans the same targets. What is already recorded only decides
+  // whether a target is an increase (see `targetMinor`), never how much the refund list can place.
   const room = new Map<string, number>();
   for (const order of sorted) {
-    room.set(order.id, Math.max(0, wholeMinor(order.totalMinor)));
+    room.set(order.id, chargedMinor(order));
   }
 
   // Named refunds are absolute: the refund says which order it belongs to, so the
@@ -229,7 +248,7 @@ export const planRefundAllocation = (
   // refunds are counted, because pool money is planned on top of both.
   const poolRoom = new Map<string, number>();
   for (const order of sorted) {
-    const total = wholeMinor(order.totalMinor);
+    const total = chargedMinor(order);
     const base = Math.max(wholeMinor(order.refundedMinor), namedPlaced.get(order.id) ?? 0);
     poolRoom.set(order.id, Math.max(0, total - base));
   }
@@ -249,10 +268,19 @@ export const planRefundAllocation = (
     // money goes on top of what the order already holds, because that is the room
     // it was placed against.
     const plannedMinor = Math.max(alreadyMinor, namedMinor) + poolMinor;
-    // The higher of the two stands: a decision that recorded a refund Stripe still
-    // reports as pending can leave the order ahead of this list, and writing the
-    // plan over it would lower the cap and make the difference payable again.
-    const targetMinor = Math.max(alreadyMinor, plannedMinor);
+    // What the refund list may place on this order is what the buyer was charged for it - its goods
+    // plus the delivery - because the money has to land somewhere or the payment reads as
+    // unattributed. What is WRITTEN to the order's own committed column stops at the goods total,
+    // because the delivery was never the shop's money: every seller-side reader prices from that
+    // column (`netRevenueOf`, `sellerEarningMinorOf`, `reversalEntryFor`), so recording the delivery
+    // there would debit a seller's wallet for postage the platform pays. The two figures are
+    // different facts and this is the one place they are told apart.
+    //
+    // The higher of the record and the write stands: a decision that recorded a refund Stripe still
+    // reports as pending can leave the order ahead of this list, and writing the plan over it would
+    // lower the cap and make the difference payable again.
+    const goodsMinor = Math.max(0, wholeMinor(order.totalMinor));
+    const targetMinor = Math.max(alreadyMinor, Math.min(plannedMinor, goodsMinor));
     return {
       orderId: order.id,
       alreadyMinor,
