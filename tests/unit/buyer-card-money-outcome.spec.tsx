@@ -54,7 +54,7 @@ import { PAYMENT_LINE } from "../../packages/utils/payment-copy";
 const LOST_REFUND_SENTENCE =
   "There is no refund from us to wait for, because your bank has taken this payment back through a chargeback.";
 const OPEN_REFUND_SENTENCE =
-  "There is no refund from us to wait for while your bank is taking this payment back through a chargeback.";
+  "No refund can be issued on this payment while the bank's chargeback is open.";
 const SHOP_HAS_IT = "The shop has your payment and is getting the order ready.";
 const DISPUTE_OPEN =
   "Your bank is taking this payment back through a chargeback, so nothing is settled on this order until the bank decides.";

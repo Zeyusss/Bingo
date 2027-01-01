@@ -339,6 +339,13 @@ const NOTHING_TO_REFUND = {
     "This order's total is zero, so nothing was charged and there is nothing for a refund to give back. The two closes that pay nobody are the decisions this screen can record.",
   refunded:
     "Nothing is left to refund on this order: everything the buyer paid has already gone back, so the two closes that pay nobody are the decisions this screen can record.",
+  // The bank is holding the payment. Both of these are the same door shut for the same reason - a
+  // refund would credit the buyer twice for money that is already going back - and the difference
+  // between them is what the operator can tell the buyer, so they are two sentences and not one.
+  disputed:
+    "A chargeback is open on this payment, so a refund cannot be issued on it until the bank has decided. A refund now would credit the buyer twice, once from the bank and once from us. The two closes that pay nobody are the decisions this screen can record.",
+  chargebackLost:
+    "The bank has already taken this payment back on a chargeback, so there is nothing left for a refund to give. The two closes that pay nobody are the decisions this screen can record.",
 } as const;
 
 const CASE_REASONS = [
@@ -390,6 +397,8 @@ export default function CaseRefundPanel({
   orderStatus,
   orderTotalMinor,
   orderRefundedMinor,
+  paymentRefundStatus,
+  paymentChargebackLostAt,
   orderLines,
   onOrderRefundFigures,
   paymentCaveat,
@@ -401,6 +410,17 @@ export default function CaseRefundPanel({
   orderTotalMinor?: number | null;
   /** What a refund has already committed on it, in minor units, from the same read. */
   orderRefundedMinor?: number | null;
+  /**
+   * The order's refund status, from the same read. `disputed` is the state a chargeback leaves while
+   * the bank is still deciding, and it is the one state in which this payment cannot be refunded.
+   */
+  paymentRefundStatus?: string | null;
+  /**
+   * When the bank decided a chargeback. The close clears the refund status in the same transaction, so
+   * this timestamp is the field that separates a loss from a dispute still in flight - and a loss is
+   * money the bank has already taken back.
+   */
+  paymentChargebackLostAt?: string | null;
   /**
    * The order's own lines, from the same read. A refunding decision names the lines it
    * gives back (`lineIds`), and the admin's read carries each line's id for exactly this.
@@ -682,25 +702,41 @@ export default function CaseRefundPanel({
     typeof orderTotalMinor === "number" && Number.isFinite(orderTotalMinor)
       ? Math.round(orderTotalMinor)
       : null;
-  const alreadyBackMinor =
-    typeof committedMinor === "number" && Number.isFinite(committedMinor)
+  // A chargeback is money in the bank's hands, so nothing on this payment is refundable. While the
+  // dispute is open a refund would credit the buyer twice - once from the bank, once from us - and
+  // after a loss the money has already gone back. The route refuses both on submit (case-rules.ts,
+  // case-decision.ts, order-refund-record.ts); this is the screen not offering a control that cannot
+  // work, with the reason in the operator's words rather than a refusal after the click.
+  const chargebackLost = Boolean(paymentChargebackLostAt);
+  const disputeOpen =
+    !chargebackLost && String(paymentRefundStatus ?? "").toLowerCase() === "disputed";
+  const paymentUnderChargeback = chargebackLost || disputeOpen;
+  const alreadyBackMinor = paymentUnderChargeback
+    ? (totalMinor ?? 0)
+    : typeof committedMinor === "number" && Number.isFinite(committedMinor)
       ? Math.max(0, Math.round(committedMinor))
       : typeof orderRefundedMinor === "number" && Number.isFinite(orderRefundedMinor)
         ? Math.max(0, Math.round(orderRefundedMinor))
         : 0;
   const refundableMinor = totalMinor === null ? null : Math.max(0, totalMinor - alreadyBackMinor);
   const refundable = refundableMinor === null ? null : formatEgp(refundableMinor / 100);
-  const refundOffered = refundableCase && refundableMinor !== null && refundableMinor > 0;
-  // Which of the three facts holds, if any. Null means there is money left to give back and
-  // the form is the answer instead.
+  const refundOffered =
+    refundableCase && refundableMinor !== null && refundableMinor > 0;
+  // Which fact holds, if any. Null means there is money left to give back and the form is the answer
+  // instead - and that is the only gate: the chargeback is not a second condition beside the figure,
+  // it is the reason the figure is zero, so one mutation (making the figure ignore it) reopens the
+  // door and a case catches it. Two conditions would have made each of them unobservable.
+  const chargebackReason: keyof typeof NOTHING_TO_REFUND | null = paymentUnderChargeback
+    ? chargebackLost
+      ? "chargebackLost"
+      : "disputed"
+    : null;
   const nothingToRefund: keyof typeof NOTHING_TO_REFUND | null =
     refundableMinor === null
       ? "unknown"
       : refundableMinor > 0
         ? null
-        : totalMinor === 0
-          ? "zero"
-          : "refunded";
+        : (chargebackReason ?? (totalMinor === 0 ? "zero" : "refunded"));
   const nothingToRefundSentence = nothingToRefund === null ? null : NOTHING_TO_REFUND[nothingToRefund];
   // The lines the order page handed down. A row without an id cannot be named to the
   // route, so it is not offered: an unticked box the server would refuse as `unknown_line`
@@ -1787,7 +1823,12 @@ export default function CaseRefundPanel({
             decision. */}
         {refundableCase && (
           <div className="mt-2 mb-5 border-t border-divider-on-dark pt-5">
-            <h3 className="text-sm font-semibold text-gray-200 mb-2">Refund the buyer</h3>
+            {/* The heading is the block's, and it is the first thing an operator reads: on a payment
+                the bank is holding, "Refund the buyer" invites a click the server refuses. It says what
+                the block can actually do instead. */}
+            <h3 className="text-sm font-semibold text-gray-200 mb-2">
+              {paymentUnderChargeback ? "No refund on this payment" : "Refund the buyer"}
+            </h3>
             {nothingToRefundSentence !== null ? (
               <p className="text-sm text-gray-400" role="status">
                 {nothingToRefundSentence}

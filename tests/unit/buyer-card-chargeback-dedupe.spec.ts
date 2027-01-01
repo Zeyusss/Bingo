@@ -138,7 +138,7 @@ describe("the deletion itself", () => {
     expect(view.label).toBe("Delivered");
     expect(view.sentence).toBe("It arrived.");
     expect(view.lines).toEqual([
-      "There is no refund from us to wait for while your bank is taking this payment back through a chargeback.",
+      "No refund can be issued on this payment while the bank's chargeback is open.",
     ]);
   });
 });

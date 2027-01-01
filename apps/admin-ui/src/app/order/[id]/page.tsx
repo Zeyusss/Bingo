@@ -1128,6 +1128,10 @@ const Page = () => {
           // order, so the form needs no second request and no new field.
           orderTotalMinor={orderTotalMinorOf(order.total)}
           orderRefundedMinor={Number(order.refundedMinor ?? 0)}
+          // The two columns that say the bank has this payment: an open dispute, and a decided loss.
+          // The panel shuts the refund door on both rather than offering a control the server refuses.
+          paymentRefundStatus={order.refundStatus ?? null}
+          paymentChargebackLostAt={order.chargebackLostAt ?? null}
           // The server's sentence for a refused refund, the same one the top of this page
           // prints. The panel offers the payout, so the warning belongs beside the control as
           // well as above the fold: the person who sends the money should not have to scroll

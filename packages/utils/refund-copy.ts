@@ -408,7 +408,7 @@ export const REFUND_UNVERIFIED_SENTENCE =
  * CHARGEBACK_LOST_LINE, printed only where the loss itself is known.
  */
 export const REFUND_DISPUTED_SENTENCE =
-  "There is no refund from us to wait for while your bank is taking this payment back through a chargeback.";
+  "No refund can be issued on this payment while the bank's chargeback is open.";
 
 /**
  * The buyer's version of the same line, and the only difference is the claim.
@@ -419,7 +419,7 @@ export const REFUND_DISPUTED_SENTENCE =
  * the sentence that claims only what is known. Staff screens keep their own wording.
  */
 export const BUYER_DISPUTED_OPEN_SENTENCE =
-  "There is no refund from us to wait for while a chargeback on this payment is still with your bank.";
+  "A refund cannot be issued on this payment while the chargeback is open with your bank.";
 
 export const refundLineFor = (
   state: RefundState,

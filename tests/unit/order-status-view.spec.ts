@@ -595,7 +595,7 @@ describe("the sentence under the status line", () => {
     // every expectation is a whole string - reading it through the copy module would go green
     // on a tense change, which is exactly what this sentence has to catch.
     expect(view.lines).toEqual([
-      "There is no refund from us to wait for while your bank is taking this payment back through a chargeback.",
+      "No refund can be issued on this payment while the bank's chargeback is open.",
     ]);
   });
 

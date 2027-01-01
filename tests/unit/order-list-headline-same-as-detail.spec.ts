@@ -322,6 +322,13 @@ it("keeps the open-dispute tense on a shipped row the bank has not decided", asy
   // The same shape before the bank answers: the label is the same money word, and the sentence
   // is the in-flight one. A row that printed the loss line here would tell a buyer their money
   // was gone while the bank was still deciding.
+  //
+  // The tense moved with the cut that shut the door. Both sentences used to say the bank "is taking
+  // this payment back", which is a claim about what the bank is doing; the token behind them is
+  // written when a dispute OPENS and again when it is LOST, so it proves a dispute touched the
+  // payment and nothing more. What the open state still has to say - and what this case pins - is
+  // that the chargeback is open and no refund can be issued, present tense, in the buyer's second
+  // person and in staff's third, and never the completed line.
   const open = () => orderRow({ refundStatus: null, refundSettledMinor: null, deliveryStatus: "Shipped" });
   const events = [...paidAndShipped, shippedThen({ seq: 4, kind: "chargeback_opened" })];
 
@@ -334,9 +341,16 @@ it("keeps the open-dispute tense on a shipped row the bank has not decided", asy
   // The buyer's sentence says only what the row knows - a dispute is with the bank - while the
   // staff sentence keeps naming the mechanism, because staff act on it.
   expect(listed.orderHeadline.refundDetail?.sentence).toBe(BUYER_DISPUTED_OPEN_SENTENCE);
-  expect(listed.orderHeadline.refundDetail?.sentence).not.toContain("is taking this payment back");
+  // The buyer's line addresses their own bank, and says the door is shut rather than that a refund
+  // is on its way - which is the difference between this and the completed sentence.
+  expect(listed.orderHeadline.refundDetail?.sentence).toContain("chargeback is open with your bank");
+  expect(listed.orderHeadline.refundDetail?.sentence).not.toBe(CHARGEBACK_LOST_LINE);
   expect(staffPage.orderHeadline.refundDetail?.sentence).toBe(refundLineFor("disputed"));
-  expect(staffPage.orderHeadline.refundDetail?.sentence).toContain("is taking this payment back");
+  // Staff keep their own wording - the mechanism, in the third person - and it is the open state's
+  // sentence too: no claim about what the bank is doing, and no completion.
+  expect(staffPage.orderHeadline.refundDetail?.sentence).toContain("while the bank's chargeback is open");
+  expect(staffPage.orderHeadline.refundDetail?.sentence).not.toBe(CHARGEBACK_LOST_LINE);
+  expect(staffPage.orderHeadline.refundDetail?.sentence).not.toContain("is taking this payment back");
 });
 
 it("takes a dispute from the order's own column when there is no log to fold", async () => {

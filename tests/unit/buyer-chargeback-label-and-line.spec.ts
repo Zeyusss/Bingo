@@ -122,7 +122,13 @@ describe("the buyer's word for a chargeback", () => {
     expect(staffLoss.label).toBe("Payment disputed");
     expect(staffOpen.label).toBe("Payment disputed");
     expect(staffOpen.refundDetail?.sentence).toBe(REFUND_DISPUTED_SENTENCE);
-    expect(staffOpen.refundDetail?.sentence).toContain("is taking this payment back");
+    // The staff sentence claims what the payload proves: a dispute is open. It used to say the bank
+    // "is taking this payment back", which is a claim about the bank that a row carrying the disputed
+    // token cannot support - it is written when the dispute opens and again when it is lost. The
+    // sentence now says a refund cannot be issued while the chargeback is open, which is the fact the
+    // door is shut on.
+    expect(staffOpen.refundDetail?.sentence).toContain("while the bank's chargeback is open");
+    expect(staffOpen.refundDetail?.sentence).not.toContain("is taking this payment back");
     expect(sellerDashboard.label).toBe("Payment disputed");
     expect(sellerDashboard.label).not.toBe(BUYER_CHARGEBACK_LOST_LABEL);
   });
