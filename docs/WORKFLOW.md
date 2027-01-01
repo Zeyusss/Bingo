@@ -36,7 +36,17 @@ id from the merge base and admits the line only when it equals it, whole and nev
 line naming a different diff fails the run rather than being quietly dropped, so what a re-cut
 costs is the old line's withdrawal: it cannot stay in the body beside the new one, because a
 superseded verdict is a red check on a pull that is otherwise ready, and a `Superseded:` line
-clears a refusal and not a verdict.
+clears a refusal and not a verdict. That red holds even when a current line is posted beside the
+stale one: on #3224 a signature at 4df74785 and a refusal at 04895ac5 stayed in the thread while the
+diff was signed again, and `verdict` refused with "a verdict line names a patch-id that is not the
+diff being merged" until the older lines were deleted.
+
+And it is the patch-id, not the head, that a line describes. A head that moves with its patch-id
+unchanged still matches - #3224 went from 50ee22ff to 0acbdf2a with the tree byte-identical and the
+id recomputed to the signed value - while a patch-id that moves always needs a new line. An amend
+that only changes the head, which is what a replay's identity fix is, therefore costs no signature,
+which is why it is taken before the checks are read rather than after: `AGENTS.md` states the rule
+and `docs/commit-identity.md` gives the command.
 
 **And that withdrawal is a manual step, not a button.** No lane can edit or delete a comment: the
 surface a lane has is post, list and read, so a stale verdict line posted as a comment comes off a
