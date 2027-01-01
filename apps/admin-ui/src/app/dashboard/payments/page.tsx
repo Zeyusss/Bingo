@@ -10,6 +10,7 @@ import { Button, Input, Table, TableBody, TableCell, TableHead, TableHeader, Tab
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import { CommissionRateCard } from "../../shared/components/CommissionRateCard";
 import { WithdrawalMinimumCard } from "../../shared/components/WithdrawalMinimumCard";
+import { PayoutDestinationHoldCard } from "../../shared/components/PayoutDestinationHoldCard";
 import HelpButton from "../../shared/components/HelpButton";
 import { formatEgp, orderStatusClass } from "@/utils/format-currency";
 import { RefreshCw } from "lucide-react";
@@ -294,6 +295,10 @@ const PaymentsPage = () => {
           from it. */}
       <CommissionRateCard />
       <WithdrawalMinimumCard />
+      {/* How long a new payout destination waits before it can be paid. Beside the minimum
+          because both are the platform's own money settings, and because a seller's first payout
+          is what this one decides the timing of. */}
+      <PayoutDestinationHoldCard />
       {/* Above the table, not in it: a rejected read used to print "No payments found" from
           inside the table, which is a statement about the shop's money made from a request
           that never answered - and inside the table's horizontal scroll the sentence is

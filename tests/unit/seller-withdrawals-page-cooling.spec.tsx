@@ -43,6 +43,7 @@ const serve = (
     payable: true,
     reason: null,
   },
+  holdDays: number | null = null,
 ) => {
   http.get.mockImplementation((url: string) => {
     if (url.includes("/seller/wallet")) {
@@ -75,6 +76,7 @@ const serve = (
               sentThisMonthMinor: 0,
             },
           ],
+          holdDays,
         },
       });
     }
@@ -123,6 +125,23 @@ it("marks a destination that is still cooling, in the option and above the field
 // cooling period. The other half - an account that has not been checked - is the case below,
 // because `destinationVerificationWait` answers null for a verified destination, so a verified
 // fixture can never render that sentence and a re-gate on it would go unseen.
+it("hands the platform's hold to the add form, in the days the setting speaks", async () => {
+  // The form's own sentence is the last place the unit change has to reach, and it is the one a
+  // seller reads before adding anything. It used to divide a client constant by sixty and say
+  // "120 hours" whatever an admin had set; the figure now travels with the list, so this case
+  // fails if the page stops passing it or the form goes back to hours.
+  serve(true, "verified", true, undefined, 12);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(React.createElement(QueryClientProvider, { client }, React.createElement(WithdrawalsPage)));
+
+  fireEvent.click(await screen.findByText("Add a payout destination"));
+
+  await waitFor(() =>
+    expect(screen.getByText(/cannot be paid for 12 days after it is added/)).toBeTruthy(),
+  );
+  expect(screen.queryByText(/hours after it is added/)).toBeNull();
+});
+
 it("prints the cooling sentence and its opening hour while withdrawals are closed", async () => {
   serve(false);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

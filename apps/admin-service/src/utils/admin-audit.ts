@@ -35,6 +35,10 @@ export type AdminAuditAction =
   // Whether sellers can ask for their money at all. It used to be an environment variable, which left
   // no record of who closed the door; the row is the answer to "who did this and when".
   | "settings.withdrawals_open"
+  // How long a new payout destination waits before it can be paid. It landed as a column with a
+  // default and no door, so the row is both the first record of anyone changing it and the answer
+  // to "who shortened the hold" - the question that matters when a takeover pays out early.
+  | "settings.payout_destination_hold"
   // The four numbers the trust ladder is decided on. The waits are constants; these decide who earns
   // the fast one, so the row records which of them moved and both sets of values.
   | "settings.trust_ladder"

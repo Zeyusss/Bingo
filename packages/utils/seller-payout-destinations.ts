@@ -26,7 +26,7 @@
 // No provider client lives here or anywhere in this slice. The table says what each rail
 // needs and whether we can pay it; sending is a later slice, and the send path refuses by
 // type rather than falling through a chain of ifs.
-import { MARKETPLACE_TIME_ZONE } from "./day-window";
+import { MARKETPLACE_TIME_ZONE, addCalendarDaysIn } from "./day-window";
 import { RETIRED_DESTINATION_SENTENCE, isRetiredDestination } from "./seller-payout-retired";
 import { settlementWindowReasonForType } from "./seller-withdrawal";
 import {
@@ -743,40 +743,110 @@ export const maskStoredIdentifier = (type: unknown, lastFour?: string | null): s
  * How long a new or changed destination waits before it can be paid, when nobody has set the
  * setting.
  *
- * Twenty-four hours is the STARTING VALUE and not the rule: it is a setting on the admin dashboard
- * (`site_config.payoutDestinationHoldHours`), because a hold that turns out to be too short for a
+ * Five calendar days is the STARTING VALUE and not the rule: it is a setting on the admin dashboard
+ * (`site_config.payoutDestinationHoldDays`), because a hold that turns out to be too short for a
  * marketplace is the one number that decides whether an account takeover pays out before the seller
- * notices. Etsy holds five days; a takeover moves in half a day, which is why 24 hours is thin. The
- * value lives here so a read that cannot answer still answers the conservative direction rather than
- * no hold at all.
+ * notices. Etsy holds five days, and a takeover moves in half a day. The value lives here so a read
+ * that cannot answer still answers the conservative direction rather than no hold at all.
+ *
+ * The unit is CALENDAR DAYS, and the arithmetic is calendar days in the marketplace zone rather than
+ * `now + n * 24h`: across a DST change the latter opens an hour off the wall clock the seller was
+ * told, so a hold described as five days can end on the fourth evening. `addCalendarDaysIn` is the
+ * one helper that adds a day the way the calendar does.
  */
-export const PAYOUT_DESTINATION_HOLD_HOURS = 24;
+export const PAYOUT_DESTINATION_HOLD_DAYS = 5;
 
-/** The same wait in minutes, for the payloads that already speak minutes. */
-export const DESTINATION_COOLING_MINUTES = PAYOUT_DESTINATION_HOLD_HOURS * 60;
+/** The same wait in minutes at the nominal 24-hour day, for the payloads that speak minutes. */
+export const DESTINATION_COOLING_MINUTES = PAYOUT_DESTINATION_HOLD_DAYS * 24 * 60;
 
 /** Bounds the admin screen refuses outside of: a typo must not hold a shop for a year, or for none. */
-export const PAYOUT_DESTINATION_HOLD_BOUNDS = { min: 1, max: 720 } as const;
+export const PAYOUT_DESTINATION_HOLD_BOUNDS = { min: 1, max: 30 } as const;
 
 /**
- * The hold in hours, from the stored setting with the starting value for anything unreadable.
+ * The hold in days, from the stored setting with the starting value for anything unreadable.
  *
  * A stored value outside the band is not a decision: it answers the starting value, and the admin
  * screen names the number it could not use. Zero is refused rather than accepted, because a hold of
  * zero is not a shorter hold, it is the absence of the defence this module exists for.
  */
-export const destinationHoldHoursOf = (stored: unknown): number => {
+export const destinationHoldDaysOf = (stored: unknown): number => {
   const bounds = PAYOUT_DESTINATION_HOLD_BOUNDS;
   return typeof stored === "number" &&
     Number.isInteger(stored) &&
     stored >= bounds.min &&
     stored <= bounds.max
     ? stored
-    : PAYOUT_DESTINATION_HOLD_HOURS;
+    : PAYOUT_DESTINATION_HOLD_DAYS;
 };
 
-/** The wait in minutes for a hold of `hours`, for the callers that still speak minutes. */
-export const coolingMinutesOf = (hours: number): number => destinationHoldHoursOf(hours) * 60;
+/** The old unit's band, kept only to read a value written before the unit moved. */
+export const PAYOUT_DESTINATION_HOLD_HOURS_BOUNDS = { min: 1, max: 720 } as const;
+
+/**
+ * The hold in days from a row that may carry either unit, which is what a rename in Mongo costs.
+ *
+ * `payoutDestinationHoldHours` is gone from the schema, and a schema push is a drop plus a create:
+ * the documents keep the old field and its number, and the new one arrives absent. Reading only the
+ * new field would answer "nobody has set this" over a number somebody did set - and, worse, would
+ * lengthen a hold an admin had chosen shorter than the starting value, because the stored figure is
+ * still there in hours and nothing would read it.
+ *
+ * So both are read, days first, and an hours value is converted the only way that cannot shorten a
+ * security hold: rounded UP to the whole day, clamped into the band. Twelve stored hours is a day,
+ * not zero days. When both fields are valid the larger figure wins, so a value written by an old
+ * instance mid-roll can only lengthen a hold. `fromHours` says the row still carries an hours value,
+ * so the caller writes the effective figure back and clears it.
+ */
+export const destinationHoldDaysFromStored = (stored: {
+  days?: unknown;
+  hours?: unknown;
+}): { days: number; fromHours: boolean } => {
+  const bounds = PAYOUT_DESTINATION_HOLD_BOUNDS;
+  const daysValue = stored?.days;
+  const validDays =
+    typeof daysValue === "number" && Number.isInteger(daysValue) && daysValue >= bounds.min && daysValue <= bounds.max
+      ? daysValue
+      : null;
+
+  const hoursValue = stored?.hours;
+  const hoursBand = PAYOUT_DESTINATION_HOLD_HOURS_BOUNDS;
+  const validHours =
+    typeof hoursValue === "number" &&
+    Number.isInteger(hoursValue) &&
+    hoursValue >= hoursBand.min &&
+    hoursValue <= hoursBand.max
+      ? Math.ceil(hoursValue / 24)
+      : null;
+
+  // When a row carries both, the LARGER wins, and this is the one rule in the file that is about a
+  // rolling deploy rather than about a rename. An old admin-service instance can still serve the
+  // PATCH, and its code writes the hours field and leaves days alone: the row then carries both, and
+  // a converter that preferred days would answer the older figure - so an admin lengthening the hold
+  // from one day to thirty would get one day, which is the direction a takeover defence cannot
+  // afford. Taking the larger means a stale field can only ever lengthen a hold, never shorten it,
+  // whichever order the roll happens in, and the same rule covers the case where the fields simply
+  // disagree. It also cannot shorten a hold on a row that never had the problem: with only one field
+  // valid, the other contributes nothing.
+  const candidates = [validDays, validHours].filter((value): value is number => value !== null);
+  if (candidates.length === 0) return { days: PAYOUT_DESTINATION_HOLD_DAYS, fromHours: false };
+  const effective = Math.min(bounds.max, Math.max(bounds.min, Math.max(...candidates)));
+
+  // `fromHours` says the row still carries an hours value, so the caller writes the effective figure
+  // back and clears it: that is what stops the old field mattering. It is true even when days won,
+  // because a stale hours value left on the row is what the next reader would have to reason about.
+  return { days: effective, fromHours: validHours !== null };
+};
+
+/**
+ * When a hold of `days` ends, as an instant: the same wall clock `days` calendar days on, in the
+ * marketplace zone. The one place this arithmetic lives, so the row's `payableAfter`, the refusal
+ * sentence and the seller's notice cannot disagree about which day the hold opens.
+ */
+export const destinationHoldEndsAt = (days: number, now: Date = new Date()): Date =>
+  addCalendarDaysIn(MARKETPLACE_TIME_ZONE, destinationHoldDaysOf(days), now);
+
+/** The wait in minutes for a hold of `days`, at the nominal day - a label, never the pricing. */
+export const coolingMinutesOf = (days: number): number => destinationHoldDaysOf(days) * 24 * 60;
 
 /**
  * Why a destination is not payable yet, or null when the cooling period has passed.
@@ -860,9 +930,9 @@ export const coolingRefusal = (input: { payableAfter?: Date | string | null; now
   if (Number.isNaN(opens.getTime())) return "This destination is still being set up.";
   const now = input.now ?? new Date();
   if (now.getTime() >= opens.getTime()) return null;
-  // A hold, not a day. The wait is a setting banded one hour to thirty days, so "on the same day it
-  // is added" is false at the short end - a destination added at 11:00 can be paid at 12:00 - and it
-  // understates the long end by a month. The sentence that follows this one names the instant it
+  // A hold, not a day. The wait is a setting banded one to thirty days, so "on the same day it is
+  // added" is false at the short end - a destination added at 11:00 on the first of the month can be
+  // paid on the second - and it understates the long end by a month. The sentence that follows this one names the instant it
   // opens, so this says only the rule, and the rule is the same at every value: not yet, and here is
   // when.
   return "This payout method cannot be paid out yet.";

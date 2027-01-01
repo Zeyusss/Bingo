@@ -1,6 +1,7 @@
 // The shared client, so this seed does not open a second PrismaClient that is
 // never disconnected.
 import prisma from "@packages/libs/prisma";
+import { destinationHoldDaysFromStored } from "@packages/utils/seller-payout-destinations";
 
 const initializeConfig = async () => {
   try {
@@ -102,6 +103,29 @@ const initializeConfig = async () => {
             "https://res.cloudinary.com/dxxzqzq9z/image/upload/v1722361800/banner_qzq9z.png",
         },
       });
+    }
+    // The destination hold moved from hours to days, and a rename in Mongo is a drop plus a create:
+    // the document keeps `payoutDestinationHoldHours` and the new field arrives absent. This is the
+    // one place the old number is converted and written back, at boot rather than on a read - a GET
+    // that rewrites its own row is what prefetchers, retries and a console refresh multiply, and
+    // `check-route-guards` refuses that shape. The readers convert too, so a row still in hours
+    // answers in days whether or not this ran; this is what stops the old field mattering at all.
+    const hold = await prisma.site_config.findFirst({
+      select: { id: true, payoutDestinationHoldDays: true, payoutDestinationHoldHours: true },
+    });
+    if (hold?.id) {
+      const converted = destinationHoldDaysFromStored({
+        days: (hold as any).payoutDestinationHoldDays,
+        hours: (hold as any).payoutDestinationHoldHours,
+      });
+      if (converted.fromHours) {
+        // An hours value only answers when the days field is absent or out of band, so writing the
+        // converted figure here cannot overwrite a decision an admin has made in days.
+        await prisma.site_config.update({
+          where: { id: hold.id },
+          data: { payoutDestinationHoldDays: converted.days, payoutDestinationHoldHours: null },
+        });
+      }
     }
   } catch (error) {
     console.log("Error initializing site config:", error);

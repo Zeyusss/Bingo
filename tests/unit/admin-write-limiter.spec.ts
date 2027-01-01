@@ -130,7 +130,10 @@ it("mounts the write limiter after authorization on every real write registratio
   // defence exists for, so it carries the same chain.
   // The loop below is what checks each one, not this number: the number is a canary that a route
   // was added, and it is bumped with the route rather than discovered by a red main.
-  expect(writes.length).toBe(42);
+  // The 43rd is the payout destination hold's write: shortening that hold is what makes a takeover
+  // pay out before the seller notices, so it carries the same fresh session, CSRF, recent factor and
+  // limiter as the other money settings.
+  expect(writes.length).toBe(43);
   for (const route of writes) {
     expect(route).toContain("adminWriteLimiter");
     const roleAt = Math.max(route.indexOf("isAdmin,"), route.indexOf("hasUserAccount,"));

@@ -22,9 +22,9 @@ import axiosInstance from "../../../../utils/axiosInstance";
 import { reauthWasDeclined } from "../../../../utils/reauth-prompt";
 import { errorToastText } from "../../../../utils/error-toast";
 import {
-  DESTINATION_COOLING_MINUTES,
   destinationCapabilities,
   destinationRefusal,
+  destinationHoldDaysOf,
 } from "@packages/utils/seller-payout-destinations";
 
 /** What the identifier field is asking for, per kind. A label, not a rule. */
@@ -60,9 +60,15 @@ export type PayoutDestinationFormProps = {
   /** Called after a successful save. The page invalidates its queries here. */
   onSaved: () => void;
   onCancel?: () => void;
+  /**
+   * The hold the platform is on, as the destinations payload states it. Absent means the default,
+   * which is the figure the route would apply anyway - so the sentence cannot promise a day the
+   * server is not going to keep.
+   */
+  holdDays?: number | null;
 };
 
-export const PayoutDestinationForm = ({ onSaved, onCancel }: PayoutDestinationFormProps) => {
+export const PayoutDestinationForm = ({ holdDays, onSaved, onCancel }: PayoutDestinationFormProps) => {
   // Resolved once: the offer list does not change while the form is open, and re-resolving it
   // on every keystroke would re-read the deployment's rail config for no reason.
   const offered = useMemo(() => destinationCapabilities(), []);
@@ -104,7 +110,7 @@ export const PayoutDestinationForm = ({ onSaved, onCancel }: PayoutDestinationFo
 
   const capability = offered.find((entry) => entry.type === type) ?? null;
   const needsBankCode = capability ? NEEDS_BANK_CODE.has(capability.identifier) : false;
-  const coolingHours = Math.round(DESTINATION_COOLING_MINUTES / 60);
+  const holdDaysNow = destinationHoldDaysOf(holdDays);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -278,8 +284,9 @@ export const PayoutDestinationForm = ({ onSaved, onCancel }: PayoutDestinationFo
       </label>
 
       <p className="text-xs text-gray-500">
-        A new destination cannot be paid for {coolingHours} hours after it is added. That wait is
-        what protects the shop if someone else ever gets into this account.
+        A new destination cannot be paid for {holdDaysNow} {holdDaysNow === 1 ? "day" : "days"} after
+        it is added. That wait is what protects the shop if someone else ever gets into this
+        account.
       </p>
 
       {error ? (

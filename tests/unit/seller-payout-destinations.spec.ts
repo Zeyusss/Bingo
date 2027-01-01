@@ -477,8 +477,11 @@ describe("what a read path may show", () => {
 describe("the cooling period on a new or changed identifier", () => {
   const now = new Date("2026-12-08T10:00:00Z");
 
-  it("lasts a day and refuses a payout inside it, with the time it opens", () => {
-    expect(DESTINATION_COOLING_MINUTES).toBe(24 * 60);
+  it("lasts the setting's days and refuses a payout inside it, with the time it opens", () => {
+    // Five days at the nominal 24-hour day. The real wait is calendar days in the marketplace zone
+    // (destinationHoldEndsAt), so this figure is a label rather than the pricing - and it moves with
+    // the unit, which is why it reads days here and not a day.
+    expect(DESTINATION_COOLING_MINUTES).toBe(5 * 24 * 60);
     // The rule and nothing else: the hours are coolingOpensIn's to say, the instant is
     // coolingOpensLabel's, and the sentence that used to carry all three is where the card
     // ended up saying one fact three times with the first of them clipped by the select.

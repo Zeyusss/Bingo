@@ -76,6 +76,25 @@ describe("adding a payout destination", () => {
     expect(onSaved).not.toHaveBeenCalled();
   });
 
+  it("states the hold in the days the platform is on, not in hours from a constant", async () => {
+    // The seller's own sentence is the last place the unit change had to reach. It used to read
+    // "120 hours" from DESTINATION_COOLING_MINUTES, whatever an admin had set: a screen telling a
+    // seller one thing while the server held another. The figure now arrives with the list, in the
+    // setting's unit, and this case fails if it goes back to a constant or back to hours.
+    render(<PayoutDestinationForm holdDays={30} onSaved={jest.fn()} />);
+    expect(screen.getByText(/cannot be paid for 30 days after/)).toBeTruthy();
+    expect(screen.queryByText(/hours after it is added/)).toBeNull();
+  });
+
+  it("says one day in the singular, and falls back to the default when the payload has no figure", async () => {
+    render(<PayoutDestinationForm holdDays={1} onSaved={jest.fn()} />);
+    expect(screen.getByText(/cannot be paid for 1 day after/)).toBeTruthy();
+    cleanup();
+    render(<PayoutDestinationForm onSaved={jest.fn()} />);
+    // No figure on the payload is the default the route would apply, never a guess on the client.
+    expect(screen.getByText(/cannot be paid for 5 days after/)).toBeTruthy();
+  });
+
   it("posts the destination and re-reads the list rather than rendering the response", async () => {
     const onSaved = jest.fn();
     render(<PayoutDestinationForm onSaved={onSaved} />);

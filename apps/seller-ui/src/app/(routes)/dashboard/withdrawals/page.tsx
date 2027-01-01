@@ -963,6 +963,9 @@ const WithdrawalsPage = () => {
         // the two empty states the seller is in, and the archived rows themselves stay on the
         // server.
         hasArchived: res.data?.hasArchivedDestinations === true,
+        // The hold in the setting's own unit, for the form's sentence. It used to be derived on
+        // the client from a constant, so an admin's 30 days still read "120 hours" to the seller.
+        holdDays: (res.data?.holdDays ?? null) as number | null,
       };
     },
   });
@@ -1070,6 +1073,7 @@ const WithdrawalsPage = () => {
   // Whether the shop has an archived destination. Read from the response rather than from the
   // rows: the archived ones are not in the payload, which is why an empty list is ambiguous.
   const hasArchivedDestination = destinations.data?.hasArchived === true;
+  const destinationsHoldDays = destinations.data?.holdDays ?? null;
   const retiredDestinations = useMemo(
     () => savedDestinations.filter(isUnsupportedDestination),
     [savedDestinations],
@@ -2019,6 +2023,7 @@ const WithdrawalsPage = () => {
           {addingDestination ? (
             <div className="sm:col-span-2 rounded-xl border border-gray-200 bg-gray-50 p-4">
               <PayoutDestinationForm
+                holdDays={destinationsHoldDays}
                 onCancel={() => setAddingDestination(false)}
                 onSaved={() => {
                   // Re-read rather than render the 201 body: a create asking to be the default
