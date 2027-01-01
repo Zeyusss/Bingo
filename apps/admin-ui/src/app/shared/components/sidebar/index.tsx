@@ -22,6 +22,7 @@ import {
   Scale,
   ShieldCheck,
   ShoppingCart,
+  Truck,
   Users,
   FileText,
   MessageSquareWarning,
@@ -234,6 +235,22 @@ const SidebarWrapper = () => {
             >
               <PaymentIcon fill={activeSidebar === "/dashboard/payments" ? "#dc2626" : "#6b7280"} />
               <span className="font-medium font-Roboto">Payments</span>
+            </Link>
+
+            {/* Delivery sits with the operational pages, after Payments and before the catalog:
+                it is a money page - a destination with no zone price is a checkout that cannot be
+                priced - and until this entry existed the screen was reachable only by typing its
+                URL, which is how the operator who asked where the shipping methods were found it. */}
+            <Link
+              href="/dashboard/shipping"
+              className={`flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-200 group ${
+                activeSidebar === "/dashboard/shipping"
+                  ? "bg-red-50 text-red-600 shadow-sm"
+                  : "text-gray-700 hover:bg-gray-50 hover:text-gray-900"
+              }`}
+            >
+              <Truck size={20} color={activeSidebar === "/dashboard/shipping" ? "#dc2626" : "#6b7280"} />
+              <span className="font-medium font-Roboto">Delivery</span>
             </Link>
 
           </nav>
