@@ -19,6 +19,26 @@ const ROOT = path.join(__dirname, "../..");
 
 const step = (name: string, run: string) => `      - name: ${name}\n        run: ${run}\n`;
 
+// Every fixture workflow is built with the shape the visibility arm holds this repository to: a
+// `Unit suite` step to anchor on, an id on every step from there down, and a `Which steps ran` line
+// that names them in order. Fixtures are workflows too, and a fixture without that shape would be
+// testing a workflow this repository does not have - so the builder plants the shape rather than the
+// arm exempting the fixture, which is the weaker form and would let a real missing step pass.
+let planted = 0;
+const withVisibility = (steps: string): string => {
+  const anchored = /^ {6}- name: Unit suite$/m.test(steps) ? steps : `${step("Unit suite", "npm run test:unit")}${steps}`;
+  const named: { id: string; name: string }[] = [];
+  const withIds = anchored.replace(/^ {6}- name: (.+)$/gm, (line: string, name: string) => {
+    const id = `s${(planted += 1)}`;
+    named.push({ id, name });
+    return `${line}\n        id: ${id}`;
+  });
+  const report = named
+    .map(({ id, name }) => `            report "${name}" "\${{ steps.${id}.outcome }}"`)
+    .join("\n");
+  return `${withIds}      - name: Which steps ran\n        if: always()\n        run: |\n${report}\n`;
+};
+
 function tree({
   scripts,
   lib = [],
@@ -49,8 +69,8 @@ function tree({
     for (const name of lib) fs.writeFileSync(path.join(dir, "scripts/lib", name), "// planted\n");
   }
   const ciText = jobs
-    ? `jobs:\n${Object.entries(jobs).map(([name, body]) => `  ${name}:\n    steps:\n${body}`).join("")}`
-    : `jobs:\n  unit:\n    steps:\n${steps}`;
+    ? `jobs:\n${Object.entries(jobs).map(([name, body]) => `  ${name}:\n    steps:\n${withVisibility(body)}`).join("")}`
+    : `jobs:\n  unit:\n    steps:\n${withVisibility(steps)}`;
   fs.writeFileSync(path.join(dir, ".github/workflows/ci.yml"), ciText);
   for (const [name, text] of Object.entries(workflows)) {
     fs.writeFileSync(path.join(dir, ".github/workflows", name), `jobs:\n  flows:\n    steps:\n${text}`);
@@ -80,7 +100,7 @@ function pinnedTree({ pinnedChecks, e2e }: { pinnedChecks: any; e2e: Record<stri
   fs.mkdirSync(path.join(dir, ".github/workflows"), { recursive: true });
   fs.mkdirSync(path.join(dir, "tests/e2e"), { recursive: true });
   for (const name of ["count-guard-check.js", SELF]) fs.writeFileSync(path.join(dir, "scripts", name), "// planted\n");
-  fs.writeFileSync(path.join(dir, ".github/workflows/ci.yml"), `jobs:\n  unit:\n    steps:\n${baseSteps}`);
+  fs.writeFileSync(path.join(dir, ".github/workflows/ci.yml"), `jobs:\n  unit:\n    steps:\n${withVisibility(baseSteps)}`);
   fs.writeFileSync(path.join(dir, "scripts/guard-manifest.json"), JSON.stringify({ scripts: base(), pinnedChecks }));
   for (const [name, text] of Object.entries(e2e)) fs.writeFileSync(path.join(dir, "tests/e2e", name), text);
   return audit({ rootDir: dir });

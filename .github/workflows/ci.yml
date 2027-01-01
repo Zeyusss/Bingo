@@ -628,6 +628,7 @@ jobs:
       # the log was never written instead of leaving a blank section that reads as a clean run.
       # The script exits 0 whatever it finds, so the red stays where it was made.
       - name: The unit suite's counts on the run page
+        id: the-unit-suites-counts-on-the-run-page
         if: always()
         run: node scripts/unit-summary.js --log /tmp/ci-logs/unit.log
 
@@ -637,6 +638,7 @@ jobs:
       # rule skips itself and its count would silently read zero, so the graph is
       # built first and the step fails if ESLint still reports it as missing.
       - name: Lint
+        id: lint
         run: |
           npx nx show projects > /dev/null
           npx eslint . -f json -o eslint-report.json > eslint-stdout.txt 2> eslint-stderr.txt || true
@@ -686,6 +688,7 @@ jobs:
       # moved. --strict is on this line, so a write nobody has argued for fails
       # the build instead of printing.
       - name: Guarded writes read their count
+        id: guarded-writes-read-their-count
         run: node scripts/count-guard-check.js --strict
 
       # A filter that spells an absent value as `null` matches nothing on a row where the field
@@ -694,6 +697,7 @@ jobs:
       # .spec.ts proves the paired shapes against a database, but it is opt-in by import, so a new
       # builder stays out of it silently and nothing goes red. This holds the tree to the pairing.
       - name: Optional-column filters pair their absence
+        id: optional-column-filters-pair-their-absence
         run: node scripts/check-optional-column-filters.mjs
 
       # Row 1133 shipped a freeze whose read asked for the two open states only, so a
@@ -709,6 +713,7 @@ jobs:
       # guard refuses a database whose name does not carry the word test, and this step holds
       # every clearing suite to calling it.
       - name: Suites that clear a database call the name guard
+        id: suites-that-clear-a-database-call-the-name-guard
         run: node scripts/check-test-database-guard.js
 
       # The e2e job's Service logs step exists to explain a failure and must never add one.
@@ -718,9 +723,11 @@ jobs:
       # own block out of e2e.yml in the three filesystem states that matter, rather than
       # grepping the YAML for the spelling of the fix.
       - name: The e2e teardown stays a diagnostic
+        id: the-e2e-teardown-stays-a-diagnostic
         run: node scripts/check-e2e-service-logs.js
 
       - name: Withdrawal reads share the freeze builder
+        id: withdrawal-reads-share-the-freeze-builder
         run: node scripts/check-withdrawal-freeze-read.js
 
       # A notification title is a dedupe key: five alerts decide whether to write a notice by
@@ -730,6 +737,7 @@ jobs:
       # window in the script's allow-list, and the first entry is the receipt reminder's, whose
       # window is a Redis claim rather than its subject.
       - name: A notification title does not carry a value that moves
+        id: a-notification-title-does-not-carry-a-value-that-moves
         run: node scripts/check-notification-title.js
 
       # `expect(el.className).toContain("x")` is a substring test on a space-separated list, so it
@@ -739,6 +747,7 @@ jobs:
       # extends. The reader is scripts/check-class-contains.js; the four sites it found are fixed
       # and a deliberate prefix assertion is declared with its reason in the script.
       - name: Class assertions do not pass on a class they do not name
+        id: class-assertions-do-not-pass-on-a-class-they-do-not-name
         run: node scripts/check-class-contains.js --fail-on-hazard
 
       # A count assertion on a mock that survives from one case into the next is green with nothing in
@@ -746,12 +755,14 @@ jobs:
       # jest.unit.config.js sets no clearMocks, so a file that does not clear its mocks itself is
       # asserting against whatever the case above left behind.
       - name: A count assertion on a module-scope mock clears it between cases
+        id: a-count-assertion-on-a-module-scope-mock-clears-it-between-c
         run: node scripts/check-leftover-mocks.js
 
       # `//` between two JSX elements is a text child, not a comment: #3180 rendered the sentence onto
       # the buyer page for two rounds while every suite stayed green, because each one asserted what the
       # page says and none asserted what it does not say.
       - name: A comment marker written as a JSX child is rendered text
+        id: a-comment-marker-written-as-a-jsx-child-is-rendered-text
         run: node scripts/check-jsx-text-comments.js
 
       # A spec that reads a file as text imports nothing, so no changed-file selection reaches it:
@@ -760,6 +771,7 @@ jobs:
       # file, kept honest in both directions by tests/unit/spec-text-reads.spec.ts; this step fails
       # when the map and the tree disagree. The reader is scripts/spec-text-reads.js.
       - name: Specs that read a file as text are in the map
+        id: specs-that-read-a-file-as-text-are-in-the-map
         run: node scripts/spec-text-reads.js --check
 
       # The ladder in packages/utils/layers.ts orders every surface that stacks, and it is worth
@@ -780,6 +792,7 @@ jobs:
       # Every run prints the number of overlay surfaces it read, so a check that has stopped
       # finding them shows up as a number rather than as a quiet pass.
       - name: Every overlay reads a rung of the ladder
+        id: every-overlay-reads-a-rung-of-the-ladder
         run: node scripts/check-z-ladder.js
 
       # A class string may carry a bracket-arbitrary value - z-[60], max-h-[90vh], font-[Work
@@ -789,6 +802,7 @@ jobs:
       # reads a line for `fixed inset-0` and `fixed inset-0]` contains it. So the arm lives here,
       # where the subject is class syntax rather than the ladder.
       - name: Every class token's bracket closes
+        id: every-class-tokens-bracket-closes
         run: node scripts/check-class-tokens.js
 
       # #2452 renamed scripts/purge-case-photos.mjs and a spec that read the old name as text
@@ -797,6 +811,7 @@ jobs:
       # follows import specifiers, so a path held in a string is not an edge. This reads the
       # literals instead, and a rename reds here naming the spec and the line.
       - name: A spec's literal repo path names a file that exists
+        id: a-specs-literal-repo-path-names-a-file-that-exists
         run: node scripts/check-test-repo-paths.js
 
       # jest.clearAllMocks empties the call log and leaves a mockResolvedValueOnce queue alone, so a
@@ -808,6 +823,7 @@ jobs:
       # and never fails: it is the ordinary thing to write in this repo, and a gate on the ordinary
       # thing becomes a register of exemptions. What the check cannot see is printed on every run.
       - name: A spec that queues a one-shot answer inside a beforeEach empties it between tests
+        id: a-spec-that-queues-a-one-shot-answer-inside-a-beforeeach-emp
         run: node scripts/check-once-queue-hygiene.js --strict
 
       # A money-screen refusal written by hand in a handler keeps every case green, because the
@@ -820,6 +836,7 @@ jobs:
       # day it lands. The phrase arm is a proxy rather than the surface, and the key pins the phrase
       # and the count rather than the words, which the script's own header states.
       - name: Money-screen refusals are written through the copy module
+        id: money-screen-refusals-are-written-through-the-copy-module
         run: node scripts/check-money-refusal-surface.js
 
       # Three arms, because the defect has three shapes and two names. A transaction callback's
@@ -838,6 +855,7 @@ jobs:
       # names. The six deps fields it does not type yet are deferred by name in
       # scripts/transaction-callback-deferrals.json, with a count each, so a new site there reds.
       - name: A transaction handle is typed, not any
+        id: a-transaction-handle-is-typed-not-any
         run: node scripts/check-transaction-callback-annotations.js
 
       # The currency is decided in one module: formatEgp and formatEgpCompact end their string with
@@ -848,6 +866,7 @@ jobs:
       # it lands and a declared one cannot grow or drift onto another line. The tree as it stands has
       # none, and the scan says so rather than passing on a walk that read nothing.
       - name: A currency is printed by the formatter that owns it
+        id: a-currency-is-printed-by-the-formatter-that-owns-it
         run: node scripts/check-currency-splice.js
 
       # Money figures a test derives for itself instead of asking the code that owns
@@ -880,6 +899,7 @@ jobs:
       # implied: the *100 family, the major-to-minor conversion, and accumulation
       # outside reduce.
       - name: Money figures in tests come from the function that owns them
+        id: money-figures-in-tests-come-from-the-function-that-owns-them
         run: node scripts/money-figure-check.js --strict
 
       # The order's settled refund figure is written in exactly one place, and this fails
@@ -904,6 +924,7 @@ jobs:
       # not read is in the script's header: a patch built in one file and spread into a
       # write in another, a helper that builds the data object itself, and computed keys.
       - name: The settled refund marker is written in one place
+        id: the-settled-refund-marker-is-written-in-one-place
         run: node scripts/check-settled-marker-one-way.js --strict
       # The one early return in `raiseRefundedMinorToTotal` asks two questions: is the column at
       # the total, and has the settled marker counted it. The return used to ask the first alone,
@@ -914,6 +935,7 @@ jobs:
       # not read is in the script's header and the manifest's doesNotCover: the function's own
       # success return, the id refusals, and what the values mean at runtime.
       - name: The raise's early return asks both of its questions
+        id: the-raises-early-return-asks-both-of-its-questions
         run: node scripts/check-raise-early-return.js --strict
       # Every money write that guards itself with a compare-and-set has a case that names the
       # guard. The double in a spec answers `{ count: 1 }` whatever the where says, so a case that
@@ -923,6 +945,7 @@ jobs:
       # satisfies it, the population is apps/ and packages/ only, and a guard built into a variable
       # outside the assertion reds conservatively.
       - name: Every guarded money write has a case that names its guard
+        id: every-guarded-money-write-has-a-case-that-names-its-guard
         run: node scripts/check-case-coverage.js --strict
 
 
@@ -944,6 +967,7 @@ jobs:
       # and spread into a write in another, a helper that builds the data object itself, and
       # computed keys.
       - name: Every write to the order's refund status is a known write
+        id: every-write-to-the-orders-refund-status-is-a-known-write
         run: node scripts/check-refund-status-one-writer.js --strict
 
       # The committed refund figure, and the census the writer's own header could not be: that header
@@ -963,6 +987,7 @@ jobs:
       # arriving through a spread of another file's descriptor - so the step name says what the walk
       # does rather than what the column deserves.
       - name: Every write of the committed refund figure this census can see is a known write
+        id: every-write-of-the-committed-refund-figure-this-census-can-s
         run: node scripts/check-refunded-minor-writes.js --strict
 
       # One answer to "did another writer get there first". The rule lived in twelve places in
@@ -980,6 +1005,7 @@ jobs:
       # There is no allow-list. The tree has no legitimate second copy, so an entry would be the
       # beginning of one. What it cannot see is in the script's header.
       - name: A write conflict is classified in one place
+        id: a-write-conflict-is-classified-in-one-place
         run: node scripts/check-write-conflict-one-way.js --strict
 
       # Required, not advisory. The defect this catches is exactly the one that
@@ -990,6 +1016,7 @@ jobs:
       # against the variables the code requires; --strict fails when any is
       # undocumented in either, and a mention inside a sentence does not count.
       - name: Required env vars are documented
+        id: required-env-vars-are-documented
         run: node scripts/env-required-check.js --strict
 
       # The five steps below exist because these guards used to run only when a
@@ -997,9 +1024,11 @@ jobs:
       # refactor from being deleted with nothing going red, so each one gets a
       # wire of its own. The cost is seconds, and the spec stays where it is.
       - name: Every route carries its guard
+        id: every-route-carries-its-guard
         run: node scripts/check-route-guards.js
 
       - name: Every caller of a guarded write sends the token
+        id: every-caller-of-a-guarded-write-sends-the-token
         run: node scripts/check-csrf-callers.js
 
       # Reports its own population rather than a verdict: how many react-query files it read, how
@@ -1007,6 +1036,7 @@ jobs:
       # the reason attached. Two of thirty-four asking and a bare "ok" would be the same defect as
       # the pages it guards, so the counts are printed on every run.
       - name: Every empty arm asks the read's status before it states one
+        id: every-empty-arm-asks-the-reads-status-before-it-states-one
         run: node scripts/check-paused-empty-arms.js
 
       # React reads a `'use client'` / `'use server'` directive only while it is the module's first
@@ -1015,9 +1045,11 @@ jobs:
       # the directive first in two files and below an import in the third; the reviewer caught it
       # because a person was reading, which is not a wire.
       - name: Every module directive is the module's first statement
+        id: every-module-directive-is-the-modules-first-statement
         run: node scripts/check-use-directive-first.mjs
 
       - name: Every fixed-hour job names its clock, and every schedule fires inside the gap it declares
+        id: every-fixed-hour-job-names-its-clock-and-every-schedule-fire
         run: node scripts/check-job-timezones.js
 
       # A control pointing at a page the app does not serve looks exactly like one that does, and
@@ -1025,6 +1057,7 @@ jobs:
       # destination against the app's own tree, and prints how many destinations it could not judge,
       # so a green run is not read as "every link was checked".
       - name: Every control in a UI points at a page that app serves
+        id: every-control-in-a-ui-points-at-a-page-that-app-serves
         run: node scripts/check-route-targets.js
 
       # This one reads the deploy environment, so the step hands it a valid one.
@@ -1033,9 +1066,11 @@ jobs:
       # same predicate in api-gateway before the service serves a request, and
       # tests/unit/deploy-env.spec.ts holds the table both of them read.
       - name: The deploy cookie settings hold
+        id: the-deploy-cookie-settings-hold
         run: COOKIE_SAME_SITE=lax REFRESH_TOKEN_SECRET=ci-placeholder node scripts/check-deploy-env.js
 
       - name: The unit suite runs on the pinned Node
+        id: the-unit-suite-runs-on-the-pinned-node
         run: node scripts/check-node-version.js
 
       # Nothing in CI compiled the spec tree. The jest transform runs with
@@ -1067,6 +1102,7 @@ jobs:
       # any of them when the diff changes the specs config, and the child inherits the flag
       # from the step rather than being given one of its own.
       - name: The specs type-check against a recorded baseline
+        id: the-specs-type-check-against-a-recorded-baseline
         run: node --max-old-space-size=6144 scripts/typecheck-specs.js
 
       # The register: every script in scripts/ is wired above or declared in
@@ -1078,9 +1114,11 @@ jobs:
       # itself a gate, so a change to either predicate has to keep a row that is over its total
       # and not double counted from being flagged by the other.
       - name: The repair report's predicates hold
+        id: the-repair-reports-predicates-hold
         run: node scripts/repair-refunded-minor-double-count.mjs --self-check
 
       - name: Every check script is wired or declared
+        id: every-check-script-is-wired-or-declared
         run: node scripts/check-guard-manifest.js
 
       # The re-run rule assumes a step's own command is a read. That is a property of the workflows,
@@ -1088,8 +1126,68 @@ jobs:
       # "change the tree you are judging, then read the exit code". Row 4276. It parses the workflows,
       # so it sits in a job that has installed dependencies rather than in `identity`, which has none.
       - name: A workflow script line does not write to the tree
+        id: a-workflow-script-line-does-not-write-to-the-tree
         run: node scripts/check-workflow-script-lines-read-only.mjs
 
+      # A guard that never ran must not read as a guard that passed. Every step from the unit
+      # suite to the last guard names itself here with what actually happened to it: a red at the
+      # suite, or at lint, skips every step after it, and the job list shows a skipped step and a
+      # step nobody reached the same way. This decides nothing and changes no exit status - the gate
+      # is the step itself; this is the record of which of them were gates on this run.
+      - name: Which steps ran
+        if: always()
+        run: |
+          report() {
+            case "$2" in
+              success) echo "RAN      $1" ;;
+              failure) echo "FAILED   $1" ;;
+              cancelled) echo "CANCELLED $1" ;;
+              skipped) echo "SKIPPED  $1" ;;
+              *) echo "NOT RUN  $1 (${2:-no outcome})" ;;
+            esac
+          }
+          {
+            report "Unit suite" "${{ steps.unit.outcome }}"
+            report "The unit suite's counts on the run page" "${{ steps.the-unit-suites-counts-on-the-run-page.outcome }}"
+            report "Lint" "${{ steps.lint.outcome }}"
+            report "Guarded writes read their count" "${{ steps.guarded-writes-read-their-count.outcome }}"
+            report "Optional-column filters pair their absence" "${{ steps.optional-column-filters-pair-their-absence.outcome }}"
+            report "Suites that clear a database call the name guard" "${{ steps.suites-that-clear-a-database-call-the-name-guard.outcome }}"
+            report "The e2e teardown stays a diagnostic" "${{ steps.the-e2e-teardown-stays-a-diagnostic.outcome }}"
+            report "Withdrawal reads share the freeze builder" "${{ steps.withdrawal-reads-share-the-freeze-builder.outcome }}"
+            report "A notification title does not carry a value that moves" "${{ steps.a-notification-title-does-not-carry-a-value-that-moves.outcome }}"
+            report "Class assertions do not pass on a class they do not name" "${{ steps.class-assertions-do-not-pass-on-a-class-they-do-not-name.outcome }}"
+            report "A count assertion on a module-scope mock clears it between cases" "${{ steps.a-count-assertion-on-a-module-scope-mock-clears-it-between-c.outcome }}"
+            report "A comment marker written as a JSX child is rendered text" "${{ steps.a-comment-marker-written-as-a-jsx-child-is-rendered-text.outcome }}"
+            report "Specs that read a file as text are in the map" "${{ steps.specs-that-read-a-file-as-text-are-in-the-map.outcome }}"
+            report "Every overlay reads a rung of the ladder" "${{ steps.every-overlay-reads-a-rung-of-the-ladder.outcome }}"
+            report "Every class token's bracket closes" "${{ steps.every-class-tokens-bracket-closes.outcome }}"
+            report "A spec's literal repo path names a file that exists" "${{ steps.a-specs-literal-repo-path-names-a-file-that-exists.outcome }}"
+            report "A spec that queues a one-shot answer inside a beforeEach empties it between tests" "${{ steps.a-spec-that-queues-a-one-shot-answer-inside-a-beforeeach-emp.outcome }}"
+            report "Money-screen refusals are written through the copy module" "${{ steps.money-screen-refusals-are-written-through-the-copy-module.outcome }}"
+            report "A transaction handle is typed, not any" "${{ steps.a-transaction-handle-is-typed-not-any.outcome }}"
+            report "A currency is printed by the formatter that owns it" "${{ steps.a-currency-is-printed-by-the-formatter-that-owns-it.outcome }}"
+            report "Money figures in tests come from the function that owns them" "${{ steps.money-figures-in-tests-come-from-the-function-that-owns-them.outcome }}"
+            report "The settled refund marker is written in one place" "${{ steps.the-settled-refund-marker-is-written-in-one-place.outcome }}"
+            report "The raise's early return asks both of its questions" "${{ steps.the-raises-early-return-asks-both-of-its-questions.outcome }}"
+            report "Every guarded money write has a case that names its guard" "${{ steps.every-guarded-money-write-has-a-case-that-names-its-guard.outcome }}"
+            report "Every write to the order's refund status is a known write" "${{ steps.every-write-to-the-orders-refund-status-is-a-known-write.outcome }}"
+            report "Every write of the committed refund figure this census can see is a known write" "${{ steps.every-write-of-the-committed-refund-figure-this-census-can-s.outcome }}"
+            report "A write conflict is classified in one place" "${{ steps.a-write-conflict-is-classified-in-one-place.outcome }}"
+            report "Required env vars are documented" "${{ steps.required-env-vars-are-documented.outcome }}"
+            report "Every route carries its guard" "${{ steps.every-route-carries-its-guard.outcome }}"
+            report "Every caller of a guarded write sends the token" "${{ steps.every-caller-of-a-guarded-write-sends-the-token.outcome }}"
+            report "Every empty arm asks the read's status before it states one" "${{ steps.every-empty-arm-asks-the-reads-status-before-it-states-one.outcome }}"
+            report "Every module directive is the module's first statement" "${{ steps.every-module-directive-is-the-modules-first-statement.outcome }}"
+            report "Every fixed-hour job names its clock, and every schedule fires inside the gap it declares" "${{ steps.every-fixed-hour-job-names-its-clock-and-every-schedule-fire.outcome }}"
+            report "Every control in a UI points at a page that app serves" "${{ steps.every-control-in-a-ui-points-at-a-page-that-app-serves.outcome }}"
+            report "The deploy cookie settings hold" "${{ steps.the-deploy-cookie-settings-hold.outcome }}"
+            report "The unit suite runs on the pinned Node" "${{ steps.the-unit-suite-runs-on-the-pinned-node.outcome }}"
+            report "The specs type-check against a recorded baseline" "${{ steps.the-specs-type-check-against-a-recorded-baseline.outcome }}"
+            report "The repair report's predicates hold" "${{ steps.the-repair-reports-predicates-hold.outcome }}"
+            report "Every check script is wired or declared" "${{ steps.every-check-script-is-wired-or-declared.outcome }}"
+            report "A workflow script line does not write to the tree" "${{ steps.a-workflow-script-line-does-not-write-to-the-tree.outcome }}"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: nrwl/nx-set-shas@v4
 
       # Prepend any command with "nx-cloud record --" to record its logs to Nx Cloud

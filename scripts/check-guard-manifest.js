@@ -472,6 +472,41 @@ function audit({ rootDir = ROOT, manifest, ciText } = {}) {
     else if (entries[run.script].kind !== "guard") add("UNLISTED_RUN", run.script, `ci.yml:${run.line} runs it but the manifest calls it a ${entries[run.script].kind}`);
   }
 
+  // The visibility line in the job that runs the unit suite. Every step from the suite down to the
+  // line names itself there with what happened to it, because a red at the suite or at lint skips
+  // every step after it and a skipped guard reads exactly like a passed one in the job's own list.
+  // The line is a register like any other, so it is held to the steps it names in both directions: a
+  // step in that range with no `id` is a guard whose skip nobody will see, and a `report` line naming
+  // an id that no longer exists is a claim about a run that did not happen.
+  //
+  // The job is found by the step it anchors to rather than by the job's name: the arm is about the
+  // order behind the unit suite, and a job called `main` that runs no suite has no order to report on.
+  // A tree that has lost the step still reds, with NO_UNIT_STEP, which is the finding that matters
+  // more than the line.
+  const unitJob = [...stepsByJob.entries()].find(([, jobSteps]) => jobSteps.some((step) => step.name === "Unit suite"));
+  const mainSteps = unitJob ? unitJob[1] : [];
+  const unitAt = mainSteps.findIndex((step) => step.name === "Unit suite");
+  const visAt = mainSteps.findIndex((step) => step.name === "Which steps ran");
+  if (unitAt === -1) add("NO_UNIT_STEP", "ci.yml", "no job in ci.yml has a \"Unit suite\" step, so the visibility line has nothing to anchor to");
+  else if (visAt === -1) add("NO_VISIBILITY_STEP", "ci.yml", "the job that runs the unit suite has no \"Which steps ran\" step, so a skipped guard reads as a passed one");
+  else if (visAt < unitAt) add("NO_VISIBILITY_STEP", "ci.yml", "\"Which steps ran\" sits before the unit suite, so it reports on nothing");
+  else {
+    const watched = mainSteps.slice(unitAt, visAt);
+    const ids = watched.map((step) => (/^ {8}id:\s*(\S+)\s*$/m.exec(String(step.body)) ?? [])[1]);
+    watched.forEach((step, at) => {
+      if (!ids[at]) add("UNNAMED_STEP", "ci.yml", `${step.name} sits in that job after the unit suite and has no id, so the visibility line cannot say whether it ran`);
+    });
+    const reported = [...String(mainSteps[visAt].body).matchAll(/steps\.([A-Za-z0-9_-]+)\.outcome/g)].map((m) => m[1]);
+    const named = ids.filter(Boolean);
+    if (reported.join(",") !== named.join(",")) {
+      add(
+        "VISIBILITY_DRIFT",
+        "ci.yml",
+        `"Which steps ran" names ${reported.length} step(s) and the run has ${named.length} between the unit suite and the line; they must be the same ids in the same order`,
+      );
+    }
+  }
+
   // The checker is a guard like any other. If its own entry disappears, the
   // register has stopped being read and everything above becomes decoration.
   const self = entries[SELF];
