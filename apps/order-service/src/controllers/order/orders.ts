@@ -2444,12 +2444,25 @@ export const createOrder = async (
           return res.status(200).json({ received: true });
         }
 
+        // The window opens here, before the claim, rather than after it returns.
+        //
+        // The flag is what the catch below reads to put a decided-but-unapplied close on the
+        // reconciliation queue, and the claim is the first thing in this arm that can fail - so a
+        // flag assigned after the claim leaves a claim failure with nothing queued. This does not
+        // diagnose the chargeback write failure that was measured on 2027-01-01 (its stack names
+        // syncSellerLedgerForOrder inside the order transaction, not this function); it makes the
+        // one failure this arm can swallow visible to the sweep, which is worth doing on its own.
+        closedDecisionAwaitingWrites = {
+          eventId: event.id,
+          intentId: intentId ?? null,
+          orderIds: disputedOrders.map((order) => order.id),
+        };
+
         // Row 1523. The read above decides, and until this write it did not bind: two closed
-        // events with different ids both read the row while it said "open" and both wrote,
-        // so the record, the orders' loss columns, their refund state and the wallet each
-        // took the last writer. The claim writes the decision over exactly the states that
-        // were read, before anything on the order moves, so the loser of that race writes
-        // nothing at all.
+        // events with different ids both read the row while it said "open" and both wrote, so the
+        // record, the orders' loss columns, their refund state and the wallet each took the last
+        // writer. The claim writes the decision over exactly the states that were read, before
+        // anything on the order moves, so the loser of that race writes nothing at all.
         const overtaken = await claimDisputeDecision({
           orderIds: disputedOrders.map((order) => order.id),
           recorded,
@@ -2482,13 +2495,6 @@ export const createOrder = async (
           return res.status(200).json({ received: true });
         }
 
-        // The decision is committed and the order writes below are the only thing left that
-        // can fail between it and the event being done, so this is where the window opens.
-        closedDecisionAwaitingWrites = {
-          eventId: event.id,
-          intentId: intentId ?? null,
-          orderIds: disputedOrders.map((order) => order.id),
-        };
       }
 
       // The dispute itself, recorded per order before anything reads the money.
