@@ -1,5 +1,5 @@
 "use client";
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import { toast } from "react-hot-toast";
@@ -13,37 +13,51 @@ interface DeleteShopModalProps {
   isOpen: boolean;
   onClose: () => void;
   onConfirm: (deletionDate: string) => void;
+  isSubmitting: boolean;
 }
 
 interface RestoreShopModalProps {
   isOpen: boolean;
   onClose: () => void;
   onConfirm: () => void;
+  isSubmitting: boolean;
 }
 
 const DeleteShopModal: React.FC<DeleteShopModalProps> = ({
   isOpen,
   onClose,
   onConfirm,
+  isSubmitting,
 }) => {
   const [deletionDate, setDeletionDate] = useState("");
   const [confirmText, setConfirmText] = useState("");
 
+  // Cleared when the panel goes away, not when the button is pressed: the fields are what the
+  // seller chose, and a refusal has to land back on them.
+  useEffect(() => {
+    if (!isOpen) {
+      setConfirmText("");
+      setDeletionDate("");
+    }
+  }, [isOpen]);
+
   const handleConfirm = () => {
+    // Nothing moves until the server answers. Closing here was the defect: the panel vanished at
+    // the click, so on a slow link the seller sat on the base screen with no sign a request was in
+    // flight, and the refusal had nowhere to land. The page closes this panel when the request
+    // succeeds; a refusal leaves it open, holding the date and the words the seller typed.
+    if (isSubmitting) return;
     if (confirmText === "DELETE MY SHOP" && deletionDate) {
       const selectedDate = new Date(deletionDate);
       const today = new Date();
       today.setHours(0, 0, 0, 0);
-      
+
       if (selectedDate <= today) {
         alert("Please select a future date for deletion.");
         return;
       }
-      
+
       onConfirm(deletionDate);
-      setConfirmText("");
-      setDeletionDate("");
-      onClose();
     }
   };
 
@@ -62,7 +76,8 @@ const DeleteShopModal: React.FC<DeleteShopModalProps> = ({
           </h3>
           <button
             onClick={onClose}
-            className="text-gray-400 hover:text-gray-600"
+            disabled={isSubmitting}
+            className="text-gray-400 hover:text-gray-600 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -124,7 +139,8 @@ const DeleteShopModal: React.FC<DeleteShopModalProps> = ({
               value={deletionDate}
               onChange={(e) => setDeletionDate(e.target.value)}
               min={minDateString}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-red-500"
+              disabled={isSubmitting}
+              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-red-500 disabled:bg-gray-100"
             />
             <p className="text-xs text-gray-500 mt-1">
               Your shop closes on this date. Its products are removed after that;
@@ -141,7 +157,8 @@ const DeleteShopModal: React.FC<DeleteShopModalProps> = ({
               value={confirmText}
               onChange={(e) => setConfirmText(e.target.value)}
               placeholder="DELETE MY SHOP"
-              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-red-500"
+              disabled={isSubmitting}
+              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-red-500 disabled:bg-gray-100"
             />
           </div>
         </div>
@@ -149,16 +166,17 @@ const DeleteShopModal: React.FC<DeleteShopModalProps> = ({
         <div className="flex justify-end space-x-3">
           <button
             onClick={onClose}
-            className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 border border-gray-300 rounded-md hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-gray-500"
+            disabled={isSubmitting}
+            className="px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 border border-gray-300 rounded-md hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-gray-500 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Cancel
           </button>
           <button
             onClick={handleConfirm}
-            disabled={!deletionDate || confirmText !== "DELETE MY SHOP"}
+            disabled={!deletionDate || confirmText !== "DELETE MY SHOP" || isSubmitting}
             className="px-4 py-2 text-sm font-medium text-white bg-red-600 border border-transparent rounded-md hover:bg-red-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-red-500 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            Schedule Deletion
+            {isSubmitting ? "Scheduling..." : "Schedule Deletion"}
           </button>
         </div>
       </div>
@@ -170,14 +188,20 @@ const RestoreShopModal: React.FC<RestoreShopModalProps> = ({
   isOpen,
   onClose,
   onConfirm,
+  isSubmitting,
 }) => {
   const [confirmText, setConfirmText] = useState("");
 
+  // Same handshake as the deletion panel: the panel outlives the request, so the answer lands in
+  // the place that asked for it rather than on the base screen.
+  useEffect(() => {
+    if (!isOpen) setConfirmText("");
+  }, [isOpen]);
+
   const handleConfirm = () => {
+    if (isSubmitting) return;
     if (confirmText === "RESTORE MY SHOP") {
       onConfirm();
-      setConfirmText("");
-      onClose();
     }
   };
 
@@ -214,7 +238,8 @@ const RestoreShopModal: React.FC<RestoreShopModalProps> = ({
             type="text"
             value={confirmText}
             onChange={(e) => setConfirmText(e.target.value)}
-            className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500"
+            disabled={isSubmitting}
+            className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-green-500 disabled:bg-gray-100"
             placeholder="RESTORE MY SHOP"
           />
         </div>
@@ -222,16 +247,17 @@ const RestoreShopModal: React.FC<RestoreShopModalProps> = ({
         <div className="flex space-x-3">
           <button
             onClick={onClose}
-            className="flex-1 px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 border border-gray-300 rounded-md hover:bg-gray-200"
+            disabled={isSubmitting}
+            className="flex-1 px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 border border-gray-300 rounded-md hover:bg-gray-200 disabled:opacity-50 disabled:cursor-not-allowed"
           >
             Cancel
           </button>
           <button
             onClick={handleConfirm}
-            disabled={confirmText !== "RESTORE MY SHOP"}
+            disabled={confirmText !== "RESTORE MY SHOP" || isSubmitting}
             className="flex-1 px-4 py-2 text-sm font-medium text-white bg-green-600 border border-transparent rounded-md hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed"
           >
-            Restore Shop
+            {isSubmitting ? "Restoring..." : "Restore Shop"}
           </button>
         </div>
       </div>
@@ -286,6 +312,9 @@ const SettingsPage: React.FC = () => {
     },
     onSuccess: () => {
       toast.success("Shop restored successfully! Your shop is now active again.");
+      // The panel closes on the answer, not on the click, for the same reason the deletion panel
+      // does: a refusal has to land where the seller is looking.
+      setIsRestoreModalOpen(false);
       // The mirror of the delete: without this the cache still says a deletion is scheduled, so the
       // row keeps offering to cancel one and the button stays enabled, which walks the seller back
       // into the 403 the gate exists to stop.
@@ -302,7 +331,6 @@ const SettingsPage: React.FC = () => {
 
   const handleRestoreShop = () => {
     restoreShopMutation.mutate();
-    setIsRestoreModalOpen(false);
   };
 
   return (
@@ -391,12 +419,14 @@ const SettingsPage: React.FC = () => {
         isOpen={isDeleteModalOpen}
         onClose={() => setIsDeleteModalOpen(false)}
         onConfirm={handleDeleteShop}
+        isSubmitting={deleteShopMutation.isPending}
       />
 
       <RestoreShopModal
         isOpen={isRestoreModalOpen}
         onClose={() => setIsRestoreModalOpen(false)}
         onConfirm={handleRestoreShop}
+        isSubmitting={restoreShopMutation.isPending}
       />
     </div>
   );
