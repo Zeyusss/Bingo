@@ -8,11 +8,34 @@
 //
 // The jest unit config sets `process.env.TZ = "UTC"`, which is the only zone this bug is visible in:
 // run in Cairo, the old code and the new agree. That is why the assertions below are instants.
-// The controller imports the client at module load; this case is about the where it builds.
-jest.mock("@packages/libs/prisma", () => ({ __esModule: true, default: {} }));
+// Both halves of the filter, because they are two doors on one rule and only one of them was pinned.
+// The payments builder's bounds are asserted directly below; the orders list builds the same clause
+// inside a controller, so its half drives the handler and reads the where it hands the client. A
+// conversion pinned on one door and not the other is a check that cannot fail on the side that moved.
+jest.mock("stripe", () => class StripeMock {}, { virtual: true });
+jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jest.fn(), del: jest.fn(), set: jest.fn() } }));
+jest.mock("@packages/mail", () => ({ sendEmail: jest.fn() }));
+jest.mock("@packages/libs/logs/structured-logger", () => {
+  const logger = { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() };
+  return { createLogger: () => logger };
+});
+jest.mock("@packages/libs/prisma", () => ({
+  __esModule: true,
+  default: {
+    shops: { findUnique: jest.fn() },
+    orders: { findMany: jest.fn(), count: jest.fn(), aggregateRaw: jest.fn(async () => []) },
+    order_events: { findMany: jest.fn(async () => []) },
+    order_cases: { findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []) },
+    ledger_entries: { findMany: jest.fn(async () => []) },
+  },
+}));
 
+import prisma from "@packages/libs/prisma";
 import { buildSellerPaymentsWhere } from "../../apps/order-service/src/controllers/order/seller-payments";
+import { getSellerOrders } from "../../apps/order-service/src/controllers/order/orders";
 import { dayBoundsIn } from "@packages/utils/day-window";
+
+const db = prisma as any;
 
 // The shop is the second argument, not a field of the query: the helper reads it as its own
 // parameter and puts it in the where itself. Passing it inside the query object compiled only
@@ -76,5 +99,69 @@ describe("a seller's calendar day, resolved in the marketplace's zone", () => {
     expect(dayBoundsIn("UTC", "2026-01-01", "2026-01-01").gte?.toISOString()).toBe(
       "2026-01-01T00:00:00.000Z",
     );
+  });
+});
+
+// The seller's order list, the same day and the same clock.
+//
+// `getSellerOrders` resolves the day with the same helper, and nothing pinned it: the case above is
+// on the payments builder, so a revert of this site would have left every case green while the
+// orders list went back to the server's clock. It builds the where inside a controller, so these
+// cases drive the handler the way the id-search cases do and read what it hands the client.
+const makeRes = () => {
+  const res: any = { statusCode: 0, body: undefined };
+  res.status = jest.fn((code: number) => {
+    res.statusCode = code;
+    return res;
+  });
+  res.json = jest.fn((body: any) => {
+    res.body = body;
+    return res;
+  });
+  return res;
+};
+
+const ordersFor = async (query: Record<string, any>) => {
+  const req: any = { seller: { id: "seller-1" }, query: { page: "1", limit: "10", ...query } };
+  const res = makeRes();
+  const next = jest.fn();
+  await getSellerOrders(req, res, next);
+  return { res, next, where: db.orders.findMany.mock.calls[0]?.[0]?.where };
+};
+
+describe("the seller's order list resolves the chosen day in the marketplace's zone too", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    db.shops.findUnique.mockResolvedValue({ id: "shop-1" });
+    db.orders.findMany.mockResolvedValue([]);
+    db.orders.count.mockResolvedValue(0);
+  });
+
+  it("starts and ends the day at Cairo midnight, not at UTC midnight", async () => {
+    const { res, where } = await ordersFor({ dateFrom: "2026-01-01", dateTo: "2026-01-01" });
+
+    expect(res.statusCode).toBe(200);
+    // The instants, not the strings: this is the assertion the server-clock version fails, and it
+    // fails only because the jest config runs the process in UTC - in Cairo both versions agree.
+    expect(where.createdAt.gte.toISOString()).toBe("2025-12-31T22:00:00.000Z");
+    expect(where.createdAt.lte.toISOString()).toBe("2026-01-01T21:59:59.999Z");
+  });
+
+  it("follows the offset the zone is on, not a fixed two hours", async () => {
+    const { where } = await ordersFor({ dateFrom: "2026-07-01", dateTo: "2026-07-01" });
+    expect(where.createdAt.gte.toISOString()).toBe("2026-06-30T21:00:00.000Z");
+    expect(where.createdAt.lte.toISOString()).toBe("2026-07-01T20:59:59.999Z");
+  });
+
+  it("keeps an open-ended filter open, and refuses a value it cannot read", async () => {
+    const open = await ordersFor({ dateFrom: "2026-01-01" });
+    expect(open.where.createdAt.lte).toBeUndefined();
+
+    db.orders.findMany.mockClear();
+    const refused = await ordersFor({ dateFrom: "2026-02-31" });
+    expect(refused.res.statusCode).toBe(400);
+    // A filter that silently dropped its own date would answer with the whole list, which reads as
+    // "every order you ever took" rather than as a mistake.
+    expect(db.orders.findMany).not.toHaveBeenCalled();
   });
 });
