@@ -10,6 +10,7 @@ import { moneyStateOfStoredRow, orderStateForScreen } from "@packages/utils/orde
 import { pickFields } from "@packages/libs/user-view";
 import { earningsTotalsOf } from "@packages/utils/order-money";
 import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargeback";
+import { MARKETPLACE_TIME_ZONE, dayBoundsIn } from "@packages/utils/day-window";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { sellerPaymentWordOf } from "@packages/utils/refund-status";
 import { releaseDelayDaysForShop } from "../../utils/seller-ledger-write";
@@ -97,18 +98,17 @@ export const buildSellerPaymentsWhere = (
   }
 
   if (dateFrom || dateTo) {
-    const createdAtFilter: Record<string, Date> = {};
-    if (dateFrom) {
-      const fromDate = new Date(dateFrom);
-      fromDate.setHours(0, 0, 0, 0);
-      createdAtFilter.gte = fromDate;
+    // The seller picked these days on a calendar, so the boundary is the marketplace's day and not
+    // the server's: `setHours(0,0,0,0)` read the process clock, which runs UTC, so a "1 January"
+    // filter started and ended two hours late (three in summer) and the payments recorded in those
+    // hours landed on the wrong side of it. One helper for both doors, so the two cannot disagree.
+    const bounds = dayBoundsIn(MARKETPLACE_TIME_ZONE, dateFrom, dateTo);
+    // A value the helper cannot read is refused rather than ignored: a filter that silently drops
+    // its own date answers with the whole table, which reads as "every payment you ever took".
+    if ((dateFrom && !bounds.gte) || (dateTo && !bounds.lte)) {
+      return { error: "Invalid dateFrom value" };
     }
-    if (dateTo) {
-      const toDate = new Date(dateTo);
-      toDate.setHours(23, 59, 59, 999);
-      createdAtFilter.lte = toDate;
-    }
-    where.createdAt = createdAtFilter;
+    where.createdAt = bounds;
   }
 
   return { where };

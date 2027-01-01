@@ -9,6 +9,7 @@ import redis from "@packages/libs/redis";
 import { NotFoundError, ValidationError } from "@packages/error-handler";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { formatEgp } from "@packages/utils/currency";
+import { MARKETPLACE_TIME_ZONE, dayBoundsIn } from "@packages/utils/day-window";
 import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 import { formatDay } from "@packages/utils/date";
 import { isCancellableDeliveryStatus, isCancellableDeliveryStatusByOperator } from "@packages/utils/delivery-status";
@@ -4755,18 +4756,13 @@ export const getSellerOrders = async (
     if (dateFrom || dateTo) {
       const createdAtFilter: Record<string, Date> = {};
 
-      if (dateFrom) {
-        const fromDate = new Date(dateFrom);
-        fromDate.setHours(0, 0, 0, 0);
-        createdAtFilter.gte = fromDate;
+      // The same boundary the seller's payments screen uses, from one helper: these are calendar
+      // days a person picked, and `setHours` reads the server's clock rather than the marketplace's.
+      const bounds = dayBoundsIn(MARKETPLACE_TIME_ZONE, dateFrom, dateTo);
+      if ((dateFrom && !bounds.gte) || (dateTo && !bounds.lte)) {
+        return res.status(400).json({ message: "Invalid dateFrom value" });
       }
-
-      if (dateTo) {
-        const toDate = new Date(dateTo);
-        toDate.setHours(23, 59, 59, 999);
-        createdAtFilter.lte = toDate;
-      }
-
+      Object.assign(createdAtFilter, bounds);
       whereClause.createdAt = createdAtFilter;
     }
 

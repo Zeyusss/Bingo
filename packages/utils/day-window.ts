@@ -76,16 +76,83 @@ export const civilDayIn = (timeZone: string, at: Date = new Date()): string => {
   return `${p.year}-${pad(p.month)}-${pad(p.day)}`;
 };
 
-/** The instant the clock in `timeZone` reads 00:00 on the date `now` falls on. */
-export const startOfDayIn = (timeZone: string, now: Date = new Date()): Date => {
-  const p = partsIn(now, timeZone);
-  const midnightAsIfUtc = Date.UTC(p.year, p.month - 1, p.day, 0, 0, 0);
+/** The instant the clock in `timeZone` reads 00:00 on one civil date. */
+const startOfCivilDayIn = (
+  timeZone: string,
+  year: number,
+  month: number,
+  day: number,
+): Date => {
+  const midnightAsIfUtc = Date.UTC(year, month - 1, day, 0, 0, 0);
   // Two passes: the first finds the offset at the naive instant, the second
   // re-reads it at the corrected one, which is what a DST change between now and
   // midnight requires. A third pass cannot move it further.
   const first = midnightAsIfUtc - offsetMinutesAt(new Date(midnightAsIfUtc), timeZone) * 60000;
   const second = midnightAsIfUtc - offsetMinutesAt(new Date(first), timeZone) * 60000;
   return new Date(second);
+};
+
+/** The instant the clock in `timeZone` reads 00:00 on the date `now` falls on. */
+export const startOfDayIn = (timeZone: string, now: Date = new Date()): Date => {
+  const p = partsIn(now, timeZone);
+  return startOfCivilDayIn(timeZone, p.year, p.month, p.day);
+};
+
+/**
+ * The instants a bare `YYYY-MM-DD` day filter means, in `timeZone`'s own day.
+ *
+ * A date input posts a calendar date and nothing else. `new Date("2026-01-01")` reads that as UTC
+ * midnight, and on a server whose day is not the marketplace's, a seller's "1 January" then starts
+ * and ends two hours late - three in summer - so the payments recorded between midnight and 2am
+ * Cairo fall outside the filter and the same hours on the next day fall inside it. The seller chose
+ * the day on a calendar; the boundary belongs to the zone they read it in.
+ *
+ * Takes the strings rather than `Date`s on purpose: a caller holding a `Date` has already built one,
+ * and the only way to build one from a bare date is the read that caused this. `from` and `to` are
+ * inclusive calendar days, and `lte` is the last millisecond of `to`'s day in that zone.
+ *
+ * A value that is not a `YYYY-MM-DD` date yields no bound for that end, so a caller can refuse it
+ * rather than silently filter on nothing.
+ */
+export const dayBoundsIn = (
+  timeZone: string,
+  from?: string | null,
+  to?: string | null,
+): { gte?: Date; lte?: Date } => {
+  const parse = (value: string | null | undefined) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(value ?? "").trim());
+    if (!match) return null;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    // The shape is not the date: `2026-02-31` is padded and is not a day.
+    const check = new Date(Date.UTC(year, month - 1, day));
+    if (
+      check.getUTCFullYear() !== year ||
+      check.getUTCMonth() !== month - 1 ||
+      check.getUTCDate() !== day
+    ) {
+      return null;
+    }
+    return { year, month, day };
+  };
+  const bounds: { gte?: Date; lte?: Date } = {};
+  const first = from ? parse(from) : null;
+  if (first) bounds.gte = startOfCivilDayIn(timeZone, first.year, first.month, first.day);
+  const last = to ? parse(to) : null;
+  if (last) {
+    // The end is the start of the NEXT civil day less a millisecond, because a day with a DST
+    // change in it is 23 or 25 hours long and `+ 24h` is wrong on those days.
+    const nextDay = new Date(Date.UTC(last.year, last.month - 1, last.day + 1));
+    const nextStart = startOfCivilDayIn(
+      timeZone,
+      nextDay.getUTCFullYear(),
+      nextDay.getUTCMonth() + 1,
+      nextDay.getUTCDate(),
+    );
+    bounds.lte = new Date(nextStart.getTime() - 1);
+  }
+  return bounds;
 };
 
 /**
