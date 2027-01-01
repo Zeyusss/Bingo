@@ -364,13 +364,48 @@ const resolveRead = (specAbs, argument, source, root = ROOT) => {
 const scanWithBlind = (root = ROOT) => {
   const map = {};
   const blind = [];
-  const files = [];
-  for (const dir of SCAN_DIRS) {
-    const abs = path.join(root, dir);
-    if (fs.existsSync(abs)) walk(abs, files);
-  }
-  for (const specAbs of files) {
-    const source = fs.readFileSync(specAbs, "utf8");
+  const vanished = [];
+  const unreadable = [];
+  const walkAll = () => {
+    const found = [];
+    for (const dir of SCAN_DIRS) {
+      const abs = path.join(root, dir);
+      if (fs.existsSync(abs)) walk(abs, found);
+    }
+    return found;
+  };
+  let files = walkAll();
+  let relisted = false;
+  for (let index = 0; index < files.length; index += 1) {
+    const specAbs = files[index];
+    let source;
+    try {
+      source = fs.readFileSync(specAbs, "utf8");
+    } catch (error) {
+      // A walk lists a tree other things are writing: the unit suite's own specs create throwaway
+      // files under `tests/` and remove them in a `finally`, so a listing can outlive its file, and
+      // this read used to exit the whole check with ENOENT when that happened - green on the writer's
+      // spec alone, red in a full run depending on where the two landed.
+      //
+      // One re-list, not a blanket skip. A file that is in the fresh listing is still there and still
+      // cannot be read, which no race explains - a permissions problem, a file a bad merge left
+      // broken - and that is a red a person can act on rather than a hole in the check. Only a file
+      // the re-list no longer names is one that vanished between the two, and skipping that is the
+      // whole point.
+      if (!relisted) {
+        relisted = true;
+        const stale = files;
+        files = walkAll();
+        for (const path of stale) if (!files.includes(path)) vanished.push(`${rel(path, root)} (${error && error.code ? error.code : "unreadable"})`);
+        // The fresh listing is the walk now, so nothing read from the stale one counts.
+        for (const key of Object.keys(map)) delete map[key];
+        blind.length = 0;
+        index = -1;
+        continue;
+      }
+      unreadable.push(`${rel(specAbs, root)} (${error && error.code ? error.code : "unreadable"})`);
+      continue;
+    }
     const spec = rel(specAbs, root);
     for (const site of readSites(source)) {
       if (site.blanked) {
@@ -403,7 +438,7 @@ const scanWithBlind = (root = ROOT) => {
   }
   const out = {};
   for (const key of Object.keys(map).sort()) out[key] = [...map[key]].sort();
-  return { map: out, blind, specFiles: files.length };
+  return { map: out, blind, vanished, unreadable, specFiles: files.length };
 };
 
 /** Every spec -> file read in the tree, as { file: [specs...] }. */
@@ -558,6 +593,25 @@ const preflight = (root = ROOT, walked = 0) => {
   return { ok: true, walked, tracked };
 };
 
+/** What a walk found that it could not use, said once, in the mode that asked for it. */
+const reportScan = (vanished, unreadable) => {
+  if (vanished.length > 0) {
+    // Not a failure: the file was in the listing and is not in the tree by the time it was re-listed,
+    // which is what a throwaway written and removed by a spec looks like from here.
+    console.error(
+      `spec-text-reads: ${vanished.length} spec file(s) left the tree between the listing and the read and are not in the map: ${vanished.join(", ")}`,
+    );
+  }
+  if (unreadable.length > 0) {
+    // A failure, and the arm that keeps this guard from being one that cannot fail: the re-list still
+    // names these, so they are on disk and cannot be read, which no race explains.
+    console.error(
+      `spec-text-reads: ${unreadable.length} spec file(s) are still in the tree and cannot be read: ${unreadable.join(", ")} - the map would be written without them, so this run stops instead`,
+    );
+  }
+  return unreadable.length === 0;
+};
+
 const main = (argv) => {
   const rootAt = argv.indexOf("--root");
   const root = rootAt === -1 ? ROOT : path.resolve(argv[rootAt + 1] ?? ROOT);
@@ -567,7 +621,8 @@ const main = (argv) => {
       console.error(refusal);
       return 2;
     }
-    const { map: found, blind, specFiles } = scanWithBlind(root);
+    const { map: found, blind, vanished, unreadable, specFiles } = scanWithBlind(root);
+    if (!reportScan(vanished, unreadable)) return 2;
     // The same fence as `--check`, for a worse consequence: a map regenerated from a fragment
     // replaces the record with one written from the files that happened to arrive.
     const fence = preflight(root, specFiles);
@@ -601,7 +656,9 @@ const main = (argv) => {
     for (const spec of specs) console.log(spec);
     return 0;
   }
-  const { map: found, blind, specFiles } = scanWithBlind(root);
+  const { map: found, blind, vanished, unreadable, specFiles } = scanWithBlind(root);
+  const readable = reportScan(vanished, unreadable);
+  if (!readable) return 1;
   if (argv.includes("--blind")) {
     console.log(JSON.stringify(blindRecord(blind), null, 2));
     return 0;

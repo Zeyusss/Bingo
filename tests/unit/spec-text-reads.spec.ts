@@ -146,6 +146,102 @@ describe("the map of files specs read as text", () => {
   });
 
 
+  it("leaves a spec that left the tree between the listing and the read out of the map", () => {
+    // The race the guard is for, made deterministic: the listing names a file the tree no longer has
+    // when the read arrives. `tests/unit/typecheck-gate.spec.ts` writes a throwaway declaration under
+    // `tests/` and unlinks it in a `finally`, and this read used to be unguarded, so a walk that
+    // listed that file and read it after the unlink exited the whole check with ENOENT - green on
+    // either spec alone, red in a full run depending on where the two landed. A phantom entry on the
+    // first `readdir` is exactly what that leaves behind, and the re-list is what tells it apart from
+    // a file that is on disk and cannot be read.
+    const tree = shortTree();
+    const real = fs.readdirSync;
+    let phantoms = 0;
+    const spy = jest.spyOn(fs, "readdirSync").mockImplementation(((dir: any, options: any) => {
+      const entries = (real as any)(dir, options);
+      if (options?.withFileTypes && String(dir).endsWith(path.join("tests", "unit")) && phantoms === 0) {
+        phantoms += 1;
+        return [...entries, { name: "ghost.spec.ts", isDirectory: () => false }];
+      }
+      return entries;
+    }) as any);
+    try {
+      const { vanished, unreadable, specFiles } = scanWithBlind(tree.dir);
+      expect(unreadable).toEqual([]);
+      expect(vanished.join(" ")).toContain("tests/unit/ghost.spec.ts");
+      // The walk is the fresh listing and it still holds every spec that is there.
+      expect(specFiles).toBe(3);
+    } finally {
+      spy.mockRestore();
+      fs.rmSync(tree.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("names a spec that left the tree between the listing and the read on stderr", () => {
+    // The other half of the same arm, and the half the manifest's doesNotCover claims: a file that was
+    // listed and is gone by the read is not a failure, but it is said out loud, because a map written
+    // without it would be silently smaller than the tree. Driven through the CLI, so removing the
+    // console.error that prints it reds this case - the case above only proves `scanWithBlind` returns
+    // the name, not that anything reports it.
+    const tree = shortTree();
+    // The phantom is injected inside the child, before the script loads, so the listing and the read
+    // happen in the process that does the work. A spy in this process would not reach a spawned CLI.
+    const preload = path.join(tree.dir, "phantom.cjs");
+    fs.writeFileSync(
+      preload,
+      [
+        'const fs = require("node:fs");',
+        'const path = require("node:path");',
+        "const real = fs.readdirSync;",
+        "let injected = false;",
+        "fs.readdirSync = function (dir, options) {",
+        "  const entries = real.call(fs, dir, options);",
+        "  if (!injected && options && options.withFileTypes && String(dir).endsWith(path.join('tests', 'unit'))) {",
+        "    injected = true;",
+        "    return [...entries, { name: 'ghost.spec.ts', isDirectory: () => false, isFile: () => true }];",
+        "  }",
+        "  return entries;",
+        "};",
+        "",
+      ].join("\n"),
+    );
+    try {
+      const run = spawnSync(
+        "node",
+        ["-r", preload, path.join(ROOT, "scripts/spec-text-reads.js"), "--check", "--root", tree.dir],
+        { encoding: "utf8" },
+      );
+      // Not a failure: the race is what a throwaway spec written and unlinked looks like from here.
+      expect(run.status).toBe(0);
+      expect(String(run.stderr)).toContain("1 spec file(s) left the tree between the listing and the read");
+      expect(String(run.stderr)).toContain("tests/unit/ghost.spec.ts");
+    } finally {
+      fs.rmSync(tree.dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reds on a spec that is still in the tree and cannot be read, because no race explains it", () => {
+    // The other arm, and the one that keeps this from being a check that cannot fail: the re-list
+    // still names the file, so it is on disk and the read still fails - a permissions problem, a file
+    // a bad merge left broken. The map would be written without it, so the run stops instead.
+    //
+    // A link that points at itself is the deterministic stand-in: the walk lists it by its name and
+    // the read fails on it whatever user the suite runs as, where a chmod would pass under root.
+    const tree = shortTree();
+    try {
+      const broken = path.join(tree.dir, "tests/unit/b.spec.ts");
+      fs.rmSync(broken);
+      fs.symlinkSync("b.spec.ts", broken);
+      const result = tree.run("--check");
+      expect(result.status).toBe(1);
+      expect(String(result.stderr)).toContain("tests/unit/b.spec.ts");
+      expect(String(result.stderr)).toContain("cannot be read");
+      expect(String(result.stderr)).toContain("the map would be written without them");
+    } finally {
+      fs.rmSync(tree.dir, { recursive: true, force: true });
+    }
+  });
+
   it("reports a file a spec reads that the map does not hold", () => {
     // The direction the three landings came from. Fed synthetically, because the alternative is
     // writing a spec into the tree to prove the scanner sees it.

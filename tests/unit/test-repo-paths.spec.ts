@@ -129,7 +129,7 @@ describe("the run", () => {
     // silence: nine in this spec, and the register in scripts/check-test-repo-paths.js holds each
     // file's count and fails the run when one moves either way. The count is part of the case so a
     // register that stops counting - the defect this replaced - reds here.
-    expect(out).toContain("not read as claims: 22 line(s) in 4 file(s)");
+    expect(out).toContain("not read as claims: 23 line(s) in 4 file(s)");
     // And the comment branch is reachable: five call-shaped tokens sit inside comments in the tree.
     // A pass that matches on comment-stripped text instead of on the file cannot see them, which is
     // how the branch printed a sentence it could never make true.

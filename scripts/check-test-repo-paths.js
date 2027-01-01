@@ -374,8 +374,8 @@ const FIXTURE_TEXT = [
   },
   {
     file: "tests/unit/spec-text-reads.spec.ts",
-    lines: 10,
-    why: "The scanner's own cases: each fixture is a source file the case writes into a temporary tree and then scans, so the calls in it are text the case carries rather than files this spec reads.",
+    lines: 11,
+    why: "The scanner's own cases: each fixture is a source file the case writes into a temporary tree and then scans, so the calls in it are text the case carries rather than files this spec reads. The eleventh is the `real.call(fs, dir, options)` line inside the `phantom.cjs` source the vanish case hands to a spawned node: that file is written by the child and read there, so this spec neither writes it into the tree nor reads it from one.",
   },
   {
     file: "tests/unit/click-flow-failure-block-names-what-it-saw.spec.ts",
