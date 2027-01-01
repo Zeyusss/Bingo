@@ -18,7 +18,7 @@
 // repository's workflows use, including the two that broke earlier readers of these files - a
 // `branches:` key belonging to a sibling trigger, and a block list at a depth that is not the
 // one the first key happened to sit at.
-import { readTriggers } from "../helpers/workflow-triggers";
+import { readTriggers, triggerProblem } from "../helpers/workflow-triggers";
 
 const { readFileSync, readdirSync } = require("node:fs");
 const { join } = require("node:path");
@@ -321,5 +321,57 @@ describe("what WORKFLOW.md says the workflows trigger on", () => {
       expect(flat).toContain(`\`${file}\``);
     }
     expect(flat).toContain("are `pull_request`-triggered");
+  });
+});
+
+describe("the reader says what it could not read, rather than answering an absence", () => {
+  // Three regexes that each returned nothing are how a trigger list read as empty rather than as
+  // unreadable. One shared reader moves that silence unless it can tell the two apart, so each shape
+  // it cannot read is refused by name here and carried to the caller with its reason.
+  it("refuses a document with no on: block, naming what is missing", () => {
+    expect(() => readTriggers("jobs: {}\n")).toThrow(/no `on:` block/);
+  });
+
+  it("refuses an on: block with nothing under it", () => {
+    expect(() => readTriggers("on:\njobs: {}\n")).toThrow(/block is empty/);
+  });
+
+  it("refuses a block scalar, which is not a trigger list", () => {
+    expect(() => readTriggers("on: |\n  push\njobs: {}\n")).toThrow(/not a trigger this reader can read/);
+  });
+
+  it("reads a quoted scalar trigger, which is the same trigger", () => {
+    // `on: "pull_request"` is valid YAML and runs on every pull request. Comparing the raw value
+    // answered "the workflow has no pull_request trigger" for it - a guard reding on a correct
+    // workflow, which is the failure this reader was written to remove, one spelling out.
+    expect(readTriggers('on: "pull_request"\njobs: {}\n').pullRequest).toBe(true);
+    expect(readTriggers("on: 'pull_request'\njobs: {}\n").pullRequest).toBe(true);
+    expect(triggerProblem('on: "pull_request"\njobs: {}\n')).toBeNull();
+    // And a quoted trigger that is not pull_request is still not one.
+    expect(readTriggers('on: "push"\njobs: {}\n').pullRequest).toBe(false);
+    expect(triggerProblem('on: "push"\njobs: {}\n')).toBe("the workflow has no pull_request trigger");
+  });
+
+  it("reads a tab-indented block, which is more permissive than YAML and is stated rather than assumed", () => {
+    // A tab is not legal YAML indentation, and this reader counts indent in characters, so it reads
+    // one rather than refusing it. Pinned here because the honest sentence in the cut's body is about
+    // what the code does: a reader that trusts a guard for a shape it does not catch is the failure
+    // this file is about, and the other direction - a guard that refuses a shape it does read - is the
+    // same mistake pointing the other way.
+    const tabbed = "on:\n\tpull_request:\njobs: {}\n";
+    expect(readTriggers(tabbed).pullRequest).toBe(true);
+    expect(triggerProblem(tabbed)).toBeNull();
+    // What it does refuse is a quoted KEY: the anchor is on an unquoted `on:`, so `"on":` is refused
+    // by the no-block message rather than read. Named in the body as the limit it is.
+    expect(triggerProblem('"on":\n  pull_request:\njobs: {}\n')).toMatch(/no `on:` block/);
+  });
+
+  it("carries the reason to the caller instead of answering 'no pull_request trigger'", () => {
+    // The pair that has to stay two answers: a document this reader could not read, and a workflow it
+    // read fine that does not run on pull requests.
+    const unreadable = triggerProblem("jobs: {}\n");
+    expect(unreadable).toMatch(/^the workflow could not be read: /);
+    expect(unreadable).not.toBe("the workflow has no pull_request trigger");
+    expect(triggerProblem("on: push\njobs: {}\n")).toBe("the workflow has no pull_request trigger");
   });
 });

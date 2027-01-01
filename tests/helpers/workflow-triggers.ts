@@ -113,7 +113,10 @@ const flowBranchPatterns = (value: string): string[] => {
 const readTriggers = (text: string): Triggers => {
   const lines = text.split("\n");
   const onIndex = lines.findIndex((line) => /^on:/.test(line));
-  if (onIndex === -1) throw new Error("no on: block");
+  // Thrown, and named: a caller that caught this and answered "no pull_request trigger" turned an
+  // unreadable workflow into one that does not run on pull requests, which is the same silence the
+  // three copies had. `triggerProblem` carries the reason out; nothing here returns an empty read.
+  if (onIndex === -1) throw new Error("the document has no `on:` block");
 
   const inline = /^on:\s*(.+?)\s*(#.*)?$/.exec(lines[onIndex]);
   if (inline) {
@@ -144,13 +147,31 @@ const readTriggers = (text: string): Triggers => {
         pullRequestKeys: pullRequestEntry ? flowMappingKeys(pullRequestEntry.value) : null,
       };
     }
+    // A block scalar or a value carrying YAML punctuation is not a trigger this reader can name.
+    // Reading it as "a trigger that is not pull_request" answers a question the document did not
+    // ask, and answers it with absence - so it is refused by name instead.
+    if (/^[|>]/.test(value) || /[,\s]/.test(value)) {
+      throw new Error(`the \`on:\` value is not a trigger this reader can read: ${value}`);
+    }
     // A bare scalar: `on: push`. One trigger, no filters.
+    //
+    // Quoted, it is the same trigger: `on: "pull_request"` is valid YAML declaring the trigger, and
+    // comparing the raw value reported it as a workflow that does not run on pull requests - the
+    // exact false answer this reader exists to remove, one spelling out. The flow collections already
+    // strip their quotes, so this is the same strip rather than a new capability.
+    const name = value.replace(/^["']|["']$/g, "");
     return {
-      pushBranches: value === "push" ? [] : null,
-      pullRequest: value === "pull_request",
-      pullRequestKeys: value === "pull_request" ? [] : null,
+      pushBranches: name === "push" ? [] : null,
+      pullRequest: name === "pull_request",
+      pullRequestKeys: name === "pull_request" ? [] : null,
     };
   }
+
+  // `on:` with nothing after it and nothing indented under it has no trigger list to read. The map
+  // form below would find no keys and answer "no pull_request trigger" for a block that is empty,
+  // which is the same absent answer for a different fact.
+  const firstChild = lines.slice(onIndex + 1).find((line) => line.trim() && !/^\s*#/.test(line));
+  if (!firstChild || !/^\s+/.test(firstChild)) throw new Error("the `on:` block is empty");
 
   // The map form. Keys of the map are the first non-blank, non-comment lines deeper than `on:`.
   let keyIndent: number | null = null;
@@ -238,8 +259,12 @@ export const triggerProblem = (workflow: string): string | null => {
   let triggers: Triggers;
   try {
     triggers = readTriggers(workflow);
-  } catch {
-    return "the workflow has no pull_request trigger";
+  } catch (error) {
+    // Distinct from the line below on purpose. A document this reader could not read is not a
+    // workflow without a pull_request trigger, and answering the absence for it is how an
+    // unreadable file reads as one that simply does not run on pull requests - the reason travels
+    // with the answer so a person can tell which of the two they are looking at.
+    return `the workflow could not be read: ${(error as Error).message}`;
   }
   if (!triggers.pullRequest) return "the workflow has no pull_request trigger";
   const keys = triggers.pullRequestKeys ?? [];
