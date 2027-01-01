@@ -70,6 +70,8 @@ import {
   uploadSliderImage,
   getWithdrawalMinimum,
   updateWithdrawalMinimum,
+  getPayoutDestinationHold,
+  updatePayoutDestinationHold,
   getWithdrawalsOpen,
   getTrustLadder,
   updateTrustLadder,
@@ -291,6 +293,42 @@ router.patch(
   adminWriteLimiter,
   requireRecentAdminMfa,
   updateWithdrawalMinimum,
+);
+// How long a new payout destination waits before it can be paid: the fourth of the platform's own
+// money settings, beside the other three, with the same chain. It landed as a column with a default
+// and no door, so this is the door - the hold is the defence against a takeover that points a
+// payout at another wallet, and the operator has to be able to lengthen it when a marketplace's
+// traffic changes. The write needs a fresh session, the CSRF token, the write limiter and a factor
+// entered in the last fifteen minutes, because shortening this hold is what makes an account
+// takeover pay out before the seller notices.
+router.get(
+  "/payout-destination-hold",
+  isAuthenticated,
+  isAdmin,
+  rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    store: new RedisRateLimitStore("admin-payout-destination-hold-read"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req: any) =>
+      `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+    message: {
+      success: false,
+      message: "Too many reads. Please wait a minute and try again.",
+      retryAfter: 60,
+    },
+  }),
+  getPayoutDestinationHold,
+);
+router.patch(
+  "/payout-destination-hold",
+  isAuthenticatedFresh,
+  isAdmin,
+  adminCsrf,
+  adminWriteLimiter,
+  requireRecentAdminMfa,
+  updatePayoutDestinationHold,
 );
 // Whether sellers can ask for their money at all, on the dashboard rather than in a deploy's
 // environment. It is the third of the platform's own money settings and it carries the same guards

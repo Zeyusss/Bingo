@@ -26,7 +26,7 @@
 // No provider client lives here or anywhere in this slice. The table says what each rail
 // needs and whether we can pay it; sending is a later slice, and the send path refuses by
 // type rather than falling through a chain of ifs.
-import { MARKETPLACE_TIME_ZONE } from "./day-window";
+import { MARKETPLACE_TIME_ZONE, addCalendarDaysIn } from "./day-window";
 import { RETIRED_DESTINATION_SENTENCE, isRetiredDestination } from "./seller-payout-retired";
 import { settlementWindowReasonForType } from "./seller-withdrawal";
 import {
@@ -743,40 +743,52 @@ export const maskStoredIdentifier = (type: unknown, lastFour?: string | null): s
  * How long a new or changed destination waits before it can be paid, when nobody has set the
  * setting.
  *
- * Twenty-four hours is the STARTING VALUE and not the rule: it is a setting on the admin dashboard
- * (`site_config.payoutDestinationHoldHours`), because a hold that turns out to be too short for a
+ * Five calendar days is the STARTING VALUE and not the rule: it is a setting on the admin dashboard
+ * (`site_config.payoutDestinationHoldDays`), because a hold that turns out to be too short for a
  * marketplace is the one number that decides whether an account takeover pays out before the seller
- * notices. Etsy holds five days; a takeover moves in half a day, which is why 24 hours is thin. The
- * value lives here so a read that cannot answer still answers the conservative direction rather than
- * no hold at all.
+ * notices. Etsy holds five days, and a takeover moves in half a day. The value lives here so a read
+ * that cannot answer still answers the conservative direction rather than no hold at all.
+ *
+ * The unit is CALENDAR DAYS, and the arithmetic is calendar days in the marketplace zone rather than
+ * `now + n * 24h`: across a DST change the latter opens an hour off the wall clock the seller was
+ * told, so a hold described as five days can end on the fourth evening. `addCalendarDaysIn` is the
+ * one helper that adds a day the way the calendar does.
  */
-export const PAYOUT_DESTINATION_HOLD_HOURS = 24;
+export const PAYOUT_DESTINATION_HOLD_DAYS = 5;
 
-/** The same wait in minutes, for the payloads that already speak minutes. */
-export const DESTINATION_COOLING_MINUTES = PAYOUT_DESTINATION_HOLD_HOURS * 60;
+/** The same wait in minutes at the nominal 24-hour day, for the payloads that speak minutes. */
+export const DESTINATION_COOLING_MINUTES = PAYOUT_DESTINATION_HOLD_DAYS * 24 * 60;
 
 /** Bounds the admin screen refuses outside of: a typo must not hold a shop for a year, or for none. */
-export const PAYOUT_DESTINATION_HOLD_BOUNDS = { min: 1, max: 720 } as const;
+export const PAYOUT_DESTINATION_HOLD_BOUNDS = { min: 1, max: 30 } as const;
 
 /**
- * The hold in hours, from the stored setting with the starting value for anything unreadable.
+ * The hold in days, from the stored setting with the starting value for anything unreadable.
  *
  * A stored value outside the band is not a decision: it answers the starting value, and the admin
  * screen names the number it could not use. Zero is refused rather than accepted, because a hold of
  * zero is not a shorter hold, it is the absence of the defence this module exists for.
  */
-export const destinationHoldHoursOf = (stored: unknown): number => {
+export const destinationHoldDaysOf = (stored: unknown): number => {
   const bounds = PAYOUT_DESTINATION_HOLD_BOUNDS;
   return typeof stored === "number" &&
     Number.isInteger(stored) &&
     stored >= bounds.min &&
     stored <= bounds.max
     ? stored
-    : PAYOUT_DESTINATION_HOLD_HOURS;
+    : PAYOUT_DESTINATION_HOLD_DAYS;
 };
 
-/** The wait in minutes for a hold of `hours`, for the callers that still speak minutes. */
-export const coolingMinutesOf = (hours: number): number => destinationHoldHoursOf(hours) * 60;
+/**
+ * When a hold of `days` ends, as an instant: the same wall clock `days` calendar days on, in the
+ * marketplace zone. The one place this arithmetic lives, so the row's `payableAfter`, the refusal
+ * sentence and the seller's notice cannot disagree about which day the hold opens.
+ */
+export const destinationHoldEndsAt = (days: number, now: Date = new Date()): Date =>
+  addCalendarDaysIn(MARKETPLACE_TIME_ZONE, destinationHoldDaysOf(days), now);
+
+/** The wait in minutes for a hold of `days`, at the nominal day - a label, never the pricing. */
+export const coolingMinutesOf = (days: number): number => destinationHoldDaysOf(days) * 24 * 60;
 
 /**
  * Why a destination is not payable yet, or null when the cooling period has passed.

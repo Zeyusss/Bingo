@@ -261,7 +261,9 @@ describe("saving a destination", () => {
     expect(notice.receiverId).toBe("seller_1");
     expect(notice.creatorId).toBe("seller_1");
     expect(notice.message).toContain("•••• 5678");
-    expect(notice.message).toContain("24 hours");
+    // The unit follows the setting: the hold is a number of calendar days now, so a notice that
+    // said hours would describe a rule the platform is not following.
+    expect(notice.message).toContain("5 days");
     expect(JSON.stringify(notice)).not.toContain("01012345678");
   });
 

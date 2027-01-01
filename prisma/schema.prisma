@@ -305,7 +305,7 @@ model site_config {
   // constant - a marketplace that finds 24 hours thin (Etsy holds five days) moves it without a
   // deploy. A value outside its band, or a zero, answers the starting value: a hold of zero is not a
   // shorter hold, it is the absence of the defence.
-  payoutDestinationHoldHours         Int?
+  payoutDestinationHoldDays          Int?
 }
 
 // Where a sweep that has to read "everything since last time" keeps its place.
