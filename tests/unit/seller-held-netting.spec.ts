@@ -113,7 +113,10 @@ describe("heldMinorForShop nets a reversal on the same order", () => {
   it("holds nothing on a credit the refund has already taken back", async () => {
     const client = clientOf([{ id: "o1" }], [earning("o1", 9000), reversal("o1", 9000)]);
     await expect(heldMinorForShop("shop1", client)).resolves.toBe(0);
-    expect(client.ledger_entries.findMany).toHaveBeenCalledTimes(1);
+    // One read, and the ledger rows arrive inside the orders reply: a second read of the ledger
+    // would be a second answer about the same money.
+    expect(client.orders.aggregateRaw).toHaveBeenCalledTimes(1);
+    expect(client.ledger_entries.aggregateRaw).not.toHaveBeenCalled();
   });
 
   it("still holds the credit when nothing was taken back", async () => {

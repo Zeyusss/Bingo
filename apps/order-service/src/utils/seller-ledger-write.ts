@@ -24,7 +24,7 @@ import prisma from "@packages/libs/prisma";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { bumpWalletLock } from "./wallet-lock";
 // The one both-types id match this repository already proved on `order_cases` and `order_events`.
-import { orderIdEitherType, parseMongoValue } from "./order-case-rows";
+import { orderIdEitherType, orderIdsEitherType, parseMongoValue } from "./order-case-rows";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { netRevenueOf } from "@packages/utils/order-status";
 import { readPaymentDrifts, withPaymentDrift } from "@packages/utils/payment-drift";
@@ -80,6 +80,45 @@ import type { Prisma } from "@prisma/client";
  */
 export const orderLedgerProjection = (): Record<string, 1> =>
   Object.fromEntries(Object.keys(ORDER_LEDGER_SELECT).map((key) => [key, 1 as const]));
+
+/**
+ * The refusal a typed read raises for a row whose `createdAt` the schema cannot read.
+ *
+ * `ledger_entries.createdAt` is required, so a row written without one made the typed read throw
+ * `P2032`, and `readShopLedgerWithGaps` - and `ledgerStartOf`'s own retry - classify that error to
+ * name the row instead of failing the screen that shows a seller their money. A raw read hands the
+ * absence back as an absence, so the refusal is raised here in the shape `isConversionFailure`
+ * reads: the code, and the sentence naming the field and the value. Dropping the row instead would
+ * leave money out of a balance, and counting it would sort it by a date it does not have.
+ */
+const unreadableCreatedAt = (value: unknown): Error => {
+  const error = new Error(
+    `Error converting field "createdAt" of expected non-nullable type "DateTime", found incompatible value of ${JSON.stringify(value ?? null)}.`,
+  ) as Error & { code?: string };
+  error.code = "P2032";
+  return error;
+};
+
+/**
+ * A raw `orders` reply decoded into rows, `_id` renamed to `id`.
+ *
+ * `orders.id` is `@map("_id")`, so a stored document carries `_id` and no `id`, and an inclusion
+ * projection hands `_id` back by default. Renamed here so the readers below work on orders rather
+ * than on a second shape of order, the way `order-case-rows.ts` does it.
+ *
+ * A reply that is not a list of rows is a throw and not an empty list: every caller feeds a figure
+ * a person reads beside their money, and an empty list is a figure.
+ */
+const orderRowsFromRaw = (raw: unknown, what: string): Array<Record<string, any>> => {
+  if (!Array.isArray(raw)) throw new Error(`${what}: the database reply was not a list of rows`);
+  return (raw as any[])
+    .map((row) => {
+      const parsed = parseMongoValue(row) as Record<string, any>;
+      if (parsed && parsed._id !== undefined && parsed.id === undefined) parsed.id = parsed._id;
+      return parsed;
+    })
+    .filter((row) => String(row?.id ?? ""));
+};
 
 export const ORDER_LEDGER_SELECT = {
   id: true,
@@ -1221,21 +1260,48 @@ export const readShopLedger = async (
   // this exists to avoid.
   client: any = prisma,
 ): Promise<LedgerRowForBalance[]> => {
-  const rows = (await client.ledger_entries.findMany({
-    where: { account: SELLER_LEDGER_ACCOUNT, shopId },
-    select: {
-      orderId: true,
-      entryType: true,
-      direction: true,
-      amountMinor: true,
-      availableAt: true,
-      memo: true,
-      createdAt: true,
-    },
-    orderBy: { createdAt: "desc" },
-    ...(options.limit ? { take: options.limit } : {}),
-  })) as LedgerRowForBalance[];
-  return rows;
+  // Both id types on the shop column, for the reason `reservedRefundHoldMinorForShop` gives in its
+  // own comment: `ledger_entries.shopId` is `@db.ObjectId` and live rows hold the plain string too,
+  // while Prisma casts every 24-hex string it is handed to an ObjectId before sending the filter.
+  // A typed read saw only the half of a shop the app itself wrote, so every figure summed from
+  // these rows was summed over part of the shop - and the balance is what a withdrawal is priced
+  // from, so a missing row is a wrong figure and not a short list.
+  const raw = await client.ledger_entries.aggregateRaw({
+    pipeline: [
+      { $match: { account: SELLER_LEDGER_ACCOUNT, shopId: orderIdEitherType(shopId) } },
+      { $sort: { createdAt: -1 } },
+      ...(options.limit ? [{ $limit: options.limit }] : []),
+      {
+        $project: {
+          orderId: 1,
+          entryType: 1,
+          direction: 1,
+          amountMinor: 1,
+          availableAt: 1,
+          memo: 1,
+          createdAt: 1,
+        },
+      },
+    ],
+  });
+  if (!Array.isArray(raw)) {
+    throw new Error(`ledger for shop ${shopId}: the database reply was not a list of rows`);
+  }
+  return (raw as any[]).map((row) => {
+    const parsed = parseMongoValue(row) as Record<string, any>;
+    // The typed read refused an undated row with `P2032`, and the gap read beside this one exists
+    // to name it. Reproduced rather than dropped, so an undated row cannot quietly leave a balance.
+    if (!(parsed?.createdAt instanceof Date)) throw unreadableCreatedAt(parsed?.createdAt);
+    return {
+      orderId: (parsed.orderId ?? null) as string | null,
+      entryType: String(parsed.entryType ?? ""),
+      direction: String(parsed.direction ?? ""),
+      amountMinor: parsed.amountMinor as number,
+      availableAt: (parsed.availableAt ?? null) as Date | null,
+      memo: (parsed.memo ?? null) as string | null,
+      createdAt: parsed.createdAt as Date,
+    };
+  });
 };
 
 /**
@@ -1252,68 +1318,106 @@ export const heldMinorForShop = async (
   shopId: string,
   client: any = prisma,
 ): Promise<number> => {
-  const frozen = (await client.orders.findMany({
-    // `not: null`, not `isSet: true`: Prisma's isSet matches a field that holds an
-    // explicit null, and the release writes exactly that (case-decision.ts sets
-    // fundsFrozenAt: null). A released case kept its earning in this figure for the
-    // life of the order, and the wallet showed a seller money a case was holding when
-    // nothing was held. Measured on a real mongod: absent is matched by isSet:false
-    // and not by isSet:true; explicit null is matched by isSet:true.
-    where: { shopId, fundsFrozenAt: { not: null } },
-    select: { id: true },
-  })) as Array<{ id: string }>;
-  if (frozen.length === 0) return 0;
-
-  // Both sides of each frozen order's credit, because a hold is money the wallet still
-  // counts: a reversal already written on the same order took that money back, and
-  // holding it as well would show a seller holding what they no longer have. Measured on
-  // a real store: earning 9000 matured, release, reopen, refund settles as a 9000
-  // reversal - the raw credits alone read held 9000 on a credit whose net is 0.
-  const rows = (await client.ledger_entries.findMany({
-    where: {
-      account: SELLER_LEDGER_ACCOUNT,
-      shopId,
-      entryType: {
-        in: [SELLER_ENTRY.earning, SELLER_ENTRY.reversal, SELLER_ENTRY.chargeback],
+  // One read for both halves, the shape `reservedRefundHoldMinorForShop` already uses: the shop's
+  // frozen orders, and each order's ledger rows hanging off it through a `$lookup`. Both id types
+  // on every column that can hold one, because `orders.shopId`, `ledger_entries.shopId` and
+  // `ledger_entries.orderId` are `@db.ObjectId` and live rows hold the plain string too, while a
+  // typed filter is cast to an ObjectId before it is sent. A typed read saw only the half of a shop
+  // the app itself wrote, so the hold was computed over part of the shop - and the hold is money
+  // subtracted from what a seller may withdraw, so a frozen order it could not see was money the
+  // wallet offered to pay out while a case was holding it.
+  //
+  // `fundsFrozenAt: { $ne: null }`, not `{ $exists: true }`: the release writes an explicit null
+  // (case-decision.ts sets fundsFrozenAt: null), and a released case kept its earning in this
+  // figure for the life of the order. Measured on a real mongod: `$ne: null` answers the typed
+  // `not: null` exactly - present and dated, never absent and never null.
+  const rawOrders = await client.orders.aggregateRaw({
+    pipeline: [
+      { $match: { shopId: orderIdEitherType(shopId), fundsFrozenAt: { $ne: null } } },
+      { $project: { _id: 1 } },
+      {
+        $lookup: {
+          from: "ledger_entries",
+          let: { orderKey: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                account: SELLER_LEDGER_ACCOUNT,
+                shopId: orderIdEitherType(shopId),
+                entryType: {
+                  $in: [SELLER_ENTRY.earning, SELLER_ENTRY.reversal, SELLER_ENTRY.chargeback],
+                },
+              },
+            },
+            {
+              // Both sides of each frozen order's credit, because a hold is money the wallet still
+              // counts: a reversal already written on the same order took that money back, and
+              // holding it as well would show a seller holding what they no longer have. Measured
+              // on a real store: earning 9000 matured, release, reopen, refund settles as a 9000
+              // reversal - the raw credits alone read held 9000 on a credit whose net is 0.
+              //
+              // The row's `orderId` in both forms against the order's own `_id`, so a row stored the
+              // other way from its order is reached: a typed re-read lost exactly that row (3396),
+              // and `$ifNull` because the column is nullable - a withdrawal's debit belongs to no
+              // order, and `$toString` of a missing value must answer "no match" rather than fail.
+              $match: {
+                $expr: {
+                  $or: [
+                    { $eq: ["$orderId", "$$orderKey"] },
+                    {
+                      $eq: [
+                        { $toString: { $ifNull: ["$orderId", ""] } },
+                        { $toString: "$$orderKey" },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+            { $project: { orderId: 1, entryType: 1, direction: 1, amountMinor: 1, availableAt: 1 } },
+          ],
+          as: "rows",
+        },
       },
-      orderId: { in: frozen.map((order) => order.id) },
-    },
-    select: { orderId: true, entryType: true, direction: true, amountMinor: true, availableAt: true },
-  })) as Array<{
-    orderId: string | null;
-    entryType: string;
-    direction: string;
-    amountMinor: number;
-    availableAt: Date | null;
-  }>;
+    ],
+  });
+  const frozen = orderRowsFromRaw(rawOrders, `frozen orders for shop ${shopId}`);
+  if (frozen.length === 0) return 0;
 
   const now = Date.now();
   const held = new Map<string, number>();
-  for (const row of rows) {
-    const orderId = String(row.orderId ?? "");
-    if (!orderId) continue;
-    const amount = rowAmountMinor(row.amountMinor, "heldMinorForShop");
-    // The row's own direction, not its type. An earning is a debit when a coupon took
-    // the order's charge to zero and left it owing the platform's fee, so a reader that
-    // added every sale_earning row would add the fee the shop owes - reporting a hold on
-    // an order whose net is negative. Read from the row, the same figure the balance
-    // reads, so the two cannot disagree about which way a movement went.
-    // The bank taking the order's money is the same shape as a refund taking it back:
-    // both are money the order no longer has, so a hold that ignored the chargeback would
-    // report a debt on an order whose net is zero - the mirror of the over-release.
-    if (row.entryType === SELLER_ENTRY.reversal || row.entryType === SELLER_ENTRY.chargeback) {
-      // A reversal is money already gone, so it nets whether or not the credit matured.
-      held.set(orderId, (held.get(orderId) ?? 0) - amount);
-      continue;
+  for (const stored of frozen) {
+    const orderId = String(stored.id);
+    const rows = stored.rows;
+    // A reply whose `rows` is not a list is a reply this reader cannot read, which is a throw and
+    // not an empty hold - an empty hold is a figure a payout decision would spend.
+    if (!Array.isArray(rows)) {
+      throw new Error(`ledger rows for order ${orderId}: the database reply was not a list of rows`);
     }
-    // An earning row's own direction, because it is not always a credit: a coupon that
-    // took the order's charge to zero leaves it owing the platform's fee, and that row
-    // is a debit. Adding it reported a hold on an order whose net is negative, and this
-    // figure is what a payout decision reads.
-    const signed = row.direction === "debit" ? -amount : amount;
-    const at = row.availableAt ? new Date(row.availableAt).getTime() : null;
-    if (at === null || Number.isNaN(at) || at > now) continue;
-    held.set(orderId, (held.get(orderId) ?? 0) + signed);
+    for (const row of rows as Array<Record<string, any>>) {
+      const amount = rowAmountMinor(row.amountMinor, "heldMinorForShop");
+      // The row's own direction, not its type. An earning is a debit when a coupon took
+      // the order's charge to zero and left it owing the platform's fee, so a reader that
+      // added every sale_earning row would add the fee the shop owes - reporting a hold on
+      // an order whose net is negative. Read from the row, the same figure the balance
+      // reads, so the two cannot disagree about which way a movement went.
+      // The bank taking the order's money is the same shape as a refund taking it back:
+      // both are money the order no longer has, so a hold that ignored the chargeback would
+      // report a debt on an order whose net is zero - the mirror of the over-release.
+      if (row.entryType === SELLER_ENTRY.reversal || row.entryType === SELLER_ENTRY.chargeback) {
+        // A reversal is money already gone, so it nets whether or not the credit matured.
+        held.set(orderId, (held.get(orderId) ?? 0) - amount);
+        continue;
+      }
+      // An earning row's own direction, because it is not always a credit: a coupon that
+      // took the order's charge to zero leaves it owing the platform's fee, and that row
+      // is a debit. Adding it reported a hold on an order whose net is negative, and this
+      // figure is what a payout decision reads.
+      const signed = row.direction === "debit" ? -amount : amount;
+      const at = row.availableAt ? new Date(row.availableAt as any).getTime() : null;
+      if (at === null || Number.isNaN(at) || at > now) continue;
+      held.set(orderId, (held.get(orderId) ?? 0) + signed);
+    }
   }
 
   let total = 0;
@@ -1532,10 +1636,18 @@ export const paidDirectlyToSellerMinor = async (shopId: string): Promise<number>
   // population is a shop's paid orders, which the wallet's own read already
   // covers, and the figure falls to zero on its own once no order can be paid
   // this way.
-  const orders = (await prisma.orders.findMany({
-    where: { shopId, status: "Paid", isDeleted: false },
-    select: ORDER_LEDGER_SELECT,
-  })) as OrderForLedger[];
+  // Both id types on the shop, for the reason the hold gives in its own comment: a typed filter is
+  // cast to an ObjectId before it is sent, so the orders written by a hand seed or a restore were
+  // outside the population and this figure named money the seller does not hold.
+  const orders = orderRowsFromRaw(
+    await prisma.orders.aggregateRaw({
+      pipeline: [
+        { $match: { shopId: orderIdEitherType(shopId), status: "Paid", isDeleted: false } },
+        { $project: orderLedgerProjection() },
+      ],
+    }),
+    `paid orders for shop ${shopId}`,
+  ) as unknown as OrderForLedger[];
 
   return orders.reduce((sum, order) => {
     // Cash is not in this figure at all. A cash order's money is the courier's
@@ -1579,12 +1691,34 @@ export const paidDirectlyToSellerMinor = async (shopId: string): Promise<number>
  * the oldest of the rest: the ledger begins at the oldest row it can date.
  */
 export const ledgerStartOf = async (shopId: string): Promise<Date | null> => {
-  const oldest = async (exclude: string[] = []) =>
-    (await prisma.ledger_entries.findFirst({
-      where: { account: SELLER_LEDGER_ACCOUNT, shopId, ...(exclude.length ? { id: { notIn: exclude } } : {}) },
-      orderBy: { createdAt: "asc" },
-      select: { createdAt: true },
-    })) as { createdAt: Date } | null;
+  // Both id types on the shop, for the reason `readShopLedger` gives: the ledger's first row bounds
+  // two figures, and a row the typed filter could not see moved the bound forward - so orders paid
+  // before the shop's real first row fell inside a window that starts too late.
+  const oldest = async (exclude: string[] = []) => {
+    const raw = await prisma.ledger_entries.aggregateRaw({
+      pipeline: [
+        {
+          $match: {
+            account: SELLER_LEDGER_ACCOUNT,
+            shopId: orderIdEitherType(shopId),
+            ...(exclude.length ? { _id: { $nin: orderIdsEitherType(exclude).$in } } : {}),
+          },
+        },
+        { $sort: { createdAt: 1 } },
+        { $limit: 1 },
+        { $project: { createdAt: 1 } },
+      ],
+    });
+    if (!Array.isArray(raw)) {
+      throw new Error(`the first ledger row for shop ${shopId}: the database reply was not a list of rows`);
+    }
+    const first = (raw as any[])[0];
+    if (!first) return null;
+    const parsed = parseMongoValue(first) as Record<string, any>;
+    // An undated row sorts first and is not a date; the retry below exists to step over it.
+    if (!(parsed?.createdAt instanceof Date)) throw unreadableCreatedAt(parsed?.createdAt);
+    return { createdAt: parsed.createdAt as Date };
+  };
   let first: { createdAt: Date } | null;
   try {
     first = await oldest();
@@ -1607,31 +1741,74 @@ export const ledgerStartOf = async (shopId: string): Promise<Date | null> => {
  * whether a coupon campaign paid for itself.
  */
 export const discountMinorForShop = async (shopId: string): Promise<number> => {
-  const earningOrderIds = (await prisma.ledger_entries.findMany({
-    where: { account: SELLER_LEDGER_ACCOUNT, shopId, entryType: SELLER_ENTRY.earning },
-    select: { orderId: true },
-  })) as Array<{ orderId: string | null }>;
-  const ids = earningOrderIds
-    .map((row) => row.orderId)
-    .filter((id): id is string => typeof id === "string" && id.length > 0);
-  if (ids.length === 0) return 0;
-
-  const orders = (await prisma.orders.findMany({
-    where: { id: { in: ids } },
-    // Every field `netRevenueOf` reads, because the kept fraction below is that function's
-    // answer rather than a second opinion about the same order.
-    select: {
-      discountAmount: true,
-      total: true,
-      refundedMinor: true,
-      refundStatus: true,
-      refundSettledMinor: true,
-      refundUnattributedAt: true,
-      // The payment, so the kept fraction asks the payment for a drift instead of trusting the
-      // order row's copy of it.
-      paymentIntentId: true,
-    },
-  })) as Array<{
+  // One read, both id types on both columns, for the reason the sibling hold gives in its own
+  // comment: `orders.shopId`, `ledger_entries.shopId` and `ledger_entries.orderId` are
+  // `@db.ObjectId` and live rows hold the plain string as well - a hand seed, a restore or a
+  // one-off script writes it - while Prisma casts every 24-hex string it is handed to an ObjectId
+  // before it sends the filter. The cast normalises the query, not the stored value, and MongoDB
+  // compares types as well as values, so the typed read saw only the half of a shop written the
+  // way the app writes it, and the coupon line was then computed correctly over the wrong
+  // population: a seller's wallet showing less discount than the shop gave, in the direction
+  // nobody can see. Measured on Prisma 6.10.1 against a real single-node `rs0` replica set: a
+  // shop whose orders are stored as strings came back 0 of 2, a shop whose ledger rows carry a
+  // string `shopId` 0 of 1, and a shop holding both forms 1 of 3.
+  //
+  // The order's columns come from the list the sibling projects, `orderLedgerProjection()`, so a
+  // column added to `ORDER_LEDGER_SELECT` reaches this read without a second edit. The coupon
+  // column is the one addition, because the ledger's own list does not price a discount.
+  //
+  // The population is the orders this shop has an earning row on, and the join key is the order's
+  // own `_id` matched against both forms a ledger row's `orderId` holds, so a row stored the other
+  // way from its order is reached as well - the two-form problem one level down (row 3396).
+  const rawOrders = await prisma.orders.aggregateRaw({
+    pipeline: [
+      { $match: { shopId: orderIdEitherType(shopId) } },
+      { $project: { ...orderLedgerProjection(), discountAmount: 1 } },
+      {
+        $lookup: {
+          from: "ledger_entries",
+          let: { orderKey: "$_id" },
+          pipeline: [
+            {
+              $match: {
+                account: SELLER_LEDGER_ACCOUNT,
+                shopId: orderIdEitherType(shopId),
+                entryType: SELLER_ENTRY.earning,
+              },
+            },
+            {
+              $match: {
+                $expr: {
+                  $or: [
+                    // The row's `orderId` stored the same way the order's `_id` is.
+                    { $eq: ["$orderId", "$$orderKey"] },
+                    // The row's `orderId` stored the other way. `$ifNull` because the column is
+                    // nullable: a withdrawal's debit belongs to no order, and `$toString` of a
+                    // missing value must answer "no match" rather than fail the read.
+                    {
+                      $eq: [
+                        { $toString: { $ifNull: ["$orderId", ""] } },
+                        { $toString: "$$orderKey" },
+                      ],
+                    },
+                  ],
+                },
+              },
+            },
+            { $project: { _id: 1 } },
+          ],
+          as: "earningRows",
+        },
+      },
+      // An order with no earning row for this shop is not one the shop was paid on, so a coupon
+      // it carried is not the seller's cost. Dropped here rather than in JavaScript afterwards,
+      // so the read answers the population itself rather than a superset of it.
+      { $match: { "earningRows.0": { $exists: true } } },
+      // The rows are not read; only their existence was the question.
+      { $project: { earningRows: 0 } },
+    ],
+  });
+  const orders = orderRowsFromRaw(rawOrders, `orders for shop ${shopId}`) as Array<{
     discountAmount: number | null;
     total: number | null;
     refundedMinor: number | null;
@@ -1640,6 +1817,7 @@ export const discountMinorForShop = async (shopId: string): Promise<number> => {
     refundUnattributedAt: Date | null;
     paymentIntentId?: string | null;
   }>;
+  if (orders.length === 0) return 0;
 
   // Prorated by what the seller kept, and the kept fraction is `netRevenueOf`'s answer -
   // the same function the revenue line is built from, read the same way
@@ -1678,15 +1856,26 @@ export const unattributedMinorForShop = async (
   // is no scope to report a gap against and the read would be every Paid order the
   // shop ever had. Nothing to place, nothing to report.
   if (!since) return { minor: 0, count: 0, orderIds: [] };
-  const orders = (await prisma.orders.findMany({
-    where: {
-      shopId,
-      status: "Paid",
-      isDeleted: false,
-      ...(since ? { createdAt: { gte: since } } : {}),
-    },
-    select: ORDER_LEDGER_SELECT,
-  })) as OrderForLedger[];
+  // Both id types on the shop, and the bound in the pipeline, for the reason the hold gives: a
+  // typed filter is cast to an ObjectId before it is sent, so the orders a hand seed or a restore
+  // wrote were outside the population - and this figure is money the wallet cannot place, which a
+  // missing order reads as "nothing unplaced".
+  const orders = orderRowsFromRaw(
+    await prisma.orders.aggregateRaw({
+      pipeline: [
+        {
+          $match: {
+            shopId: orderIdEitherType(shopId),
+            status: "Paid",
+            isDeleted: false,
+            createdAt: { $gte: { $date: since.toISOString() } },
+          },
+        },
+        { $project: orderLedgerProjection() },
+      ],
+    }),
+    `unattributed orders for shop ${shopId}`,
+  ) as unknown as OrderForLedger[];
 
   const orderIds: string[] = [];
   let minor = 0;

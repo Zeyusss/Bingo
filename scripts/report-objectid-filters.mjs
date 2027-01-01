@@ -2,7 +2,7 @@
 // Which `@db.ObjectId` columns a `where:` filters on that scripts/check-objectid-columns.mjs does not
 // guard - a count and a list, never a pass or a fail.
 //
-// Why this exists and why it is not a guard. The guard's table is fourteen chosen columns and it says
+// Why this exists and why it is not a guard. The guard's table is seventeen chosen columns and it says
 // so; what was missing was a map of the rest. A derivation written once outside the repo reported 126
 // further columns, but that number was an upper bound: it matched the column's NAME anywhere in the
 // tree, and names are shared - `userId` is an ObjectId column on twenty models, `shopId` on eighteen,
@@ -19,7 +19,7 @@
 // population and reports green over it. So this prints what it found and exits 0.
 //
 // Two instruments, on purpose. The hand table stays the guard - it covers the shapes a scan cannot
-// see, and eight of its own fourteen columns do not appear in this walk at all, because their filters
+// see, and ten of its own seventeen columns do not appear in this walk at all, because their filters
 // are built into a variable and passed by shorthand (`where,`) rather than written as a literal. This
 // audits the table; it does not replace it.
 //

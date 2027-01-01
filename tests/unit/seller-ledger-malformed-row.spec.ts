@@ -20,10 +20,17 @@ jest.mock("@packages/libs/prisma", () => ({
     shops: { findUnique: jest.fn() },
     withdrawal_requests: { findUnique: jest.fn(), findMany: jest.fn() , aggregateRaw: jest.fn(async () => []) },
     seller_payout_methods: { findFirst: jest.fn() },
-    ledger_entries: { findMany: jest.fn(), findFirst: jest.fn(async () => null) },
+    // The balance and the ledger's start are read raw now, because a typed filter on `shopId` is
+    // cast to an ObjectId before it is sent and cannot ask an `@db.ObjectId` column for the plain
+    // string it also holds. The gap read's own retry is still typed; both paths are answered here.
+    ledger_entries: {
+      findMany: jest.fn(),
+      findFirst: jest.fn(async () => null),
+      aggregateRaw: jest.fn(async () => []),
+    },
     order_cases: { aggregateRaw: jest.fn(async () => []), findUnique: jest.fn(), findFirst: jest.fn() },
     case_events: { findMany: jest.fn(), create: jest.fn() },
-    orders: { findUnique: jest.fn(), findMany: jest.fn(), updateMany: jest.fn() },
+    orders: { findUnique: jest.fn(), findMany: jest.fn(), updateMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
     // Declared, not defaulted: the ledger's reads ask which payments carry an uncleared drift,
     // and a double without the member is a TypeError rather than a silent empty answer.
     payment_drifts: { findMany: jest.fn(async () => []) },
@@ -90,6 +97,10 @@ beforeEach(() => {
   db.ledger_entries.findMany.mockReset();
   db.ledger_entries.findFirst.mockReset();
   db.ledger_entries.findFirst.mockImplementation(async () => null);
+  db.ledger_entries.aggregateRaw.mockReset();
+  db.ledger_entries.aggregateRaw.mockImplementation(async () => []);
+  db.orders.aggregateRaw.mockReset();
+  db.orders.aggregateRaw.mockImplementation(async () => []);
   db.order_cases.findUnique.mockReset();
   db.order_cases.findFirst.mockReset();
   db.case_events.findMany.mockReset();
@@ -163,6 +174,14 @@ const malformedLedgerClient = (rows: any[], malformedId: string) => ({
         return picked;
       });
     }),
+    // The balance reads raw now: the same store, and a row it cannot date is refused by the reader
+    // itself in the shape the gap read classifies. `$nin` is the retry's exclusion.
+    aggregateRaw: jest.fn(async ({ pipeline }: any) => {
+      const excluded: string[] = (pipeline?.[0]?.$match?._id?.$nin ?? []).map((v: any) => v?.$oid ?? v);
+      return rows
+        .filter((row) => !excluded.includes(row.id))
+        .map((row) => ({ _id: { $oid: row.id }, ...row }));
+    }),
   },
 });
 
@@ -198,8 +217,16 @@ const storeClient = (rows: any[], malformedId: string, code: "P2032" | "P2023" =
       if (oldest && oldest.id === malformedId) throw conversionError(code);
       return oldest ? { createdAt: oldest.createdAt } : null;
     }),
+    // Both ledger reads are raw now, so the store answers the pipeline too: the rows it holds,
+    // minus any the caller excluded, in the database's own shape.
+    aggregateRaw: jest.fn(async ({ pipeline }: any) => {
+      const excluded: string[] = (pipeline?.[0]?.$match?._id?.$nin ?? []).map((v: any) => v?.$oid ?? v);
+      return rows
+        .filter((row) => !excluded.includes(row.id))
+        .map((row) => ({ _id: { $oid: row.id }, ...row }));
+    }),
   },
-  orders: { findMany: jest.fn(async () => []) },
+  orders: { findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []) },
 });
 
 describe("the read that survives a row it cannot convert", () => {
@@ -220,13 +247,17 @@ describe("the read that survives a row it cannot convert", () => {
 
     expect(read.gap).toEqual({ count: 0, ids: [] });
     expect(read.rows).toHaveLength(2);
-    expect(client.ledger_entries.findMany).toHaveBeenCalledTimes(1);
+    // One read, and it is the raw one: the typed path is only the gap read's retry.
+    expect(client.ledger_entries.aggregateRaw).toHaveBeenCalledTimes(1);
+    expect(client.ledger_entries.findMany).not.toHaveBeenCalled();
   });
 
   it("rethrows a failure that is not about a value it cannot convert", async () => {
+    // The read is raw now, so this is the member that has to fail: a failure that is not about a
+    // stored value is rethrown rather than turned into a gap.
     const client = {
       ledger_entries: {
-        findMany: jest.fn(async () => {
+        aggregateRaw: jest.fn(async () => {
           throw Object.assign(new Error("connection closed"), { code: "P1017" });
         }),
       },
@@ -248,7 +279,9 @@ describe("the wallet reports the gap instead of a 500", () => {
     // begin at `ledgerStartOf`: nothing here is stubbed to answer what the case wants.
     db.ledger_entries.findMany.mockImplementation(client.ledger_entries.findMany);
     db.ledger_entries.findFirst.mockImplementation(client.ledger_entries.findFirst);
+    db.ledger_entries.aggregateRaw.mockImplementation(client.ledger_entries.aggregateRaw);
     db.orders.findMany.mockResolvedValue([]);
+    db.orders.aggregateRaw.mockResolvedValue([]);
 
     const response = res();
     await getSellerWallet({ seller: { id: "seller-1" } } as any, response, jest.fn());
@@ -266,7 +299,9 @@ describe("the wallet reports the gap instead of a 500", () => {
     db.withdrawal_requests.findMany.mockResolvedValue([]);
     db.ledger_entries.findMany.mockResolvedValue([]);
     db.ledger_entries.findFirst.mockResolvedValue(null);
+    db.ledger_entries.aggregateRaw.mockResolvedValue([]);
     db.orders.findMany.mockResolvedValue([]);
+    db.orders.aggregateRaw.mockResolvedValue([]);
     gapRead.mockResolvedValueOnce({ rows: [], gap: { count: 0, ids: [] } });
 
     const response = res();
@@ -289,8 +324,8 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
     const tx = {
       withdrawal_requests: { findMany: jest.fn(async () => []), updateMany: claim, findUnique: jest.fn(async () => row), findFirst: jest.fn(async () => null) , aggregateRaw: jest.fn(async () => []) },
       wallet_locks: { upsert: jest.fn() },
-      ledger_entries: { findMany: jest.fn(async () => []), create: write },
-      orders: { findMany: jest.fn(async () => []) },
+      ledger_entries: { findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []), create: write },
+      orders: { findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []) },
     };
     const client = {
       withdrawal_requests: { findUnique: jest.fn(async () => row), updateMany: claim, findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) , aggregateRaw: jest.fn(async () => []) },
@@ -334,6 +369,7 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
     // untrue rather than merely unattributed.
     db.ledger_entries.findMany.mockResolvedValue([]);
     db.ledger_entries.findFirst.mockResolvedValue(null);
+    db.ledger_entries.aggregateRaw.mockResolvedValue([]);
     const malformedId = Object.assign(
       new Error("Malformed ObjectID: invalid character 'x' was found in the provided string."),
       { code: "P2023" },
@@ -372,7 +408,11 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
         // `@db.ObjectId` column for the plain string it also holds.
         aggregateRaw: jest.fn(async () => []),
       },
-      ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
+      ledger_entries: {
+        findMany: jest.fn(async () => []),
+        findFirst: jest.fn(async () => null),
+        aggregateRaw: jest.fn(async () => []),
+      },
       $transaction: jest.fn(async () => {
         throw malformedId;
       }),
@@ -442,6 +482,7 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
         ledger_entries: {
           findMany: jest.fn(async () => []),
           findFirst: jest.fn(async () => null),
+          aggregateRaw: jest.fn(async () => []),
           count: jest.fn(async () => 0),
         },
       })),
@@ -482,8 +523,13 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
         findMany: jest.fn(async () => {
           throw conversionError();
         }),
+        // The read inside the transaction is the raw one: this is the failure it now raises, and
+        // the recovery read it cannot run is the reason the payout stops.
+        aggregateRaw: jest.fn(async () => {
+          throw conversionError();
+        }),
       },
-      orders: { findMany: jest.fn(async () => []) },
+      orders: { findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []) },
     };
     const client = {
       ...outer,
@@ -533,8 +579,11 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
         findMany: jest.fn(async () => {
           throw conversionError("P2023");
         }),
+        aggregateRaw: jest.fn(async () => {
+          throw conversionError("P2023");
+        }),
       },
-      orders: { findMany: jest.fn(async () => []) },
+      orders: { findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []) },
     };
     const client = {
       ...outer,
@@ -577,6 +626,7 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
     db.case_events.findMany.mockResolvedValue([]);
     db.ledger_entries.findMany.mockImplementation(outer.ledger_entries.findMany);
     db.ledger_entries.findFirst.mockImplementation(outer.ledger_entries.findFirst);
+    db.ledger_entries.aggregateRaw.mockImplementation(outer.ledger_entries.aggregateRaw);
     const update = jest.fn(async () => ({ count: 1 }));
     db.$transaction.mockImplementation(async (cb: any) =>
       cb(asTransactionHandle({
@@ -607,6 +657,9 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
             throw conversionError();
           }),
           findFirst: jest.fn(async () => {
+            throw conversionError();
+          }),
+          aggregateRaw: jest.fn(async () => {
             throw conversionError();
           }),
           count: jest.fn(async () => 0),
@@ -666,7 +719,9 @@ describe("the money callers stop rather than decide on an incomplete ledger", ()
     db.seller_payout_methods.findFirst.mockReset().mockResolvedValue(null);
     db.ledger_entries.findMany.mockImplementation(client.ledger_entries.findMany);
     db.ledger_entries.findFirst.mockImplementation(client.ledger_entries.findFirst);
+    db.ledger_entries.aggregateRaw.mockImplementation(client.ledger_entries.aggregateRaw);
     db.orders.findMany.mockResolvedValue([]);
+    db.orders.aggregateRaw.mockResolvedValue([]);
     const create = jest.fn();
     db.withdrawal_requests.create = create;
 

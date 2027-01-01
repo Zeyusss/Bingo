@@ -13,8 +13,10 @@ jest.mock("@packages/libs/prisma", () => ({
     // Declared, not defaulted: the money readers now ask the payment for an uncleared drift, and a
     // double without the member is a TypeError rather than a silent empty answer.
     payment_drifts: { findMany: jest.fn(async () => []) },
-    ledger_entries: { findMany: jest.fn() },
-    orders: { findMany: jest.fn() },
+    // The population is read as one raw pipeline, because a typed filter cannot ask a
+    // `@db.ObjectId` column for both of the types it holds. `ledger_entries` is reached inside
+    // that pipeline's `$lookup`, so there is no second member to declare.
+    orders: { aggregateRaw: jest.fn() },
   },
 }));
 
@@ -33,11 +35,14 @@ const order = (over: Record<string, any> = {}) => ({
   ...over,
 });
 
+// A raw reply, not a typed one: `orders.id` is `@map("_id")`, so the document carries `_id` and
+// the reader renames it. The coupon column rides along with the order's other money columns.
 const cost = async (row: Record<string, any>) => {
-  db.ledger_entries.findMany.mockResolvedValue([{ orderId: "order-1" }]);
-  db.orders.findMany.mockResolvedValue([row]);
+  db.orders.aggregateRaw.mockResolvedValue([{ _id: "order-1", ...row }]);
   return discountMinorForShop("shop-1");
 };
+
+const pipelineOf = () => db.orders.aggregateRaw.mock.calls[0][0].pipeline;
 
 beforeEach(() => jest.clearAllMocks());
 
@@ -94,5 +99,73 @@ describe("the coupon line follows what moved, not what was promised", () => {
       // kept. Equality here is what a second opinion about the same order cannot produce.
       expect(keptCost).toBe(Math.round(2000 * (keptRevenue / 10000)));
     }
+  });
+});
+
+// The other half of the same read: which orders the line is computed over.
+//
+// `orders.shopId`, `ledger_entries.shopId` and `ledger_entries.orderId` are `@db.ObjectId`, and
+// live rows hold the plain string too - a hand seed, a restore or a one-off script writes it.
+// Prisma casts every 24-hex string it is handed to an ObjectId before sending the filter, and
+// MongoDB compares types as well as values, so a typed read saw only the half of a shop written
+// the way the app writes it. The line was then computed correctly over the wrong population: a
+// seller's wallet showing less discount than the shop gave. These cases pin the shape of the read
+// that answers both forms; `tests/integration/seller-ledger-discount-both-id-types-live.spec.ts`
+// is the one that measures it against a real server.
+describe("the population the coupon line is computed over", () => {
+  const eitherType = { $in: [{ $oid: "shop-1" }, "shop-1"] };
+
+  it("asks for both id types on the shop, and both on the ledger rows", async () => {
+    await cost(order());
+    const pipeline = pipelineOf();
+    expect(pipeline[0]).toEqual({ $match: { shopId: eitherType } });
+
+    const lookup = pipeline[2].$lookup;
+    expect(lookup.from).toBe("ledger_entries");
+    expect(lookup.pipeline[0].$match).toEqual({
+      account: "seller",
+      shopId: eitherType,
+      entryType: "sale_earning",
+    });
+  });
+
+  it("matches a ledger row's order id in both forms", async () => {
+    // Both arms, whichever way the order itself is keyed: a row stored the other way from its
+    // order is the same two-form problem one level down, and the one a typed re-read lost.
+    await cost(order());
+    const arms = pipelineOf()[2].$lookup.pipeline[1].$match.$expr.$or;
+    expect(arms).toHaveLength(2);
+    expect(arms[0]).toEqual({ $eq: ["$orderId", "$$orderKey"] });
+    expect(arms[1]).toEqual({
+      $eq: [{ $toString: { $ifNull: ["$orderId", ""] } }, { $toString: "$$orderKey" }],
+    });
+  });
+
+  it("carries the coupon column and every column the kept fraction reads", async () => {
+    // A raw read is exactly where a missing column becomes a zero: without `discountAmount` the
+    // line is nothing, and without the refund columns the kept fraction is wrong in the
+    // generous direction.
+    await cost(order());
+    expect(pipelineOf()[1].$project).toMatchObject({
+      discountAmount: 1,
+      total: 1,
+      refundedMinor: 1,
+      refundSettledMinor: 1,
+      refundStatus: 1,
+      refundUnattributedAt: 1,
+      paymentIntentId: 1,
+    });
+  });
+
+  it("counts only orders the shop has an earning row on", async () => {
+    await cost(order());
+    expect(pipelineOf()).toContainEqual({ $match: { "earningRows.0": { $exists: true } } });
+  });
+
+  it("throws rather than answering zero when the reply is not a list of rows", async () => {
+    // Zero is a figure the wallet prints beside the seller's money; a reply this reader cannot
+    // read is a failed read, not an empty coupon line.
+    db.orders.aggregateRaw.mockResolvedValue(undefined);
+    await expect(discountMinorForShop("shop-1")).rejects.toThrow(/not a list of rows/);
   });
 });

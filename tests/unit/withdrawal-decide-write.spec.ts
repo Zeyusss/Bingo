@@ -16,7 +16,9 @@ jest.mock("@packages/libs/prisma", () => ({
       // ask an `@db.ObjectId` column for the plain string it also holds, and both answers are money.
       aggregateRaw: jest.fn(async () => []),
     },
-    ledger_entries: { findMany: jest.fn() },
+    // The wallet's ledger read is raw now, so the module client needs the member: a double
+    // without it is a TypeError on the path a read outside the transaction would take.
+    ledger_entries: { findMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
     // The reserved-refund hold reads the shop's order ids through the raw pipeline first, then the
     // orders through the typed select. A double that answers only findMany reports a hold of zero -
     // a silent wrong answer rather than a throw.
@@ -102,6 +104,12 @@ const fakeClient = (
     },
     ledger_entries: {
       findMany: jest.fn(async () => walletRows()),
+      // The balance reads the shop's rows through one raw pipeline now, because a typed filter on
+      // `shopId` cannot ask an `@db.ObjectId` column for the plain string it also holds. Same rows,
+      // raw shape: `createdAt` is required and the reader refuses a row without one.
+      aggregateRaw: jest.fn(async () =>
+        walletRows().map((row) => ({ ...row, createdAt: new Date(NOW.getTime() - 2 * 86_400_000) })),
+      ),
       create: jest.fn(async ({ data }: any) => {
         if (state.ledger.some((entry) => entry.idempotencyKey === data.idempotencyKey)) {
           throw Object.assign(new Error("duplicate key"), { code: "P2002" });
@@ -437,7 +445,7 @@ describe("the shop barrier, and the retry that makes it usable", () => {
     // money movement committed since this snapshot. Removing the bump leaves a payout and a
     // reversal free to commit from one snapshot, which is the race this closes.
     expect(tx.wallet_locks.upsert).toHaveBeenCalledTimes(1);
-    const readOrder = tx.ledger_entries.findMany.mock.invocationCallOrder[0];
+    const readOrder = tx.ledger_entries.aggregateRaw.mock.invocationCallOrder[0];
     const bumpOrder = tx.wallet_locks.upsert.mock.invocationCallOrder[0];
     expect(bumpOrder).toBeGreaterThan(readOrder);
   });
@@ -555,11 +563,12 @@ describe("the balance the payout reads is the transaction's", () => {
     expect(outcome.ok).toBe(true);
     // The refusal is only worth what its read is worth. Swapping tx for prisma at the
     // readShopLedger call turns this red.
-    expect(tx.ledger_entries.findMany).toHaveBeenCalled();
+    expect(tx.ledger_entries.aggregateRaw).toHaveBeenCalled();
     // The module-level client is the one a read outside the transaction would use, and it
     // is not read at all on this path.
     const prismaMock = require("@packages/libs/prisma").default;
     expect(prismaMock.ledger_entries.findMany).not.toHaveBeenCalled();
+    expect(prismaMock.ledger_entries.aggregateRaw).not.toHaveBeenCalled();
   });
 });
 

@@ -39,7 +39,13 @@ jest.mock("@packages/libs/prisma", () => {
     // Declared, not defaulted: the money readers now ask the payment for an uncleared drift, and a
     // double without the member is a TypeError rather than a silent empty answer.
     payment_drifts: { findMany: jest.fn(async () => []), upsert: jest.fn(async () => ({})) },
-    orders: { findMany: jest.fn(), findFirst: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
+    orders: {
+      findMany: jest.fn(),
+      findFirst: jest.fn(),
+      findUnique: jest.fn(),
+      updateMany: jest.fn(),
+      aggregateRaw: jest.fn(async () => []),
+    },
     users: { findUnique: jest.fn(), findFirst: jest.fn() },
     order_cases: { findMany: jest.fn() },
     notifications: { create: jest.fn() },
@@ -50,6 +56,21 @@ jest.mock("@packages/libs/prisma", () => {
         ledgerState.rows
           .filter((row: any) => (where?.shopId ? row.shopId === where.shopId : true))
           .map((row: any) => ({ ...row })),
+      // The wallet's ledger read is raw now, because a typed filter on `shopId` is cast to an
+      // ObjectId before it is sent and cannot ask the column for the plain string it also holds.
+      // Same rows, in the database's own shape, with the date the model's default would write.
+      aggregateRaw: async ({ pipeline }: any) => {
+        const wanted = pipeline?.[0]?.$match?.shopId?.$in ?? [];
+        const forms = wanted.map((value: any) => (value && typeof value === "object" ? value.$oid : value));
+        return ledgerState.rows
+          .filter((row: any) => (forms.length ? forms.includes(row.shopId) : true))
+          .map((row: any, index: number) => ({
+            _id: row._id ?? { $oid: `row-${index}` },
+            ...row,
+            createdAt: row.createdAt ?? new Date("2026-12-01T00:00:00.000Z"),
+            availableAt: row.availableAt ?? null,
+          }));
+      },
       create: async ({ data }: any) => {
         ledgerState.rows.push({ ...data, shopId: data.shopId ?? "shop-1" });
         return data;

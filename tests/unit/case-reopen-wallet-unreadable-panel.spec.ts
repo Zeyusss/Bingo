@@ -32,6 +32,11 @@ jest.mock("@packages/libs/prisma", () => {
     ledger_entries: {
       findMany: jest.fn(async () => []),
       findFirst: jest.fn(async () => null),
+      // The shop's ledger is read through one raw pipeline now: both id forms on the shop, because a
+      // typed filter on an `@db.ObjectId` column cannot ask for the plain string it also holds. A
+      // double without this member throws inside the route, and the panel paints an error instead of
+      // the guard's sentence.
+      aggregateRaw: jest.fn(async () => []),
       // The case read's hand-payout answer is one aggregate over this table now, so a double without
       // it throws inside the route and the panel paints an error instead of its own sentence.
       aggregate: jest.fn(async () => ({ _sum: { amountMinor: 0 }, _count: { _all: 0 } })),
@@ -107,17 +112,20 @@ beforeEach(() => {
 describe("the reopen control when a wallet figure cannot be read", () => {
   it("paints the panel with the guard's own sentence instead of failing the read", async () => {
     // A figure that deserializes as a number and is not finite: the one shape that reaches
-    // WalletFiguresUnreadable rather than the deserialization guard.
-    db.ledger_entries.findMany.mockResolvedValue([
+    // WalletFiguresUnreadable rather than the deserialization guard. Handed to the raw read in the
+    // shape the driver returns, because that is the read the wallet makes: `_id` as an `$oid` and
+    // the dates as `$date`, with the amount already decoded to a number and not finite.
+    db.ledger_entries.aggregateRaw.mockResolvedValue([
       {
-        id: "row-1",
+        _id: { $oid: "64d1f0f0f0f0f0f0f0f0f0f0" },
         account: "seller",
         entryType: "sale_earning",
-        orderId: ORDER_ID,
-        shopId: "shop-1",
+        orderId: { $oid: ORDER_ID },
+        shopId: { $oid: "64e1f0f0f0f0f0f0f0f0f0f0" },
         amountMinor: Number.NaN,
         direction: "credit",
-        createdAt: new Date("2026-12-10T09:00:00Z"),
+        availableAt: { $date: "2026-12-10T09:00:00.000Z" },
+        createdAt: { $date: "2026-12-10T09:00:00.000Z" },
       },
     ]);
 
@@ -142,7 +150,7 @@ describe("the reopen control when a wallet figure cannot be read", () => {
   it("still fails the read on a differently coded error, so the catch stays one class wide", async () => {
     const coded: any = new Error("the ledger row could not be read");
     coded.code = "RECORD_UNREADABLE";
-    db.ledger_entries.findMany.mockRejectedValue(coded);
+    db.ledger_entries.aggregateRaw.mockRejectedValue(coded);
 
     const { res, next } = await read();
 
@@ -154,7 +162,7 @@ describe("the reopen control when a wallet figure cannot be read", () => {
   it("still fails the whole read on an error that is not the guard", async () => {
     // The catch is for one error, not for the read. A ledger that cannot be reached is still a case
     // that cannot be read, and the notice is the right answer there.
-    db.ledger_entries.findMany.mockRejectedValue(new Error("ledger unavailable"));
+    db.ledger_entries.aggregateRaw.mockRejectedValue(new Error("ledger unavailable"));
 
     const { res, next } = await read();
 

@@ -24,7 +24,13 @@
 // the shop owes.
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
-  default: { orders: { findMany: jest.fn() }, ledger_entries: { findFirst: jest.fn() } },
+  default: {
+    // Both readers go to the raw path: a typed filter on `shopId` is cast to an ObjectId before
+    // it is sent, so it cannot ask an `@db.ObjectId` column for the plain string it also holds.
+    // A double with only `findMany` answers nothing and every case here would read zero.
+    orders: { findMany: jest.fn(), aggregateRaw: jest.fn() },
+    ledger_entries: { findFirst: jest.fn(), aggregateRaw: jest.fn() },
+  },
 }));
 
 import prisma from "@packages/libs/prisma";
@@ -32,6 +38,10 @@ import { orderMoneyOf } from "@packages/utils/order-money";
 import { earningEntryFor } from "@packages/utils/seller-ledger";
 import { platformFeeMinorUnits, splitSessionFee } from "@packages/utils/platform-fee";
 import { feeUnknownForShop, paidDirectlyToSellerMinor } from "../../apps/order-service/src/utils/seller-ledger-write";
+
+// A raw reply, not a typed one: `orders.id` is `@map("_id")`, so a stored document carries `_id`
+// and the reader renames it back. The columns ride along as they are.
+const asRaw = (rows: Array<Record<string, any>>) => rows.map((row) => ({ _id: row.id, ...row }));
 
 // Shop A's order: 10.00 charged after a 990.00 coupon, carrying 50.00 of the session's
 // fee, so its share is larger than its own charge.
@@ -83,10 +93,9 @@ describe("a fee share larger than the order's own charge", () => {
     // A destination charge paid the seller directly, so there is no ledger row to carry
     // the fee and this sum is the wallet's figure. Dropping the negative read 4750 where
     // the two orders together hold 750.
-    (prisma as any).orders.findMany.mockResolvedValue([
-      smallChargedOrder({ fundsHeldBy: "seller" }),
-      ordinaryOrder({ fundsHeldBy: "seller" }),
-    ]);
+    (prisma as any).orders.aggregateRaw.mockResolvedValue(
+      asRaw([smallChargedOrder({ fundsHeldBy: "seller" }), ordinaryOrder({ fundsHeldBy: "seller" })]),
+    );
 
     await expect(paidDirectlyToSellerMinor("shop-1")).resolves.toBe(750);
   });
@@ -237,9 +246,10 @@ describe("the report that hunts a fee nobody recorded", () => {
     // this report listed a zeroed order as a fee nobody recorded and sent someone after a
     // repair the order did not need. The control is in the same read, so a report that
     // simply returned nothing cannot pass this.
-    (prisma as any).ledger_entries.findFirst.mockResolvedValue({
-      createdAt: new Date("2026-12-08T00:00:00Z"),
-    });
+    (prisma as any).ledger_entries.aggregateRaw.mockResolvedValue([
+      { createdAt: new Date("2026-12-08T00:00:00Z") },
+    ]);
+    // The bound is read raw now; this report still reads its orders through the typed select.
     (prisma as any).orders.findMany.mockResolvedValue([
       sessionOrder({ id: "o-zero", total: 0, discountAmount: 1000 }, { feeMinor: 100 }),
       sessionOrder(

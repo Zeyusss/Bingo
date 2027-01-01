@@ -21,6 +21,19 @@ jest.mock("@packages/libs/prisma", () => {
       // orders. Answering the wrong one made the zero-total case pass for nothing.
       findMany: async (args: any) =>
         args?.where?.id ? (state.earningOrders ?? []) : (state.paidOrders ?? []),
+      // Both readers go to the raw path, so the double answers the pipeline it is handed: the
+      // unattributed read is the one that matches `status: "Paid"`, and the coupon read wants the
+      // orders that carry an earning row - which the server decides in the pipeline, so this
+      // answers them with one attached.
+      aggregateRaw: async ({ pipeline }: any) => {
+        const wantsPaid = JSON.stringify(pipeline).includes('"status":"Paid"');
+        const rows = wantsPaid ? (state.paidOrders ?? []) : (state.earningOrders ?? []);
+        return rows.map((row: any) => ({
+          _id: row.id,
+          ...row,
+          ...(wantsPaid ? {} : { earningRows: [{ _id: "row-1" }] }),
+        }));
+      },
     },
     // Declared, not defaulted: see the note in seller-ledger-malformed-row.spec.ts. No payment in
     // this file carries a drift, so the answer is the empty set.
@@ -98,6 +111,10 @@ if (set?.orderId !== undefined && typeof set.orderId?.$oid !== "string") {
       },
       // The unattributed read asks for the shop's oldest row first.
       findFirst: async () => (state.rows.length > 0 ? { createdAt: new Date("2026-11-01T00:00:00Z") } : null),
+      // The same read through the raw path: the ledger's first row, or nothing when the shop has
+      // no rows at all - which is the case the guard is about.
+      aggregateRaw: async () =>
+        state.rows.length > 0 ? [{ createdAt: new Date("2026-11-01T00:00:00Z") }] : [],
       findMany: async (args: any) => {
         // The coupon read asks for orders by id; the ledger reads ask for rows.
         if (args?.where?.id) return state.earningOrders ?? [];

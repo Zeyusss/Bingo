@@ -36,7 +36,8 @@
 // only matched `withdrawal_requests.<delegate>(` found nothing at them and six entries went on
 // declaring an exemption over a read it could not see, every one of them covering zero. Both are read
 // here now: the pipeline's `$match` is the where text, and a call to the shared reader is a read keyed
-// by the helper's name and the status set the call passes. A call that passes no status set at all is
+// by the helper's name and the status set the call passes. A call to the caps reader that passes no
+// status set is
 // keyed as unreadable rather than skipped, so the guard fails closed on the shape it cannot classify
 // instead of filing it as a read by id. The reader's own pipeline is declared once,
 // with the reason it is the one place the raw read is written. HELPER is what keeps the call sites

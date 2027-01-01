@@ -8,7 +8,9 @@ jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     orders: { findMany: jest.fn() },
-    ledger_entries: { findFirst: jest.fn() },
+    // The ledger's first row is read raw now; this double answers the pipeline from the same
+    // `findFirst` answer each case installs, so no case has to be armed twice.
+    ledger_entries: { findFirst: jest.fn(), aggregateRaw: jest.fn() },
   },
 }));
 
@@ -17,6 +19,15 @@ import { orderMoneyOf } from "@packages/utils/order-money";
 import { feeUnknownForShop } from "../../apps/order-service/src/utils/seller-ledger-write";
 
 const db = prisma as any;
+
+// The bound is one read, through the raw pipeline: mirror whatever `findFirst` answers so a case
+// that arms the ledger start arms both paths.
+beforeEach(() => {
+  db.ledger_entries.aggregateRaw.mockImplementation(async () => {
+    const first = await db.ledger_entries.findFirst();
+    return first ? [first] : [];
+  });
+});
 
 const recorded = new Date("2026-12-08T00:00:00Z");
 
