@@ -194,8 +194,13 @@ type CronJobRow = {
   // read, which is a fact about this service rather than about the job. It is its
   // own word so that a Redis outage never renders as Pending, which reads as
   // "has not run yet" (row 2104).
-  status: "Success" | "Failed" | "Pending" | "Running" | "Overdue" | "Unreadable";
-  lastStatus: "Success" | "Failed" | "Pending" | "Running" | "Unreadable";
+  //
+  // Missing is the third of those, and it is not Unreadable: the recorded-run
+  // index names this job and the key holding its last run is gone. Nothing failed
+  // to be read - the record is lost - so neither Pending ("has not started") nor
+  // Unreadable ("cannot see") is true of it (row 01MB1TRNRV5).
+  status: "Success" | "Failed" | "Pending" | "Running" | "Overdue" | "Unreadable" | "Missing";
+  lastStatus: "Success" | "Failed" | "Pending" | "Running" | "Unreadable" | "Missing";
   // Why the last run could not be read, when it could not be. Present only on an
   // Unreadable row, so the page can say what failed instead of guessing.
   readError?: string;
@@ -226,7 +231,7 @@ type CronJobRow = {
 const getJobStatus = async (
   jobId: string,
 ): Promise<{
-  status: "Success" | "Failed" | "Pending" | "Running" | "Unreadable";
+  status: "Success" | "Failed" | "Pending" | "Running" | "Unreadable" | "Missing";
   lastRun: Date | null;
   lastDuration: number | null;
   errorMessage?: string;
@@ -240,6 +245,12 @@ const getJobStatus = async (
   const lookup = await getLastRunOfSchedule(jobId);
   if (lookup.state === "unreadable") {
     return { status: "Unreadable", lastRun: null, lastDuration: null, readError: lookup.error };
+  }
+  if (lookup.state === "record_missing") {
+    // The index says this job has run and every spelling of its key answers "no run recorded", so
+    // the run was lost rather than never made. Pending would say the job has not started, which is
+    // the one thing this state proves is false (row 01MB1TRNRV5).
+    return { status: "Missing", lastRun: null, lastDuration: null };
   }
   if (lookup.state !== "ran") {
     return { status: "Pending", lastRun: null, lastDuration: null };
@@ -648,6 +659,7 @@ export const getCronJobsStats = async (req: Request, res: Response) => {
       pending: jobs.filter((job) => job.status === "Pending").length,
       unreadable: jobs.filter((job) => job.status === "Unreadable").length,
       overdue: jobs.filter((job) => job.status === "Overdue").length,
+      missing: jobs.filter((job) => job.status === "Missing").length,
       categories,
     };
 

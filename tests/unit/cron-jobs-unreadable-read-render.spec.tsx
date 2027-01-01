@@ -143,3 +143,30 @@ describe("a job list that could not be read", () => {
     expect(screen.getByTestId("cron-job-row")).toBeTruthy();
   });
 });
+
+// Row 01MB1TRNRV5: a job that ran and lost the record of that run is not Pending.
+describe("a row whose recorded run key is gone", () => {
+  it("reads Missing, and never Pending", async () => {
+    serve({ jobs: [{ ...job, status: "Missing", lastRun: null }] });
+
+    render(<CronJobsPage />);
+
+    await waitFor(() => expect(screen.getByTestId("cron-job-row")).toBeTruthy());
+    const row = screen.getByTestId("cron-job-row");
+    expect(row.textContent).toContain("Missing");
+    expect(row.textContent).not.toContain("Pending");
+    // The cell must not claim the job never ran: the index says it did and its record is gone.
+    expect(row.textContent).toContain("Record lost");
+    expect(row.textContent).not.toContain("Never");
+  });
+
+  it("offers Missing in the status filter, because a word the filter does not know cannot be found", async () => {
+    serve({ jobs: [{ ...job, status: "Missing", lastRun: null }] });
+
+    render(<CronJobsPage />);
+
+    await waitFor(() => expect(screen.getByTestId("cron-job-row")).toBeTruthy());
+    const options = Array.from(document.querySelectorAll("option")).map((option) => option.textContent);
+    expect(options).toContain("Missing");
+  });
+});

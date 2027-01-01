@@ -4,7 +4,7 @@ import React, { useState, useEffect } from "react";
 import { pageToClamp } from "@packages/utils/list-page";
 import { formatMoment, formatTime } from "@packages/utils/date";
 
-import { Clock,  AlertCircle, AlertTriangle, CheckCircle, Eye, Search, ChevronLeft, ChevronRight, Activity, Database, Mail, Users } from "lucide-react";
+import { Clock,  AlertCircle, AlertTriangle, CheckCircle, Eye, FileQuestion, Search, ChevronLeft, ChevronRight, Activity, Database, Mail, Users } from "lucide-react";
 import { toast } from "react-hot-toast";
 import HelpModal, { HelpSection } from "../../shared/components/HelpModal";
 import HelpButton from "../../shared/components/HelpButton";
@@ -32,8 +32,8 @@ interface CronJob {
   // is not a health word: it says the last run could not be read, which is a fact
   // about the read rather than about the job, and it exists so an outage never
   // renders as Pending with "Never" beside it (row 2104).
-  status: 'Success' | 'Failed' | 'Pending' | 'Running' | 'Overdue' | 'Unreadable';
-  lastStatus: 'Success' | 'Failed' | 'Pending' | 'Running' | 'Unreadable';
+  status: 'Success' | 'Failed' | 'Pending' | 'Running' | 'Overdue' | 'Unreadable' | 'Missing';
+  lastStatus: 'Success' | 'Failed' | 'Pending' | 'Running' | 'Unreadable' | 'Missing';
   // Why the last run could not be read, when it could not be.
   readError?: string;
   lastRun: string | null;
@@ -348,7 +348,11 @@ export default function CronJobsPage() {
       // what the job did, slate says it has not run, and none of those is true of a
       // read that failed. The eye is the word "cannot see" rather than a warning
       // about the job.
-      Unreadable: { color: 'bg-violet-100 text-violet-800', icon: Eye }
+      Unreadable: { color: 'bg-violet-100 text-violet-800', icon: Eye },
+      // Stone, and a question mark: the job ran and the record of that run is gone, which is
+      // neither a health verdict (green, red, amber) nor "has not run" (slate) nor "cannot see"
+      // (violet). The word has to carry it, because an operator reads the badge and nothing else.
+      Missing: { color: 'bg-stone-200 text-stone-800', icon: FileQuestion }
     };
     
     const config = statusConfig[status as keyof typeof statusConfig];
@@ -441,7 +445,7 @@ export default function CronJobsPage() {
         },
         {
           title: "Job Status",
-          content: "Success: Job completed successfully. Failed: Job encountered errors. Running: a run is in flight right now. Pending: Job scheduled but not yet started. Overdue: the job has run before and its last recorded run is older than its own schedule plus slack, so it is not keeping to its schedule."
+          content: "Success: Job completed successfully. Failed: Job encountered errors. Running: a run is in flight right now. Pending: Job scheduled but not yet started. Overdue: the job has run before and its last recorded run is older than its own schedule plus slack, so it is not keeping to its schedule. Missing: this job has run before, and the record of its last run is gone - it did start, so it is not Pending, and nothing failed to be read."
         }
       ]
     },
@@ -588,6 +592,7 @@ export default function CronJobsPage() {
                 <option value="running">Running</option>
                 <option value="pending">Pending</option>
                 <option value="overdue">Overdue</option>
+                <option value="missing">Missing</option>
               </select>
 
               <select
@@ -712,11 +717,16 @@ export default function CronJobsPage() {
                           {/* Never is true of one state and one only: no key and no
                               record of a run. On an unreadable row it is a claim the
                               page cannot make, so the cell says Unknown and names
-                              the read that failed (row 2104). */}
+                              the read that failed (row 2104). On a Missing row the
+                              record is gone rather than unread, and Never would say
+                              the job has not run when the index says it has (row
+                              01MB1TRNRV5). */}
                           {job.status === 'Unreadable' ? (
                             <div className="break-words text-violet-800" title={job.readError ?? undefined}>
                               Unknown
                             </div>
+                          ) : job.status === 'Missing' ? (
+                            <div className="break-words text-stone-700">Record lost</div>
                           ) : (
                             <div className="break-words">{formatDate(job.lastRun)}</div>
                           )}

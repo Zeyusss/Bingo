@@ -34,7 +34,7 @@ jest.mock("@packages/middleware/params", () => ({
 }));
 
 import { readCronJobSources, getLastRunOfSchedule, getJobStartedAt } from "@packages/libs/job-runs";
-import { getAllCronJobs } from "../../apps/admin-service/src/controllers/cron-jobs";
+import { getAllCronJobs, getCronJobsStats } from "../../apps/admin-service/src/controllers/cron-jobs";
 
 const makeRes = () => {
   const res: any = {};
@@ -193,15 +193,31 @@ describe("a job whose last run could not be read", () => {
     expect(data.readError).toContain("could not be read");
   });
 
-  it("reads Pending, not Unreadable, for an id that recorded a run whose key is gone", async () => {
+  it("reads Missing, not Pending and not Unreadable, for an id that recorded a run whose key is gone", async () => {
     (readCronJobSources as jest.Mock).mockResolvedValue(sources("case_sweep", ["case_sweep"]));
     (getLastRunOfSchedule as jest.Mock).mockResolvedValue({ state: "record_missing", jobId: "case_sweep" });
 
     const data = await rowsFrom();
-    // The lost-record case is a different defect and stays where it was; what this pins is that
-    // the narrowing did not sweep it into Unreadable, which would make every state one word again.
-    expect(data.jobs[0].status).toBe("Pending");
+    // This case was written to keep the lost-record state out of Unreadable, and that part still
+    // holds: nothing failed to be read, the record is gone. It said Pending because that was the
+    // only other word the page had, and Pending says the job has not started, which this state
+    // proves false. Missing is its own word, so the pin keeps its point and loses its compromise.
+    expect(data.jobs[0].status).toBe("Missing");
+    expect(data.jobs[0].status).not.toBe("Unreadable");
+    expect(data.jobs[0].status).not.toBe("Pending");
     expect(data.jobs[0].readError).toBeUndefined();
+  });
+
+  it("counts a lost record as Missing in the stats, apart from Pending", async () => {
+    (readCronJobSources as jest.Mock).mockResolvedValue(sources("case_sweep", ["case_sweep"]));
+    (getLastRunOfSchedule as jest.Mock).mockResolvedValue({ state: "record_missing", jobId: "case_sweep" });
+
+    const res = makeRes();
+    await getCronJobsStats(request(), res);
+    const stats = res.json.mock.calls[0][0].data;
+
+    expect(stats.missing).toBe(1);
+    expect(stats.pending).toBe(0);
   });
 
   it("reads Running when the in-flight mark is newer than the last run", async () => {
