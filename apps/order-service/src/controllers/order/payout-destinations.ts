@@ -108,7 +108,7 @@ export const listPayoutDestinations = async (req: any, res: Response, next: any)
     const destinations = await Promise.all(
       live.map(async (row: any) => {
         const committed = row.identifierHash
-          ? await capsCommittedFor(shopId, String(row.identifierHash), now)
+          ? await capsCommittedFor({ shopId, methodIdentifierHash: String(row.identifierHash) }, now)
           : { sentTodayMinor: 0, sentThisMonthMinor: 0 };
         // The remainder, not the sum. The committed figure is this shop's own payouts to this
         // number today, and a screen that states its own ceiling needs the room that is left. The

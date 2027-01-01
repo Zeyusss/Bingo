@@ -402,7 +402,10 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
     // because the cap is the shop's: another shop paying out to the same wallet is another seller's
     // money and does not narrow this one's room.
     const { sentTodayMinor, sentThisMonthMinor } = destinationRow
-      ? await capsCommittedFor(shopId, String((destinationRow as any).identifierHash), now)
+      ? await capsCommittedFor(
+          { shopId, methodIdentifierHash: String((destinationRow as any).identifierHash) },
+          now,
+        )
       : { sentTodayMinor: 0, sentThisMonthMinor: 0 };
 
     const decision = decideWithdrawalRequest({
