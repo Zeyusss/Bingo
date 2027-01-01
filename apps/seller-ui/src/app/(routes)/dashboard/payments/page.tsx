@@ -401,15 +401,16 @@ const SellerPayments = () => {
           <h1 className="text-3xl font-bold text-gray-900 font-[Poppins]">Payments Management</h1>
           <p className="text-lg text-gray-600 mt-2 font-[Work Sans]">Track your earnings and payment history</p>
           {/* A seller paid in cash at the door looks here and does not see the
-              order: a cash sale is counted once it is confirmed collected. That
-              confirmation has more than one route - the buyer confirming
-              receipt, an admin resolving a delivery dispute as delivered, and
-              the lifecycle job 7 days after delivery - so the sentence below is
-              a summary ("usually") rather than a list. A list here would be the
-              same defect this row is about: a claim that reads as exhaustive and
-              is not. */}
+              order at first: a cash sale is counted once the order reaches Paid,
+              which the buyer's confirmation or the lifecycle job's 7-day
+              confirmation does. That is when it appears, and it is not when the
+              money does - a confirmed cash order is Paid and earns nothing until
+              the courier's cash is recorded as remitted (recordCashRemittance,
+              wallet.ts), so the sentence below names both moments instead of one.
+              It stays a summary rather than a list of routes, because a list here
+              would read as exhaustive and is not. */}
           <p className="text-sm text-gray-500 mt-1 font-[Work Sans]">
-            Card payments appear when they succeed. Cash on delivery appears once it is confirmed collected, usually when the buyer confirms receipt or the platform's 7-day auto-confirmation.
+            Card payments appear when they succeed. A cash-on-delivery order appears once it is confirmed received, and its money becomes available once we record that the courier has handed the cash over, which is not when the buyer confirms receipt.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
@@ -688,7 +689,7 @@ const SellerPayments = () => {
                     <div className="text-center">
                       <p className="text-gray-600 font-semibold font-[Work Sans]">No confirmed payments yet</p>
                       <p className="text-sm text-gray-500 font-[Work Sans]">
-                        A cash-on-delivery order appears here once it is confirmed collected, usually when the buyer confirms receipt or the platform's 7-day auto-confirmation. Card payments appear as soon as they succeed.
+                        A cash-on-delivery order appears here once it is confirmed received, and its money becomes available once we record that the courier has handed the cash over, which is not when the buyer confirms receipt. Card payments appear as soon as they succeed.
                       </p>
                     </div>
                   </div>

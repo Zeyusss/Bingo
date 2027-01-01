@@ -1338,8 +1338,8 @@ const page = () => {
           )}
           {awaitingReceiptConfirm && (
           <p className="text-xs text-gray-500 w-full">
-            Confirming releases the payment to the seller. If you do nothing,
-            the order is marked as received automatically 7 days after delivery.
+            Confirming tells us the order arrived. If you do nothing, the order is
+            marked as received automatically 7 days after delivery.
           </p>
           )}
           {/* The window's last day, drawn where the two actions are. Both render sites

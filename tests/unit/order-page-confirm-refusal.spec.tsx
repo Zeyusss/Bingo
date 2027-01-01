@@ -108,6 +108,21 @@ it("refetches after a failed confirmation, so the button stops being live", asyn
   await waitFor(() => expect(screen.queryByRole("button", { name: CONFIRM_BUTTON })).toBeNull());
 });
 
+it("says what confirming does, and never that it releases the payment", async () => {
+  // Row 4502. The sentence beside the button said "Confirming releases the payment to the seller".
+  // It does not: a confirmed cash order earns nothing until the courier's cash is recorded as
+  // remitted (recordCashRemittance, wallet.ts), and on the card path the earning is written at the
+  // delivery transition. The buyer was told their click moves money, which is the same claim the
+  // seller's payments page made about the buyer's confirmation.
+  queueOrderReads({ data: { order: deliveredCodOrder() } });
+  render(<OrderPage />);
+
+  await waitFor(() => expect(screen.getByRole("button", { name: CONFIRM_BUTTON })).toBeTruthy());
+  const text = document.body.textContent || "";
+  expect(text).toContain("Confirming tells us the order arrived");
+  expect(text).not.toContain("releases the payment");
+});
+
 it("refetches after a gateway timeout without a second copy of its sentence", async () => {
   const timeout = Object.assign(new Error("timeout"), {
     response: { status: 504, data: { code: "upstream_timeout", message: "The server took too long." } },

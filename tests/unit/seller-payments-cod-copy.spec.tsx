@@ -7,13 +7,21 @@
 // because the query forces status=Paid. The second half is true and the first is
 // not: a COD order is created Pending and becomes Paid when the buyer confirms
 // receipt or the lifecycle job confirms it 7 days after delivery
-// (order-lifecycle.job.ts), so a cash sale does appear - once it is confirmed
-// collected. What was missing is any word on the page saying so, which leaves a
-// seller who has been paid in cash at the door looking at a page that does not
-// show the order and cannot tell them why.
+// (order-lifecycle.job.ts), so a cash sale does appear. What was missing is any
+// word on the page saying so, which leaves a seller who has been paid in cash at
+// the door looking at a page that does not show the order and cannot tell them why.
+//
+// Row 4502: that first sentence then said the money appears when the order is
+// "confirmed collected", which names two moments that write no money at all. A
+// confirmed cash order is Paid and earns nothing: the earning row is written by
+// recordCashRemittance (wallet.ts), when the platform records that the courier
+// handed the cash over - measured on a live order, Paid at the buyer's
+// confirmation with no earning row, then a sale_earning at the remittance. So the
+// copy names both moments: when the order appears, and when its money becomes
+// available. These tests fail on the copy that named one.
 //
 // No marker is invented here: the page keeps counting confirmed payments and now
-// says which ones those are. These tests fail on the copy that did not say it.
+// says which ones those are.
 jest.mock("apps/seller-ui/src/utils/axiosInstance", () => ({
   __esModule: true,
   default: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), delete: jest.fn() },
@@ -40,11 +48,11 @@ const renderPage = () => {
   );
 };
 
-// The header's sentence. It says "usually" on purpose: a cash order reaches
-// Paid by more than one route, so an unqualified list would read as exhaustive
-// and be wrong - which is the same defect this row is about.
+// The header's sentence, and the fact row 4502 added to it: the order appears when
+// it is confirmed received, and the money becomes available at the remittance. It
+// names no route to Paid, so it is still not a list that could read as exhaustive.
 const COD_RULE =
-  "Cash on delivery appears once it is confirmed collected, usually when the buyer confirms receipt or the platform's 7-day auto-confirmation.";
+  "A cash-on-delivery order appears once it is confirmed received, and its money becomes available once we record that the courier has handed the cash over, which is not when the buyer confirms receipt.";
 
 afterEach(() => {
   cleanup();
@@ -66,6 +74,11 @@ describe("the payments page states what it counts", () => {
 
     await waitFor(() => {
       expect(document.body.textContent || "").toContain(COD_RULE);
+      // The claim row 4502 removed, pinned in the negative: nothing on the page may
+      // put the money at confirmation again. A sentence appended beside a substring
+      // that is still there would otherwise pass every case above.
+      expect(document.body.textContent || "").not.toContain("usually when the buyer confirms receipt");
+      expect(document.body.textContent || "").not.toContain("confirmed collected");
     });
   });
 
@@ -87,7 +100,7 @@ describe("the payments page states what it counts", () => {
       const text = document.body.textContent || "";
       expect(text).toContain("No confirmed payments yet");
       expect(text).toContain(
-        "appears here once it is confirmed collected, usually when the buyer confirms receipt or the platform's 7-day auto-confirmation",
+        "appears here once it is confirmed received, and its money becomes available once we record that the courier has handed the cash over, which is not when the buyer confirms receipt",
       );
     });
   });
@@ -147,7 +160,7 @@ describe("the payments page states what it counts", () => {
     });
   });
 
-  it("words the timing as a summary, because a cash order can be confirmed more than two ways", async () => {
+  it("names both moments, and stays a summary rather than a closed list of routes", async () => {
     http.get.mockResolvedValue({
       data: {
         orders: [],
@@ -161,9 +174,11 @@ describe("the payments page states what it counts", () => {
 
     await waitFor(() => {
       const text = document.body.textContent || "";
-      // The definition, then the usual routes offered as usual ones.
-      expect(text).toContain("once it is confirmed collected");
-      expect(text).toContain("usually when the buyer confirms receipt or the platform's 7-day auto-confirmation");
+      // Both moments, because they are two different facts: the order appears when it is
+      // confirmed received, and the money becomes available at the remittance. Row 4502 was
+      // the second one missing.
+      expect(text).toContain("once it is confirmed received");
+      expect(text).toContain("becomes available once we record that the courier has handed the cash over");
       // Not "the buyer confirms receipt, or 7 days after delivery" as a closed
       // list: the dispute route would be missing from it.
       expect(text).not.toContain("receipt, or 7 days after delivery.");
