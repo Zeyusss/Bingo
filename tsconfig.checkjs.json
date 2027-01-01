@@ -1,0 +1,35 @@
+{
+  // The .mjs files under scripts/ that checkJs covers today, and the list that grows.
+  //
+  // scripts/tsconfig.json is `allowJs: false, include: **/*.ts`, so nothing here was reached by the
+  // scripts typecheck lane and a change to any of these files was checked by nothing but running it.
+  // Folding all of them in at once is not available: checkJs reports 211 errors across 48 of the 56
+  // today, 38 of them TS2339 on a value the file never narrows. So this project starts with the nine
+  // that are clean and grows one file at a time, each one paid down when it is added.
+  //
+  // The include list is also the register: `scripts/checkjs-coverage.mjs` reads it, walks scripts/
+  // for .mjs files, and fails when a file is in neither this list nor `scripts/checkjs-deferred.json`.
+  // That is the part that keeps the gap from reopening - a new .mjs that nobody lists is named rather
+  // than sitting silently outside every lane.
+  "extends": "./scripts/tsconfig.json",
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    // Not the base config's strictness yet: the folder is untyped JavaScript, and `noImplicitAny`
+    // alone reports 255 errors across the files this project would cover, which is a rewrite rather
+    // than a lane. Strictness is raised per file as each one is paid down and added below.
+    "strict": false,
+    "noImplicitAny": false
+  },
+  "include": [
+    "scripts/backfill-order-numbers.mjs",
+    "scripts/check-collected-specs.mjs",
+    "scripts/check-open-cases-per-order.mjs",
+    "scripts/install-pre-push.mjs",
+    "scripts/jest-paths-guard.mjs",
+    "scripts/lint-summary.mjs",
+    "scripts/measure-public-verification-files.mjs",
+    "scripts/pr-base-sha.mjs",
+    "scripts/checkjs-coverage.mjs"
+  ]
+}
