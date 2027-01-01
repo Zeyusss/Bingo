@@ -397,7 +397,23 @@ export const caseWindowClosesAt = (input: {
     ? input.deliveredAt.getTime() +
       returnWindowDaysOf({ returnWindowDays: input.returnWindowDays }) * DAY
     : null;
-  const open = Math.max(estimateAt ?? -Infinity, deliveredAt ?? -Infinity);
+  // The sale is the third arm, and it is the one that stops the window being shortenable. The
+  // delivered arm reads the seller's own delivery stamp: a seller who stamps early starts the
+  // return window early, and the buyer's time to complain shrinks with it. Counting from the sale
+  // as well means the window can never close sooner than the return window after the buyer paid,
+  // whatever the seller writes - and the delivered arm stays, so a parcel that arrives late still
+  // extends the window rather than being cut off by a clock that ran while it was in transit. The
+  // later of the three is the only one that cannot shorten anything.
+  //
+  // The sale arm applies only when there IS a delivery, because it exists to floor the seller's
+  // stamp and nothing else: an undelivered order with no estimate keeps the behaviour it has - the
+  // window stays open and the 180-day refund limit is the only clock - rather than gaining a
+  // fourteen-day expiry nobody decided on.
+  const placedAt =
+    input.placedAt && deliveredAt !== null
+      ? input.placedAt.getTime() + returnWindowDaysOf({ returnWindowDays: input.returnWindowDays }) * DAY
+      : null;
+  const open = Math.max(estimateAt ?? -Infinity, deliveredAt ?? -Infinity, placedAt ?? -Infinity);
   if (!Number.isFinite(open)) return null;
   // The window's own last day, and then the end of that day in Cairo.
   const closesAt = businessDayWindow(new Date(open), MARKETPLACE_TIME_ZONE).end;

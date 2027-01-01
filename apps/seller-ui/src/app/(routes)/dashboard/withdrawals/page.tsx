@@ -525,15 +525,44 @@ export const cannotBePaidNow = (
   return railIsLive && destinationVerificationWait(row?.verifiedStatus ?? null) !== null;
 };
 
-/** The second line under a movement: what it was, or when the money lands. */
+/**
+ * The second line under a movement: what it was, and for an earning, when the money is released.
+ *
+ * The two halves have two sources, and this function is where they meet. The memo is what happened
+ * to the order and says nothing dated; the release date is the row's `availableAt`, which the
+ * buyer's confirmation moves. The memo used to carry the date as well - "Order X delivered,
+ * released 15 Jan 2027" - written when the row was created, and it stayed at that value while the
+ * confirmation moved the field, so this page printed "earned, not released yet" on 4 Jan and
+ * "released 15 Jan 2027" on the same row.
+ *
+ * Neither end alone fixes it: a writer that dropped the date would leave the line with no date at
+ * all, and a reader that printed both would print the stale one beside the true one. So the writer
+ * stopped writing the date and this reads it. Rows written before that still carry the old clause,
+ * so a stored one is replaced rather than repeated - the line has one date and it is the field.
+ */
 export const statementNoteOf = (
   row: StatementRow,
   now: number = Date.now(),
 ): string | null => {
   const memo = String(row.memo ?? "").trim();
-  if (memo) return memo;
   const lands = String(row.availableAt ?? "");
   const when = Date.parse(lands);
+  // Only an earning is released; a payout or a refund line is dated by the memo it carries, and a
+  // debit is money leaving rather than a release.
+  const released = row.type === "sale_earning" && row.direction !== "debit" && Number.isFinite(when);
+  if (memo) {
+    if (!released) return memo;
+    // The tense follows the same comparison the fallback below uses, so the line never says the
+    // money landed on a date that has not arrived. Before the date it "releases" on the day; on and
+    // after it, it "released" on it. A past-tense line beside the wait block that says the money is
+    // earned but not released yet told the seller both things at once, on the ordinary state of a
+    // row read before its date - and the seller checking whether the payment arrived is the reader
+    // this line exists for. The word stays the seller's own; the buyer's sentence is a different
+    // person reading about a different thing.
+    const verb = when > now ? "releases" : "released";
+    const what = memo.replace(/,\s*(?:released|releases)\s+.*$/i, "").trim();
+    return what ? `${what}, ${verb} ${pageDayOf(lands)}` : `${verb === "releases" ? "Releases" : "Released"} ${pageDayOf(lands)}`;
+  }
   if (Number.isFinite(when) && when > now) return `Available from ${pageDayOf(lands)}`;
   return null;
 };

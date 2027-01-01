@@ -40,6 +40,10 @@ const SELLER_PAYMENT_ROW_VIEW: Record<string, any> = {
   status: true,
   deliveryStatus: true,
   createdAt: true,
+  // Whether the buyer has confirmed receipt, which is the anchor the row's release date runs from.
+  // The page prints it per row because that is the only level the fact is true at: the wallet's
+  // figure is the whole shop's, and "the buyer has confirmed" says nothing about a balance.
+  deliveryConfirmedAt: true,
   user: { select: { name: true } },
   ...NET_MONEY_COLUMNS,
 };

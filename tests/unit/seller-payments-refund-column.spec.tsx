@@ -234,7 +234,11 @@ describe("the refund amount on the seller's payments table", () => {
     const cells = cellsOf();
     expect(cells[REFUNDED]).toContain("150.00");
     expect(cells[OWED]).toBe("No cap recorded");
-    expect(cells[6]).toBe("Refund pending");
+    // The Status cell carries the pill and, under it, the buyer's confirmation - a different fact
+    // about a different thing, on its own line. This reads the pill: the case is about the row not
+    // making two statements about one sum, and the receipt line says nothing about money.
+    expect(cells[6]).toContain("Refund pending");
+    expect(cells[6]).toContain("Buyer has not confirmed receipt");
     // And the words that contradicted the figure are gone from the row entirely.
     expect(cells.join(" ")).not.toContain("not recorded");
     expect(cells.join(" ")).not.toContain("Not priced");

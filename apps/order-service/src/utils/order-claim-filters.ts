@@ -80,6 +80,12 @@ export const receiptConfirmClaimWhere = (
     columnDeliveryStatus: string | null;
     /** The version the read saw, when the row has one. */
     stateVersion?: number | null;
+    /**
+     * Whether the order is already paid by the time the receipt is confirmed. True for a card
+     * order, whose money the platform collected at checkout; false for cash, where the buyer's
+     * confirmation is the moment the order becomes Paid.
+     */
+    alreadyPaid?: boolean;
   },
 ) => ({
   id: orderId,
@@ -88,7 +94,12 @@ export const receiptConfirmClaimWhere = (
   // written about, because it matches only the explicit null and no row checkout creates.
   ...(opts.columnDeliveryStatus ? { deliveryStatus: opts.columnDeliveryStatus } : unset("deliveryStatus")),
   ...(typeof opts.stateVersion === "number" ? { stateVersion: opts.stateVersion } : {}),
-  status: { notIn: ["Cancelled", "Paid"] },
+  // `Paid` is excluded only where the confirmation is what makes the order paid - a cash order,
+  // where the buyer's tap is the fact that the money was collected. A card order is already Paid
+  // when it is delivered, so excluding it here refused every card confirmation with a 409. The
+  // caller says which shape it is; the `deliveryConfirmedAt` pin below is what stops a second
+  // confirmation either way, and it is the same pin on both.
+  status: opts.alreadyPaid ? { notIn: ["Cancelled"] } : { notIn: ["Cancelled", "Paid"] },
   // Both optional columns go through `unset`. A plain `deliveryConfirmedAt: null` does not match a
   // row that was never written with the field - and checkout never writes it - so the claim matched
   // zero rows on every order the app creates and the buyer's confirmation answered 409 every time.

@@ -5193,6 +5193,14 @@ const ORDER_ADMIN_CHARGEBACK_LOSS_VIEW = { chargebackLostAt: true } as const;
  * their order, not how many times we tried to ask them.
  */
 const ORDER_ADMIN_RECEIPT_VIEW = {
+  // The buyer's own receipt, and the reason it is on the admin read: the admin screen draws the
+  // "record the buyer's confirmation" control only where the route would accept it, and its gate is
+  // `delivered && !deliveryConfirmedAt && !deliveryDisputedAt`. Without this column the first half
+  // of that gate was always true on the admin payload, so the button rendered on an order that
+  // already had a receipt and only the route's own refusal stopped the second write. The refusal
+  // stays - it is the guard, not the screen - but a screen that offers a control it knows will be
+  // refused is a defect of its own, and the field is what lets the gate do its job.
+  deliveryConfirmedAt: true,
   deliveryConfirmReminderSentAt: true,
   deliveryConfirmReminderAttemptedAt: true,
 } as const;
@@ -5610,7 +5618,7 @@ export const getOrderDetails = async (
     // order's silence as if it were the whole truth, while the panel below it says
     // the refund cannot be priced. The ledger row stays the buyer's: it is how the
     // buyer's page names cash, and the admin reads the order's own money fields.
-    const [refundLedgerRow, refundCase, sellerRefundCase] = await Promise.all([
+    const [refundLedgerRow, refundCase, sellerRefundCase, earningRow] = await Promise.all([
       audience === "buyer"
         ? prisma.ledger_entries.findFirst({
             where: { orderId, entryType: HEADLINE_CASH_ENTRY },
@@ -5707,7 +5715,32 @@ export const getOrderDetails = async (
             return null;
           })
         : Promise.resolve(null),
+      // The shop's own earning row for this order, for the buyer's page only: its `availableAt` is
+      // the date the seller is paid, written by the ledger from the same arithmetic the wallet
+      // reads. The buyer's sentence used to say "the shop is paid on our usual schedule" - the one
+      // money sentence on a page that dates everything else - and a buyer deciding whether to press
+      // is deciding about their seller's money, so it gets the date. Read, never derived: a page
+      // that priced the release itself would be a second copy of the rule, and the first place it
+      // would drift is the anchor this pull just moved.
+      audience === "buyer"
+        ? prisma.ledger_entries
+            .findFirst({
+              where: { orderId, idempotencyKey: earningKeyOf(orderId) },
+              select: { availableAt: true },
+            })
+            .catch((err: unknown) => {
+              logger.warning(
+                `buyer order detail: earning read failed for order ${orderId}: ${(err as Error)?.message ?? String(err)}`,
+              );
+              return null;
+            })
+        : Promise.resolve(null),
     ]);
+
+    // The date the shop is paid, when the ledger has dated it. Absent while the order has no earning
+    // row yet - undelivered, unremitted cash, or a destination charge - and the page then says what
+    // it said before rather than inventing a date.
+    const shopPaidAt = earningRow?.availableAt ? new Date(earningRow.availableAt) : null;
 
     // Whether a person paid this case's refund by hand. The card names the payer, so it needs the
     // same fact the case panel reads, and it asks the same helper the panel's read asks, so the two
@@ -5814,6 +5847,8 @@ export const getOrderDetails = async (
         // Facts, not a sentence: the words belong to the page, the same way the case lines' do.
         ...(audience === "admin" ? { refundRecordRefusals: refundRecordRefusalsOf(orderEventRows) } : {}),
         ...(audience === "buyer" ? { orderSupport } : {}),
+        // The date the shop is paid, for the sentence that used to say "on our usual schedule".
+        ...(audience === "buyer" ? { shopPaidAt } : {}),
         cancelledBy,
         // The seller's page is the only one whose sentence branches on the money, so the field
         // stays out of the other two audiences' payloads rather than widening them.
@@ -6516,12 +6551,14 @@ export const confirmDeliveryReceived = async (
     // "COD" or "Cash-on-Delivery". Asking the question a second way here is how a cash order ends up
     // answering 400 for the buyer's own control - and every other cash decision in this file,
     // including resolveDeliveryDispute directly below, already uses this predicate.
-    if (
-      !isCashOnDeliveryOrder(order.paymentMethod) ||
-      order.deliveryConfirmedAt ||
-      order.status === "Cancelled" ||
-      order.status === "Paid"
-    ) {
+    // The gate is the two facts, not the payment method. It used to require a cash order, because
+    // a cash order is the one that becomes Paid on this tap - but the confirmation is now the
+    // anchor the release clock runs from, and on a card order the seller's own delivery stamp was
+    // the only signal there was. So a card buyer gets the same control: the money is theirs to
+    // move, and they are the one witness the seller cannot write. A cash order still needs the tap
+    // for its status; a card order is already Paid and the tap records the receipt alone.
+    const cashOrder = isCashOnDeliveryOrder(order.paymentMethod);
+    if (order.deliveryConfirmedAt || order.status === "Cancelled") {
       return next(new ValidationError("This order does not need a receipt confirmation."));
     }
 
@@ -6554,8 +6591,16 @@ export const confirmDeliveryReceived = async (
           // the value it was read with - and it still holds on rows whose version is null.
           columnDeliveryStatus: order.deliveryStatus ?? null,
           stateVersion: typeof (order as any).stateVersion === "number" ? (order as any).stateVersion : null,
+          alreadyPaid: !cashOrder,
         }),
-        data: { status: "Paid", deliveryConfirmedAt: new Date(), updatedAt: new Date() },
+        data: {
+          // A cash order becomes Paid on this tap - the buyer's word is the fact that the money
+          // was collected. A card order is already Paid, and writing the word again would be a
+          // no-op that reads as a transition in the log; the receipt is the fact this writes.
+          ...(cashOrder ? { status: "Paid" } : {}),
+          deliveryConfirmedAt: new Date(),
+          updatedAt: new Date(),
+        },
       },
     );
     if (claimed.count === 0) {
@@ -6565,12 +6610,129 @@ export const confirmDeliveryReceived = async (
     // A confirmed cash order is Paid, but its money is not the seller's yet: the
     // courier holds the cash until it is remitted, so this writes no earning row.
     // The call is here anyway, because the confirmation is the moment the order
-    // can first have one - and it writes nothing until the remittance exists.
-    await syncSellerLedgerQuietly(orderId, logger);
+    // can first have one - and it writes nothing until the remittance exists. On a
+    // card order it is the release anchor that just moved: the earning row's date is
+    // recomputed from this confirmation, so the sync is what makes the tap pay - and it says
+    // `reanchor`, because an earning row that already exists is only re-dated by a caller that
+    // knows the anchor moved.
+    await syncSellerLedgerQuietly(orderId, logger, { reanchor: true });
 
     return res.status(200).json({
       success: true,
       message: "Thank you! The order is marked as received.",
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+// An admin records the buyer's confirmation on their behalf, after speaking to them.
+//
+// The buyer's own tap is the anchor the release clock runs from, and the seller cannot write it.
+// An admin who telephoned the buyer is the second witness the platform otherwise lacks - there is
+// no carrier integration and no tracking webhook - so this is the cheap version of one. It is a
+// money action on somebody else's word, so it carries the three things that make it reviewable: a
+// written reason that cannot be blank, an order-log event naming the admin and the value it
+// replaced, and a record the buyer sees on their own order page. A seller must not reach it: the
+// route is admin-only, and this handler refuses a non-admin request of its own accord so a future
+// mount without the middleware is a 403 rather than a payout.
+export const recordReceiptForBuyer = async (
+  req: any,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    // Defence in depth, not a duplicate of the route: this is the check that survives somebody
+    // mounting the handler somewhere else, and it is the one a case can drive without a router.
+    if (req.role !== "admin") {
+      return sendApiError(res, 403, "Only an admin can record a buyer's receipt confirmation.");
+    }
+    const orderId = pathParam(req, "orderId");
+    if (!/^[0-9a-fA-F]{24}$/.test(orderId)) {
+      return sendApiError(res, 400, "Invalid order ID format");
+    }
+    const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+    if (!reason) {
+      // The reason is the whole accountability of this route: "an admin said so" with no sentence
+      // behind it is the record a reviewer cannot review and a buyer cannot answer.
+      return sendApiError(
+        res,
+        400,
+        "Say how the buyer confirmed receipt - for example, called the buyer, confirmed receipt.",
+      );
+    }
+    if (reason.length > 500) {
+      return sendApiError(res, 400, "Keep the reason under 500 characters.");
+    }
+
+    const order = await prisma.orders.findUnique({ where: { id: orderId } });
+    if (!order) return sendApiError(res, 404, "Order not found");
+    const head = orderStateForScreen(
+      (order as any).stateProjection,
+      (order as any).stateVersion,
+      (await readOrderLog(prisma, orderId)).map(storedHeadlineEvent),
+      (order as any).refundedMinor ?? null,
+    );
+    const deliveryStatus = head?.deliveryStatus ?? order.deliveryStatus;
+    if (deliveryStatus !== "Delivered") {
+      return sendApiError(res, 400, "This order has not been delivered yet.");
+    }
+    if (order.status === "Cancelled") {
+      return sendApiError(res, 400, "This order was cancelled.");
+    }
+    if (order.deliveryConfirmedAt) {
+      return sendApiError(res, 409, "This order's receipt is already recorded.");
+    }
+    if (order.deliveryDisputedAt) {
+      return sendApiError(
+        res,
+        400,
+        "This order has a delivery problem open, so a receipt cannot be recorded on it.",
+      );
+    }
+
+    const cashOrder = isCashOnDeliveryOrder(order.paymentMethod);
+    // The previous value rides the event, not only the row: the row is overwritten by the next
+    // write and the log is what a reviewer reads afterwards.
+    const previousConfirmedAt = (order as any).deliveryConfirmedAt ?? null;
+    const claimed = await withOrderEvent(
+      prisma,
+      {
+        orderId,
+        kind: "receipt_confirmed",
+        actorType: "admin",
+        actorId: req.user?.id ?? req.admin?.id ?? null,
+        discriminator: "admin-recorded",
+        data: { by: "admin", reason, previousConfirmedAt: previousConfirmedAt ? new Date(previousConfirmedAt).toISOString() : null },
+      },
+      {
+        where: {
+          id: orderId,
+          ...(order.deliveryStatus ? { deliveryStatus: order.deliveryStatus } : unset("deliveryStatus")),
+          status: { notIn: ["Cancelled"] },
+          AND: [unset("deliveryConfirmedAt"), unset("deliveryDisputedAt")],
+        },
+        data: {
+          ...(cashOrder ? { status: "Paid" } : {}),
+          deliveryConfirmedAt: new Date(),
+          updatedAt: new Date(),
+        },
+      },
+    );
+    if (claimed.count === 0) {
+      return sendApiError(res, 409, "The order changed. Reload and try again.");
+    }
+
+    // The confirmation is the release anchor, so the earning row's date has to be recomputed now -
+    // on a card order this write is what moves the money, and on a cash order it still earns
+    // nothing until the remittance exists. `reanchor` is what lets the sync touch a row that is
+    // already there; without it the row keeps the date it was born with.
+    await syncSellerLedgerQuietly(orderId, logger, { reanchor: true });
+
+    return res.status(200).json({
+      success: true,
+      message: "Receipt recorded. The buyer will see it on their order.",
+      deliveryConfirmedAt: new Date().toISOString(),
     });
   } catch (error) {
     return next(error);

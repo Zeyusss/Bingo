@@ -45,6 +45,7 @@ export const STEP_UP_REQUIRED = "REAUTH_REQUIRED";
  *     POST /admin-settle-refund/:orderId           records a manual settlement - money
  *     POST /admin-declare-hand-payout/:orderId     records a hand payout the system never saw - money
  *     POST /admin-clear-reconciliation/:orderId    clears a reconciliation row - money
+ *     POST /admin-confirm-receipt/:orderId         records the buyer's receipt - money
  *     POST /admin-cash-remitted/:orderId           records a cash remittance  - money
  *     POST /admin-close-lost-chargeback/:orderId   closes a lost chargeback   - money
  *     POST /admin-close-uncollected-cod            closes an uncollected COD  - money

@@ -140,11 +140,9 @@ describe("the receipt confirmation accepts the state the page offers it for", ()
 
   it.each([
     ["a receipt is already recorded", { deliveryConfirmedAt: new Date("2026-12-02T10:00:00Z") }],
-    ["the order is not a cash order", { paymentMethod: "Credit Card" }],
     ["the order is not delivered", { deliveryStatus: "Shipped" }],
     ["a delivery problem is open", { deliveryDisputedAt: new Date("2026-12-02T10:00:00Z") }],
     ["the order is cancelled", { status: "Cancelled" }],
-    ["the order is already paid", { status: "Paid" }],
   ])("refuses when %s", async (_name, over) => {
     // Each of these is a state the buyer's page withholds the control for, so the server refusing
     // them is the two gates agreeing rather than a second rule.
@@ -157,6 +155,41 @@ describe("the receipt confirmation accepts the state the page offers it for", ()
     expect(double.journal.filter((entry) => entry.startsWith("orders.updateMany"))).toEqual([]);
     expect(storedOrder().status).toBe((over as any).status ?? "Confirmed");
     expect(storedOrder().deliveryConfirmedAt).toEqual((over as any).deliveryConfirmedAt);
+  });
+});
+
+describe("a card order, which this gate used to refuse", () => {
+  // The gate required a cash order, because a cash order is the one that becomes Paid on the tap.
+  // The confirmation is now the anchor the release clock runs from, and on a card order the
+  // seller's own delivery stamp was the only signal there was - so the card buyer gets the same
+  // control, and the two states that used to be refusals are the ones this pins as accepted.
+  it("accepts a card order and records the receipt without moving its status", async () => {
+    const { res, next } = await confirm(order({ paymentMethod: "Credit Card", status: "Paid" }));
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(next).not.toHaveBeenCalled();
+    expect(storedOrder().deliveryConfirmedAt).toBeInstanceOf(Date);
+    // Already Paid before the tap, and still Paid after it: the receipt is the fact this writes,
+    // not a second transition to the state it was already in.
+    expect(storedOrder().status).toBe("Paid");
+  });
+
+  it("claims without excluding the status a card order is already in", () => {
+    // The claim's status arm is shaped by the method: excluding `Paid` refused every card
+    // confirmation with a 409 before this, because a card order is Paid when it is delivered.
+    const cash: any = receiptConfirmClaimWhere(ORDER_ID, {
+      columnDeliveryStatus: "Delivered",
+      stateVersion: 0,
+    });
+    const card: any = receiptConfirmClaimWhere(ORDER_ID, {
+      columnDeliveryStatus: "Delivered",
+      stateVersion: 0,
+      alreadyPaid: true,
+    });
+    expect(cash.status).toEqual({ notIn: ["Cancelled", "Paid"] });
+    expect(card.status).toEqual({ notIn: ["Cancelled"] });
+    // And the pin that stops a second confirmation is the same on both.
+    expect(JSON.stringify(card.AND)).toContain("deliveryConfirmedAt");
   });
 });
 

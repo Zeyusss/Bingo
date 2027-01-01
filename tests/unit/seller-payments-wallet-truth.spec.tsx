@@ -154,8 +154,8 @@ describe("the figure a seller can withdraw, beside the figure they earned", () =
 
     await waitFor(() => {
       const text = document.body.textContent || "";
-      expect(text).toContain("releases it 9 days after the sale");
-      expect(text).not.toContain("releases it 14 days after the sale");
+      expect(text).toContain("releases it as soon as the buyer confirms receipt, or 9 days after the sale");
+      expect(text).not.toContain("releases it as soon as the buyer confirms receipt, or 14 days after the sale");
     });
   });
 
@@ -166,7 +166,7 @@ describe("the figure a seller can withdraw, beside the figure they earned", () =
 
     await waitFor(() => {
       const text = document.body.textContent || "";
-      expect(text).toContain("releases it with no wait after the sale");
+      expect(text).toContain("releases it as soon as the buyer confirms receipt, or with no wait after the sale");
       expect(text).not.toContain("0 days after the sale");
     });
   });
@@ -178,7 +178,7 @@ describe("the figure a seller can withdraw, beside the figure they earned", () =
 
     await waitFor(() => {
       const text = document.body.textContent || "";
-      expect(text).toContain("releases it a day after the sale");
+      expect(text).toContain("releases it as soon as the buyer confirms receipt, or a day after the sale");
       expect(text).not.toContain("1 days after the sale");
     });
   });
@@ -194,7 +194,7 @@ describe("the figure a seller can withdraw, beside the figure they earned", () =
     await awaitPaymentsLoaded();
 
     const text = document.body.textContent || "";
-    expect(text).toContain("releases it 14 days after the sale");
+    expect(text).toContain("releases it as soon as the buyer confirms receipt, or 14 days after the sale");
     expect(text).not.toContain("no wait after the sale");
   });
 
@@ -206,7 +206,7 @@ describe("the figure a seller can withdraw, beside the figure they earned", () =
 
     // The slow rung is the direction to be wrong in: a page with no answer must not promise the fast
     // one, which is what the old seven-day default did.
-    expect(document.body.textContent || "").toContain("releases it 14 days after the sale");
+    expect(document.body.textContent || "").toContain("releases it as soon as the buyer confirms receipt, or 14 days after the sale");
   });
 
   it("lets the pill wrap at a phone width instead of clipping its own sentence", async () => {
@@ -240,7 +240,7 @@ describe("the figure a seller can withdraw, beside the figure they earned", () =
 
     await waitFor(() => {
       const text = document.body.textContent || "";
-      expect(text).toContain("releases it 14 days after the sale");
+      expect(text).toContain("releases it as soon as the buyer confirms receipt, or 14 days after the sale");
       expect(text).toContain("the filters below do not change it");
     });
   });

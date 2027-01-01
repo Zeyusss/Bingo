@@ -107,7 +107,12 @@ const releaseRuleOf = (reading: {
           ? ", and never before a day after delivery."
           : `, and never before ${buffer} days after delivery.`
       : ".";
-  return `Money is released ${wait}${floor}`;
+  // The confirmation comes first because it is the anchor: a buyer who confirms releases the money
+  // as soon as the delivery floor allows, and the sale's wait is what happens when they do not. The
+  // sentence said only the sale clock, which after this change would describe a rule the ledger is
+  // not following - and a seller whose date moved because a buyer had not tapped would read that as
+  // the platform holding their money.
+  return `Money is released as soon as the buyer confirms receipt, or ${wait} if they do not${floor}`;
 };
 
 /**

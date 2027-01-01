@@ -102,6 +102,15 @@ interface Order {
    */
   deliveryConfirmReminderSentAt?: string | null;
   deliveryConfirmReminderAttemptedAt?: string | null;
+  /**
+   * The buyer's own receipt, and whether a delivery problem is open. Both are read for the admin
+   * audience (`ORDER_ADMIN_RECEIPT_VIEW` and `ORDER_STAFF_CLOSE_COD_VIEW` in the order service) and
+   * both decide whether the "record the buyer's confirmation" control is drawn. They were read
+   * through `(order as any)` here, which is how the control kept rendering on an order that already
+   * had a receipt: the cast made a missing field compile. Declared, so the gate below is the gate.
+   */
+  deliveryConfirmedAt?: string | null;
+  deliveryDisputedAt?: string | null;
   total: number;
   discountAmount: number;
   couponCode?: CouponCode | null;
@@ -420,6 +429,12 @@ const Page = () => {
   // on the order and read later as the account of why a parcel was walked back.
   const [reverseReason, setReverseReason] = useState("");
   const [reversing, setReversing] = useState(false);
+  // Recording the buyer's receipt after a call. The buyer's own tap is the anchor the seller's
+  // release clock runs from, and the seller cannot write it; an operator who spoke to the buyer is
+  // the second witness the platform otherwise lacks. The reason is required by the route, because
+  // "an admin said so" with no sentence behind it is a record nobody can review.
+  const [receiptReason, setReceiptReason] = useState("");
+  const [recordingReceipt, setRecordingReceipt] = useState(false);
   const [cancelReason, setCancelReason] = useState("");
   const [cancelling, setCancelling] = useState(false);
   const [cancelNotice, setCancelNotice] = useState("");
@@ -501,6 +516,31 @@ const Page = () => {
   const handleStatusChangeAbandoned = () => {
     setPendingStep(null);
     if (statusSelect.current) statusSelect.current.value = order?.deliveryStatus ?? '';
+  };
+
+  const handleRecordReceipt = async () => {
+    const reason = receiptReason.trim();
+    if (!reason) {
+      setToast({
+        message: "Say how the buyer confirmed receipt - for example, called the buyer, confirmed receipt.",
+        type: "error",
+      });
+      return;
+    }
+    setRecordingReceipt(true);
+    try {
+      await withStepUp(stepUp.ensure, () =>
+        axiosInstance.post(`/order/api/admin-confirm-receipt/${order?.id}`, { reason })
+      );
+      setReceiptReason("");
+      await fetchOrder();
+      setToast({ message: "Receipt recorded. The buyer will see it on their order.", type: "success" });
+    } catch (err: any) {
+      const message = err?.response?.data?.message || "Failed to record the receipt.";
+      setToast({ message, type: "error" });
+    } finally {
+      setRecordingReceipt(false);
+    }
   };
 
   // One step back, with a reason. The route refuses when money is attached to the delivery, and
@@ -839,6 +879,37 @@ const Page = () => {
                 the seller's release clock is counting from a delivery that did not happen. The
                 route behind this is admin-only and asks for a code; the reason is required
                 because the order's log records who undid it and why. */}
+            {/* The buyer's receipt, recorded on their behalf. The buyer's own confirmation is what
+                the shop's release clock runs from now, and the seller cannot write it - so an
+                operator who telephoned the buyer is the second witness this platform otherwise
+                lacks. Shown only where the route would accept it: delivered, nothing recorded yet,
+                and no delivery problem open. The reason is the accountability: it is written on the
+                order's log with the admin's name and the value it replaced, and the buyer sees the
+                record on their own page. */}
+            {order.deliveryStatus === "Delivered" && !order.deliveryConfirmedAt && !order.deliveryDisputedAt && (
+              <div className="mt-4 flex flex-col sm:flex-row sm:items-center gap-3" data-testid="record-receipt">
+                <label htmlFor="receipt-reason" className='text-sm font-semibold text-gray-300'>
+                  Buyer confirmed receipt:
+                </label>
+                <input
+                  id="receipt-reason"
+                  value={receiptReason}
+                  onChange={(e) => setReceiptReason(e.target.value)}
+                  placeholder="How did they confirm - e.g. called the buyer, confirmed receipt"
+                  maxLength={500}
+                  disabled={recordingReceipt}
+                  className="flex-1 min-w-0 border border-gray-700 bg-gray-900 text-gray-200 px-4 py-2 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 transition duration-150"
+                />
+                <button
+                  type="button"
+                  onClick={handleRecordReceipt}
+                  disabled={recordingReceipt || receiptReason.trim() === ""}
+                  className="bg-gray-700 hover:bg-gray-600 disabled:opacity-50 disabled:cursor-not-allowed text-gray-100 text-sm font-semibold px-4 py-2 rounded-md transition duration-150"
+                >
+                  {recordingReceipt ? "Recording..." : "Record the buyer's confirmation"}
+                </button>
+              </div>
+            )}
             {canReverseStep && (
               <div className="mt-4 flex flex-col sm:flex-row sm:items-center gap-3" data-testid="reverse-step">
                 <label htmlFor="reverse-reason" className='text-sm font-semibold text-gray-300'>

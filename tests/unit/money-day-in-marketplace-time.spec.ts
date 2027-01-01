@@ -39,14 +39,19 @@ it("formats that timestamp as the day it was recorded locally, not the UTC day",
   expect(JUST_AFTER_LOCAL_MIDNIGHT.toISOString().slice(0, 10)).toBe("2026-12-09");
 });
 
-it("names the local day in the ledger memo, so the seller reconciles against the day they saw", () => {
+it("carries the local day on the row, not in the memo, so a moved date cannot drift", () => {
   const entry = earningEntryFor(
     order({ deliveryConfirmedAt: JUST_AFTER_LOCAL_MIDNIGHT }),
-    // No wait and no buffer, so the confirmation is the date the memo names - which is the point of
+    // No wait and no buffer, so the confirmation is the date the row carries - which is the point of
     // this case: the local day of the timestamp, not the UTC day.
     { waitDays: 0, bufferDays: 0 },
   );
   expect(entry).not.toBeNull();
-  expect(String(entry!.memo)).toContain("released 10 Dec 2026");
-  expect(String(entry!.memo)).not.toContain("2026-12-09");
+  // This case used to read "released 10 Dec 2026" off the memo. The memo cannot hold that day: the
+  // buyer's confirmation moves `availableAt` on the row and a stored copy kept the old one, so the
+  // seller's statement printed a release date the ledger disagreed with. The memo says what
+  // happened; the day is the row's, and it is still the local day the seller saw.
+  expect(String(entry!.memo)).toBe("Order ORD-1044 delivered");
+  expect(formatDay(entry!.availableAt!)).toBe("10 Dec 2026");
+  expect(entry!.availableAt!.toISOString().slice(0, 10)).toBe("2026-12-09");
 });

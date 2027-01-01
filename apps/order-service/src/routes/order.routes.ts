@@ -21,6 +21,7 @@ import {
   adminVerifyWithdrawalDestination,
   sellerCancelWithdrawal,
   recordCashRemittance,
+  recordReceiptForBuyer,
   getOrderDetails,
   updateDeliveryStatus,
   reverseDeliveryStep,
@@ -1386,6 +1387,17 @@ router.post(
 // the order not already carrying a remittance, so a retry or a second admin lands
 // on the same one remittance. Its own bucket on the same per-account limiter the
 // reconciliation clear uses.
+// The buyer's receipt recorded on their behalf, after a call. The buyer's own tap is the anchor the
+// release clock runs from and the seller cannot write it; an admin who spoke to the buyer is the
+// second witness this platform otherwise lacks, since there is no carrier integration. It is a
+// money action on somebody else's word, so it carries a mandatory reason, an audited order-log event
+// naming the admin and the value it replaced, and a record the buyer sees on their own page.
+router.post(
+  "/admin-confirm-receipt/:orderId",
+  isAuthenticatedFresh,
+  isAdmin, adminCsrf,
+  reconciliationAdminRateLimiter, requireRecentAdminMfa, recordReceiptForBuyer
+);
 router.post(
   "/admin-cash-remitted/:orderId",
   isAuthenticatedFresh,

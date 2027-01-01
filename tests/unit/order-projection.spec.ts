@@ -309,6 +309,10 @@ const BUYER_REFUND_KEYS = ["refundSettledMinor", "refundedMinor", "refundUnattri
 const BUYER_RECEIPT_KEYS = ["deliveryConfirmedAt"];
 const HEADLINE_KEY = ["orderHeadline"];
 const BUYER_SUPPORT_KEY = ["orderSupport"];
+// The date the shop is paid, for the confirm sentence that used to say "on our usual schedule" on a
+// page that dates everything else. Read from the ledger's own earning row, so the sentence and the
+// wallet print one figure.
+const BUYER_PAYMENT_DATE_KEY = ["shopPaidAt"];
 
 const STAFF_KEYS = BUYER_KEYS.filter(
   (key) =>
@@ -498,7 +502,7 @@ describe("the order a buyer gets", () => {
     const order = await runDetail("user");
 
     expect(Object.keys(order).sort()).toEqual(
-      [...BUYER_KEYS, ...BUYER_REFUND_KEYS, ...BUYER_RECEIPT_KEYS, ...HEADLINE_KEY, ...BUYER_SUPPORT_KEY].sort(),
+      [...BUYER_KEYS, ...BUYER_REFUND_KEYS, ...BUYER_RECEIPT_KEYS, ...HEADLINE_KEY, ...BUYER_SUPPORT_KEY, ...BUYER_PAYMENT_DATE_KEY].sort(),
     );
   });
 
@@ -1016,6 +1020,12 @@ describe("the order an admin gets", () => {
     // loosening this to a subset match: a field appearing in a payload nobody meant to send is
     // exactly what this case exists to notice.
     //
+    // `deliveryConfirmedAt` is named on its own rather than inside `ADMIN_RECEIPT_KEYS`, because that
+    // const is also the loop below that holds the pair off the BUYER's and SELLER's queries - and the
+    // buyer reads this column for its own cash line. The admin reads it for the record-receipt
+    // control, which draws only where the route would accept it; without the field the button
+    // rendered on an order that already had a receipt.
+    //
     // `refundRecordRefusals` is the last of them: the provider sent a refund and the order refused to
     // record it, so the money moved and the row does not say so. The admin page prints those lines
     // above the refund word (RefundRecordRefusals.tsx), which means the payload has to carry them -
@@ -1025,7 +1035,7 @@ describe("the order an admin gets", () => {
       // answered and refused, and the row has not been settled since. The same sentence and the
       // same condition as the admin orders list, derived on the server so the two screens cannot
       // disagree - and admin-only, because it is an operator's fact about a door only they use.
-      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, ...STAFF_CLOSE_COD_KEYS, ...HEADLINE_KEY, ...ADMIN_HAND_PAYOUT_KEYS, ...ADMIN_CLOSE_NOTE_KEYS, "cancelHeldByCase", "paymentCaveat", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt", "refundRecordRefusals"].sort(),
+      [...STAFF_KEYS, ...ADMIN_REFUND_KEYS, ...ADMIN_RECEIPT_KEYS, "deliveryConfirmedAt", ...STAFF_CLOSE_COD_KEYS, ...HEADLINE_KEY, ...ADMIN_HAND_PAYOUT_KEYS, ...ADMIN_CLOSE_NOTE_KEYS, "cancelHeldByCase", "paymentCaveat", "user", "shop", "refundCaseStatus", "refundSettledMinor", "refundUnattributedAt", "refundRecordRefusals"].sort(),
     );
     expect(order.items[0]).not.toHaveProperty("personalizationData");
   });
@@ -1292,8 +1302,12 @@ describe("the projection itself", () => {
     expect(Object.keys(buyer)).not.toContain("cashRemittedAt");
     expect(Object.keys(seller)).toEqual(expect.arrayContaining(["deliveryDisputedAt", "cashRemittedAt"]));
     expect(Object.keys(buyer).filter((key) => !(key in seller)).sort()).toEqual([
-      // The receipt confirmation is the buyer's: their page gates the cash line on it and
-      // renders no part of it, while staff read `cashRemittedAt` for the close door.
+      // The receipt confirmation, against the SELLER: their page gates the cash line on it and
+      // renders no part of it, while the seller reads `cashRemittedAt` for the close door. It is
+      // read for the admin too since the admin's record-receipt control landed - that screen draws
+      // the control only where the route would accept it - so this list is buyer-versus-seller and
+      // not a claim that no staff query has the column. `ADMIN_RECEIPT_KEYS` above is where the
+      // admin's half is pinned.
       "deliveryConfirmedAt",
       // Row 1184 added no column here: the stamp is read for every audience and
       // the buyer's response derives `underReview` from it, so the queries differ
@@ -1314,7 +1328,10 @@ describe("the projection itself", () => {
     // The admin's own fields, taken out of the comparison rather than added to the seller's
     // shape: the shop's name, and the receipt-reminder pair the admin's page renders and the
     // seller's does not. Both are the admin's by audience, not by accident.
-    const adminOnly = new Set(["shop", ...ADMIN_RECEIPT_KEYS, ...ADMIN_HAND_PAYOUT_KEYS, ...ADMIN_CLOSE_NOTE_KEYS]);
+    // `deliveryConfirmedAt` is in the set because the admin reads it and the seller does not - the
+    // buyer does, for its own cash line, which is why it is named here rather than added to
+    // `ADMIN_RECEIPT_KEYS`: that const is the pair the loop below holds off the buyer's query.
+    const adminOnly = new Set(["shop", "deliveryConfirmedAt", ...ADMIN_RECEIPT_KEYS, ...ADMIN_HAND_PAYOUT_KEYS, ...ADMIN_CLOSE_NOTE_KEYS]);
     const adminWithoutShop = Object.keys(admin).filter((key) => !adminOnly.has(key));
     expect(Object.keys(admin)).toContain("shop");
     for (const key of ADMIN_RECEIPT_KEYS) expect(Object.keys(admin)).toContain(key);

@@ -295,8 +295,19 @@ const toDate = (value: Date | string | null | undefined): Date | null => {
 };
 
 /**
- * When an order's money can be withdrawn: the later of the sale plus the wait, and the delivery
- * plus the buffer.
+ * When an order's money can be withdrawn: the anchor, floored by the delivery.
+ *
+ * The anchor is the buyer's confirmation when there is one, and the sale plus the wait otherwise.
+ * The seller's delivery date is never the anchor - it is the party the money moves to, and a clock
+ * it can start on its own word is a clock it can run early. It stays a FLOOR, though: nothing
+ * releases before the order has been delivered plus the buffer, so "never before delivery" survives
+ * the change and a seller can only ever delay their own money, never accelerate it.
+ *
+ * The sale, not a payment date, because the platform does not record the moment a card payment
+ * completed: `createdAt` is on every row, the seller cannot write it, and for a card order the
+ * payment lands seconds or minutes later, so the difference is noise. Cash on delivery does not
+ * reach here at all - its earning is dated by the remittance (`cashRemittedAt`), which is when the
+ * money actually reached the platform and which an admin writes.
  *
  * Null when the order is not delivered, or when either date is missing - an undated order cannot be
  * released, and guessing "now" would release money on the strength of a status somebody typed. The
@@ -305,17 +316,22 @@ const toDate = (value: Date | string | null | undefined): Date | null => {
 export const releaseAtFor = (input: {
   soldAt: Date | string | null | undefined;
   deliveredAt: Date | string | null | undefined;
+  /** The buyer's own confirmation, when they made one. The anchor when present. */
+  confirmedAt?: Date | string | null | undefined;
   waitDays: number;
   bufferDays: number;
 }): Date | null => {
   const sold = toDate(input.soldAt);
   const delivered = toDate(input.deliveredAt);
+  const confirmed = toDate(input.confirmedAt);
   if (!sold || !delivered) return null;
   const wait = Number.isFinite(input.waitDays) ? Math.max(0, input.waitDays) : TRUST_NEW_SELLER_WAIT_DAYS;
   const buffer = Number.isFinite(input.bufferDays)
     ? Math.max(0, input.bufferDays)
     : TRUST_RELEASE_BUFFER_DAYS;
-  // The later of the two, so the sale clock can never release money for a parcel that has not
-  // arrived and the delivery buffer can never be shorter than the wait.
-  return new Date(Math.max(sold.getTime() + wait * DAY_MS, delivered.getTime() + buffer * DAY_MS));
+  // The anchor, then the floor. A confirmation is the buyer agreeing the parcel arrived, so it
+  // releases as soon as the buffer allows rather than waiting out the sale's days; with no
+  // confirmation the sale's wait is the clock, and the delivery's buffer still holds it back.
+  const anchor = confirmed ? confirmed.getTime() : sold.getTime() + wait * DAY_MS;
+  return new Date(Math.max(anchor, delivered.getTime() + buffer * DAY_MS));
 };

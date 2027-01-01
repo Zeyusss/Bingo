@@ -111,12 +111,14 @@ const SellerPayments = () => {
   // The wait is counted from the SALE, and the delivery puts a floor under it: an order released on
   // the sale clock alone could pay a seller for a parcel that never arrived. The clause says both,
   // so "released 2 days later" cannot be read as two days after this list row's delivery.
+  // The buyer's confirmation is the anchor and the sale's wait is the fallback, so the clause names
+  // both before it names the floor - the order it happens in.
   const releaseClause =
     releaseDelayDays === 0
-      ? "with no wait after the sale, and never before the delivery plus its buffer"
+      ? "as soon as the buyer confirms receipt, or with no wait after the sale, and never before the delivery plus its buffer"
       : releaseDelayDays === 1
-        ? "a day after the sale, and never before the delivery plus its buffer"
-        : `${releaseDelayDays} days after the sale, and never before the delivery plus its buffer`;
+        ? "as soon as the buyer confirms receipt, or a day after the sale, and never before the delivery plus its buffer"
+        : `as soon as the buyer confirms receipt, or ${releaseDelayDays} days after the sale, and never before the delivery plus its buffer`;
   // The floor's own number, when the response carries it: "its buffer" is the fallback for a
   // response that names no figure, which is a statement about the read rather than about the shop.
   const sentBuffer = data?.summary?.releaseBufferDays;
@@ -359,16 +361,28 @@ const SellerPayments = () => {
         cell: ({ row }: any) => {
           const word = row.original.paymentWord ?? row.original.status;
           return (
-            <span
-              className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold ${
-                word === 'Paid'
-                  ? 'bg-green-100 text-green-700'
-                  : word !== row.original.status
-                    ? 'bg-amber-100 text-amber-800'
-                    : 'bg-gray-100 text-gray-700'
-              }`}
-            >
-              {word}
+            <span className="inline-flex flex-col items-start gap-1">
+              <span
+                className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-semibold ${
+                  word === 'Paid'
+                    ? 'bg-green-100 text-green-700'
+                    : word !== row.original.status
+                      ? 'bg-amber-100 text-amber-800'
+                      : 'bg-gray-100 text-gray-700'
+                }`}
+              >
+                {word}
+              </span>
+              {/* Whether the buyer has confirmed receipt, per row. The release date on this row can
+                  move because a buyer has not tapped, and a seller looking at a date with no visible
+                  cause reads it as the platform holding their money. It lives on the row rather than
+                  on the wallet card because that figure is the whole shop's and this fact is one
+                  order's. */}
+              <span className="text-[11px] text-gray-500" data-testid="receipt-fact">
+                {row.original.deliveryConfirmedAt
+                  ? `Buyer confirmed ${formatDay(row.original.deliveryConfirmedAt)}`
+                  : 'Buyer has not confirmed receipt'}
+              </span>
             </span>
           );
         },

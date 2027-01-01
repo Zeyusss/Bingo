@@ -150,13 +150,22 @@ it("posts the confirmation the server accepts, and the order reads received afte
   await waitFor(() => expect(screen.queryByRole("button", { name: CONFIRM_BUTTON })).toBeNull());
 });
 
-it("offers no control on a card order, whatever the status says", async () => {
-  serve(deliveredCodOrder({ paymentMethod: "Credit Card" }));
+it("offers the control on a card order, which the release clock now runs from", async () => {
+  // This control used to be cash-only, because a cash order is the one that becomes Paid on the
+  // tap. The tap is the anchor the shop's release clock runs from now, so a card buyer gets it too
+  // - and the sentence under it says what the tap does on that method, which is not the same thing.
+  serve(deliveredCodOrder({ paymentMethod: "Credit Card", status: "Paid" }));
 
   render(<OrderPage />);
 
   await screen.findByText(ORDER_LOADED);
-  expect(screen.queryByRole("button", { name: CONFIRM_BUTTON })).toBeNull();
+  expect(screen.getByRole("button", { name: CONFIRM_BUTTON })).toBeTruthy();
+  // "Starts", not "releases": the release is floored at the delivery plus its buffer, so a tap
+  // cannot pay the shop on the tap. The sentence says what the tap does - starts the clock - and the
+  // dated line beside it says when the money lands when nobody taps.
+  expect(document.body.textContent).toContain("starts the shop's payment");
+  // And it does not tell a card buyer that they owe the courier anything.
+  expect(screen.queryByText(CASH_OWED)).toBeNull();
 });
 
 it("offers no control on a cash order the courier has not delivered yet", async () => {

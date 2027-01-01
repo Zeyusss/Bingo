@@ -25,7 +25,6 @@
 // What an order is worth is not decided here. `orderMoneyOf` already answers that
 // - net revenue after refunds, less the fee the order recorded - and this file
 // converts that answer to piastres so a float cannot round a wallet.
-import { formatDay } from "./date";
 import {
   TRUST_NEW_SELLER_WAIT_DAYS,
   TRUST_RELEASE_BUFFER_DAYS,
@@ -205,10 +204,12 @@ export const sellerEarningMinorOf = (order: OrderForLedger): number | null => {
  * floor: whichever is later wins. `releaseAtFor` in `trust-ladder.ts` is that arithmetic, and this
  * is the order-shaped reader of it.
  *
- * The delivery date is the buyer's confirmation when there is one, because a confirmation is the
- * buyer agreeing the delivery happened, and the delivery itself otherwise. A row that is not
- * delivered, or that carries neither date, cannot be dated: guessing "now" would release money on
- * the strength of a status somebody typed.
+ * The anchor is the buyer's confirmation when there is one, because a confirmation is the buyer
+ * agreeing the delivery happened, and the sale plus the wait otherwise - never the seller's own
+ * delivery stamp, which the party being paid writes. The delivery date still sets a floor, so no
+ * money moves before the parcel has arrived. A row that is not delivered, or that carries no
+ * delivery date, cannot be dated: guessing "now" would release money on the strength of a status
+ * somebody typed.
  */
 export const releaseAtOf = (
   order: OrderForLedger,
@@ -217,7 +218,8 @@ export const releaseAtOf = (
   if (order.deliveryStatus !== "Delivered") return null;
   return releaseAtFor({
     soldAt: order.createdAt,
-    deliveredAt: order.deliveryConfirmedAt ?? order.deliveredAt,
+    deliveredAt: order.deliveredAt,
+    confirmedAt: order.deliveryConfirmedAt,
     waitDays: options.waitDays ?? DEFAULT_RELEASE_WAIT_DAYS,
     bufferDays: options.bufferDays ?? TRUST_RELEASE_BUFFER_DAYS,
   });
@@ -316,7 +318,14 @@ export const earningEntryFor = (
       ? `Order ${order.id} earned nothing after its coupon, so this is the platform fee it still owes`
       : cash
         ? `Cash remitted for order ${order.id}`
-        : `Order ${order.id} delivered, released ${formatDay(availableAt)}`,
+        // No date in the memo. It said "delivered, released 15 Jan 2027", and the date it named is
+        // a projection: the buyer's confirmation moves `availableAt` on the row, and the memo kept
+        // the old one, so the seller's statement printed a release date the ledger disagreed with.
+        // A stored copy of a computed value is the defect, and it cannot be fixed by writing the
+        // date again on a re-date - every row already written carries its own copy. The memo says
+        // what happened; the release clause is composed from the column where it is shown
+        // (statementNoteOf, seller-ui withdrawals page).
+        : `Order ${order.id} delivered`,
     idempotencyKey: earningKeyOf(order.id),
   };
 };

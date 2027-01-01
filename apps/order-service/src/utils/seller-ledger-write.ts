@@ -482,7 +482,23 @@ const releaseChargebackMinor = async (
  */
 export const syncSellerLedgerForOrder = async (
   orderId: string,
-  options: { refundEventId?: string; refundSettled?: boolean; refundSettledFromMarker?: boolean; barrier?: boolean } = {},
+  options: {
+    refundEventId?: string;
+    refundSettled?: boolean;
+    refundSettledFromMarker?: boolean;
+    barrier?: boolean;
+    /**
+     * The caller knows the release ANCHOR moved - the buyer's receipt was recorded, by them or by an
+     * admin - so an earning row that already exists may have to be re-dated.
+     *
+     * Opt-in rather than always-on, because the cost property this file holds is that a re-sync of
+     * an order that already earned reads no trust facts at all: every webhook and every sweep
+     * touches orders that earned days ago, and reading the ladder on each of them to discover that
+     * nothing moved is the cost this option exists to avoid. The confirmation paths are the only
+     * callers that can move an anchor, and they say so.
+     */
+    reanchor?: boolean;
+  } = {},
   client: any = prisma,
 ): Promise<SyncResult> => {
   const order = (await client.orders.findUnique({
@@ -562,7 +578,9 @@ export const syncSellerLedgerForOrder = async (
     // identify the movement.
     const already = await client.ledger_entries.findFirst({
       where: { idempotencyKey: earning.idempotencyKey },
-      select: { id: true },
+      // The date comes back with the id, at no extra read: a row that is already there is the one
+      // case where the release date can still have to move, and the move is decided here.
+      select: { id: true, availableAt: true },
     });
     if (!already) {
       // The wait is decided once, here, and written onto the row: an order released under the new
@@ -574,6 +592,47 @@ export const syncSellerLedgerForOrder = async (
         earningEntryFor(order, { waitDays: terms.days, bufferDays: terms.thresholds.releaseBufferDays }) ?? earning;
       if ((await writePlanned(shopId, order.id, planned, client)) === "written") {
         written.push(planned.idempotencyKey);
+      }
+    } else if (options.reanchor) {
+      // THE ROW IS ALREADY THERE, AND THE ANCHOR JUST MOVED. `availableAt` is written only in the
+      // upsert's `$setOnInsert`, so before this the buyer's confirmation recomputed a release date
+      // and nothing wrote it: the row kept the date it was born with and the confirmation changed
+      // nothing. That is the finding on this cut's first hand - five surfaces said the tap releases
+      // the shop's money and the ledger never heard about it.
+      //
+      // The wait is read for the same reason it is read on the insert arm, and the plan is the one
+      // that arm would have written. What differs is the direction the write is allowed to take:
+      //   - only earlier. A plan later than the stored date is not applied, because a later date is
+      //     the platform holding money a rule has already released;
+      //   - only while the stored date is still in the future. Once the money is available the date
+      //     it became available is a fact, and restating it would rewrite a seller's statement.
+      // The filter is the server's, so a concurrent writer cannot slip between the read and the
+      // write; the local test only avoids sending a command that cannot match.
+      const terms = await releaseTermsForShop(shopId, client);
+      const replanned =
+        earningEntryFor(order, { waitDays: terms.days, bufferDays: terms.thresholds.releaseBufferDays }) ?? earning;
+      const stored = (already as { availableAt?: Date | null }).availableAt ?? null;
+      const wanted = replanned.availableAt ? new Date(replanned.availableAt) : null;
+      if (wanted && stored && wanted.getTime() < stored.getTime() && stored.getTime() > Date.now()) {
+        await client.$runCommandRaw({
+          update: "ledger_entries",
+          updates: [
+            {
+              q: {
+                idempotencyKey: replanned.idempotencyKey,
+                $and: [
+                  // Not yet available: a date the money has reached is history.
+                  { availableAt: { $gt: { $date: new Date().toISOString() } } },
+                  // And strictly later than the plan, so this can only ever move a release closer.
+                  { availableAt: { $gt: { $date: wanted.toISOString() } } },
+                ],
+              },
+              u: { $set: { availableAt: { $date: wanted.toISOString() } } },
+              multi: false,
+            },
+          ],
+        });
+        written.push(`${replanned.idempotencyKey}:released-earlier`);
       }
     }
   }
@@ -1213,7 +1272,7 @@ const reportSyncOutcome = (
 export const syncSellerLedgerQuietly = async (
   orderId: string,
   log: { error: (message: string) => void },
-  options: { refundEventId?: string; refundSettled?: boolean; refundSettledFromMarker?: boolean } = {},
+  options: { refundEventId?: string; refundSettled?: boolean; refundSettledFromMarker?: boolean; reanchor?: boolean } = {},
 ): Promise<void> => {
   try {
     const result = await syncSellerLedgerForOrder(orderId, options);

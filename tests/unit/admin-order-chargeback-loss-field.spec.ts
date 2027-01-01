@@ -178,8 +178,50 @@ describe("the buyer detail carries the receipt confirmation", () => {
     expect(res.json.mock.calls[0][0].order.deliveryConfirmedAt).toEqual(new Date("2026-12-12T10:00:00Z"));
   });
 
-  it("does not hand it to an admin, whose page draws no cash line", async () => {
+  it("hands it to an admin, whose page decides the receipt control from it", async () => {
+    // This case used to assert the opposite, under the name "does not hand it to an admin, whose
+    // page draws no cash line", and the lesson is worth more than the assertion: A CASE THAT PINS AN
+    // ABSENCE KEEPS BEING GREEN AFTER THE ABSENCE STOPS BEING INTENDED. The statement was true about
+    // the tree - the admin page drew no cash line - and it stopped being true the moment this pull
+    // gave the admin its own receipt control, and nothing failed when the projection went without
+    // the field. The screen then drew "record the buyer's confirmation" only where the route would
+    // accept it, its gate being `delivered && !deliveryConfirmedAt && !deliveryDisputedAt`, and on a
+    // payload with no such column the first half was always true: the button rendered on an order
+    // that already had a receipt and the route's refusal was the only thing stopping a second write.
+    // The refusal stays the guard; this field is what lets the screen stop offering the write. A
+    // future pull that gives the admin page a reason to read the column is fine - but it must come
+    // here and say so, rather than leave this case green while the field quietly stops arriving.
     await run("admin");
-    expect(selectOf().deliveryConfirmedAt).toBeUndefined();
+    expect(selectOf().deliveryConfirmedAt).toBe(true);
+  });
+});
+
+// The buyer's confirm sentence is the one money sentence on their page, and it used to say the
+// shop is paid "on our usual schedule" on a page that dates everything else. The date comes from
+// the ledger's own earning row - the figure the wallet reads - rather than from a second copy of
+// the release arithmetic on the screen.
+describe("the buyer's payment date", () => {
+  it("carries the ledger's own release date", async () => {
+    db.ledger_entries.findFirst.mockImplementation((args: any) =>
+      args?.where?.idempotencyKey
+        ? Promise.resolve({ availableAt: new Date("2027-01-08T00:00:00Z") })
+        : Promise.resolve({ id: "ledger-cash" }),
+    );
+    const { res } = await run("user");
+    expect(res.json.mock.calls[0][0].order.shopPaidAt).toEqual(new Date("2027-01-08T00:00:00Z"));
+  });
+
+  it("says nothing rather than inventing one when the ledger has no row yet", async () => {
+    // No earning row: undelivered, cash not remitted, or a destination charge. The page keeps its
+    // old sentence instead of dating a release nobody has priced.
+    const { res } = await run("user");
+    expect(res.json.mock.calls[0][0].order).toHaveProperty("shopPaidAt", null);
+  });
+
+  it("stays off the staff payloads", async () => {
+    const admin = await run("admin");
+    expect(admin.res.json.mock.calls[0][0].order).not.toHaveProperty("shopPaidAt");
+    const seller = await run("seller");
+    expect(seller.res.json.mock.calls[0][0].order).not.toHaveProperty("shopPaidAt");
   });
 });

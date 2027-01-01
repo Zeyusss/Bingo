@@ -96,13 +96,41 @@ describe("what an order earns its seller", () => {
     ).toEqual(new Date("2026-12-03T10:00:00Z"));
   });
 
-  it("starts the delivery floor at the buyer's confirmation when there is one", () => {
-    const entry = earningEntryFor(
+  it("releases on the buyer's confirmation, and still not before the delivery floor", () => {
+    // The confirmation is the anchor now, not the floor: a buyer who says the parcel arrived is the
+    // one witness the seller cannot write, so their word moves the money rather than the seller's
+    // stamp. The delivery floor still holds it back - "never before delivery" survives the change.
+    const confirmed = earningEntryFor(
       order({ deliveryConfirmedAt: new Date("2026-12-03T10:00:00Z") }),
-      { waitDays: 2, bufferDays: 3 },
+      { waitDays: 14, bufferDays: 3 },
     );
-    // The confirmation is the buyer agreeing the parcel arrived, so the floor runs from it: 6 Dec.
-    expect(entry!.availableAt).toEqual(new Date("2026-12-06T10:00:00Z"));
+    // Fourteen days from the 1 Nov sale would be 15 Nov; the 1 Dec delivery plus three is 4 Dec, so
+    // the confirmation releases on the floor rather than waiting out the sale's wait.
+    expect(confirmed!.availableAt).toEqual(new Date("2026-12-04T10:00:00Z"));
+
+    // With no confirmation the sale's wait is the clock - the seller's delivery stamp is never the
+    // anchor, so stamping early cannot move this date forward. Sold 25 Nov with the same fourteen
+    // days is 9 Dec, and the 1 Dec delivery's floor is 4 Dec, so the sale decides.
+    const unconfirmed = earningEntryFor(
+      order({ createdAt: new Date("2026-11-25T10:00:00Z") }),
+      { waitDays: 14, bufferDays: 3 },
+    );
+    expect(unconfirmed!.availableAt).toEqual(new Date("2026-12-09T10:00:00Z"));
+  });
+
+  it("does not let the seller's delivery stamp move the date at all", () => {
+    // Same sale, same wait: a later stamp can only push the floor out, and an earlier one cannot
+    // pull the sale clock in. That is the property the cut exists for.
+    const early = earningEntryFor(
+      order({ createdAt: new Date("2026-11-01T10:00:00Z"), deliveredAt: new Date("2026-11-02T10:00:00Z") }),
+      { waitDays: 14, bufferDays: 3 },
+    );
+    const late = earningEntryFor(
+      order({ deliveredAt: new Date("2026-12-01T10:00:00Z") }),
+      { waitDays: 14, bufferDays: 3 },
+    );
+    expect(early!.availableAt).toEqual(new Date("2026-11-15T10:00:00Z"));
+    expect(late!.availableAt).toEqual(new Date("2026-12-04T10:00:00Z"));
   });
 
   it("earns nothing for an order whose money Stripe paid to the seller directly", () => {

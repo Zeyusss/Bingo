@@ -240,6 +240,7 @@
     "tests/unit/admin-refund-queue.spec.ts"
   ],
   "apps/order-service/src/routes/order.routes.ts": [
+    "tests/unit/admin-record-receipt.spec.ts",
     "tests/unit/admin-refund-queue.spec.ts",
     "tests/unit/help-request-answer.spec.ts",
     "tests/unit/payout-destinations-routes.spec.ts",

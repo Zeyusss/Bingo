@@ -203,6 +203,10 @@ describe("every structural divider in the order screens", () => {
     const pageFields = (page.match(/border border-gray-700/g) ?? []).length;
 
     expect(panelFields).toBe(5);
-    expect(pageFields).toBe(3);
+    // Four since the admin's record-receipt control landed: it is a text field on the order page
+    // like the three beside it - the reason an operator writes when the buyer confirmed on the
+    // phone - so it takes the same border. The count moved because a field was added, not because
+    // a sweep touched one, which is the distinction this case exists to keep.
+    expect(pageFields).toBe(4);
   });
 });

@@ -479,11 +479,18 @@ const page = () => {
   // reads now, with the same two status guards the sentence uses: "Cancelled" because confirming
   // collection of a cancelled order is meaningless, and "Paid" because the column itself says the
   // money was accounted for under both models it has had.
+  // The control is the buyer's on a card order too. It used to be cash-only, because a cash order is
+  // the one that becomes Paid on the tap - but the tap is now the anchor the shop's release clock
+  // runs from, and on a card order the seller's own delivery stamp was the only signal there was.
+  // What the tap does differs by method and the sentence under the button says which: cash marks the
+  // order paid, card records the receipt and releases the shop's payment.
   const awaitingReceiptConfirm =
-    cashOrder &&
     !order?.deliveryConfirmedAt &&
     order?.status !== "Cancelled" &&
-    order?.status !== "Paid" &&
+    // A cash order the column already calls Paid is the older-model row: the money was accounted
+    // for before the stamp existed, so there is nothing for the buyer to record. A card order is
+    // Paid from checkout and that is exactly the row this control is for now.
+    !(cashOrder && order?.status === "Paid") &&
     order?.deliveryStatus === "Delivered" &&
     !order?.deliveryDisputedAt;
 
@@ -1336,10 +1343,28 @@ const page = () => {
             {disputing ? "Reporting..." : goodsInHand ? "There's a problem" : "It hasn't arrived"}
           </button>
           )}
+          {!awaitingReceiptConfirm && order?.deliveryConfirmedAt ? (
+            // The record, on the page of the person it costs. An admin can now record this on the
+            // buyer's behalf after a call, and a wrong record has to be visible to the buyer rather
+            // than sitting in an admin log they cannot read - so the date is printed where they
+            // already look for the parcel.
+            <p className="text-xs text-gray-500 w-full" data-testid="receipt-recorded">
+              We have a record that this order was received, on{" "}
+              {new Date(order.deliveryConfirmedAt).toLocaleDateString("en-GB", {
+                day: "numeric",
+                month: "short",
+                year: "numeric",
+              })}
+              . If that is not right, report a problem with the order.
+            </p>
+          ) : null}
           {awaitingReceiptConfirm && (
           <p className="text-xs text-gray-500 w-full">
-            Confirming tells us the order arrived. If you do nothing, the order is
-            marked as received automatically 7 days after delivery.
+            {cashOrder
+              ? "Confirming tells us the order arrived and that you paid the courier. If you do nothing, the order is marked as received automatically 7 days after delivery."
+              : order?.shopPaidAt
+                ? `Confirming tells us the order arrived, and it starts the shop's payment. If you do nothing, the shop is paid on ${formatDay(order.shopPaidAt)}.`
+                : "Confirming tells us the order arrived, and it starts the shop's payment. If you do nothing, the shop is paid on our usual schedule."}
           </p>
           )}
           {/* The window's last day, drawn where the two actions are. Both render sites
