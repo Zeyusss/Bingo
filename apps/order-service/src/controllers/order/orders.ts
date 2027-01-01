@@ -5890,6 +5890,12 @@ export const getOrderDetails = async (
         // The seller's screen draws the button from it and the admin's reads the same answer; the
         // buyer has no door, so the field stays off that payload rather than inviting one.
         ...(audience === "buyer" ? {} : { uncollectedCodClose: uncollectedCodCloseAnswer(order) }),
+        // The delivery charge as copied onto the order at checkout, for the two screens that
+        // describe what is collected: the seller's row, where the courier's cash is described, and
+        // the buyer's pay-on-delivery figure. Read from the order's own column and never from the
+        // zone table - the figure a buyer is asked for has to be the one they were charged, not the
+        // zone's price today.
+        shippingFeeMinor: (order as any).shippingFeeMinor ?? null,
         shippingAddress: finalShippingAddress,
         couponCode: coupon
           ? pickFields(coupon, audience === "admin" ? ORDER_ADMIN_COUPON_VIEW : ORDER_COUPON_VIEW)

@@ -37,6 +37,10 @@ import { recordOrderEventOnly, withOrderEvent } from "../../utils/order-events";
 import { allocateOrderNumbers } from "../../utils/order-number";
 import { orderNumberIndexName, orderNumberIndexNames } from "../../utils/order-number-index";
 import { isWriteConflict } from "@packages/utils/write-conflict";
+import { shippingPriceFor, type ShippingPrice } from "@packages/utils/shipping-price";
+import { deliveryPromiseFor } from "@packages/utils/shipping-promise";
+import { governorateFromAddress } from "@packages/utils/governorate-from-address";
+import { loadShippingTables } from "../../utils/shipping-tables";
 
 /**
  * Did Stripe itself say the object does not exist?
@@ -932,6 +936,40 @@ export const createPaymentIntent = async (
 };
 
 // create payment session
+/**
+ * Refuse a destination that cannot be priced, before anything is charged or held.
+ *
+ * Two sentences, because they are two different fixes: a zone nobody has priced is an
+ * administrator's, and an address nobody can place is the buyer's. Collapsing them into one
+ * "we cannot ship here" tells neither of them what to do, and a count fed by both never reaches
+ * zero.
+ */
+const sendDestinationUnpriced = (
+  res: any,
+  price: Extract<ShippingPrice, { ok: false }>,
+) => {
+  if (price.reason === "destination_unknown") {
+    return res.status(422).json({
+      status: "error",
+      code: "shipping_destination_unknown",
+      message:
+        "We could not tell which governorate this delivery address is in, so delivery cannot be " +
+        "priced for it. Nothing was charged and nothing was reserved. Check the city on the " +
+        "address and try again.",
+    });
+  }
+  const where = price.governorateEn ? ` to ${price.governorateEn}` : "";
+  const zone = price.zoneName ? `the ${price.zoneName} zone` : "that zone";
+  return res.status(422).json({
+    status: "error",
+    code: "shipping_zone_unpriced",
+    message:
+      `Delivery${where} is not priced yet, so this order cannot be placed. Nothing was charged ` +
+      `and nothing was reserved. An administrator sets the price for ${zone} in the dashboard; ` +
+      `once it is set, this checkout will go through.`,
+  });
+};
+
 export const createPaymentSession = async (
   req: AuthenticatedRequest,
   res: Response,
@@ -1250,6 +1288,11 @@ export const createPaymentSession = async (
       select: {
         id: true,
         sellerId: true,
+        // Read for one reason: the carrier's promise is per directed pair, so the shop's own
+        // governorate is the origin. It is free text, so it is resolved the same way a buyer's
+        // address is, and a shop whose address names no governorate answers with the destination
+        // zone's default and says so in `promisedDeliverySource` rather than guessing a pair.
+        address: true,
         sellers: {
           select: {
             stripeId: true,
@@ -1258,23 +1301,21 @@ export const createPaymentSession = async (
       },
     });
 
+    // The promise is a property of the directed pair, so the origin is the shop's own governorate.
+    // Resolved from its free-text address the same way a buyer's is; a shop whose address names no
+    // governorate we serve answers from the destination zone's default and says so in
+    // `promisedDeliverySource`, rather than guessing a pair.
+    const shopGovernorateById = new Map<string, number | null>(
+      shops.map((shop: any) => [
+        shop.id,
+        governorateFromAddress({ city: shop.address, street: shop.address })?.id ?? null,
+      ]),
+    );
     const sellerData = shops.map((shop: any) => ({
       shopId: shop.id,
       sellerId: shop.sellerId,
       stripeAccountId: shop?.sellers?.stripeId,
     }));
-    const totalAmount = sessionTotalFromSubtotal(subtotal, validatedCoupon);
-    const sessionData = {
-      userId,
-      cart: resolvedCart,
-      sellers: sellerData,
-      totalAmount,
-      shippingAddressId: selectedAddressId || null,
-      coupon: validatedCoupon,
-      // The cap on sliding is measured from here, not from the last read.
-      startedAt: new Date().toISOString(),
-    };
-
     let shippingAddressSnapshot: any = null;
     if (selectedAddressId) {
       try {
@@ -1296,6 +1337,59 @@ export const createPaymentSession = async (
         console.error("Failed to fetch address for snapshot:", error);
       }
     }
+
+    // Delivery is priced here, and this is the first thing in the checkout that can refuse it.
+    //
+    // Here specifically - before any order row, before any reservation and, above all, before any
+    // payment intent is minted. A refusal that lands after a card is authorised leaves a hold on a
+    // buyer's money for an order that will never exist, and the buyer sees that hold as a charge
+    // until it drops. The failure this ordering prevents is the only one among the possible designs
+    // that takes money wrongly without taking a payment.
+    //
+    // It refuses per destination, not per shop: a shop with five zones priced and one unset keeps
+    // selling to the five, because the gate asks about this buyer's address rather than about the
+    // shop's readiness.
+    //
+    // The two refusals are different sentences because they are different people's work: an unpriced
+    // zone is an administrator's two-minute fix and is what the dashboard counts; an address that
+    // names no governorate we serve is the buyer's field to fix and is deliberately not counted, or
+    // the count would be fed by unreadable addresses and never reach zero.
+    const shippingTables = await loadShippingTables();
+    const destination = shippingPriceFor({
+      address: shippingAddressSnapshot ?? {},
+      zones: shippingTables.zones,
+      overrides: shippingTables.overrides,
+    });
+    if (!destination.ok) {
+      return sendDestinationUnpriced(res, destination);
+    }
+    // One delivery per shop's order, because two shops are two parcels. The figure is the same for
+    // every order in the cart - it is the destination's price - so the buyer is charged it once per
+    // shipment rather than a blended number, and the checkout page shows the total the intent will
+    // ask for because both read this one figure.
+    const shippingTotalMinor = destination.feeMinor * uniqueShopIds.length;
+
+    // What the buyer pays: goods less the coupon, plus delivery. The order rows keep their goods
+    // total and carry the delivery figure in their own column, so the platform fee, the seller's
+    // share and every refund keep being computed on goods and never on postage.
+    // `shippingTotalMinor` is piasters and the session total is pounds, so the delivery figure is
+    // divided once, here, and nowhere else: the order column keeps the piasters it was priced in.
+    const totalAmount =
+      sessionTotalFromSubtotal(subtotal, validatedCoupon) + shippingTotalMinor / 100;
+
+    const sessionData = {
+      userId,
+      cart: resolvedCart,
+      sellers: sellerData,
+      totalAmount,
+      // Stored so the total check at payment time compares against the same figure the buyer was
+      // shown, rather than re-reading a zone table an admin may have edited since.
+      shippingTotalMinor,
+      shippingAddressId: selectedAddressId || null,
+      coupon: validatedCoupon,
+      // The cap on sliding is measured from here, not from the last read.
+      startedAt: new Date().toISOString(),
+    };
 
     // One pending_payment order per shop, so the webhook only has to update a
     // status and never silently drops a paid order when the Redis session
@@ -1509,6 +1603,28 @@ export const createPaymentSession = async (
             // that says which it is; this comment and the spec below are the guard that
             // keeps the current rule safe until then, not the fix.
             // order-session-id-create-site.spec.ts holds this line to that.
+            // The promise for this shop's parcel. The pair when both ends are known - this shop's
+            // governorate and the destination's - and the destination zone's default when the shop's
+            // address names none, with the source recorded either way so a reader can tell an
+            // admin's override from the carrier's table from the worst-case seed. The seed is the one
+            // number here nobody chose, which is why it is the one that says so on the row.
+            // The origin is this shop's governorate, and the override is looked up for THIS shop's
+            // pair: an override is a decision about a directed pair, so it cannot be applied from the
+            // destination alone. Without the lookup here the override arm is unreachable from the only
+            // caller - the order records `pair` with the carrier's days, which is provenance that is
+            // accurate about a promise nobody chose.
+            const shopFrom = shopGovernorateById.get(shopId) ?? null;
+            const shopPromise = deliveryPromiseFor({
+              from: shopFrom ?? destination.governorateId,
+              to: destination.governorateId,
+              zoneDefaultDays: destination.zoneDefaultDays,
+              overrideDays:
+                shopFrom === null
+                  ? null
+                  : (shippingTables.overrides[`${shopFrom}->${destination.governorateId}`] ?? null),
+              pairKnown: shopFrom != null,
+            });
+
             let placed: any;
             try {
               placed = await tx.orders.create({
@@ -1539,6 +1655,16 @@ export const createPaymentSession = async (
                 refundStatus: null,
                 shippingAddressId: selectedAddressId || null,
                 shippingAddressSnapshot,
+                // What delivery cost this order, copied rather than joined. A zone's price is an
+                // editable business figure; an order placed at one price must not re-price itself
+                // because somebody edited the zone afterwards, and the same is true of the promise.
+                // Null on an order placed before delivery was priced - which reads as "not priced",
+                // never as free.
+                shippingFeeMinor: destination.feeMinor,
+                shippingZoneKey: destination.zoneKey,
+                promisedDeliveryDays: shopPromise.days,
+                promisedDeliveryService: shopPromise.service,
+                promisedDeliverySource: shopPromise.source,
                 couponCode: shopDiscount > 0 ? validatedCoupon!.code : null,
                 // Row 1357: the terms as they were, beside the code and the amount. Without it a
                 // screen can only read the coupon row, which is the code's terms today.

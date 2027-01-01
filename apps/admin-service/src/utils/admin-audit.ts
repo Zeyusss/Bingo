@@ -48,10 +48,19 @@ export type AdminAuditAction =
   // One payout destination's hold, cleared by a person. A date write on one row, audited with the
   // date it replaced - the only way a legitimate seller who changed their wallet gets unblocked
   // before the hold runs out, and the row is what keeps it attributable.
-  | "seller.payout_destination_release";
+  | "seller.payout_destination_release"
+  // Delivery pricing. Each of these changes what a buyer is charged or what they are promised, and
+  // the price one is the door a refused checkout points at - so the row is how a person can see who
+  // set the figure that was in force when an order was refused or placed.
+  | "settings.shipping_zone_price"
+  | "settings.shipping_zones_seeded"
+  // An admin's own delivery time for one directed pair, and its removal. Both change a promise the
+  // buyer is given, which is why the row carries the days before and after.
+  | "settings.shipping_pair_override"
+  | "settings.shipping_pair_override_removed";
 
 export type AdminAuditTarget = {
-  type: "user" | "seller" | "admin" | "verification" | "review" | "chat" | "settings";
+  type: "user" | "seller" | "admin" | "verification" | "review" | "chat" | "settings" | "shipping_zone" | "shipping_pair";
   id: string;
   label?: string | null;
 };

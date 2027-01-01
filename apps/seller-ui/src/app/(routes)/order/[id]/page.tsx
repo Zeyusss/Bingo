@@ -66,6 +66,10 @@ interface Order {
   // route's sentence, and `not_this_shape` draws nothing. Absent on an older server.
   uncollectedCodClose?: UncollectedCodCloseAnswer;
   total: number;
+  // The delivery charge as copied onto the order at checkout. Printed beside the total because the
+  // courier collects both: an order whose row shows only the goods understates what the buyer hands
+  // over, and the seller is the person answering the phone when it does not add up.
+  shippingFeeMinor?: number | null;
   discountAmount: number;
   couponCode?: CouponCode;
   createdAt: string;
@@ -787,6 +791,19 @@ const Page = () => {
                   {formatEgp(order.total)}
                 </span>
               </div>
+              {typeof order.shippingFeeMinor === "number" && order.shippingFeeMinor > 0 && (
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-gray-700 font-[Work Sans]">Delivery:</span>
+                  <span className="font-bold font-[Work Sans] text-gray-800">
+                    {formatEgp(order.shippingFeeMinor / 100)}
+                  </span>
+                  {/* Named as collected, not as earned: the fee goes to the carrier, so a seller
+                      reading this row must not add it to what the shop keeps. */}
+                  <span className="text-xs text-gray-500 font-[Work Sans]">
+                    (collected for delivery, not the shop&apos;s)
+                  </span>
+                </div>
+              )}
               {/* The refund, in the payments page's own words, and only when
                   there is an amount to name: a requested refund, a chargeback
                   and a refund recorded without an amount are said below instead

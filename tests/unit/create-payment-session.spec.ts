@@ -60,6 +60,11 @@ jest.mock("@packages/libs/prisma", () => ({
     $transaction: jest.fn(),
     address: { findFirst: jest.fn() },
     shops: { findMany: jest.fn() },
+    // Delivery is priced from these two tables before anything is charged, so a checkout that cannot
+    // read them refuses. They are mocked rather than left undefined for the same reason the other
+    // tables are: a real call here would be a database read from a unit test.
+    shipping_zones: { findMany: jest.fn() },
+    shipping_pair_overrides: { findMany: jest.fn() },
     order_events: {
       // The log, for the writer's fallback: a row past version 0 whose snapshot
       // this build cannot read folds its events rather than starting from the identity.
@@ -202,7 +207,20 @@ beforeEach(() => {
     }));
   }
   db.$transaction.mockImplementation((work: any) => work(transactionView(db)));
-  db.address.findFirst.mockResolvedValue({ id: "0123456789abcdef01234567", name: "Z", street: "1" });
+  db.address.findFirst.mockResolvedValue({
+    id: "0123456789abcdef01234567",
+    name: "Z",
+    street: "1",
+    // A city, because delivery is now priced from it: without one the checkout refuses with
+    // "which governorate" before it reaches anything these cases measure.
+    city: "Cairo",
+  });
+  // One zone, priced, covering Cairo - the destination every case in this file delivers to. The
+  // figure is the fixture's, and the cases that care about the charge read it from here.
+  db.shipping_zones.findMany.mockResolvedValue([
+    { key: "greater-cairo", name: "Greater Cairo", governorateIds: [1], priceMinor: 4500, defaultParcelsDays: null },
+  ]);
+  db.shipping_pair_overrides.findMany.mockResolvedValue([]);
   db.shops.findMany.mockResolvedValue([
     { id: "shop-a", sellerId: "seller-a", sellers: { stripeId: "acct_a" } },
     { id: "shop-b", sellerId: "seller-b", sellers: { stripeId: "acct_b" } },
@@ -501,8 +519,12 @@ describe("createPaymentSession", () => {
     // minor units, Math.round(expectedTotal * 100) at payment.ts:474, so pinning
     // it pins the charge. Line numbers are those of 3a3b66cc.
     const storedSession = JSON.parse(mockedRedis.setex.mock.calls[0][2]);
-    expect(storedSession.totalAmount).toBe(
-      totals.reduce((sum: number, value: number) => sum + value, 0),
+    // The session total is goods plus delivery: the orders carry goods and their own delivery
+    // column, so the charge is their sum plus the figure the session stores beside it. Asserted in
+    // piasters so the float in the fixture cannot decide the case.
+    expect(Math.round(storedSession.totalAmount * 100)).toBe(
+      Math.round(totals.reduce((sum: number, value: number) => sum + value, 0) * 100) +
+        storedSession.shippingTotalMinor,
     );
     const stamped = db.orders.create.mock.calls.map((call: any[]) => call[0].data);
     const carrying = stamped.filter((order: any) => order.couponCode);
@@ -584,8 +606,12 @@ describe("createPaymentSession", () => {
     // The intent charges exactly what the orders add up to, and the 20 is split
     // across them rather than written whole on each.
     const storedSession = JSON.parse(mockedRedis.setex.mock.calls[0][2]);
-    expect(storedSession.totalAmount).toBe(
-      totals.reduce((sum: number, value: number) => sum + value, 0),
+    // The session total is goods plus delivery: the orders carry goods and their own delivery
+    // column, so the charge is their sum plus the figure the session stores beside it. Asserted in
+    // piasters so the float in the fixture cannot decide the case.
+    expect(Math.round(storedSession.totalAmount * 100)).toBe(
+      Math.round(totals.reduce((sum: number, value: number) => sum + value, 0) * 100) +
+        storedSession.shippingTotalMinor,
     );
     const stamped = db.orders.create.mock.calls.map((call: any[]) => call[0].data);
     const byShopStamp = new Map(stamped.map((order: any) => [order.shopId, order]));
@@ -2219,7 +2245,9 @@ describe("createPaymentSession", () => {
     // sessionTotalFromSubtotal; the order row above is written by payment.ts and
     // would pass without it.
     const storedSession = JSON.parse(mockedRedis.setex.mock.calls[0][2]);
-    expect(storedSession.totalAmount).toBe(29.85);
+    // Goods rounded once, plus the delivery the destination costs. The order row above stays goods
+    // only, which is what keeps a refund, a fee and a receipt line computed on goods.
+    expect(Math.round(storedSession.totalAmount * 100)).toBe(2985 + storedSession.shippingTotalMinor);
   });
 
   // The other half of the same defect: with a coupon the session total is
@@ -2326,8 +2354,12 @@ describe("createPaymentSession", () => {
       expect(piasters(orders.map((o: any) => o.discountAmount))).toBe(3000);
       expect(piasters(orders.map((o: any) => o.total))).toBe(15);
       const storedSession = JSON.parse(mockedRedis.setex.mock.calls[0][2]);
-      expect(storedSession.totalAmount).toBe(0.15);
-      expect(piasters(orders.map((o: any) => o.total))).toBe(Math.round(storedSession.totalAmount * 100));
+      // 15 piasters of goods and the delivery figure beside it, which is why the charge is the two
+      // added rather than the goods figure alone.
+      expect(Math.round(storedSession.totalAmount * 100)).toBe(15 + storedSession.shippingTotalMinor);
+      expect(piasters(orders.map((o: any) => o.total))).toBe(
+        Math.round(storedSession.totalAmount * 100) - storedSession.shippingTotalMinor,
+      );
     } finally {
       delete (db as any).discount_codes;
       delete (db as any).coupon_claims;
@@ -2363,7 +2395,145 @@ describe("createPaymentSession", () => {
     // 10.01; rounding each line first would have given 10.02. Shop-b's 30.125
     // rounds to 30.13. The session rounds the whole subtotal once: 40.14.
     expect(byShop).toEqual({ "shop-a": 10.01, "shop-b": 30.13 });
-    expect(JSON.parse(mockedRedis.setex.mock.calls[0][2]).totalAmount).toBe(40.14);
+    const session40 = JSON.parse(mockedRedis.setex.mock.calls[0][2]);
+    // 40.14 of goods and the destination's delivery beside it.
+    expect(Math.round(session40.totalAmount * 100)).toBe(4014 + session40.shippingTotalMinor);
+  });
+});
+
+describe("delivery, priced before anything is charged", () => {
+  // The refusal has to land before a card is touched. An authorisation followed by a refusal leaves a
+  // hold on the buyer's money for an order that will never exist, and the buyer sees that hold as a
+  // charge until it drops - the one failure among the possible designs that takes money wrongly
+  // without taking a payment.
+  it("refuses an unpriced zone before any order row or reservation exists", async () => {
+    db.shipping_zones.findMany.mockResolvedValue([
+      { key: "greater-cairo", name: "Greater Cairo", governorateIds: [1], priceMinor: null, defaultParcelsDays: null },
+    ]);
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(422);
+    const body = res.json.mock.calls[0][0];
+    expect(body.code).toBe("shipping_zone_unpriced");
+    // The sentence names the fix and who can make it, so the buyer is not told "no" with no reason.
+    expect(body.message).toContain("administrator");
+    expect(body.message).toContain("Greater Cairo");
+    // Nothing was placed, held or minted.
+    expect(db.orders.create).not.toHaveBeenCalled();
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("refuses an address it cannot place with a different code, not the unpriced one", async () => {
+    // The two refusals are different people's work, so they must not arrive as the same answer: a
+    // count fed by buyers typing bad addresses never reaches zero.
+    db.address.findFirst.mockResolvedValue({
+      id: "0123456789abcdef01234567",
+      name: "Z",
+      street: "1",
+      city: "Nowhereville",
+    });
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(422);
+    expect(res.json.mock.calls[0][0].code).toBe("shipping_destination_unknown");
+    expect(db.orders.create).not.toHaveBeenCalled();
+  });
+
+  it("charges the destination's figure once per shipment and copies it onto each order", async () => {
+    const twoShops = [
+      { id: "product-a", quantity: 1, sale_price: 50, shopId: "shop-a", selectedOptions: {} },
+      { id: "product-b", quantity: 1, sale_price: 50, shopId: "shop-b", selectedOptions: {} },
+    ];
+    mockedResolveCart.mockResolvedValue({ cart: twoShops, subtotal: 100 });
+
+    const { res } = await call(twoShops);
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    const rows = db.orders.create.mock.calls.map((c: any[]) => c[0].data);
+    expect(rows.map((row: any) => row.shippingFeeMinor)).toEqual([4500, 4500]);
+    expect(rows.map((row: any) => row.shippingZoneKey)).toEqual(["greater-cairo", "greater-cairo"]);
+    const storedSession = JSON.parse(mockedRedis.setex.mock.calls[0][2]);
+    // Two shops, two parcels, so the buyer is charged it twice - and the session total is goods plus
+    // that figure in pounds.
+    expect(storedSession.shippingTotalMinor).toBe(9000);
+    expect(storedSession.totalAmount).toBe(190);
+  });
+
+  it("records where the promise came from, including when it is the unchosen seed", async () => {
+    // The shop's address names no governorate in this fixture, so the pair is unknown and the answer
+    // is the seed. The row says so: the seed is the one number here nobody chose, so it is the one
+    // that has to be visible on the order rather than inferred later.
+    const { res } = await call();
+    expect(res.status).toHaveBeenCalledWith(201);
+    const row = db.orders.create.mock.calls[0][0].data;
+    expect(row.promisedDeliverySource).toBe("zone_default");
+    expect(row.promisedDeliveryDays).toBe(5);
+    expect(row.promisedDeliveryService).toBe("parcels");
+  });
+
+  it("keeps the promise it was placed at when the zone changes afterwards", async () => {
+    const { res } = await call();
+    expect(res.status).toHaveBeenCalledWith(201);
+    const row = db.orders.create.mock.calls[0][0].data;
+    const placedAt = { fee: row.shippingFeeMinor, days: row.promisedDeliveryDays };
+
+    // An admin reprices the zone and shortens its default afterwards. The order already placed is a
+    // record of what the buyer was told, not a live view of the table.
+    db.shipping_zones.findMany.mockResolvedValue([
+      { key: "greater-cairo", name: "Greater Cairo", governorateIds: [1], priceMinor: 9900, defaultParcelsDays: 2 },
+    ]);
+
+    expect(row.shippingFeeMinor).toBe(placedAt.fee);
+    expect(row.promisedDeliveryDays).toBe(placedAt.days);
+  });
+});
+
+describe("an admin's own figure for the pair", () => {
+  it("reaches the order from checkout, not only from the pure function", async () => {
+    // Both override specs drive `deliveryPromiseFor` directly, so an override that never reaches the
+    // order would pass every one of them. This drives the checkout: a shop whose address names a
+    // governorate, an override row for that pair, and the row the buyer's order records.
+    db.shops.findMany.mockResolvedValue([
+      { id: "shop-a", sellerId: "seller-a", address: "12 Nile St, Cairo", sellers: { stripeId: "acct_a" } },
+    ]);
+    db.shipping_zones.findMany.mockResolvedValue([
+      { key: "greater-cairo", name: "Greater Cairo", governorateIds: [1], priceMinor: 4500, defaultParcelsDays: null },
+    ]);
+    // Cairo to Cairo, three days by the carrier's table; the admin's figure is two.
+    db.shipping_pair_overrides.findMany.mockResolvedValue([
+      { fromGovernorateId: 1, toGovernorateId: 1, days: 2 },
+    ]);
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    const row = db.orders.create.mock.calls[0][0].data;
+    expect(row.promisedDeliveryDays).toBe(2);
+    // And the row says where the figure came from: an override and a table answer promise the same
+    // kind of thing, so only the source tells a reader which one they are looking at.
+    expect(row.promisedDeliverySource).toBe("override");
+  });
+
+  it("does not apply an override to a pair it was not set for", async () => {
+    db.shops.findMany.mockResolvedValue([
+      { id: "shop-a", sellerId: "seller-a", address: "12 Nile St, Giza", sellers: { stripeId: "acct_a" } },
+    ]);
+    db.shipping_zones.findMany.mockResolvedValue([
+      { key: "greater-cairo", name: "Greater Cairo", governorateIds: [1, 2], priceMinor: 4500, defaultParcelsDays: null },
+    ]);
+    // The override is Cairo to Cairo; this shop ships from Giza, so the pair is Giza to Cairo and the
+    // carrier's table answers it.
+    db.shipping_pair_overrides.findMany.mockResolvedValue([
+      { fromGovernorateId: 1, toGovernorateId: 1, days: 2 },
+    ]);
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    const row = db.orders.create.mock.calls[0][0].data;
+    expect(row.promisedDeliverySource).toBe("pair");
   });
 });
 

@@ -401,7 +401,18 @@ export async function revalidateSessionTotal(
     coupon = { discountAmount: freshDiscount };
   }
 
-  const freshTotal = sessionTotalFromSubtotal(subtotal, coupon);
+  // Delivery is part of what the buyer is charged, so it is part of what the total is checked
+  // against - otherwise every order that carries a delivery fee would fail this comparison and
+  // refuse a checkout nobody had mispriced. The figure is the one stored on the session when it was
+  // created, not a fresh read of the zone table: the buyer was quoted that number, and an admin
+  // editing a zone mid-checkout must not re-price a session that is already on the payment page.
+  // The order keeps the same figure for the same reason (see the columns on `orders`).
+  const shippingTotalMinor = (() => {
+    const raw = Number((session as any).shippingTotalMinor ?? 0);
+    return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 0;
+  })();
+  // Piasters into pounds, the same single division the session applied when it stored the total.
+  const freshTotal = sessionTotalFromSubtotal(subtotal, coupon) + shippingTotalMinor / 100;
   if (Math.abs(freshTotal - Number(session.totalAmount)) > 0.01) {
     throw new PriceChangedError();
   }

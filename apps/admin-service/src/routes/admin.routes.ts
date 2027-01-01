@@ -69,6 +69,10 @@ import {
   reorderSliders,
   uploadSliderImage,
   getWithdrawalMinimum,
+  getShippingZoneAudit,
+  updateShippingZonePrice,
+  updateShippingPairOverride,
+  seedShippingZones,
   updateWithdrawalMinimum,
   getPayoutDestinationHold,
   updatePayoutDestinationHold,
@@ -284,6 +288,56 @@ router.get(
     },
   }),
   getWithdrawalMinimum,
+);
+// What delivery cannot price, counted on load rather than on request. A checkout refuses a
+// destination it cannot price, so an unpriced zone is a wall buyers hit and nobody sees - the
+// dashboard reading it unprompted is the whole point of the route.
+router.get(
+  "/shipping-zones/audit",
+  isAuthenticated,
+  isAdmin,
+  rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    store: new RedisRateLimitStore("admin-shipping-zone-audit-read"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req: any) =>
+      `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+    message: {
+      success: false,
+      message: "Too many reads. Please wait a minute and try again.",
+      retryAfter: 60,
+    },
+  }),
+  getShippingZoneAudit,
+);
+router.post(
+  "/shipping-zones/seed",
+  isAuthenticatedFresh,
+  isAdmin,
+  adminCsrf,
+  adminWriteLimiter,
+  requireRecentAdminMfa,
+  seedShippingZones,
+);
+router.patch(
+  "/shipping-zones/:key/price",
+  isAuthenticatedFresh,
+  isAdmin,
+  adminCsrf,
+  adminWriteLimiter,
+  requireRecentAdminMfa,
+  updateShippingZonePrice,
+);
+router.put(
+  "/shipping-pair-overrides",
+  isAuthenticatedFresh,
+  isAdmin,
+  adminCsrf,
+  adminWriteLimiter,
+  requireRecentAdminMfa,
+  updateShippingPairOverride,
 );
 router.patch(
   "/withdrawal-minimum",

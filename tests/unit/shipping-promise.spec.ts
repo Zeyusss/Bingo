@@ -71,6 +71,51 @@ describe("the carrier's table", () => {
   });
 });
 
+describe("the fallback, walked over the whole table", () => {
+  it("never answers with the fallback for a pair the table has a row for", () => {
+    // The failure this guards is not "the fallback fires" - it is "the fallback fires for a pair the
+    // table answers", which is what a lookup keyed on a normalised or trimmed destination does when
+    // one side of the key was stored differently, and what an empty table read does when a partial
+    // failure lets the worst case stand in for a real answer. Walking every pair is the only version
+    // that catches it: a case that only checked the four absent pairs passes on a lookup that misses
+    // half the present ones.
+    const fellBack: string[] = [];
+    const answered: string[] = [];
+    for (const from of SHIPPING_GOVERNORATES) {
+      for (const to of SHIPPING_GOVERNORATES) {
+        const pair = pairDaysFor(from.id, to.id);
+        const promise = deliveryPromiseFor({ from: from.id, to: to.id });
+        if (pair) {
+          answered.push(`${from.en}->${to.en}`);
+          if (promise.source !== "pair") fellBack.push(`${from.en}->${to.en}`);
+          if (promise.days !== pair.parcels) fellBack.push(`${from.en}->${to.en} (wrong days)`);
+        }
+      }
+    }
+    expect(fellBack).toEqual([]);
+    // And the walked set is the table's own size, so a table that silently lost rows cannot make
+    // this pass by walking nothing.
+    expect(answered).toHaveLength(725);
+  });
+
+  it("derives the four absent pairs from the table rather than from a list", () => {
+    // The only pairs allowed to reach the fallback are the ones the table has no row for, and the
+    // list comes from the table so it cannot drift from it.
+    const expected = SHIPPING_GOVERNORATES.flatMap((from) =>
+      SHIPPING_GOVERNORATES.filter((to) => !pairDaysFor(from.id, to.id)).map(
+        (to) => `${from.en}->${to.en}`,
+      ),
+    );
+    const fellBack = SHIPPING_GOVERNORATES.flatMap((from) =>
+      SHIPPING_GOVERNORATES.filter(
+        (to) => deliveryPromiseFor({ from: from.id, to: to.id }).source !== "pair",
+      ).map((to) => `${from.en}->${to.en}`),
+    );
+    expect(fellBack.sort()).toEqual(expected.sort());
+    expect(fellBack).toHaveLength(4);
+  });
+});
+
 describe("the promise", () => {
   it("takes the pair's own figure where the table has one", () => {
     const promise = deliveryPromiseFor({ from: idOf("Cairo"), to: idOf("Aswan") });

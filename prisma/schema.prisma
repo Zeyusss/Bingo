@@ -248,6 +248,54 @@ model sellers {
   @@index([emailNormalised])
 }
 
+// A shipping zone: the unit a delivery price hangs off.
+//
+// Price is a business figure an admin edits, so it hangs off a few rows rather than off the
+// carrier's table: a name, the governorates in it, and a figure. The delivery TIME is not here - it
+// is the pair table's (packages/utils/shipping-promise.ts), because Egypt Post publishes it per
+// directed pair and it is not collapsible into bands.
+model shipping_zones {
+  id                 String   @id @default(auto()) @map("_id") @db.ObjectId
+  // The seed's stable key, so reseeding updates a row rather than adding a second one for the same
+  // zone - the same shape as the carrier's own governorate ids in the pair fixture.
+  key                String   @unique
+  name               String
+  // The carrier's governorate ids this zone prices. A governorate in two zones is an ambiguous
+  // price and in none is a checkout that cannot price the order; both are refused where the table
+  // is written (packages/utils/shipping-zones.ts).
+  governorateIds     Int[]
+  // The price in minor units, or null for "nobody has set this zone's price yet". Null is not zero:
+  // zero is a decision to ship free. Checkout refuses an order to an unpriced zone rather than
+  // charging a number no person chose.
+  priceMinor         Int?
+  // The days the promise falls back to where the carrier's table has no pair. Null means use the
+  // seeded worst case in packages/utils/shipping-promise.ts. This is live rather than decorative:
+  // the published table has no row for four of the 729 directed pairs.
+  defaultParcelsDays Int?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+}
+
+// An admin's own figure for one directed pair, which beats the carrier's table.
+//
+// The table is a carrier's published promise about time; ours may be stricter, and this is where a
+// person says so. It is an override rather than an edit of the table so the published figure stays
+// visible beside it, and so a republished table cannot silently delete somebody's decision.
+model shipping_pair_overrides {
+  id                String   @id @default(auto()) @map("_id") @db.ObjectId
+  fromGovernorateId Int
+  toGovernorateId   Int
+  days              Int
+  // Why, in the operator's own words. The same rule as every other admin money write: a number
+  // that changes what a buyer is promised carries a reason, or it is a number nobody can explain
+  // later.
+  reason            String
+  setBy             String?
+  setAt             DateTime @default(now())
+
+  @@unique([fromGovernorateId, toGovernorateId])
+}
+
 model site_config {
   id            String   @id @default(auto()) @map("_id") @db.ObjectId
   categories    String[]
@@ -682,8 +730,23 @@ model orders {
   couponCode              String?
   // Unused: nothing reads or writes this field. discountAmount is the live field. Row 317.
   discount                Float?
-  // Unused: nothing reads or writes this field. Row 317.
+  // Unused: nothing reads or writes this field. Row 317. The live figure is `shippingFeeMinor`
+  // below - this one is a float, was never written, and is kept only because dropping a column is a
+  // separate migration from adding one.
   shippingFee             Float?
+  // What the buyer paid for delivery, in minor units, priced from the zone the destination sits in
+  // and copied here at checkout. Copied rather than read: a zone's price is editable, and an order
+  // placed last week must not re-price itself because somebody changed a number today. Null means
+  // the order was placed before shipping was priced at all - not "free".
+  shippingFeeMinor        Int?
+  // The zone key the fee was priced from, and the promise the buyer was given: days, the service
+  // those days belong to, and which of the three answered (the carrier's pair, the zone's default,
+  // or an admin's override). All copied for the same reason as the fee, and the source is here
+  // because a promise with no provenance is one nobody can audit when it goes wrong.
+  shippingZoneKey         String?
+  promisedDeliveryDays    Int?
+  promisedDeliveryService String?
+  promisedDeliverySource  String?
   notes                   String?
   shippingAddressId       String?
   shippingAddressSnapshot Json?

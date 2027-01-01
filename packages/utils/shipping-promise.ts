@@ -94,12 +94,18 @@ export const deliveryPromiseFor = (input: {
   overrideDays?: number | null;
   /** The zone's own default, if the zone carries one. */
   zoneDefaultDays?: number | null;
+  /**
+   * Whether both ends of the pair are known. Defaults to true. A caller that has no origin for the
+   * parcel passes false: the table cannot answer a pair nobody can name, and looking one up anyway
+   * is how the wrong row gets read.
+   */
+  pairKnown?: boolean;
 }): DeliveryPromise => {
   const override = input.overrideDays;
   if (typeof override === "number" && Number.isFinite(override) && override > 0) {
     return { days: Math.round(override), service: PROMISED_SERVICE, source: "override" };
   }
-  const pair = pairDaysFor(input.from, input.to);
+  const pair = input.pairKnown === false ? null : pairDaysFor(input.from, input.to);
   if (pair) return { days: pair.parcels, service: PROMISED_SERVICE, source: "pair" };
   const zoneDefault = input.zoneDefaultDays;
   if (typeof zoneDefault === "number" && Number.isFinite(zoneDefault) && zoneDefault > 0) {

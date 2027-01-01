@@ -10,10 +10,21 @@ const OrderSummary = ({
   cartItems,
   coupon,
   totalAmount,
+  shippingMinor,
 }: {
   cartItems: any[];
   coupon: any;
   totalAmount: number | null;
+  /**
+   * Delivery, in piasters, as the session recorded it - the figure the charge includes.
+   *
+   * It is printed as its own line rather than left inside the total because a buyer authorises one
+   * number: a total that is larger than the cart with no line explaining the difference is a charge
+   * the buyer never saw, and it is the kind of dispute where the screenshot is simply right. The
+   * server charges `totalAmount`, which already includes this; this line is what makes the two the
+   * same number rather than two numbers that happen to agree.
+   */
+  shippingMinor?: number | null;
 }) => {
   const discount = typeof coupon?.discountAmount === 'number' ? coupon.discountAmount : 0;
   // The same unit price the cart page showed, from the same helper.
@@ -41,6 +52,12 @@ const OrderSummary = ({
         <div className='flex justify-between font-semibold pt-2 border-t border-t-gray-300'>
           <span>Discount</span>
           <span className='text-green-600'>-{formatEgp(discount)}</span>
+        </div>
+      )}
+      {typeof shippingMinor === 'number' && shippingMinor > 0 && (
+        <div className='flex justify-between font-semibold'>
+          <span>Delivery</span>
+          <span>{formatEgp(shippingMinor / 100)}</span>
         </div>
       )}
       <div className='flex justify-between font-semibold mt-2'>

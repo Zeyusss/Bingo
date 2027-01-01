@@ -7,6 +7,7 @@ import { useSearchParams } from "next/navigation";
 import { useRouter } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import CheckoutForm from "apps/user-ui/src/shared/components/checkout/checkoutForm";
+import { formatEgp } from "@packages/utils/currency";
 import OrderSummary from "apps/user-ui/src/shared/components/checkout/orderSummary";
 import { hasRouteCode } from "@packages/utils/http/retry-policy";
 import Link from "next/link";
@@ -90,6 +91,9 @@ function CheckoutContent({ cashEnabled }: { cashEnabled: boolean }) {
     // by card.
     const [codError,setCodError] = useState<string | null>(null);
     const [totalAmount,setTotalAmount] = useState<number | null>(null);
+    // Delivery, in piasters, as the session recorded it. Printed as its own line so the total the
+    // buyer authorises is a total they can add up.
+    const [shippingMinor,setShippingMinor] = useState<number | null>(null);
     const searchParams = useSearchParams();
     const router = useRouter();
 
@@ -107,7 +111,7 @@ function CheckoutContent({ cashEnabled }: { cashEnabled: boolean }) {
                 const verifyRes = await axiosInstance.post(`/order/api/verify-payment-session?sessionId=${sessionId}`);
 
                 const verified = verifyRes?.data?.session;
-                const {totalAmount, sellers,cart,coupon} = verified ?? {};
+                const {totalAmount, shippingTotalMinor, sellers,cart,coupon} = verified ?? {};
 
                 // A stored session the page cannot render is, to the buyer, the
                 // same thing as one that is gone: there is nothing to pay for and
@@ -122,6 +126,7 @@ function CheckoutContent({ cashEnabled }: { cashEnabled: boolean }) {
                 setCartItems(cart);
                 setCoupon(coupon);
                 setTotalAmount(totalAmount);
+                setShippingMinor(typeof shippingTotalMinor === 'number' ? shippingTotalMinor : null);
                 // Card payment can fail (e.g. the seller has no payment account yet).
                 // That should not block cash on delivery.
                 try {
@@ -433,7 +438,7 @@ Back to Cart
           Secure Payment Checkout
         </h2>
 
-        <OrderSummary cartItems={cartItems} coupon={coupon} totalAmount={totalAmount} />
+        <OrderSummary cartItems={cartItems} coupon={coupon} totalAmount={totalAmount} shippingMinor={shippingMinor} />
 
         {clientSecret && stripePromise ? (
           <Elements
@@ -487,7 +492,14 @@ Back to Cart
                 : "border-gray-300 bg-gray-100 text-gray-700 hover:bg-gray-200"
             }`}
           >
-            {placingOrder ? "Placing order..." : "Pay cash on delivery"}
+            {placingOrder
+              ? "Placing order..."
+              : // The figure the courier will ask for, which is the total on the summary above -
+                // goods and delivery. A button that says only "pay cash on delivery" leaves the
+                // buyer to guess, and the guess is the cart subtotal.
+                typeof totalAmount === "number"
+                ? `Pay ${formatEgp(totalAmount)} cash on delivery`
+                : "Pay cash on delivery"}
           </button>
         </div>
         )}
