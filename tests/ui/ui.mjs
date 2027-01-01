@@ -72,7 +72,11 @@ async function seed() {
   // The zone table, priced where the fixtures deliver, through the product's own route. This script
   // also reaches a checkout, and it runs in the same job after click-flows - but it is seeded here
   // too rather than inherited, so a run of this file alone is not a checkout with no zone priced.
-  await seedZones({ gateway: GATEWAY, email: adminEmail, password: PASSWORD, ip: freshIp() });
+  const zones = await seedZones({ gateway: GATEWAY, email: adminEmail, password: PASSWORD, ip: freshIp() });
+  // The enrolment the seed did is the only one this run gets, and the browser's sign-in below meets
+  // the code step because of it. The key is seeded here rather than read off a screen that will not
+  // be shown.
+  if (zones.secret) adminSecret = zones.secret;
   const r = await api("/api/seller-registration", seller);
   if (r.status !== 200) throw new Error(`seller registration ${r.status} ${r.text.slice(0, 150)}`);
   const otp = await otpFromMail(seller.email);
@@ -298,7 +302,7 @@ async function main() {
     await cod.waitFor({ timeout: 10000 });
   });
   await step(browser, "place the cash on delivery order", { ctx: desktop, page }, async (p) => {
-    await p.getByText(/pay cash on delivery/i).first().click({ timeout: 10000 });
+    await p.getByRole("button", { name: /cash on delivery/i }).first().click({ timeout: 10000 });
     await p.waitForTimeout(6000);
     const orders = await prisma.orders.count({ where: { userId: createdUser.id } });
     if (orders < 1) throw new Error(`no order was created after choosing cash on delivery, page is ${p.url()}`);

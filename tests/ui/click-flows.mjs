@@ -492,7 +492,10 @@ async function seed() {
   // A checkout cannot be placed until a zone covering the fixture address carries a price, and this
   // environment starts with none. Seeded here, before any flow, through the product's own route - the
   // same seed #3267 gave the e2e flows, which the browser harness never had.
-  await seedZones({ gateway: GATEWAY, email: data.admin.email, password: data.admin.password, ip: freshIp() });
+  const zones = await seedZones({ gateway: GATEWAY, email: data.admin.email, password: data.admin.password, ip: freshIp() });
+  // Same reason as ui.mjs: the seed enrolled the admin, so the browser's sign-in meets the code step
+  // and the key has to come from the enrolment that already happened.
+  if (zones.secret) data.admin.secret = zones.secret;
   data.freshUser = { email: `click-fresh-${run}@bingo.test`, password: PASSWORD };
   await prisma.users.create({ data: { name: "Fresh User", email: data.freshUser.email, phone: "201000000022", password: await bcrypt.hash(PASSWORD, 10), role: "user" } });
   // An order for the order-page flows to open. It carries a real item row and a
@@ -573,7 +576,7 @@ async function main() {
     // that sentence is there, so without this line the flow would stay green on a
     // checkout that quietly lost the card state it is meant to show.
     await p.getByText(/card payment is not available/i).first().waitFor({ timeout: 15000 });
-    await p.getByText(/pay cash on delivery/i).first().click({ timeout: 15000 });
+    await p.getByRole("button", { name: /cash on delivery/i }).first().click({ timeout: 15000 });
 
     // Pin the read to THIS checkout. The seed also creates a Pending cash on
     // delivery order for the same buyer, for the order-page flows below, and an
@@ -724,7 +727,7 @@ async function main() {
     expect(inCart, "the cart is still empty after clicking add to cart");
     await p.getByRole("button", { name: /proceed to checkout/i }).click({ timeout: 15000 });
     await p.waitForURL(/checkout/, { timeout: 30000 });
-    const payBtn = p.getByText(/pay cash on delivery/i).first();
+    const payBtn = p.getByRole("button", { name: /cash on delivery/i }).first();
     await payBtn.waitFor({ timeout: 15000 });
     await payBtn.click({ clickCount: 2, timeout: 15000 }).catch(() => {});
     await p.waitForTimeout(5000);
@@ -749,7 +752,7 @@ async function main() {
     await p.waitForURL(/checkout/, { timeout: 30000 });
     await p.reload({ waitUntil: "domcontentloaded" });
     await p.waitForTimeout(2000);
-    const payBtn = p.getByText(/pay cash on delivery/i).first();
+    const payBtn = p.getByRole("button", { name: /cash on delivery/i }).first();
     await payBtn.waitFor({ timeout: 15000 });
     // Watch the confirm call as well as the click. A refusal and a request that
     // never left the page both end with no order, and the session id alone

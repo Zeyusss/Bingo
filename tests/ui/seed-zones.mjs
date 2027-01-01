@@ -91,5 +91,11 @@ export const seedZones = async ({ gateway, email, password, ip }) => {
   if (priced.status !== 200) throw new Error(`pricing greater-cairo answered ${priced.status}: ${priced.text.slice(0, 150)}`);
   if (priced.json?.priceMinor !== ZONE_PRICE_MINOR) throw new Error(`the price did not land: ${priced.json?.priceMinor}`);
 
-  return { seeded: true, pricedMinor: ZONE_PRICE_MINOR };
+  // The key is returned, not used and dropped. Enrolling here is what makes the caller's browser
+  // sign-in meet the code step instead of the enrolment screen - a screen that shows the key once -
+  // so a caller that does not seed its own copy of this from here has thrown away the only key the
+  // run will ever have, and the browser then asks for a code nothing can compute. That is exactly
+  // what happened on 1 January: both harnesses failed with "the page asked for a code but this run
+  // never captured the admin's key".
+  return { seeded: true, pricedMinor: ZONE_PRICE_MINOR, secret };
 };
