@@ -134,3 +134,73 @@ it("lists every policy directory, and every listed page has one", () => {
     missing: [],
   });
 });
+
+/**
+ * Every class attribute that names a width and a margin as ONE token.
+ *
+ * The first version of this rule matched the pair in one order, inside double quotes, and the reviewer
+ * measured both gaps: `className="mx-autow-[90%] p-8"` and `className='w-[90%]mx-auto'` passed it. So the
+ * pair is matched in either order and in either quote style - a utility written as a second one inside
+ * the same token, which is the shape that leaves both of them inert.
+ *
+ * `max-w-[90%]` is not a finding: the `w-` there is the tail of `max-w-`, and the pattern needs a margin
+ * utility to start immediately after the width's value, which `max-w-[90%] mx-auto` never has.
+ */
+const gluedClassAttributes = (text: string): string[] => {
+  const found: string[] = [];
+  for (const match of text.matchAll(/class(?:Name)?=(?:"([^"]*)"|'([^']*)')/g)) {
+    const value = match[1] ?? match[2] ?? "";
+    // `(?:[a-z0-9-]+:)*` before each utility is the variant prefix - `md:`, `hover:`, `sm:`. Without it
+    // `w-[90%]md:mx-auto` and `md:w-[90%]md:mx-auto` walk past the rule, and both are one token, so
+    // neither utility applies; the version this replaced caught them only by accident, through `\S+?`
+    // backtracking, and that accident was lost when the pattern was tightened for the other two shapes.
+    const variant = "(?:[a-z0-9-]+:)*";
+    const widthThenMargin = new RegExp(`${variant}w-(?:\\[[^\\]]+\\]|[a-z0-9./%-]+)${variant}m[xlr]-`).test(value);
+    const marginThenWidth = new RegExp(`${variant}m[xlr]-(?:\\[[^\\]]+\\]|[a-z0-9./%-]+)${variant}w-`).test(value);
+    if (widthThenMargin || marginThenWidth) found.push(value);
+  }
+  return found;
+};
+
+it("gives every policy page a container whose width and margins are two classes, not one token", () => {
+  // Row 4166: `w-[90%]mx-auto` is one token, so neither the width nor the auto margins apply - the
+  // discrimination page has never had the layout it was written for, and nothing said so because a
+  // class attribute that names a utility Tailwind cannot read looks like every other one. The rule is
+  // stated over the list the index renders from, so a tenth page cannot arrive with the same pair
+  // glued together.
+  const glued = POLICY_PAGES.flatMap((page) =>
+    sourcesOf(page.slug).flatMap((source) =>
+      gluedClassAttributes(source.text).map((value) => `${source.file}: ${value}`),
+    ),
+  );
+  expect(glued).toEqual([]);
+});
+
+it("catches the pair glued in either order and in either quote style", () => {
+  // The rule above is only as good as its pattern, and the pattern is what failed the first time: it
+  // matched one order, in one quote style, so two of the three shapes below walked past it. This case
+  // drives the detector with the shapes rather than trusting the page to contain them.
+  expect(gluedClassAttributes('<div className="w-[90%]mx-auto p-8">')).toEqual(["w-[90%]mx-auto p-8"]);
+  expect(gluedClassAttributes('<div className="mx-autow-[90%] p-8">')).toEqual(["mx-autow-[90%] p-8"]);
+  expect(gluedClassAttributes("<div className='w-[90%]mx-auto p-8'>")).toEqual(["w-[90%]mx-auto p-8"]);
+  // The variant forms: a breakpoint on the margin, and a breakpoint on both utilities. Both are one
+  // token, so neither the width nor the margin applies at any width.
+  expect(gluedClassAttributes('<div className="w-[90%]md:mx-auto p-8">')).toEqual(["w-[90%]md:mx-auto p-8"]);
+  expect(gluedClassAttributes('<div className="md:w-[90%]md:mx-auto p-8">')).toEqual(["md:w-[90%]md:mx-auto p-8"]);
+  // And the two shapes that are not findings: the pair written properly, and a max-width beside a
+  // margin, which is one utility each.
+  expect(gluedClassAttributes('<div className="w-[90%] mx-auto p-8">')).toEqual([]);
+  expect(gluedClassAttributes('<div className="max-w-[90%] mx-auto p-8">')).toEqual([]);
+  expect(gluedClassAttributes('<div className="w-full mx-auto p-8">')).toEqual([]);
+  expect(gluedClassAttributes('<div className="w-1/2 ml-4 p-8">')).toEqual([]);
+  // A variant on a properly written pair is not a finding either: the prefix is part of one utility.
+  expect(gluedClassAttributes('<div className="md:w-[90%] md:mx-auto p-8">')).toEqual([]);
+});
+
+it("opens the discrimination policy in the container the off-platform page uses", () => {
+  // The positive half: the token above is gone and the two classes are both there. A rule that only
+  // forbade the glued pair would pass a page that dropped the width altogether.
+  const page = sourcesOf("discrimination").find((source) => source.file === "discrimination/page.tsx");
+  const container = /<div className="([^"]*)"/.exec(page?.text ?? "")?.[1] ?? "";
+  expect(container.split(/\s+/)).toEqual(expect.arrayContaining(["w-[90%]", "mx-auto"]));
+});
