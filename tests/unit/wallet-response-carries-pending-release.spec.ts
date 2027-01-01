@@ -31,7 +31,6 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-gap", () => ({
   })),
 }));
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
-  releaseDelayDaysForShop: jest.fn(async () => 7),
   __esModule: true,
   heldMinorForShop: jest.fn(async () => 0),
   reservedRefundHoldMinorForShop: jest.fn(async () => 0),

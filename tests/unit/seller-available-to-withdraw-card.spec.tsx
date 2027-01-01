@@ -68,7 +68,7 @@ it("prints the withdrawable balance and the earnings, each named, and says which
   expect(text).toContain("Available to withdraw");
   expect(text).toContain("1,500.00 EGP");
   // The rule that makes the two numbers different, in the card rather than in a tooltip.
-  expect(text).toContain("Money is released 7 days after delivery.");
+  expect(text).toContain("Money is released 7 days after the sale.");
   expect(text).toContain("Your earnings above count paid orders that may not be released yet");
 });
 
@@ -95,8 +95,8 @@ it("names the shop's own hold rather than the platform default", () => {
   const text = html({ state: "read", availableMinor: 150000, releaseDelayDays: 3 });
 
   expect(walletCard(text)).toContain("Your wallet's balance, available now.".replace("'", "&#x27;"));
-  expect(walletCard(text)).toContain("Money is released 3 days after delivery.");
-  expect(walletCard(text)).not.toContain("Money is released 7 days after delivery.");
+  expect(walletCard(text)).toContain("Money is released 3 days after the sale.");
+  expect(walletCard(text)).not.toContain("Money is released 7 days after the sale.");
 });
 
 it("says a shop that releases on delivery releases on delivery", () => {
@@ -106,7 +106,7 @@ it("says a shop that releases on delivery releases on delivery", () => {
 
   const text = html({ state: "read", availableMinor: 150000, releaseDelayDays: 0 });
 
-  expect(walletCard(text)).toContain("Money is released as soon as an order is delivered.");
+  expect(walletCard(text)).toContain("Money is released with no wait after the sale.");
   expect(walletCard(text)).not.toContain("0 days");
 });
 
@@ -115,7 +115,7 @@ it("says a one-day hold as a day, not as '1 days'", () => {
 
   const text = html({ state: "read", availableMinor: 150000, releaseDelayDays: 1 });
 
-  expect(walletCard(text)).toContain("Money is released a day after delivery.");
+  expect(walletCard(text)).toContain("Money is released a day after the sale.");
   expect(walletCard(text)).not.toContain("1 days");
 });
 

@@ -26,14 +26,24 @@
 // - net revenue after refunds, less the fee the order recorded - and this file
 // converts that answer to piastres so a float cannot round a wallet.
 import { formatDay } from "./date";
+import {
+  TRUST_NEW_SELLER_WAIT_DAYS,
+  TRUST_RELEASE_BUFFER_DAYS,
+  releaseAtFor,
+} from "./trust-ladder";
 import { orderMoneyOf } from "./order-money";
 import { orderTotalMinorOf } from "./order-total-minor";
 import { isCashOnDelivery } from "./payment-method";
 
-/** Days a delivery is held before its money can be withdrawn, when the seller has no override. */
-export const DEFAULT_RELEASE_DELAY_DAYS = 7;
-
-const DAY_MS = 24 * 60 * 60 * 1000;
+/**
+ * The wait a seller's money carries when the ladder cannot be read at all, counted from the sale.
+ *
+ * It is the NEW rung's number rather than the fast one, because a read that failed is not evidence
+ * that a seller has earned the shorter hold: the safe direction for a duration is the longer one.
+ * The value lives in `trust-ladder.ts` with the rest of the ladder; this name stays because callers
+ * that cannot reach the ladder still have to answer a number.
+ */
+export const DEFAULT_RELEASE_WAIT_DAYS = TRUST_NEW_SELLER_WAIT_DAYS;
 
 /** The account column every seller row carries. */
 export const SELLER_LEDGER_ACCOUNT = "seller";
@@ -66,6 +76,14 @@ export type SellerEntryType = (typeof SELLER_ENTRY)[keyof typeof SELLER_ENTRY];
 export type OrderForLedger = {
   id: string;
   shopId?: string | null;
+  /**
+   * When the order was placed: the SALE the trust ladder's clock starts at.
+   *
+   * There is no separate paid-at column, and the gap between placing an order and paying for it is
+   * minutes on every rail this platform has, so the order's own creation is the sale. Cash on
+   * delivery does not read it at all: that money dates from the remittance.
+   */
+  createdAt?: Date | string | null;
   status?: string | null;
   isDeleted?: boolean | null;
   paymentMethod?: string | null;
@@ -177,23 +195,32 @@ export const sellerEarningMinorOf = (order: OrderForLedger): number | null => {
 };
 
 /**
- * When a delivered order's money can be withdrawn: the delivery, held for the
- * seller's release delay.
+ * When a delivered order's money can be withdrawn: the LATER of the sale plus the seller's wait,
+ * and the delivery plus the buffer.
  *
- * The clock starts at the delivery, and the buyer's confirmation when there is
- * one, because a confirmation is the buyer agreeing the delivery happened. A row
- * with neither date cannot be dated, so it is not yet available: guessing "now"
- * would release money on the strength of a status someone typed.
+ * The clock starts at the sale, which is Zeyad's decision of 1 January - and it does not release
+ * anything before the order is delivered. Etsy can pay a seller before the buyer receives because it
+ * funds buyer protection itself; this platform cannot, and a seller paid for a parcel that never
+ * arrived is the failure it cannot absorb. So the sale clock sets the wait and the delivery sets a
+ * floor: whichever is later wins. `releaseAtFor` in `trust-ladder.ts` is that arithmetic, and this
+ * is the order-shaped reader of it.
+ *
+ * The delivery date is the buyer's confirmation when there is one, because a confirmation is the
+ * buyer agreeing the delivery happened, and the delivery itself otherwise. A row that is not
+ * delivered, or that carries neither date, cannot be dated: guessing "now" would release money on
+ * the strength of a status somebody typed.
  */
 export const releaseAtOf = (
   order: OrderForLedger,
-  releaseDelayDays: number = DEFAULT_RELEASE_DELAY_DAYS,
+  options: { waitDays?: number; bufferDays?: number } = {},
 ): Date | null => {
   if (order.deliveryStatus !== "Delivered") return null;
-  const from = toDate(order.deliveryConfirmedAt) ?? toDate(order.deliveredAt);
-  if (!from) return null;
-  const days = Number.isFinite(releaseDelayDays) ? Math.max(0, releaseDelayDays) : DEFAULT_RELEASE_DELAY_DAYS;
-  return new Date(from.getTime() + days * DAY_MS);
+  return releaseAtFor({
+    soldAt: order.createdAt,
+    deliveredAt: order.deliveryConfirmedAt ?? order.deliveredAt,
+    waitDays: options.waitDays ?? DEFAULT_RELEASE_WAIT_DAYS,
+    bufferDays: options.bufferDays ?? TRUST_RELEASE_BUFFER_DAYS,
+  });
 };
 
 /**
@@ -239,7 +266,7 @@ export const earningKeyOf = (orderId: string): string => `order:${orderId}:earni
  */
 export const earningEntryFor = (
   order: OrderForLedger,
-  options: { releaseDelayDays?: number } = {},
+  options: { waitDays?: number; bufferDays?: number } = {},
 ): PlannedEntry | null => {
   if (order.status !== "Paid") return null;
   if (order.isDeleted === true) return null;
@@ -257,7 +284,13 @@ export const earningEntryFor = (
     // Card money is the platform's from capture, but only when the platform was
     // the one charged. A destination charge paid the seller directly.
     if (order.fundsHeldBy !== "platform") return null;
-    availableAt = releaseAtOf(order, options.releaseDelayDays);
+    // The two fields named, not the bag handed on: the guard that reads this tree refuses a function
+    // that takes an options object and passes it whole, because nothing then says which fields it
+    // uses. This function reads exactly these two, and the call site is what says so.
+    availableAt = releaseAtOf(order, {
+      waitDays: options.waitDays,
+      bufferDays: options.bufferDays,
+    });
     if (!availableAt) return null;
   }
 

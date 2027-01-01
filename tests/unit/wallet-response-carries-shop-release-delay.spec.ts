@@ -35,12 +35,16 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   feeUnknownForShop: jest.fn(async () => ({ minor: 0, count: 0 })),
   discountMinorForShop: jest.fn(async () => 0),
   syncSellerLedgerForOrder: jest.fn(async () => ({})),
-  // Three days: a shop that set its own hold, so a payload carrying the default 7 is visibly wrong.
-  releaseDelayDaysForShop: jest.fn(async () => 3),
 }));
 jest.mock("../../apps/order-service/src/utils/seller-ledger-malformed", () => ({
   __esModule: true,
   MALFORMED_ROW_SAMPLE: 0,
+}));
+// The terms the ledger plans with, doubled: this case is about what the payload carries, and the
+// ladder's own arithmetic is proved in trust-ladder-arithmetic.spec.ts.
+jest.mock("@packages/libs/seller-trust", () => ({
+  __esModule: true,
+  releaseTermsForShop: jest.fn(),
 }));
 // `./shared` constructs a Stripe client at import time, which is not what this case is about.
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
@@ -49,7 +53,7 @@ jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
 }));
 
 import { getSellerWallet } from "../../apps/order-service/src/controllers/order/wallet";
-import { releaseDelayDaysForShop } from "../../apps/order-service/src/utils/seller-ledger-write";
+import { releaseTermsForShop } from "@packages/libs/seller-trust";
 
 const callWallet = async () => {
   const json = jest.fn();
@@ -59,8 +63,18 @@ const callWallet = async () => {
   return json.mock.calls[0][0];
 };
 
+const terms = (over: Record<string, unknown> = {}) => ({
+  days: 3,
+  rung: "override",
+  facts: null,
+  thresholds: { minDeliveredOrders: 20, maxCaseRateBps: 300, minAccountAgeDays: 90, releaseBufferDays: 3 },
+  shortfall: [],
+  ...over,
+});
+
 beforeEach(() => {
-  (releaseDelayDaysForShop as jest.Mock).mockClear();
+  (releaseTermsForShop as jest.Mock).mockReset();
+  (releaseTermsForShop as jest.Mock).mockResolvedValue(terms());
 });
 
 it("answers the wallet with the shop's own release delay", async () => {
@@ -69,5 +83,52 @@ it("answers the wallet with the shop's own release delay", async () => {
   expect(body.wallet.releaseDelayDays).toBe(3);
   expect(typeof body.wallet.releaseDelayDays).toBe("number");
   // Read for the shop the request was for, so a second shop's hold cannot be the one that ships.
-  expect(releaseDelayDaysForShop).toHaveBeenCalledWith("shop-1");
+  expect(releaseTermsForShop).toHaveBeenCalledWith("shop-1");
+});
+
+it("says which rung decided the wait, and that the clock starts at the sale", async () => {
+  // The number alone cannot tell a seller whether the marketplace picked it or their record earned
+  // it, and "7 days" without a clock is the rule this cut replaces: the wait runs from the SALE.
+  (releaseTermsForShop as jest.Mock).mockResolvedValue(terms({ days: 2, rung: "established" }));
+
+  const body = await callWallet();
+
+  expect(body.wallet.releaseDelayDays).toBe(2);
+  expect(body.wallet.releaseRung).toBe("established");
+  expect(body.wallet.releaseCountsFrom).toBe("sale");
+});
+
+it("carries what the seller is still short of, as the sentences the ladder computed", async () => {
+  (releaseTermsForShop as jest.Mock).mockResolvedValue(
+    terms({
+      days: 14,
+      rung: "new",
+      facts: {
+        deliveredOrders: 14,
+        deliveredInWindow: 14,
+        casesInWindow: 0,
+        caseRateBps: 0,
+        accountAgeDays: 120,
+      },
+      shortfall: ["6 more delivered orders"],
+    }),
+  );
+
+  const body = await callWallet();
+
+  expect(body.wallet.releaseRung).toBe("new");
+  expect(body.wallet.releaseShortfall).toEqual(["6 more delivered orders"]);
+  // The floor the delivery puts under the sale clock, from the same read, so the sentence can name
+  // the number an admin set rather than a constant.
+  expect(body.wallet.releaseBufferDays).toBe(3);
+});
+
+it("sends no shortfall to a shop already on the fast rung", async () => {
+  (releaseTermsForShop as jest.Mock).mockResolvedValue(terms({ days: 2, rung: "established", shortfall: [] }));
+
+  const body = await callWallet();
+
+  // An empty list is the answer, not an absent field: a screen that received nothing would have to
+  // guess whether the seller is on the fast rung or the read did not answer.
+  expect(body.wallet.releaseShortfall).toEqual([]);
 });

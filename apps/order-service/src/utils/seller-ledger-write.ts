@@ -23,13 +23,13 @@ import { stateOf } from "@packages/utils/refund-in-flight";
 import prisma from "@packages/libs/prisma";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { bumpWalletLock } from "./wallet-lock";
+import { releaseTermsForShop } from "@packages/libs/seller-trust";
 // The one both-types id match this repository already proved on `order_cases` and `order_events`.
 import { orderIdEitherType, orderIdsEitherType, parseMongoValue } from "./order-case-rows";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { netRevenueOf } from "@packages/utils/order-status";
 import { readPaymentDrifts, withPaymentDrift } from "@packages/utils/payment-drift";
 import {
-  DEFAULT_RELEASE_DELAY_DAYS,
   RESERVATION_REFUND_STATES,
   SELLER_ENTRY,
   SELLER_LEDGER_ACCOUNT,
@@ -162,6 +162,11 @@ export const ORDER_LEDGER_SELECT = {
   deliveredAt: true,
   deliveryConfirmedAt: true,
   cashRemittedAt: true,
+  // The SALE the trust ladder's clock starts at: the order's own creation, since there is no
+  // separate paid-at column and the gap between placing and paying is minutes on every rail. The
+  // release date cannot be computed without it, so a projection that omitted it would date every
+  // earning from the delivery alone - the rule this replaces.
+  createdAt: true,
 } as const;
 
 /** The currency the schema defaults a ledger row to; a raw insert has to say it itself. */
@@ -255,21 +260,6 @@ const writePlanned = async (
   // false: this call inserted the row. true: a row was already there, so this movement is recorded
   // and this call did not record it. Read from the reply, never inferred from the row's fields.
   return answer.lastErrorObject?.updatedExisting ? "already" : "written";
-};
-
-/** The seller's release delay for a shop, or the platform default. */
-export const releaseDelayDaysForShop = async (
-  shopId: string,
-  client: any = prisma,
-): Promise<number> => {
-  const shop = await client.shops.findUnique({
-    where: { id: shopId },
-    select: { sellers: { select: { releaseDelayDays: true } } },
-  });
-  const configured = (shop as any)?.sellers?.releaseDelayDays;
-  return typeof configured === "number" && Number.isFinite(configured)
-    ? Math.max(0, configured)
-    : DEFAULT_RELEASE_DELAY_DAYS;
 };
 
 /**
@@ -515,24 +505,16 @@ export const syncSellerLedgerForOrder = async (
     await bumpWalletLock(client, shopId);
   }
 
-  // The earning first, and its row is read back rather than assumed: an order
-  // that earned last week at a different release delay keeps the delay it
-  // earned under, because the amount this file compares against has to be the
-  // amount the ledger actually holds.
-  // The seller's release delay is only read when the order can actually earn,
-  // which keeps a cash delivery or an unpaid order from turning a write that has
-  // nothing to do into a shop lookup. It also keeps the admin's delivery route
-  // free of a seller read on the paths that do not need one.
-  const canEarn =
-    order.status === "Paid" &&
-    order.deliveryStatus === "Delivered" &&
-    order.isDeleted !== true &&
-    (isCashOnDelivery(order.paymentMethod) || order.fundsHeldBy === "platform");
-  const earning = earningEntryFor(order, {
-    releaseDelayDays: canEarn
-      ? await releaseDelayDaysForShop(shopId, client)
-      : DEFAULT_RELEASE_DELAY_DAYS,
-  });
+  // The earning first, and its row is read back rather than assumed: an order that earned last week
+  // under a different wait keeps the date it earned under, because the amount this file compares
+  // against has to be the amount the ledger actually holds.
+  //
+  // The wait is read twice-on-purpose, in two steps. The entry's identity - its idempotency key and
+  // its amount - does not depend on the wait, so this first build asks only "does this order earn at
+  // all", and the trust ladder is read below, only when the row is genuinely going to be written. A
+  // re-sync of an order that already earned therefore costs no trust reads: the common case is every
+  // webhook, every sweep and every repair touching orders that earned days ago.
+  const earning = earningEntryFor(order);
   // The named reason this order has no earning row, so a caller can say "waiting for its
   // delivery transition" instead of reporting a miss. The order is the same order the earning
   // was built from, so the two cannot disagree.
@@ -582,8 +564,17 @@ export const syncSellerLedgerForOrder = async (
       where: { idempotencyKey: earning.idempotencyKey },
       select: { id: true },
     });
-    if (!already && (await writePlanned(shopId, order.id, earning, client)) === "written") {
-      written.push(earning.idempotencyKey);
+    if (!already) {
+      // The wait is decided once, here, and written onto the row: an order released under the new
+      // rung keeps that date whatever the seller's record or the admin's thresholds do afterwards.
+      // That is what makes a seller crossing the threshold unable to restate a release that already
+      // happened, and it is the same property the schema comment on `releaseDelayDays` describes.
+      const terms = await releaseTermsForShop(shopId, client);
+      const planned =
+        earningEntryFor(order, { waitDays: terms.days, bufferDays: terms.thresholds.releaseBufferDays }) ?? earning;
+      if ((await writePlanned(shopId, order.id, planned, client)) === "written") {
+        written.push(planned.idempotencyKey);
+      }
     }
   }
 

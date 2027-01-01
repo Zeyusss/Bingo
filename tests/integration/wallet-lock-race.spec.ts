@@ -91,7 +91,11 @@ const makeEarnedOrder = async (shopId: string) => {
     deliveryStatus: "Delivered",
     deliveredAt: { $date: "2026-11-25T10:00:00Z" },
     isDeleted: false,
-    createdAt: { $date: now },
+    // The SALE, which is where the release clock starts: a week before the delivery, so the sale
+    // clock runs out on 2026-12-02 and the delivery floor - the 25th plus the three-day buffer - is
+    // the earlier of the two. This is the half of the rule this fixture is for: money that has
+    // matured into the wallet, so the balance this spec reads is the seller's to withdraw.
+    createdAt: { $date: "2026-11-18T10:00:00Z" },
     updatedAt: { $date: now },
   });
   return id;

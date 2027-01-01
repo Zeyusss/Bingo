@@ -205,6 +205,10 @@ function DashboardContent() {
   // money is released on delivery when the shop waits a week. A payload with no term passes none
   // on, and the card says no term; it does not print the platform default over this shop's term.
   const sentDelay = wallet.data?.releaseDelayDays;
+  // The delivery floor travels with the wait: the sentence says the wait runs from the sale, so it
+  // has to say what stops it releasing before the parcel arrives. A payload carrying no floor prints
+  // no floor rather than a 3-day rule an admin may have moved.
+  const sentBuffer = wallet.data?.releaseBufferDays;
   // The wallet's own answer about whether it has answered: `isPending`, `isError` and `fetchStatus`
   // read together, the way `payments/page.tsx` and `withdrawals/page.tsx` read them, because
   // `isLoading` alone cannot tell a paused read from a failed one.
@@ -221,6 +225,9 @@ function DashboardContent() {
           state: "read",
           availableMinor: walletAvailable,
           ...(typeof sentDelay === "number" && Number.isFinite(sentDelay) ? { releaseDelayDays: sentDelay } : {}),
+          ...(typeof sentBuffer === "number" && Number.isFinite(sentBuffer)
+            ? { releaseBufferDays: sentBuffer }
+            : {}),
         }
       // Asked rather than inferred. `isLoading` is `isPending && isFetching` in this React Query
       // version, so a PAUSED read is pending and not fetching - `isLoading` is false, and this arm

@@ -4,6 +4,7 @@ import { sendApiError } from "@packages/error-handler/send-api-error";
 import { earningKeyOf, walletBalanceOf } from "@packages/utils/seller-ledger";
 import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
 import { currentWithdrawalsOpen } from "../../utils/withdrawals-open";
+import { releaseTermsForShop } from "@packages/libs/seller-trust";
 import { pendingRequestRowsFor } from "../../utils/withdrawal-request-rows";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import {
@@ -14,7 +15,6 @@ import {
   unattributedMinorForShop,
   discountMinorForShop,
   syncSellerLedgerForOrder,
-  releaseDelayDaysForShop,
 } from "../../utils/seller-ledger-write";
 import { readShopLedgerWithGaps } from "../../utils/seller-ledger-gap";
 import { MALFORMED_ROW_SAMPLE } from "../../utils/seller-ledger-malformed";
@@ -93,19 +93,33 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
       refundReservedMinor,
     });
 
-    // This shop's release delay, read through the helper the ledger itself uses, so every screen
-    // that says when money becomes withdrawable names this shop's term rather than the platform
-    // default. A shop can be given a longer hold without a deploy (sellers.releaseDelayDays) and
-    // the ledger honours it; a screen printing 7 regardless describes someone else's term.
-    const releaseDelayDays = await releaseDelayDaysForShop(shopId);
+    // This shop's release terms, read through the helper the ledger itself uses, so every screen
+    // that says when money becomes withdrawable names this shop's term rather than a platform
+    // default. The wait is the trust ladder's rung (or an admin's override), and the rung travels
+    // with it because the sentence has to say which one the seller is on - a seller reading "7 days
+    // after delivery" yesterday and a bare number today has no way to know what changed.
+    const release = await releaseTermsForShop(shopId);
 
     return res.status(200).json({
       success: true,
       wallet: {
         currency: "EGP",
-        // How long this shop's money waits after a delivery before it can be withdrawn, in days:
-        // the figure the sentence about release names, from the helper the ledger plans with.
-        releaseDelayDays,
+        // How long this shop's money waits, in days, counted from the SALE: the figure the sentence
+        // about release names, from the helper the ledger plans with.
+        releaseDelayDays: release.days,
+        // Which rung decided it, so the screen can say "new sellers wait" or "your record earns the
+        // shorter wait" rather than printing a number with no reason beside it.
+        releaseRung: release.rung,
+        // The clock starts at the sale, not at the delivery. Sent rather than assumed, because the
+        // sentence is the only place a seller learns it.
+        releaseCountsFrom: "sale" as const,
+        // The floor under that clock: nothing releases before the delivery plus this many days, and
+        // an admin can move it, so the screen names the number in force rather than a constant.
+        releaseBufferDays: release.thresholds.releaseBufferDays,
+        // What is still missing before the fast rung, in the seller's words, computed where the rung
+        // was decided: a screen prints what the server measured rather than re-deriving thresholds
+        // from numbers it would have to be told separately.
+        releaseShortfall: release.shortfall,
         // Minor units, the unit the ledger and the provider both use. The screen
         // formats; it does not divide by a hundred and round on its own.
         //

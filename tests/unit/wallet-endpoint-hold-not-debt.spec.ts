@@ -16,8 +16,19 @@ jest.mock("@packages/libs/prisma", () => ({
     withdrawal_requests: { findMany: jest.fn(), aggregateRaw: jest.fn(async () => []) },
   },
 }));
+// The release terms, doubled here rather than reached for real: this file is about the balance and
+// the switch, and the ladder reads the same site_config row the switch does.
+jest.mock("@packages/libs/seller-trust", () => ({
+  __esModule: true,
+  releaseTermsForShop: jest.fn(async () => ({
+    days: 14,
+    rung: "new",
+    facts: null,
+    thresholds: { minDeliveredOrders: 20, maxCaseRateBps: 300, minAccountAgeDays: 90, releaseBufferDays: 3 },
+    shortfall: [],
+  })),
+}));
 jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
-  releaseDelayDaysForShop: jest.fn(async () => 7),
   __esModule: true,
   readShopLedger: jest.fn(),
   heldMinorForShop: jest.fn(),

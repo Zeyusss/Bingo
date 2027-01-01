@@ -34,7 +34,13 @@ export type AdminAuditAction =
   | "settings.withdrawal_minimum"
   // Whether sellers can ask for their money at all. It used to be an environment variable, which left
   // no record of who closed the door; the row is the answer to "who did this and when".
-  | "settings.withdrawals_open";
+  | "settings.withdrawals_open"
+  // The four numbers the trust ladder is decided on. The waits are constants; these decide who earns
+  // the fast one, so the row records which of them moved and both sets of values.
+  | "settings.trust_ladder"
+  // One seller's own release hold. It is a wait rather than a switch, and it still needs a name on it:
+  // it changes when that shop's money can leave.
+  | "seller.release_delay";
 
 export type AdminAuditTarget = {
   type: "user" | "seller" | "admin" | "verification" | "review" | "chat" | "settings";

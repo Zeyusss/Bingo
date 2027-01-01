@@ -77,6 +77,10 @@ const seedOrder = async (id: string, doc: Record<string, unknown>) => {
         paymentIntentId: "pi_hand_1",
         refundStatus: "manual",
         refundAttempts: 0,
+        // The sale. The ledger dates a release from it, so an order with no sale date cannot be
+        // dated at all - and the writer's own read refuses a null `createdAt` rather than guessing
+        // one. Every real order carries it; these raw inserts have to as well.
+        createdAt: { $date: "2026-11-18T10:00:00Z" },
         ...doc,
       },
     ],

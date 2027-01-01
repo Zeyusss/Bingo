@@ -27,7 +27,15 @@ import { MISSING_AMOUNT, formatEgp } from "@packages/utils/currency";
 export type WalletReading =
   | { state: "reading" }
   | { state: "unreadable" }
-  | { state: "read"; availableMinor: number; releaseDelayDays?: number };
+  | {
+      state: "read";
+      availableMinor: number;
+      /** The wait this shop's money carries, in days, counted from the SALE. */
+      releaseDelayDays?: number;
+      /** The floor under it: how long after the delivery the money waits at the earliest. */
+      releaseBufferDays?: number;
+    };
+
 
 /**
  * The shop's hold, as a rule about the shop's setting rather than about the figure above it.
@@ -69,12 +77,54 @@ const refundsAndLosses = (stats: { refundsTotal?: number; lossesTotal?: number }
 const figureOrMissing = (value: unknown): string =>
   typeof value === "number" && Number.isFinite(value) ? formatEgp(value) : MISSING_AMOUNT;
 
-const releaseRuleOf = (days: number): string =>
-  days === 0
-    ? "Money is released as soon as an order is delivered."
-    : days === 1
-      ? "Money is released a day after delivery."
-      : `Money is released ${days} days after delivery.`;
+const releaseRuleOf = (reading: {
+  releaseDelayDays?: number;
+  releaseBufferDays?: number;
+}): string | null => {
+  const days = reading.releaseDelayDays;
+  // A reading that arrived without a term says the balance and no term at all, rather than falling
+  // back to a default this shop may not be on.
+  if (typeof days !== "number" || !Number.isFinite(days)) return null;
+  // The clock starts at the SALE, so the wait is said against the sale. A zero-day term is "no wait
+  // after the sale" rather than "as soon as it is paid", because the delivery floor below still
+  // applies and a seller on a zero-day override would otherwise be promised money for a parcel that
+  // has not arrived.
+  const wait =
+    days === 0
+      ? "with no wait after the sale"
+      : days === 1
+        ? "a day after the sale"
+        : `${days} days after the sale`;
+  // The floor the delivery puts under the sale clock. Named with its own number rather than a
+  // constant, because an admin can move it and a card that printed 3 regardless would describe a
+  // rule the ledger is not following.
+  const buffer = reading.releaseBufferDays;
+  const floor =
+    typeof buffer === "number" && Number.isFinite(buffer)
+      ? buffer === 0
+        ? ", and never before the order is delivered."
+        : buffer === 1
+          ? ", and never before a day after delivery."
+          : `, and never before ${buffer} days after delivery.`
+      : ".";
+  return `Money is released ${wait}${floor}`;
+};
+
+/**
+ * What the wallet card says, from the reading alone.
+ *
+ * Three states, said three ways: a figure with the shop's term, a read still in flight, and a read
+ * that failed. The term is appended only when the payload carried one, and it is the term the ledger
+ * plans with rather than a default printed over this shop's.
+ */
+const walletDescriptionOf = (wallet: WalletReading): string => {
+  if (wallet.state === "reading") return "Reading your wallet's balance.";
+  if (wallet.state === "unreadable") {
+    return "Your wallet could not be read just now, so there is no balance to show. Your earnings above count paid orders and are not this balance.";
+  }
+  const rule = releaseRuleOf(wallet);
+  return `Your wallet's balance, available now.${rule ? ` ${rule}` : ""} Your earnings above count paid orders that may not be released yet.`;
+};
 
 export const MetricsOverview: React.FC<{ wallet: WalletReading }> = ({ wallet }) => {
   const { data: stats, isLoading, error, refetch } = useSystemStats();
@@ -230,12 +280,7 @@ export const MetricsOverview: React.FC<{ wallet: WalletReading }> = ({ wallet })
       id: METRIC_IDS.wallet,
       title: METRIC_TITLES.wallet,
       value: wallet.state === "read" ? formatEgp(wallet.availableMinor / 100) : MISSING_AMOUNT,
-      description:
-        wallet.state === "read"
-          ? `Your wallet's balance, available now.${wallet.releaseDelayDays === undefined ? "" : ` ${releaseRuleOf(wallet.releaseDelayDays)}`} Your earnings above count paid orders that may not be released yet.`
-          : wallet.state === "reading"
-            ? "Reading your wallet's balance."
-            : "Your wallet could not be read just now, so there is no balance to show. Your earnings above count paid orders and are not this balance.",
+      description: walletDescriptionOf(wallet),
       icon: <Wallet className="h-5 w-5" />,
     },
     {

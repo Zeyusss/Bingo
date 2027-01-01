@@ -282,6 +282,21 @@ model site_config {
   // writer that put 1 in it - is not a decision this platform can read, and reads as closed with the
   // value named on the admin screen (packages/utils/withdrawals-switch.ts).
   withdrawalsOpen Boolean?
+  // The trust ladder: how long a seller's money waits, and what earns the shorter wait.
+  //
+  // The clock starts at the SALE and nothing releases before the order is delivered - the later of
+  // (sale + the rung's wait) and (delivery + the buffer). The waits themselves are constants
+  // (packages/utils/trust-ladder.ts): fourteen days for a seller who has not earned the fast rung,
+  // two for one who has. These four are the numbers an admin can move, because they decide who is on
+  // the fast rung and a threshold that turns out to be wrong has to be fixable without a deploy.
+  //
+  // Null on any of them means nobody has set it and the starting value in that module is in force.
+  // A value outside its band is not a decision either: it answers the starting value and the admin
+  // screen names the number it could not use.
+  trustEstablishedMinDeliveredOrders Int?
+  trustEstablishedMaxCaseRateBps     Int?
+  trustEstablishedMinAccountAgeDays  Int?
+  trustReleaseBufferDays             Int?
 }
 
 // Where a sweep that has to read "everything since last time" keeps its place.

@@ -207,6 +207,8 @@ type OrderFixture = {
   platformFeeMinor?: number;
   fundsHeldBy?: string | null;
   deliveryStatus?: string;
+  /** When the order was placed: where the release clock starts. Defaults below, before the delivery. */
+  createdAt?: string;
   deliveredAt?: string | null;
   deliveryConfirmedAt?: string | null;
   cashRemittedAt?: string | null;
@@ -233,7 +235,11 @@ const makeOrder = async (fixture: OrderFixture = {}) => {
     platformFeeMinor: fixture.platformFeeMinor ?? 5000,
     deliveryStatus: fixture.deliveryStatus ?? "Delivered",
     isDeleted: fixture.isDeleted ?? false,
-    createdAt: { $date: now.toISOString() },
+    // The SALE, not the insert. The release clock starts here, so a fixture that dated it `now`
+    // would be an order sold today and delivered in November - and under the sale clock every
+    // credit in this file would sit fourteen days in the future and never mature, which would make
+    // the whole file a set of cases about pending money that happened to pass.
+    createdAt: { $date: fixture.createdAt ?? "2026-11-18T10:00:00Z" },
     updatedAt: { $date: now.toISOString() },
   };
   if (fixture.fundsHeldBy === null) {
@@ -365,6 +371,9 @@ describe("writing an order's earning", () => {
     // 500.00 taken, 50.00 platform fee, so the seller is owed 450.00.
     expect(rows[0].amountMinor).toBe(45000);
     expect(rows[0].shopId).toBe(shopId);
+    // The fixture's sale (2026-11-18) plus the new rung's fourteen days. The delivery floor -
+    // 2026-11-25 plus the three-day buffer, 2026-11-28 - is earlier, so the sale clock is what dates
+    // this credit, which is the whole point of counting from the sale rather than the delivery.
     expect(new Date(rows[0].availableAt).toISOString()).toBe("2026-12-02T10:00:00.000Z");
   });
 
@@ -397,7 +406,10 @@ describe("writing an order's earning", () => {
     // money without asking Stripe. Counting it as the seller's would pay out money
     // the platform holds; counting it as already paid would tell the seller they
     // have money they may not. It is excluded from both and named.
-    const orderId = await makeOrder({ fundsHeldBy: null });
+    // Sold now, because the gap report is bounded by the ledger's own start: an order placed before
+    // the shop's first ledger row is out of scope by definition, and this case is about the order
+    // that falls inside it.
+    const orderId = await makeOrder({ fundsHeldBy: null, createdAt: new Date().toISOString() });
     await syncSellerLedgerForOrder(orderId);
     expect(await rowsFor(orderId)).toHaveLength(0);
     // Not added to the paid-directly figure, which another order on this shop
@@ -417,11 +429,14 @@ describe("writing an order's earning", () => {
   });
 
   it("uses the seller's own release delay", async () => {
-    const other = await makeShop(14);
-    const orderId = await makeOrder({ shopId: other.shopId });
+    // Five days, which is neither rung's number, so the date can only come from the override: the
+    // sale plus five is 2026-11-30 and the delivery floor - the 25th plus the three-day buffer -
+    // is the 28th, so the override is what dates the credit.
+    const other = await makeShop(5);
+    const orderId = await makeOrder({ shopId: other.shopId, createdAt: "2026-11-25T10:00:00Z" });
     await syncSellerLedgerForOrder(orderId);
     const rows = await rowsFor(orderId);
-    expect(new Date(rows[0].availableAt).toISOString()).toBe("2026-12-09T10:00:00.000Z");
+    expect(new Date(rows[0].availableAt).toISOString()).toBe("2026-11-30T10:00:00.000Z");
   });
 });
 
@@ -509,8 +524,10 @@ describe("the balance the seller reads", () => {
       heldMinor: await heldMinorForShop(fresh.shopId),
       pendingRequestMinor: 0, refundReservedMinor: 0 /* stated zero: this fixture has no reserved refund */ });
 
-    // The 2026-11-25 delivery released on 2026-12-02, so it is available; the
-    // 2026-12-20 one releases on the 27th and is not.
+    // The 2026-11-25 delivery released on 2026-12-02 - the sale clock's date, fourteen days from
+    // the 2026-11-18 sale - so it is available. The 2026-12-20 one releases on the 23rd, its
+    // delivery plus the three-day buffer, because the sale clock ran out long before that, and it
+    // is not available.
     expect(balance.availableMinor).toBe(45000);
     expect(balance.pendingReleaseMinor).toBe(45000);
     expect(balance.grossEarnedMinor).toBe(90000);
@@ -603,14 +620,14 @@ describe("re-deriving the ledger from the orders", () => {
 
     // Worked out by hand, not by calling the module that wrote them:
     //   A 500.00 taken, 50.00 fee              -> 45000, released 12-08
-    //   B 300.00 taken, 30.00 fee              -> 27000, released 12-12
+    //   B 300.00 taken, 30.00 fee              -> 27000, released 12-09
     //   C destination charge                   -> nothing
     //   D cash 200.00, not remitted            -> nothing
     //   E cash 150.00, remitted 12-06          -> 15000, available 12-06
     //   F 400.00 taken, 100.00 refunded        -> 36000 credit, 9000 reversal
     //   G card, fee never recorded             -> nothing
     const a = await makeOrder({ shopId: fresh.shopId, total: 500, platformFeeMinor: 5000, deliveredAt: "2026-11-25T10:00:00Z" });
-    const b = await makeOrder({ shopId: fresh.shopId, total: 300, platformFeeMinor: 3000, deliveredAt: "2026-12-05T10:00:00Z" });
+    const b = await makeOrder({ shopId: fresh.shopId, total: 300, platformFeeMinor: 3000, deliveredAt: "2026-12-06T10:00:00Z" });
     const c = await makeOrder({ shopId: fresh.shopId, fundsHeldBy: null });
     const d = await makeOrder({
       shopId: fresh.shopId,
@@ -1194,8 +1211,16 @@ describe("the unattributed gap report", () => {
     // was never recorded.
     const earningOrder = await makeOrder({ shopId: fresh.shopId, deliveredAt: "2026-11-25T10:00:00Z" });
     await syncSellerLedgerForOrder(earningOrder);
+    // Sold after the ledger's first row, which is the report's own start - read from the clock after
+    // the sync rather than before it, so the boundary is crossed in the direction the case needs.
+    const soldAt = new Date().toISOString();
     for (let i = 0; i < 25; i += 1) {
-      await makeOrder({ shopId: fresh.shopId, fundsHeldBy: null, deliveredAt: "2026-11-25T10:00:00Z" });
+      await makeOrder({
+        shopId: fresh.shopId,
+        fundsHeldBy: null,
+        deliveredAt: "2026-11-25T10:00:00Z",
+        createdAt: soldAt,
+      });
     }
     const gap = await unattributedMinorForShop(fresh.shopId);
     expect(gap.count).toBe(25);
@@ -2226,6 +2251,104 @@ describe("a hold that is released", () => {
 
     await setOrder(orderId, { fundsFrozenAt: null });
     expect(await heldMinorForShop(fresh.shopId)).toBe(0);
+  });
+});
+
+describe("a case on money the ladder has not released yet", () => {
+  // The hold is a field on the order and the figure is computed when the wallet is read, so the
+  // protection does not depend on the credit's date: an immature credit is in neither the available
+  // balance nor the hold, and the moment it matures the same read that offers it also holds it.
+  // These are the three states a seller's money can be in on the day a case opens, pinned together
+  // because a gap between them is invisible until a seller tries to withdraw into it.
+  const DAY = 24 * 60 * 60 * 1000;
+  const daysAgo = (days: number) => new Date(Date.now() - days * DAY);
+
+  it("holds nothing and offers nothing while the credit is still inside its wait", async () => {
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      // Sold two days ago, delivered yesterday: the sale clock has twelve days left on the new
+      // rung and the delivery floor has two, so the credit is dated in the future either way.
+      createdAt: daysAgo(2).toISOString(),
+      deliveredAt: daysAgo(1).toISOString(),
+    });
+    await syncSellerLedgerForOrder(orderId);
+    await setOrder(orderId, { fundsFrozenAt: new Date(Date.now() - 3600_000), openCaseId: hexId() });
+
+    const rows = await rowsFor(orderId);
+    expect(rows).toHaveLength(1);
+    expect(new Date(rows[0].availableAt).getTime()).toBeGreaterThan(Date.now());
+
+    const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
+      now: new Date(),
+      heldMinor: await heldMinorForShop(fresh.shopId),
+      pendingRequestMinor: 0,
+      refundReservedMinor: 0,
+    });
+    // Nothing to withdraw, and nothing held: the money is not the seller's yet, so a hold would be
+    // holding money the wallet does not count.
+    expect(balance.availableMinor).toBe(0);
+    expect(balance.heldMinor).toBe(0);
+    expect(balance.pendingReleaseMinor).toBe(45000);
+  });
+
+  it("holds it the moment it matures under the freeze, with the freeze not re-applied", async () => {
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      createdAt: daysAgo(2).toISOString(),
+      deliveredAt: daysAgo(1).toISOString(),
+    });
+    await syncSellerLedgerForOrder(orderId);
+    await setOrder(orderId, { fundsFrozenAt: new Date(Date.now() - 3600_000), openCaseId: hexId() });
+    expect(await heldMinorForShop(fresh.shopId)).toBe(0);
+
+    // The clock passing, with nothing else happening: the row keeps the date the writer gave it,
+    // and only that date moves. A hold that needed the freeze to be written again would show 0 here
+    // and the money would be withdrawable from the instant the credit matured.
+    await prisma.ledger_entries.updateMany({ where: { orderId }, data: { availableAt: daysAgo(1) } });
+
+    const balance = walletBalanceOf(await readShopLedger(fresh.shopId), {
+      now: new Date(),
+      heldMinor: await heldMinorForShop(fresh.shopId),
+      pendingRequestMinor: 0,
+      refundReservedMinor: 0,
+    });
+    expect(balance.availableMinor).toBe(0);
+    expect(balance.heldMinor).toBe(45000);
+    expect(balance.pendingReleaseMinor).toBe(0);
+  });
+
+  it("takes money that had already matured out of what can be withdrawn, in the same read", async () => {
+    const fresh = await makeShop();
+    const orderId = await makeOrder({
+      shopId: fresh.shopId,
+      // Sold and delivered long enough ago that the credit has matured before the case opened.
+      createdAt: daysAgo(20).toISOString(),
+      deliveredAt: daysAgo(19).toISOString(),
+    });
+    await syncSellerLedgerForOrder(orderId);
+
+    const read = async () =>
+      walletBalanceOf(await readShopLedger(fresh.shopId), {
+        now: new Date(),
+        heldMinor: await heldMinorForShop(fresh.shopId),
+        pendingRequestMinor: 0,
+        refundReservedMinor: 0,
+      });
+
+    const before = await read();
+    expect(before.availableMinor).toBe(45000);
+    expect(before.heldMinor).toBe(0);
+
+    await setOrder(orderId, { fundsFrozenAt: new Date(Date.now() - 3600_000), openCaseId: hexId() });
+
+    const after = await read();
+    // The hold takes exactly what the withdrawal would have taken, in the read that would have
+    // offered it - so there is no instant between the freeze and the hold in which a seller can ask
+    // for money a case has frozen.
+    expect(after.availableMinor).toBe(0);
+    expect(after.heldMinor).toBe(45000);
   });
 });
 

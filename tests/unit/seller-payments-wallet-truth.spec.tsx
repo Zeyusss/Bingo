@@ -144,30 +144,30 @@ describe("the figure a seller can withdraw, beside the figure they earned", () =
     });
   });
 
-  it("names the shop's own release delay, not the platform default", async () => {
-    // The ledger holds a shop's money for sellers.releaseDelayDays when that is set, so a sentence
-    // naming 7 for a shop on 14 describes someone else's term on the page that answers "when can I
-    // withdraw this". This case fails on the hardcoded default.
-    serve({ earnings: 2700, availableMinor: 150000, releaseDelayDays: 14 });
+  it("names the shop's own wait, not a platform default", async () => {
+    // The ledger holds a shop's money for the wait the ladder decided (or the admin's own override),
+    // so a sentence naming 14 for a shop on 9 describes someone else's term on the page that answers
+    // "when can I withdraw this". This case fails on a hardcoded default.
+    serve({ earnings: 2700, availableMinor: 150000, releaseDelayDays: 9 });
 
     renderPage();
 
     await waitFor(() => {
       const text = document.body.textContent || "";
-      expect(text).toContain("releases it 14 days later");
-      expect(text).not.toContain("releases it 7 days later");
+      expect(text).toContain("releases it 9 days after the sale");
+      expect(text).not.toContain("releases it 14 days after the sale");
     });
   });
 
-  it("says a zero-day hold releases on delivery, rather than 0 days later", async () => {
+  it("says a zero-day wait as no wait, rather than as 0 days after the sale", async () => {
     serve({ earnings: 2700, availableMinor: 150000, releaseDelayDays: 0 });
 
     renderPage();
 
     await waitFor(() => {
       const text = document.body.textContent || "";
-      expect(text).toContain("credits an order on delivery and releases it straight away");
-      expect(text).not.toContain("0 days later");
+      expect(text).toContain("releases it with no wait after the sale");
+      expect(text).not.toContain("0 days after the sale");
     });
   });
 
@@ -178,14 +178,14 @@ describe("the figure a seller can withdraw, beside the figure they earned", () =
 
     await waitFor(() => {
       const text = document.body.textContent || "";
-      expect(text).toContain("releases it a day later");
-      expect(text).not.toContain("1 days later");
+      expect(text).toContain("releases it a day after the sale");
+      expect(text).not.toContain("1 days after the sale");
     });
   });
 
-  it("treats a null delay as no answer rather than as a zero-day hold", async () => {
+  it("treats a null delay as no answer rather than as a zero-day wait", async () => {
     // Number(null) is 0 and finite, so a guard built on Number() alone promises a shop on a longer
-    // hold that its money is released straight away. Null is a response with no answer in it.
+    // wait that its money is released with no wait at all. Null is a response with no answer in it.
     serve({ earnings: 2700, availableMinor: 150000, releaseDelayDays: null });
 
     renderPage();
@@ -194,17 +194,19 @@ describe("the figure a seller can withdraw, beside the figure they earned", () =
     await awaitPaymentsLoaded();
 
     const text = document.body.textContent || "";
-    expect(text).toContain("releases it 7 days later");
-    expect(text).not.toContain("straight away");
+    expect(text).toContain("releases it 14 days after the sale");
+    expect(text).not.toContain("no wait after the sale");
   });
 
-  it("keeps the platform default when the response carries no delay", async () => {
+  it("falls back to the new rung's wait when the response carries no delay at all", async () => {
     serve({ earnings: 2700, availableMinor: 150000 });
 
     renderPage();
     await awaitPaymentsLoaded();
 
-    expect(document.body.textContent || "").toContain("releases it 7 days later");
+    // The slow rung is the direction to be wrong in: a page with no answer must not promise the fast
+    // one, which is what the old seven-day default did.
+    expect(document.body.textContent || "").toContain("releases it 14 days after the sale");
   });
 
   it("lets the pill wrap at a phone width instead of clipping its own sentence", async () => {
@@ -238,7 +240,7 @@ describe("the figure a seller can withdraw, beside the figure they earned", () =
 
     await waitFor(() => {
       const text = document.body.textContent || "";
-      expect(text).toContain("releases it 7 days later");
+      expect(text).toContain("releases it 14 days after the sale");
       expect(text).toContain("the filters below do not change it");
     });
   });

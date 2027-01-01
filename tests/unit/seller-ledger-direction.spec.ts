@@ -135,6 +135,8 @@ const order = () => ({
   refundUnattributedAt: null,
   fundsHeldBy: "platform",
   deliveryStatus: "Delivered",
+  // The sale, where the release clock starts.
+  createdAt: new Date("2026-11-20T10:00:00Z"),
   deliveredAt: new Date("2026-11-25T10:00:00Z"),
   deliveryConfirmedAt: null,
   cashRemittedAt: null,

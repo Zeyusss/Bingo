@@ -47,6 +47,8 @@ const waivedOrder = (): Record<string, unknown> => ({
   refundUnattributedAt: null,
   fundsHeldBy: "platform",
   deliveryStatus: "Delivered",
+  // The sale: the release clock starts here, so a row without it has no release date at all.
+  createdAt: new Date("2026-11-20T10:00:00Z"),
   deliveredAt: new Date("2026-12-01T10:00:00Z"),
   deliveryConfirmedAt: null,
   cashRemittedAt: null,

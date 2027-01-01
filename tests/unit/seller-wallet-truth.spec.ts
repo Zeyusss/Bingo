@@ -163,6 +163,10 @@ const setOrder = (overrides: Record<string, unknown> = {}) => {
     refundStatus: null,
     fundsHeldBy: "platform",
     deliveryStatus: "Delivered",
+    // The sale and the delivery, both in the past: forty days ago sold and thirty days ago delivered,
+    // so the release date the ladder computes (the later of the sale clock and the delivery floor) is
+    // behind us and the money is available. A row with no sale date has no release date at all.
+    createdAt: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000),
     deliveredAt: new Date(Date.now() - 30 * 24 * 60 * 60 * 1000),
     ...overrides,
   });

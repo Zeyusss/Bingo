@@ -303,7 +303,6 @@
     "tests/unit/absent-field-read-is-one-read.spec.ts"
   ],
   "apps/order-service/src/utils/seller-ledger-write.ts": [
-    "tests/unit/seller-ledger-arm-precondition.spec.ts",
     "tests/unit/seller-ledger-direction.spec.ts"
   ],
   "apps/product-service/src/controllers/abandoned-cart.ts": [
@@ -549,7 +548,8 @@
   ],
   "packages/utils/seller-ledger.ts": [
     "tests/unit/order-total-minor-agrees-on-absence.spec.ts",
-    "tests/unit/refund-status-list-wiring.spec.ts"
+    "tests/unit/refund-status-list-wiring.spec.ts",
+    "tests/unit/seller-ledger-arm-precondition.spec.ts"
   ],
   "packages/utils/unsubscribe-token.ts": [
     "tests/unit/route-guards.spec.ts"

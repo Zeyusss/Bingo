@@ -130,6 +130,9 @@ const SELLER_ADMIN_DETAIL = {
   verificationSubmittedAt: true,
   verificationReviewedAt: true,
   verificationNotes: true,
+  // The per-seller release hold, so the detail panel reads the value it can change instead of
+  // fetching it from a second endpoint.
+  releaseDelayDays: true,
   shop: { select: { ...SHOP_DETAIL_VIEW } },
 } as const;
 

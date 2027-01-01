@@ -94,7 +94,6 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   readShopLedger: jest.fn(async () => []),
   heldMinorForShop: jest.fn(async () => 0),
   reservedRefundHoldMinorForShop: jest.fn(async () => 0),
-  releaseDelayDaysForShop: jest.fn(async () => 7),
   ORDER_LEDGER_SELECT: {},
 }));
 

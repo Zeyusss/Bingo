@@ -13,7 +13,7 @@ import { chargebackLossRecorded } from "@packages/utils/reconciliation-chargebac
 import { MARKETPLACE_TIME_ZONE, dayBoundsIn } from "@packages/utils/day-window";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { sellerPaymentWordOf } from "@packages/utils/refund-status";
-import { releaseDelayDaysForShop } from "../../utils/seller-ledger-write";
+import { releaseTermsForShop } from "@packages/libs/seller-trust";
 import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 
 // The seller's payments page: the orders the platform has collected money for,
@@ -320,12 +320,10 @@ export const getSellerPayments = async (
     // disagree about which rows were in scope.
     const earnings = earningsTotalsOf(matching);
 
-    // This shop's release delay, read through the helper the ledger itself uses, so the sentence
-    // the page prints about when money becomes withdrawable names this shop's term and not the
-    // platform default. A shop can be given a longer hold without a deploy
-    // (sellers.releaseDelayDays) and the ledger honours it; a page printing 7 regardless would
-    // describe someone else's term on the screen that answers "when can I withdraw this".
-    const releaseDelayDays = await releaseDelayDaysForShop(shop.id);
+    // This shop's release terms, read through the helper the ledger itself uses, so the sentence the
+    // page prints about when money becomes withdrawable names this shop's term and not a platform
+    // default - and names the rung it is on, since the wait now depends on the shop's record.
+    const release = await releaseTermsForShop(shop.id);
 
     const total = matching.length;
     const totalPages = Math.ceil(total / limit);
@@ -415,8 +413,14 @@ export const getSellerPayments = async (
         lossesDeductedTotal: round2(earnings.deductedLossMinor / 100),
         lossesExceedingEarningTotal: round2(earnings.excessLossMinor / 100),
         totalPayments: total,
-        // The shop's own release delay, so the page names the term that applies to it.
-        releaseDelayDays,
+        // The shop's own wait, counted from the sale, and the rung that decided it.
+        releaseDelayDays: release.days,
+        releaseRung: release.rung,
+        releaseCountsFrom: "sale" as const,
+        // The delivery floor under the sale clock, from the same read the ledger plans with.
+        releaseBufferDays: release.thresholds.releaseBufferDays,
+        // The same sentences the wallet sends: one place decides what a seller is short of.
+        releaseShortfall: release.shortfall,
         // How many of the rows above are left out of the fee and earning totals
         // because their fee was never recorded. The page prints it beside the
         // figures so a partial total cannot be read as a whole one.

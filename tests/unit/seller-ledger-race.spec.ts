@@ -166,6 +166,9 @@ const order = (refundedMinor: number | null, refundStatus: string | null) => ({
   refundUnattributedAt: null,
   fundsHeldBy: "platform",
   deliveryStatus: "Delivered",
+  // The sale, where the release clock starts. Two days before the delivery, so the sale clock runs out
+  // long before the delivery floor and the floor is what dates the earning in this fixture.
+  createdAt: new Date("2026-11-20T10:00:00Z"),
   deliveredAt: new Date("2026-11-25T10:00:00Z"),
   deliveryConfirmedAt: null,
   cashRemittedAt: null,

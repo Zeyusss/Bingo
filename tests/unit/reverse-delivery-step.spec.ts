@@ -149,7 +149,14 @@ if (set?.orderId !== undefined && typeof set.orderId?.$oid !== "string") {
         return { count: before - ledger.length };
       }),
     },
-    shops: { findUnique: jest.fn(async () => ({ id: "shop-1", releaseDelayDays: 3 })) },
+    // The real shape the release read asks for: the shop's seller row, holding the per-seller
+    // override (none here, so the trust ladder decides) and the account age it is judged on.
+    shops: {
+      findUnique: jest.fn(async () => ({
+        id: "shop-1",
+        sellers: { releaseDelayDays: null, createdAt: new Date("2026-09-01T09:00:00Z") },
+      })),
+    },
     notifications: { create: jest.fn(async () => ({})) },
     // The shop's guard row the reversal bumps. The real one upserts and answers the row it
     // wrote; this answers the same shape, and the case below asserts the call was made from
@@ -248,6 +255,10 @@ beforeEach(() => {
     total: 200,
     platformFeeMinor: 2000,
     refundedMinor: 0,
+    // The sale, which the release clock starts at. Nineteen days before the clock this suite sets,
+    // so the rung's wait has already run out by the delivery and the delivery floor is the arm that
+    // decides the date - which is what this file is about.
+    createdAt: new Date("2026-12-01T09:00:00Z"),
     stateVersion: 1,
   };
   ledger = [];
@@ -340,8 +351,9 @@ describe("reversing a delivery step", () => {
     const secondRelease = releaseAtOf(row as any);
     expect(secondRelease).toBeInstanceOf(Date);
     expect(secondRelease!.getTime()).not.toBe(firstRelease!.getTime());
-    // The default hold, counted from the second delivery and not from the first.
-    expect(secondRelease!.getTime() - secondDelivery.getTime()).toBe(7 * DAY_MS);
+    // The delivery floor, counted from the second delivery and not from the first: the sale clock
+    // ran out days ago, so the three days after the parcel arrived are what decide the date.
+    expect(secondRelease!.getTime() - secondDelivery.getTime()).toBe(3 * DAY_MS);
     jest.useRealTimers();
   });
 

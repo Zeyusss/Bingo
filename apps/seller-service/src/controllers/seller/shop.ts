@@ -11,6 +11,7 @@ import { withProductNotDeleted } from "@packages/libs/mongo/unset";
 import { verifiedSellerWhere } from "../../utils/shop-filters";
 import { PUBLIC_REVIEW_WHERE } from "@packages/libs/reviews/moderation";
 import { pathParam } from "@packages/middleware/params";
+import { storefrontTrustForShop } from "@packages/libs/seller-trust";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 
 const logger = createLogger("seller-service");
@@ -375,12 +376,19 @@ export const getSellerInfo = async (
       ),
     };
 
+    // What the storefront may say about this shop's record, decided by the same reader the ledger
+    // pays on. The floor, the window and the basis points are all in the payload so the line has
+    // nothing to recompute: a page that derived its own rate would print a number the money does not
+    // follow, and one that decided its own floor would publish a percentage over two orders.
+    const trust = await storefrontTrustForShop(shop.id);
+
     res.status(200).json({
       success: true,
       shop: shopWithDefaults,
       followersCount,
       productsCount,
       eventsCount,
+      trust,
     });
   } catch (error) {
     return next(error);

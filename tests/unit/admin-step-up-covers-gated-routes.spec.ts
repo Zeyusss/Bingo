@@ -26,6 +26,14 @@ const SERVER_ONLY: Record<string, string> = {
   "/admin-cancel-order/:orderId": "no control on a screen",
   "/admin-cash-remitted/:orderId": "no control on a screen",
   "/add-new-admin": "no control on a screen; the users screen mints an admin by promoting a seller",
+  // The four below are routes this ladder and the cuts that follow it expose before their screens:
+  // each one's screen is a cut of its own, named in that cut's body. Until it lands the route is
+  // written from an operator's tool, and an entry here says so rather than leaving the guard to
+  // rediscover it as a missing button on a screen that was never built.
+  "/trust-ladder": "no control yet; the admin card for the four ladder settings is a separate cut",
+  "/sellers/:sellerId/release-delay": "no control yet; the same admin card, which is a separate cut",
+  "/payout-destinations/:methodId/release": "no control yet; the release screen is a separate cut",
+  "/cash-on-delivery": "no control yet; the platform switch is written through the route until its admin card lands",
 };
 
 /** Routes the case panel reaches through one dynamic path (`cases/${id}/${action}`). */

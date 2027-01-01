@@ -18,7 +18,7 @@ import { formatDay } from "@packages/utils/date";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 import { refundedReading, refundOwedReading } from "@packages/utils/order-status";
-import { DEFAULT_RELEASE_DELAY_DAYS } from "@packages/utils/seller-ledger";
+import { DEFAULT_RELEASE_WAIT_DAYS } from "@packages/utils/seller-ledger";
 import { SELLER_WALLET_QUERY_KEY, fetchSellerWallet } from "apps/seller-ui/src/shared/utils/seller-wallet";
 
 const PAYMENT_SORT_OPTIONS = [
@@ -107,15 +107,30 @@ const SellerPayments = () => {
   // is released straight away. The wallet figure fifteen lines down is guarded the same way.
   const sentDelay = data?.summary?.releaseDelayDays;
   const releaseDelayDays =
-    typeof sentDelay === "number" && Number.isFinite(sentDelay) ? sentDelay : DEFAULT_RELEASE_DELAY_DAYS;
-  // The hold, said once and in the seller's words: a zero-day shop is paid straight away, a one-day
-  // shop a day later, and nobody reads "1 days" or hears "delivered" twice in one clause.
+    typeof sentDelay === "number" && Number.isFinite(sentDelay) ? sentDelay : DEFAULT_RELEASE_WAIT_DAYS;
+  // The wait is counted from the SALE, and the delivery puts a floor under it: an order released on
+  // the sale clock alone could pay a seller for a parcel that never arrived. The clause says both,
+  // so "released 2 days later" cannot be read as two days after this list row's delivery.
   const releaseClause =
     releaseDelayDays === 0
-      ? "straight away"
+      ? "with no wait after the sale, and never before the delivery plus its buffer"
       : releaseDelayDays === 1
-        ? "a day later"
-        : `${releaseDelayDays} days later`;
+        ? "a day after the sale, and never before the delivery plus its buffer"
+        : `${releaseDelayDays} days after the sale, and never before the delivery plus its buffer`;
+  // The floor's own number, when the response carries it: "its buffer" is the fallback for a
+  // response that names no figure, which is a statement about the read rather than about the shop.
+  const sentBuffer = data?.summary?.releaseBufferDays;
+  const releaseFloor =
+    typeof sentBuffer === "number" && Number.isFinite(sentBuffer)
+      ? releaseClause.replace(
+          "the delivery plus its buffer",
+          sentBuffer === 0
+            ? "the delivery"
+            : sentBuffer === 1
+              ? "a day after delivery"
+              : `${sentBuffer} days after delivery`,
+        )
+      : releaseClause;
   // Every figure on this page is read, never defaulted. `data?.summary || { ...zeros }` was the
   // defect this cut fixes: an order-service read that failed rendered as a shop that had earned
   // nothing - "Your earnings: 0.00 EGP", "Revenue before fees: 0.00 EGP", "Platform fees: 0.00 EGP",
@@ -572,7 +587,7 @@ const SellerPayments = () => {
             different populations and different moments, so the page says which is which rather
             than leaving a seller to subtract one from the other and call the gap a mistake. */}
         <p className="text-sm text-gray-500 mt-1 font-[Work Sans]">
-          Available to withdraw is your wallet&apos;s figure across all your orders, and the filters below do not change it. Your earnings here count every paid order the filter matches: the wallet credits an order on delivery and releases it {releaseClause}, so a payment can appear in this list before any of it is withdrawable. Your withdrawals page shows what is still to be released, what a case is holding, and what you have already asked for.
+          Available to withdraw is your wallet&apos;s figure across all your orders, and the filters below do not change it. Your earnings here count every paid order the filter matches: the wallet credits an order on delivery and releases it {releaseFloor}, so a payment can appear in this list before any of it is withdrawable. Your withdrawals page shows what is still to be released, what a case is holding, and what you have already asked for.
         </p>
       </div>
 

@@ -86,6 +86,10 @@ const order = (over: Record<string, any> = {}) => ({
   refundUnattributedAt: null,
   fundsHeldBy: "platform",
   deliveryStatus: "Delivered",
+  // The SALE, where the release clock starts: a week before the delivery, so the sale clock runs out
+  // on 2026-12-09 and the delivery floor is the earlier of the two. Without it the order cannot be
+  // dated, so it earns nothing - and a case about taking an earning once has no earning to take.
+  createdAt: new Date("2026-11-25T10:00:00Z"),
   deliveredAt: new Date("2026-12-02T10:00:00Z"),
   deliveryConfirmedAt: null,
   cashRemittedAt: null,

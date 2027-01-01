@@ -153,8 +153,8 @@ it("prints the shop's own hold from the wallet payload", async () => {
   await waitFor(() => {
     const text = balanceCard(document.body.textContent || "");
     expect(text).toContain("1,500.00 EGP");
-    expect(text).toContain("Money is released 3 days after delivery.");
-    expect(text).not.toContain("Money is released 7 days after delivery.");
+    expect(text).toContain("Money is released 3 days after the sale.");
+    expect(text).not.toContain("Money is released 7 days after the sale.");
   });
 });
 
@@ -166,7 +166,7 @@ it("prints a zero-day hold as a release on delivery", async () => {
 
   await waitFor(() => {
     const text = balanceCard(document.body.textContent || "");
-    expect(text).toContain("Money is released as soon as an order is delivered.");
+    expect(text).toContain("Money is released with no wait after the sale.");
     expect(text).not.toContain("0 days");
   });
 });
@@ -179,7 +179,7 @@ it("prints a one-day hold as a day", async () => {
 
   await waitFor(() => {
     const text = balanceCard(document.body.textContent || "");
-    expect(text).toContain("Money is released a day after delivery.");
+    expect(text).toContain("Money is released a day after the sale.");
     expect(text).not.toContain("1 days");
   });
 });
@@ -213,8 +213,8 @@ it("prints a hold of 14 days, which no hardcoded default would", async () => {
   await waitFor(() => {
     const text = balanceCard(document.body.textContent || "");
     expect(text).toContain("1,500.00 EGP");
-    expect(text).toContain("Money is released 14 days after delivery.");
-    expect(text).not.toContain("Money is released 7 days after delivery.");
+    expect(text).toContain("Money is released 14 days after the sale.");
+    expect(text).not.toContain("Money is released 7 days after the sale.");
   });
 });
 

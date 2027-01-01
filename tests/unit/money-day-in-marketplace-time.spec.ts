@@ -25,6 +25,7 @@ const order = (overrides: Partial<OrderForLedger> = {}): OrderForLedger => ({
   refundSettledMinor: null,
   fundsHeldBy: "platform",
   deliveryStatus: "Delivered",
+  createdAt: new Date("2026-11-20T10:00:00Z"),
   deliveredAt: new Date("2026-12-01T10:00:00Z"),
   deliveryConfirmedAt: null,
   cashRemittedAt: null,
@@ -41,7 +42,9 @@ it("formats that timestamp as the day it was recorded locally, not the UTC day",
 it("names the local day in the ledger memo, so the seller reconciles against the day they saw", () => {
   const entry = earningEntryFor(
     order({ deliveryConfirmedAt: JUST_AFTER_LOCAL_MIDNIGHT }),
-    { releaseDelayDays: 0 },
+    // No wait and no buffer, so the confirmation is the date the memo names - which is the point of
+    // this case: the local day of the timestamp, not the UTC day.
+    { waitDays: 0, bufferDays: 0 },
   );
   expect(entry).not.toBeNull();
   expect(String(entry!.memo)).toContain("released 10 Dec 2026");

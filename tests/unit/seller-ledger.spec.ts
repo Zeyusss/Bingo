@@ -12,7 +12,7 @@
  * 450.00, which is 45000 piastres.
  */
 import {
-  DEFAULT_RELEASE_DELAY_DAYS,
+  DEFAULT_RELEASE_WAIT_DAYS,
   SELLER_ENTRY,
   chargebackEntryFor,
   earningEntryFor,
@@ -40,6 +40,10 @@ const order = (overrides: Partial<OrderForLedger> = {}): OrderForLedger => ({
   refundSettledMinor: null,
   fundsHeldBy: "platform",
   deliveryStatus: "Delivered",
+  // The sale, which is where the trust ladder's clock starts. Deliberately earlier than the
+  // delivery so the delivery floor is the arm that decides the date in the default fixture, and the
+  // cases below move it forward when they mean the sale clock to win.
+  createdAt: new Date("2026-11-01T10:00:00Z"),
   deliveredAt: new Date("2026-12-01T10:00:00Z"),
   deliveryConfirmedAt: null,
   cashRemittedAt: null,
@@ -47,32 +51,58 @@ const order = (overrides: Partial<OrderForLedger> = {}): OrderForLedger => ({
 });
 
 describe("what an order earns its seller", () => {
-  it("credits the order's earning, dated by the seller's release delay", () => {
+  it("dates the earning at the later of the sale clock and the delivery floor", () => {
     const entry = earningEntryFor(order());
     expect(entry).not.toBeNull();
     expect(entry!.entryType).toBe(SELLER_ENTRY.earning);
     expect(entry!.direction).toBe("credit");
     // 500.00 taken, 50.00 fee kept by the platform.
     expect(entry!.amountMinor).toBe(45000);
-    expect(entry!.availableAt).toEqual(
-      new Date(new Date("2026-12-01T10:00:00Z").getTime() + DEFAULT_RELEASE_DELAY_DAYS * DAY),
-    );
+    // Sold 1 Nov, delivered 1 Dec. The new rung's fourteen days from the sale ran out on 15 Nov,
+    // so the delivery floor decides: three days after the parcel arrived.
+    expect(entry!.availableAt).toEqual(new Date("2026-12-04T10:00:00Z"));
     expect(entry!.idempotencyKey).toBe(earningKeyOf(order().id));
   });
 
-  it("uses the seller's own release delay when there is one", () => {
-    const entry = earningEntryFor(order(), { releaseDelayDays: 14 });
-    expect(entry!.availableAt).toEqual(
-      new Date(new Date("2026-12-01T10:00:00Z").getTime() + 14 * DAY),
+  it("waits out the sale clock when it lands after the delivery floor", () => {
+    // Sold 25 Nov and delivered the next day: the floor is 29 Nov, and the fourteen days from the
+    // sale are 9 Dec. The later one wins, so the shop cannot be paid for a parcel that arrived
+    // yesterday just because the delivery floor is short.
+    const entry = earningEntryFor(
+      order({ createdAt: new Date("2026-11-25T10:00:00Z"), deliveredAt: new Date("2026-11-26T10:00:00Z") }),
     );
+    expect(entry!.availableAt).toEqual(new Date("2026-12-09T10:00:00Z"));
   });
 
-  it("starts the clock at the buyer's confirmation when there is one", () => {
+  it("uses the wait it is given, so a shop on the fast rung is paid sooner", () => {
+    const entry = earningEntryFor(order(), { waitDays: 2, bufferDays: 3 });
+    // Two days from the sale is 3 Nov; three days after the 1 Dec delivery is 4 Dec, so the floor
+    // still decides - the fast rung cannot pay before the buyer has the parcel.
+    expect(entry!.availableAt).toEqual(new Date("2026-12-04T10:00:00Z"));
+
+    // Move the sale close enough to the delivery and the fast rung's two days decide.
+    const fast = earningEntryFor(
+      order({ createdAt: new Date("2026-11-30T10:00:00Z") }),
+      { waitDays: 2, bufferDays: 3 },
+    );
+    expect(fast!.availableAt).toEqual(new Date("2026-12-04T10:00:00Z"));
+    // And when the sale clock is the later one, it is the one that answers: sold 2 Dec with a
+    // one-day wait is 3 Dec, a day after the 2 Dec delivery floor.
+    expect(
+      earningEntryFor(order({ createdAt: new Date("2026-12-02T10:00:00Z") }), {
+        waitDays: 1,
+        bufferDays: 1,
+      })!.availableAt,
+    ).toEqual(new Date("2026-12-03T10:00:00Z"));
+  });
+
+  it("starts the delivery floor at the buyer's confirmation when there is one", () => {
     const entry = earningEntryFor(
       order({ deliveryConfirmedAt: new Date("2026-12-03T10:00:00Z") }),
-      { releaseDelayDays: 7 },
+      { waitDays: 2, bufferDays: 3 },
     );
-    expect(entry!.availableAt).toEqual(new Date("2026-12-10T10:00:00Z"));
+    // The confirmation is the buyer agreeing the parcel arrived, so the floor runs from it: 6 Dec.
+    expect(entry!.availableAt).toEqual(new Date("2026-12-06T10:00:00Z"));
   });
 
   it("earns nothing for an order whose money Stripe paid to the seller directly", () => {
@@ -313,14 +343,28 @@ describe("what the bank takes", () => {
 });
 
 describe("releaseAtOf", () => {
-  it("is the delivery plus the delay, and nothing else", () => {
-    expect(releaseAtOf(order(), 3)).toEqual(new Date("2026-12-04T10:00:00Z"));
+  it("is the later of the sale plus the wait and the delivery plus the buffer", () => {
+    expect(releaseAtOf(order(), { waitDays: 3, bufferDays: 3 })).toEqual(
+      new Date("2026-12-04T10:00:00Z"),
+    );
+    // Nothing releases before the parcel arrives, whatever the sale clock says: an order that is
+    // not delivered has no date at all, and one with no delivery date cannot be dated either.
     expect(releaseAtOf(order({ deliveryStatus: "Packed" }))).toBeNull();
+    expect(releaseAtOf(order({ deliveredAt: null, deliveryConfirmedAt: null }))).toBeNull();
   });
 
-  it("falls back to the platform default for a delay that is not a number", () => {
-    expect(releaseAtOf(order(), Number.NaN)).toEqual(
-      new Date(new Date("2026-12-01T10:00:00Z").getTime() + DEFAULT_RELEASE_DELAY_DAYS * DAY),
+  it("has no date without a sale, because the clock starts there", () => {
+    expect(releaseAtOf(order({ createdAt: null }))).toBeNull();
+  });
+
+  it("falls back to the new rung's wait and the platform buffer for a number that is not one", () => {
+    expect(releaseAtOf(order(), { waitDays: Number.NaN, bufferDays: Number.NaN })).toEqual(
+      new Date(
+        Math.max(
+          new Date("2026-11-01T10:00:00Z").getTime() + DEFAULT_RELEASE_WAIT_DAYS * DAY,
+          new Date("2026-12-01T10:00:00Z").getTime() + 3 * DAY,
+        ),
+      ),
     );
   });
 });

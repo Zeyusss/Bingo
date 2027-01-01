@@ -71,6 +71,9 @@ import {
   getWithdrawalMinimum,
   updateWithdrawalMinimum,
   getWithdrawalsOpen,
+  getTrustLadder,
+  updateTrustLadder,
+  updateSellerReleaseDelay,
   updateWithdrawalsOpen,
 } from "../controllers/admin";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
@@ -325,6 +328,55 @@ router.patch(
   adminWriteLimiter,
   requireRecentAdminMfa,
   updateWithdrawalsOpen,
+);
+// The trust ladder: the four numbers that decide which sellers wait fourteen days and which wait
+// two. The waits themselves are constants - they are the shape of the decision - so what is settable
+// here is who earns the fast one and how long after a delivery money can release at the earliest.
+//
+// The read has its own bucket for the reason the other settings reads do: the card asks once on
+// load, so what this bounds is a loop. The write is a money action - it decides when every seller's
+// takings become withdrawable - so it carries the fresh session, the CSRF token, the write limiter
+// and a factor entered in the last fifteen minutes, and it is audited with both sets of values.
+router.get(
+  "/trust-ladder",
+  isAuthenticated,
+  isAdmin,
+  rateLimit({
+    windowMs: 60 * 1000,
+    max: 60,
+    store: new RedisRateLimitStore("admin-trust-ladder-read"),
+    standardHeaders: true,
+    legacyHeaders: false,
+    keyGenerator: (req: any) =>
+      `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+    message: {
+      success: false,
+      message: "Too many reads. Please wait a minute and try again.",
+      retryAfter: 60,
+    },
+  }),
+  getTrustLadder,
+);
+router.patch(
+  "/trust-ladder",
+  isAuthenticatedFresh,
+  isAdmin,
+  adminCsrf,
+  adminWriteLimiter,
+  requireRecentAdminMfa,
+  updateTrustLadder,
+);
+// One seller's own hold, on the seller's row. It is a condition on when that shop's money becomes
+// available, not a second door: the withdrawals switch and the ceiling still decide whether money
+// may leave at all. Same guards as the ladder above, for the same reason.
+router.patch(
+  "/sellers/:sellerId/release-delay",
+  isAuthenticatedFresh,
+  isAdmin,
+  adminCsrf,
+  adminWriteLimiter,
+  requireRecentAdminMfa,
+  updateSellerReleaseDelay,
 );
 // Admin Notification routes
 router.get(

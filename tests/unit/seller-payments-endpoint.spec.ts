@@ -737,27 +737,43 @@ describe("the same row before and after it is priced", () => {
 });
 
 describe("the release delay the page names", () => {
-  it("reports the shop's own delay, not the platform default", async () => {
-    // sellers.releaseDelayDays is a per-shop hold the ledger honours (releaseDelayDaysForShop), so a
-    // page that printed 7 regardless would describe the default as this shop's term on the one
-    // screen that answers "when can I withdraw this".
-    db.shops.findUnique.mockResolvedValue({ id: "shop-1", sellers: { releaseDelayDays: 14 } });
+  it("reports the shop's own hold, not a platform default", async () => {
+    // sellers.releaseDelayDays is the per-shop override the ledger honours, so a page that printed a
+    // default regardless would describe someone else's term on the one screen that answers "when can
+    // I withdraw this".
+    db.shops.findUnique.mockResolvedValue({ id: "shop-1", sellers: { releaseDelayDays: 9 } });
     db.orders.findMany.mockResolvedValue([]);
 
     const res = makeRes();
     await getSellerPayments({ seller: { _id: "seller-1" } } as any, res, { query: {} } as any);
 
-    expect(res.json.mock.calls[0][0].summary.releaseDelayDays).toBe(14);
+    const summary = res.json.mock.calls[0][0].summary;
+    expect(summary.releaseDelayDays).toBe(9);
+    // An override is its own answer, not a rung: the page says so rather than naming a rung the shop
+    // is not being judged on.
+    expect(summary.releaseRung).toBe("override");
+    expect(summary.releaseShortfall).toEqual([]);
   });
 
-  it("falls back to the platform default when the shop has none set", async () => {
-    db.shops.findUnique.mockResolvedValue({ id: "shop-1", sellers: { releaseDelayDays: null } });
+  it("puts a shop with no override on the ladder's new rung, counted from the sale", async () => {
+    // No override, and the facts read answers nothing this shop traded: the new rung's fourteen days
+    // are in force. It used to answer the seven-day platform default, which was the old rule - a
+    // wait counted from the delivery.
+    db.shops.findUnique.mockResolvedValue({
+      id: "shop-1",
+      sellers: { releaseDelayDays: null, createdAt: new Date() },
+    });
     db.orders.findMany.mockResolvedValue([]);
 
     const res = makeRes();
     await getSellerPayments({ seller: { _id: "seller-1" } } as any, res, { query: {} } as any);
 
-    expect(res.json.mock.calls[0][0].summary.releaseDelayDays).toBe(7);
+    const summary = res.json.mock.calls[0][0].summary;
+    expect(summary.releaseDelayDays).toBe(14);
+    expect(summary.releaseRung).toBe("new");
+    expect(summary.releaseCountsFrom).toBe("sale");
+    // The floor under the sale clock travels with it, from the same read.
+    expect(summary.releaseBufferDays).toBe(3);
   });
 });
 

@@ -3,15 +3,17 @@
 // the cash arm selected remitted orders whatever their status, and the writer refuses unless the
 // order is Paid and Delivered.
 //
-// This pins the pairing. The fields are read from the writer's own `canEarn` expression rather
-// than listed here, so a field added to the precondition starts being required of every arm the
-// day it lands; an arm that means to leave one out has to say so, with the reason, in DECLARED.
+// This pins the pairing. The fields are read from the planner's own precondition - `earningEntryFor`
+// in `packages/utils/seller-ledger.ts`, which is where "may this order earn at all" now lives; the
+// writer's inline `canEarn` copy was deleted when the release ladder moved the wait onto the row, and
+// with it went the second spelling of the same four facts - so a field added to the precondition
+// starts being required of every arm the day it lands; an arm that means to leave one out has to say
+// so, with the reason, in DECLARED.
 //
-// What it cannot know: it reads `canEarn` as text, so a precondition that grows a condition it
-// cannot see as `order.<field> === ...` - a helper call, a predicate from another module - is
-// outside it. It also only checks that the arm's where NAMES the field, never that it names the
-// same value: `status: "Paid"` and `status: "Pending"` both pass here, and the value is the
-// writer's to state.
+// What it cannot know: it reads the precondition as text, so a condition it cannot see as
+// `order.<field> === ...` - a helper call, a predicate from another module - is outside it. It also
+// only checks that the arm's where NAMES the field, never that it names the same value:
+// `status: "Paid"` and `status: "Pending"` both pass here, and the value is the planner's to state.
 import { readFileSync } from "fs";
 import { join } from "path";
 import {
@@ -19,16 +21,31 @@ import {
   sellerLedgerCashEarningWhere,
 } from "../../apps/order-service/src/utils/seller-ledger-repair-filters";
 
-const writer = readFileSync(
-  join(__dirname, "../../apps/order-service/src/utils/seller-ledger-write.ts"),
+const planner = readFileSync(
+  join(__dirname, "../../packages/utils/seller-ledger.ts"),
   "utf8",
 );
 
-/** The fields `canEarn` compares on the order, read from its own expression. */
-const canEarnFields = (): string[] => {
-  const at = writer.indexOf("const canEarn =");
+/**
+ * The fields the earning precondition compares on the order, read from the planner's own expression.
+ *
+ * `earningEntryFor` is the precondition now: it answers null for an order that cannot earn, and every
+ * arm that selects rows for it has to select the fields it reads. The body is taken from the function
+ * to the next top-level `export`, so a second function below it cannot leak fields into the set.
+ */
+const functionBodyOf = (name: string): string => {
+  const at = planner.indexOf(`export const ${name} = (`);
   expect(at).toBeGreaterThan(-1);
-  const block = writer.slice(at, writer.indexOf(";", at));
+  const after = planner.indexOf("\nexport ", at + 1);
+  return planner.slice(at, after === -1 ? undefined : after);
+};
+
+const canEarnFields = (): string[] => {
+  // Both halves of the precondition: `earningEntryFor` decides whether the order earns, and
+  // `releaseAtOf` decides whether it can be dated - an undelivered order earns nothing, and that test
+  // lives in the second function. Reading only the first would say the precondition never looks at
+  // `deliveryStatus`, which is the field the whole delivery rule is about.
+  const block = functionBodyOf("earningEntryFor") + functionBodyOf("releaseAtOf");
   return [...block.matchAll(/order\.(\w+)\s*(?:===|!==)/g)].map((match) => match[1]);
 };
 

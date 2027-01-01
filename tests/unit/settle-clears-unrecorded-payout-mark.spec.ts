@@ -124,7 +124,6 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
   unattributedMinorForShop: jest.fn(),
   discountMinorForShop: jest.fn(),
   ledgerStartOf: jest.fn(),
-  releaseDelayDaysForShop: jest.fn(),
   ORDER_LEDGER_SELECT: {},
 }));
 
