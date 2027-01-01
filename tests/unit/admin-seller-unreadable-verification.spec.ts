@@ -33,6 +33,7 @@ jest.mock("@packages/libs/prisma", () => ({
 
 import prisma from "@packages/libs/prisma";
 import { auditAdminAction } from "../../apps/admin-service/src/utils/admin-audit";
+import { retireSeller } from "../../apps/admin-service/src/controllers/admin/seller-retirement";
 import {
   getSellerDetails,
   isUnreadableVerificationStatus,
@@ -70,8 +71,40 @@ const answer = () => {
 };
 
 beforeEach(() => {
-  jest.clearAllMocks();
+  // Reset, not clear. `mockClear` empties the call log and leaves the once-queue alone, so a case
+  // that queued a rejection the code never consumed handed it to the next case's first read - a
+  // failure that would surface in a test that has nothing to do with the one that queued it.
+  //
+  // `resetAllMocks` strips EVERY mock, including the ones the `jest.mock` factories above return:
+  // the reset does not know which implementations came from a factory and which a case set. Three
+  // factories in this file promise a value - `retireSeller` and `auditAdminAction` each resolve
+  // `{}`, and the logger's four methods are jest.fn - so all three are re-established here, beside
+  // the prisma baseline. Without that, a case that drives the delete or the audit path reads
+  // `undefined` where the factory promised `{}` (the controller reads `retireSeller`'s return), and
+  // nothing in the file would say why: exactly the defect this cut is about, one layer down.
+  //
+  // Jest's public API cannot ask a mock what is still queued - `mock.results` records calls that
+  // happened, not implementations waiting - which is why each case below also states how many reads
+  // it expects: a queue nobody consumed shows up as a count, and it fails in its own case.
+  jest.resetAllMocks();
   db.productAnalytics.findMany.mockResolvedValue([]);
+  (retireSeller as jest.Mock).mockImplementation(async () => ({}));
+  (auditAdminAction as jest.Mock).mockImplementation(async () => ({}));
+});
+
+// What the reset takes with it, and what the `beforeEach` puts back.
+//
+// `resetAllMocks` strips the implementations the `jest.mock` factories returned as well as the ones a
+// case set, so a `beforeEach` that resets and restores only the prisma baseline leaves the other
+// mocks answering `undefined` where their factory promised a value. That is invisible until a case
+// drives one of those paths, and then it reads as a controller bug rather than as a mock that was
+// never restored - the defect class this cut is about. Pinned here so the next person who adds a
+// factory to this file has to say what restores it.
+describe("the mocks the reset strips", () => {
+  it("still resolve the values their factories promised", async () => {
+    await expect((retireSeller as jest.Mock)({})).resolves.toEqual({});
+    await expect((auditAdminAction as jest.Mock)({})).resolves.toEqual({});
+  });
 });
 
 describe("the seller detail panel and a verificationStatus this build cannot read", () => {
@@ -90,6 +123,8 @@ describe("the seller detail panel and a verificationStatus this build cannot rea
     expect(body.verificationStatusUnreadable).toMatchObject({ storedValue: "Verified", absent: false });
     // Null rather than absent on the row: the column was not read, and "never set" is a different fact.
     expect(body.seller.verificationStatus).toBeNull();
+    // Two reads were queued - the rejection, then the readable row - and both were taken.
+    expect(db.sellers.findUnique).toHaveBeenCalledTimes(2);
   });
 
   it("does not open the repair panel for an enum name that only starts with the one in use", async () => {
@@ -105,6 +140,7 @@ describe("the seller detail panel and a verificationStatus this build cannot rea
     expect(next).toHaveBeenCalledWith(nearMiss);
     expect(db.sellers.aggregateRaw).not.toHaveBeenCalled();
     expect(res.status).not.toHaveBeenCalledWith(200);
+    expect(db.sellers.findUnique).toHaveBeenCalledTimes(1);
   });
 
   it("opens the row when the column holds a value of the wrong type, not just an unknown enum member", async () => {
@@ -136,6 +172,8 @@ describe("the seller detail panel and a verificationStatus this build cannot rea
     expect(body.verificationStatusUnreadable).toMatchObject({ absent: false });
     expect(body.verificationStatusUnreadable.storedValue).toEqual({ some: "object" });
     expect(body.seller.verificationStatus).toBeNull();
+    // The rejection and the fallback read, both taken: a queue left with an entry would show here.
+    expect(db.sellers.findUnique).toHaveBeenCalledTimes(2);
   });
 
   it("does not take the type-mismatch arm for another column's conversion failure", async () => {
@@ -153,6 +191,7 @@ describe("the seller detail panel and a verificationStatus this build cannot rea
 
     expect(next).toHaveBeenCalledWith(otherColumn);
     expect(res.status).not.toHaveBeenCalled();
+    expect(db.sellers.findUnique).toHaveBeenCalledTimes(1);
   });
 
   it("does not relabel any other failure as unreadable", async () => {
@@ -168,6 +207,7 @@ describe("the seller detail panel and a verificationStatus this build cannot rea
     expect(next).toHaveBeenCalledWith(failure);
     expect(res.status).not.toHaveBeenCalled();
     expect(db.sellers.aggregateRaw).not.toHaveBeenCalled();
+    expect(db.sellers.findUnique).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -175,6 +215,33 @@ describe("the seller detail panel and a verificationStatus this build cannot rea
 // narrow on purpose, and these are the messages that look like the one it wants without being it.
 const clientError = (message: string) =>
   Object.assign(new Error(message), { name: "PrismaClientUnknownRequestError" });
+
+// The recogniser, asked directly rather than through a route.
+//
+// The type-mismatch arm had exactly one case and it reached it through the details handler, so the
+// arm was pinned only as a side effect of the handler being wired the way it is: delete the arm and
+// the handler case reds, but nothing says the arm itself was ever asked. This is that case, and it
+// is what makes the enum-only mutation red two cases instead of one - one through the handler, one
+// on the function.
+describe("the recogniser, asked directly", () => {
+  const p2023 = (field: string) =>
+    Object.assign(
+      new Error(
+        `\nInvalid \`prisma.sellers.findUnique()\` invocation:\n\nInconsistent column data: Failed to convert FieldValue to Enum(FileId(0), EnumId(10)) for the field ${field}.`,
+      ),
+      { name: "PrismaClientKnownRequestError", code: "P2023" },
+    );
+
+  it("accepts a conversion failure that names this field", () => {
+    expect(isUnreadableVerificationStatus(p2023("verificationStatus"))).toBe(true);
+  });
+
+  it("refuses the same failure when it names another field", () => {
+    // The bound is the field name, not the code: another column's conversion failure is a real
+    // fault and belongs in the error handler, not in this panel's repair.
+    expect(isUnreadableVerificationStatus(p2023("payoutMethod"))).toBe(false);
+  });
+});
 
 describe("the recogniser, on messages that only look like the one it wants", () => {
   it.each([
@@ -469,6 +536,8 @@ describe("repairing the value", () => {
 
     expect(res.status).toHaveBeenCalledWith(409);
     expect(String(res.json.mock.calls[0][0].message)).toMatch(/still cannot be read/);
+    // Both reads queued - the row, then the re-read that still fails - were taken.
+    expect(db.sellers.findUnique).toHaveBeenCalledTimes(2);
     expect(audit).not.toHaveBeenCalled();
   });
 });
