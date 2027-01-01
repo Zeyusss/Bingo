@@ -1525,9 +1525,25 @@ const page = () => {
                   ? `${helpForm.message.trim().length} characters. That is enough for the seller to answer.`
                   : `${helpForm.message.trim().length} of ${CASE_NOTE_MIN_CHARS} characters. Say what happened and where, so the seller can answer without asking you first.`}
               </p>
+              {/* The counter above speaks about length and nothing speaks about the reason, so a
+                  buyer who types first - the natural order for someone describing what went wrong -
+                  reads "That is enough for the seller to answer" beside a Send that will not fire,
+                  with no sentence anywhere naming what is missing. Send waits on a reason AND on a
+                  message long enough to answer, so the line names both in the state where both are
+                  missing and only the reason once the message is there - a sentence about one gate
+                  written as though it were the only gate is the same fault this panel had. It is
+                  text rather than a tooltip: the buyer may be on a phone. */}
+              {!helpForm.type ? (
+                <p id="help-type-required" className="mb-3 text-xs text-amber-700">
+                  {helpForm.message.trim().length < CASE_NOTE_MIN_CHARS
+                    ? "Choose what went wrong above and say what happened: Send becomes available once both are there."
+                    : "Choose what went wrong above: Send becomes available once a reason is chosen."}
+                </p>
+              ) : null}
               <div className="flex items-center gap-3">
                 <button
                   onClick={submitProblem}
+                  aria-describedby={!helpForm.type ? "help-type-required" : undefined}
                   disabled={disputing || !helpForm.type || helpForm.message.trim().length < CASE_NOTE_MIN_CHARS}
                   className="flex items-center gap-2 px-4 py-2 bg-amber-50 text-amber-700 border border-amber-200 rounded-lg hover:bg-amber-100 transition-colors text-sm font-medium disabled:opacity-50"
                 >
