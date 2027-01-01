@@ -724,6 +724,33 @@ await check("admin login", async () => {
   await stepUpAdmin(adminJar, adminEmail);
 });
 
+// ---------- delivery ----------
+// A fresh environment has no administrator, and a zone with no price refuses every checkout with
+// `shipping_zone_unpriced` - the right answer for a deployment, and the wrong one for a suite that
+// has to reach the payment step. So this environment seeds the zone table and prices ONE zone: the
+// fixtures deliver to Cairo, and Greater Cairo prices Cairo. The figure is a fixture for this
+// environment and not a tariff - the seed ships every zone unpriced on purpose, because a price
+// invented in code is charged to buyers as if an admin had chosen it - and every other zone stays
+// unpriced, so a case that wants the refusal still has a destination to ask about.
+const E2E_ZONE_PRICE_MINOR = 5000; // 50.00 EGP, in this environment only.
+await check("seed: the zone table, with Greater Cairo priced so a checkout can be placed", async () => {
+  const seeded = await call("POST", "/admin/api/shipping-zones/seed", { jar: adminJar, body: {} });
+  expectStatus(seeded, [200], "seed the shipping zone table");
+  expect(
+    Array.isArray(seeded.json?.problems) && seeded.json.problems.length === 0,
+    `the zone seed has problems: ${JSON.stringify(seeded.json?.problems)}`,
+  );
+  const priced = await call("PATCH", "/admin/api/shipping-zones/greater-cairo/price", {
+    jar: adminJar,
+    body: { priceMinor: E2E_ZONE_PRICE_MINOR },
+  });
+  expectStatus(priced, [200], "price the Greater Cairo zone");
+  expect(
+    priced.json?.priceMinor === E2E_ZONE_PRICE_MINOR,
+    `the price did not land: ${priced.json?.priceMinor}`,
+  );
+});
+
 await check("seed: shop, product, blog", async () => {
   const s = await prisma.sellers.findUnique({ where: { email: seller.email } });
   state.sellerId = s.id;
