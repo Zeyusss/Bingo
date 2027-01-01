@@ -68,7 +68,7 @@ describe("withdrawalWaitSplitOf, the figure the wallet, the admin row and the pa
 describe("sumCountedTowardCaps, the rail's own counter", () => {
   it("refuses a row whose amount was not read", async () => {
     const client = clientOf([{ amountMinor: undefined }]);
-    const error = await sumCountedTowardCaps(SHOP, "hash", new Date(), client as any).catch((thrown) => thrown);
+    const error = await sumCountedTowardCaps({ shopId: SHOP, methodIdentifierHash: "hash" }, new Date(), client as any).catch((thrown) => thrown);
 
     expect(error).toBeInstanceOf(WalletFiguresUnreadable);
     expect(error.detail).toContain("sumCountedTowardCaps");
@@ -76,7 +76,22 @@ describe("sumCountedTowardCaps, the rail's own counter", () => {
 
   it("still sums rows that state their amounts", async () => {
     const client = clientOf([{ amountMinor: 5000 }, { amountMinor: 2500 }]);
-    await expect(sumCountedTowardCaps(SHOP, "hash", new Date(), client as any)).resolves.toBe(7500);
+    await expect(sumCountedTowardCaps({ shopId: SHOP, methodIdentifierHash: "hash" }, new Date(), client as any)).resolves.toBe(7500);
+  });
+
+  it("asks the database for the shop, not for whatever was in the first slot", async () => {
+    // The reviewer swapped the two identifiers at both call sites - a seller id into the shop slot -
+    // and 151 specs and 1,097 tests stayed green. It matters because `withdrawal_requests.shopId`
+    // holds shop ids: a seller id matches no rows, the sum reads zero, and the cap is silently
+    // unbounded. Two things close it: the signature takes named fields, so the swap no longer
+    // compiles, and this case pins the where the sum hands the database.
+    const client = clientOf([{ amountMinor: 5000, shopId: SHOP }], SHOP);
+    await sumCountedTowardCaps({ shopId: SHOP, methodIdentifierHash: "hash" }, new Date(), client as any);
+    const where = (client.withdrawal_requests.findMany as jest.Mock).mock.calls[0][0].where;
+    expect(where.shopId).toBe(SHOP);
+    expect(where.methodIdentifierHash).toBe("hash");
+    // The two are not interchangeable: the shop slot holds the shop.
+    expect(where.shopId).not.toBe("hash");
   });
 
   it("counts one shop's payouts, not every shop that pays out to the same destination", async () => {
@@ -92,8 +107,8 @@ describe("sumCountedTowardCaps, the rail's own counter", () => {
       ],
       SHOP,
     );
-    await expect(sumCountedTowardCaps(SHOP, "hash", new Date(), client as any)).resolves.toBe(5000);
-    await expect(sumCountedTowardCaps(other, "hash", new Date(), client as any)).resolves.toBe(7000);
+    await expect(sumCountedTowardCaps({ shopId: SHOP, methodIdentifierHash: "hash" }, new Date(), client as any)).resolves.toBe(5000);
+    await expect(sumCountedTowardCaps({ shopId: other, methodIdentifierHash: "hash" }, new Date(), client as any)).resolves.toBe(7000);
     // And the query asked for the shop rather than filtering afterwards.
     expect((client.withdrawal_requests.findMany as jest.Mock).mock.calls[0][0].where.shopId).toBe(SHOP);
   });

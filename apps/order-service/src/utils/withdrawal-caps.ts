@@ -99,8 +99,11 @@ export const SETTLED_CAP_STATUSES: readonly WithdrawalStatus[] = WITHDRAWAL_STAT
  * becomes paid moves from one arm to the other rather than counting twice.
  */
 export const sumCountedTowardCaps = async (
-  shopId: string,
-  methodIdentifierHash: string,
+  // One object rather than two strings in a row. A shop id and a destination hash are both
+  // identifiers, so two positional parameters let a caller swap them and still compile - and the
+  // swap reads as a cap of zero for every shop, which is a cap that does not exist. Named fields
+  // make the swap a type error, and the case in the spec pins the where that results.
+  input: { shopId: string; methodIdentifierHash: string },
   since: Date,
   client: any = prisma,
 ): Promise<number> => {
@@ -109,8 +112,8 @@ export const sumCountedTowardCaps = async (
       // The shop as well as the destination. Without it a shop paying out to a wallet every shop in
       // the marketplace uses is capped by their payouts, and its own screen offers a ceiling the
       // route then refuses - a limit on the marketplace presented as a limit on the seller.
-      shopId,
-      methodIdentifierHash,
+      shopId: input.shopId,
+      methodIdentifierHash: input.methodIdentifierHash,
       OR: [
         { status: { in: [...OPEN_CAP_STATUSES] }, requestedAt: { gte: since } },
         { status: { in: [...SETTLED_CAP_STATUSES] }, settledAt: { gte: since } },
@@ -125,20 +128,17 @@ export const sumCountedTowardCaps = async (
 
 /** The two sums the wallet caps are checked against, for one shop and one recipient. */
 export const capsCommittedFor = async (
-  shopId: string,
-  methodIdentifierHash: string,
+  input: { shopId: string; methodIdentifierHash: string },
   now: Date = new Date(),
   client: any = prisma,
 ): Promise<{ sentTodayMinor: number; sentThisMonthMinor: number }> => ({
   sentTodayMinor: await sumCountedTowardCaps(
-    shopId,
-    methodIdentifierHash,
+    { shopId: input.shopId, methodIdentifierHash: input.methodIdentifierHash },
     startOfDayIn(MARKETPLACE_TIME_ZONE, now),
     client,
   ),
   sentThisMonthMinor: await sumCountedTowardCaps(
-    shopId,
-    methodIdentifierHash,
+    { shopId: input.shopId, methodIdentifierHash: input.methodIdentifierHash },
     startOfBusinessMonthIn(MARKETPLACE_TIME_ZONE, now),
     client,
   ),
