@@ -12,6 +12,10 @@
 const { resetRawCommandDoubles } = require("../helpers/raw-command");
 
 jest.mock("@packages/libs/prisma", () => {
+  // The debits the sync writes in this case. The close reads the loss back from the ledger after
+  // the sync, so the double has to hold what the sync wrote and nothing before it - which is also
+  // what makes the order of the two visible: a roll-up asked before the sync finds an empty ledger.
+  const ledgerRows: Array<{ idempotencyKey: string; amountMinor: number; direction: string }> = [];
   // Two clients, because the real one is two: the base client the route reads with outside
   // the transaction, and the transaction client its callback is handed. The append has to
   // go to the second one - an append on the base client is not atomic with the close, and a
@@ -22,7 +26,17 @@ jest.mock("@packages/libs/prisma", () => {
     // The close names the dispute it records and the figure is recomputed from the seller ledger
     // (row 2054), so the recompute's ledger read has to answer. Empty: a case that wants a figure
     // supplies its own debits.
-    ledger_entries: { findMany: jest.fn(async () => []) },
+    ledger_entries: {
+      findMany: jest.fn(async (args: any) => {
+        const wanted: string[] = args?.where?.idempotencyKey?.in ?? [];
+        return ledgerRows.filter((entry) => wanted.includes(entry.idempotencyKey));
+      }),
+      findFirst: jest.fn(async (args: any) => {
+        const key = args?.where?.idempotencyKey;
+        if (typeof key !== "string") return null;
+        return ledgerRows.find((entry) => entry.idempotencyKey === key) ?? null;
+      }),
+    },
     chargeback_disputes: {
       findFirst: jest.fn(),
       upsert: jest.fn().mockResolvedValue({}),
@@ -45,7 +59,17 @@ jest.mock("@packages/libs/prisma", () => {
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     // The recompute reads the seller ledger inside the same transaction (row 2054): the close names the
     // dispute and the figure is derived from the debits, so this handle needs the read too.
-    ledger_entries: { findMany: jest.fn(async () => []) },
+    ledger_entries: {
+      findMany: jest.fn(async (args: any) => {
+        const wanted: string[] = args?.where?.idempotencyKey?.in ?? [];
+        return ledgerRows.filter((entry) => wanted.includes(entry.idempotencyKey));
+      }),
+      findFirst: jest.fn(async (args: any) => {
+        const key = args?.where?.idempotencyKey;
+        if (typeof key !== "string") return null;
+        return ledgerRows.find((entry) => entry.idempotencyKey === key) ?? null;
+      }),
+    },
     chargeback_disputes: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
     audit_logs: { create: jest.fn().mockResolvedValue({}) },
     order_cases: { count: jest.fn().mockResolvedValue(0) },
@@ -60,6 +84,7 @@ jest.mock("@packages/libs/prisma", () => {
   };
   base.$transaction = jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(tx)));
   base.__tx = tx;
+  base.__ledgerRows = ledgerRows;
   return { __esModule: true, default: base };
 });
 jest.mock("@packages/libs/logs/structured-logger", () => ({
@@ -88,10 +113,13 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 import prisma from "@packages/libs/prisma";
 import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
 import { EMPTY_ORDER_STATE, applyOrderEvent } from "@packages/utils/order-state";
+import { chargebackDisputeKeyOf, legacyChargebackKeyOf } from "@packages/utils/seller-ledger";
 import { closeLostChargeback } from "../../apps/order-service/src/controllers/order/reconciliation";
 
 const db = prisma as any;
 const tx = db.__tx;
+// The ledger the doubles read: empty until the sync in the case writes to it.
+const ledgerRows: Array<{ idempotencyKey: string; amountMinor: number; direction: string }> = db.__ledgerRows;
 const ORDER_ID = "507f1f77bcf86cd799439011";
 const DISPUTE_ID = "dp_1";
 const STAMP = new Date("2026-12-06T08:00:00.000Z");
@@ -123,8 +151,43 @@ const makeRes = () => {
 const call = async (
   order: any = lostChargebackOrder({ chargebackDisputeId: DISPUTE_ID }),
   body: Record<string, any> = { reason: "Stripe shows the dispute closed as lost", amountMinor: 48700 },
+  // A row the ledger owes no debit on: the planner refuses one for an order the platform did not
+  // collect, so the sync writes nothing and says why. The close has to finish there.
+  options: { syncWritesNothing?: boolean; syncClaimsWriteWithoutRow?: boolean } = {},
 ) => {
   db.orders.findUnique.mockResolvedValue(order);
+  // The sync writes the debit this close's loss is priced from, and it writes it when it runs. A
+  // row that names its dispute keys the debit on the dispute; a row that names none keys it on the
+  // order, which is the read the close makes after the sync. Nothing is in the ledger before that
+  // call, so a roll-up ordered ahead of it answers nothing and the close refuses - which is the
+  // order this case pins, not just the arithmetic.
+  ledgerRows.length = 0;
+  const debits = order.chargebackDisputeId
+    ? [{ idempotencyKey: chargebackDisputeKeyOf(ORDER_ID, order.chargebackDisputeId), amountMinor: 48700, direction: "debit" }]
+    : [{ idempotencyKey: legacyChargebackKeyOf(ORDER_ID), amountMinor: 48700, direction: "debit" }];
+  syncSellerLedgerInTransaction.mockImplementation(async () => {
+    if (options.syncClaimsWriteWithoutRow) {
+      // The writer's claim without the row: the state the contradiction guard exists for.
+      return { written: [chargebackDisputeKeyOf(ORDER_ID, DISPUTE_ID)], dropped: null, refusals: [] };
+    }
+    if (options.syncWritesNothing) {
+      return {
+        written: [],
+        dropped: null,
+        refusals: [
+          {
+            movementKey: chargebackDisputeKeyOf(ORDER_ID, order.chargebackDisputeId ?? DISPUTE_ID),
+            entryType: "chargeback",
+            amountMinor: 0,
+            reason: "chargeback-unknown",
+            detail: "the platform fee was never recorded on this order, so the chargeback's debit cannot be computed",
+          },
+        ],
+      };
+    }
+    ledgerRows.push(...debits);
+    return { written: [], dropped: null, refusals: [] };
+  });
   const res = makeRes();
   const next = jest.fn();
   await closeLostChargeback(
@@ -211,6 +274,53 @@ describe("the loss on the order's log", () => {
     // The close's own write still moved: it names the dispute it recorded, and the figure follows from the
     // ledger below (row 2054) - the event is the log's record, not the guard.
     expect(tx.orders.updateMany.mock.calls[0][0].data.chargebackLossIds).toEqual({ push: [expect.any(String)] });
+  });
+
+  it("closes when the ledger owes no debit at all, and records no loss of its own", async () => {
+    // The state the blanket throw refused: a row the planner will not debit - a destination charge,
+    // or one whose platform fee was never recorded, so the seller earned nothing. The wallet gives
+    // up nothing there, so a missing ledger row is the correct answer and not a fault. The close
+    // finishes, and the figure it reports is zero because nothing was recorded - the bank's figure
+    // travels beside it, which is where the platform's share is visible.
+    const { res, next } = await call(
+      lostChargebackOrder({ chargebackDisputeId: DISPUTE_ID }),
+      { reason: "Stripe shows the dispute closed as lost", amountMinor: 48700 },
+      { syncWritesNothing: true },
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(statusOf(res)).toBe(200);
+    // The loss is still named on the row, and no figure was invented for it.
+    expect(tx.orders.updateMany.mock.calls[0][0].data.chargebackLossIds).toEqual({ push: [expect.any(String)] });
+    expect(tx.orders.updateMany.mock.calls.every((c: any[]) => !("chargebackLostMinor" in (c[0]?.data ?? {})))).toBe(true);
+    // One row on the log, as on any other close: the fact happened whether or not the wallet moved.
+    expect(appended()).toHaveLength(1);
+    // And the sentence says what happened rather than who carried it. Nothing was recorded, so the
+    // difference clause would name the platform as having absorbed a loss no row holds, and would say
+    // the shop earned nothing when it is the fee that is missing.
+    const message = res.json.mock.calls[0][0].message as string;
+    expect(message).toContain("The chargeback loss is not recorded on the order:");
+    expect(message).toContain("the bank took 487.00 EGP of the 487.00 EGP it charged");
+    expect(message).toContain("no loss is recorded against the shop");
+    expect(message).toContain("the platform fee was never recorded on this order");
+    expect(message).not.toContain("The platform carries the other");
+    expect(message).not.toContain("because the shop had earned no more than that");
+  });
+
+  it("takes the close down when the sync says it wrote the debit and the sum cannot see it", async () => {
+    // The other half of the condition: one commit, two views of the same ledger. The writer says it
+    // wrote the dispute's debit; this transaction's own sum finds no row under that key. There is no
+    // legitimate state for that, so it refuses rather than closing an order with no figure on it.
+    const { res, next } = await call(
+      lostChargebackOrder({ chargebackDisputeId: DISPUTE_ID }),
+      { reason: "Stripe shows the dispute closed as lost", amountMinor: 48700 },
+      { syncClaimsWriteWithoutRow: true },
+    );
+
+    const error = (next.mock.calls[0] ?? [])[0] as Error | undefined;
+    expect(error).toBeInstanceOf(Error);
+    expect(String(error?.message)).toContain(chargebackDisputeKeyOf(ORDER_ID, DISPUTE_ID));
+    expect(res.json).not.toHaveBeenCalled();
   });
 
   it("a second close writes nothing at all", async () => {

@@ -295,6 +295,26 @@ describe("what the bank takes", () => {
     expect(entry!.idempotencyKey).toBe(`order:${order().id}:chargeback`);
   });
 
+  it("debits only what the bank took when that is less than the earning", () => {
+    // The other side of the cap, and the case no fixture in the tree priced before 2027-01-02:
+    // 500 charged, 50 fee, 450 in the wallet, and a bank that took 100.00. Debiting the earning
+    // takes 350.00 of the shop's money for a loss the platform never carried - and the row then
+    // records 450.00, so the receipt, the audit row and the wallet all agree on a figure the bank
+    // never took. The column is the cap's input, which is why the close writes the bank's figure
+    // onto the row before the sync rather than after it.
+    const entry = chargebackEntryFor(
+      order({
+        refundStatus: "disputed",
+        chargebackLostAt: new Date("2026-12-08T10:00:00Z"),
+        chargebackLostMinor: 10000,
+      }),
+    );
+
+    expect(entry).not.toBeNull();
+    expect(entry!.amountMinor).toBe(10000);
+    expect(entry!.direction).toBe("debit");
+  });
+
   it("still plans the earning credit on a row whose chargeback loss is recorded", () => {
     // A lost order must still plan its earning credit, because the ledger debits it
     // back at the earning. Netting the loss inside netRevenueOf would price this

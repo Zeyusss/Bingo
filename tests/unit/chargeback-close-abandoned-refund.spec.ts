@@ -19,6 +19,10 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     $runCommandRaw: require("../helpers/raw-command").rawCommandDouble({ "5f2b8c1e9a7d4b0012ab34cd": 3 }),
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
+    // The close reads the order's own chargeback debit back out of the ledger on a row that names
+    // no dispute, and the figure it writes is that debit rather than the request's. These cases are
+    // about the abandoned-refund arm, so the default answers "no debit".
+    ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
     // The close writes the loss onto the order's own log, in the same transaction as the
     // columns. These cases assert on the columns, so the fake answers a fresh append.
     order_events: {
@@ -96,6 +100,10 @@ const stampedOrder = (over: Record<string, any> = {}) => ({
   // A refund the queue committed and a person has not sent.
   refundStatus: "pending",
   refundOwedMinor: 30000,
+  // What the row records as the loss. The close reads this back after its own ledger sync and
+  // reports it instead of echoing the request, so a fixture without it would make every receipt
+  // here name a 0.00 loss.
+  chargebackLostMinor: 30000,
   ...over,
 });
 
@@ -111,7 +119,13 @@ const closeOnce = async (order: any) => {
   const raw = require("../helpers/raw-command").rawCommandDouble({ [ORDER_ID]: 3 });
   const txOrders: any = {
     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-    findUnique: jest.fn(async () => ({ stateVersion: raw.versions.get(ORDER_ID) ?? 3 })),
+    // Two reads, two answers: the append asks for the row's version, and the close asks for the
+    // figure it just recorded. Answering one shape for both made the second read a version number.
+    findUnique: jest.fn(async (args: any) =>
+      args?.select?.chargebackLostMinor
+        ? { chargebackLostMinor: order.chargebackLostMinor ?? null }
+        : { stateVersion: raw.versions.get(ORDER_ID) ?? 3 },
+    ),
   };
   (prisma.orders.findUnique as jest.Mock).mockResolvedValue(order);
   (prisma.$transaction as jest.Mock).mockImplementation(async (fn: any) =>
@@ -121,7 +135,12 @@ const closeOnce = async (order: any) => {
     // gap rather than on the behaviour under test.
     fn(asTransactionHandle({
       orders: txOrders,
-      audit_logs: { create: jest.fn().mockResolvedValue({}) },
+      // The close reads the order's own chargeback debit out of the ledger on a row that names no
+      // dispute, and writes that capped figure instead of the request's. These fixtures name a
+      // dispute, so the legacy read answers "no debit" and the figure comes from the row's own
+      // column.
+      ledger_entries: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
+      audit_logs: { create: jest.fn(async () => ({})) },
       // The abandoned arm counts the cases holding money in the pooled figure before it
       // assigns from the marker. No case rows here, so the count is zero and the guard
       // does not refuse; the refusing case lives in lost-chargeback-close.spec.ts.
@@ -337,6 +356,8 @@ describe("the lost chargeback close, on a queued refund", () => {
     expect(data.refundSettledBaseMinor).toBeNull();
     expect(data.refundStatus).toBe("refunded");
     expect(data.refundSettledMinor).toBe(10000);
+    // The bank's figure, written here on purpose: the ledger writer caps the order's debit by it.
+    // What the row keeps afterwards is the debit read back after the sync.
     expect(data.chargebackLostMinor).toBe(30000);
   });
 });

@@ -19,7 +19,11 @@ jest.mock("@packages/libs/prisma", () => {
     // The close names the dispute it records and the figure is recomputed from the seller ledger
     // (row 2054), so the ledger read has to answer. Empty by default: a case that wants a figure
     // supplies its own debits.
-    ledger_entries: { findMany: jest.fn(async () => []) },
+    // The close reads the order's own chargeback debit back out of the ledger on a row that names
+    // no dispute, and the figure it writes is that debit. A case that wants a capped figure
+    // installs its own; the default answers "no debit", which is the row whose loss the ledger
+    // never wrote.
+    ledger_entries: { findMany: jest.fn(async () => []), findFirst: jest.fn(async () => null) },
     // The close writes the loss onto the order's own log, in the same transaction as the
     // columns. These cases assert on the columns, so the fake answers a fresh append.
 // A row carrying the version the write lands on. An empty `{ value: {} }` is a row with no
@@ -83,6 +87,7 @@ import prisma from "@packages/libs/prisma";
 import { DISPUTE_RECONCILIATION_REASON, disputeStampWhere} from "@packages/utils/reconciliation-reason";
 import { closeLostChargeback } from "../../apps/order-service/src/controllers/order/reconciliation";
 import { chargebackLossClosedBuyerCopy } from "../../apps/order-service/src/utils/chargeback-buyer-copy";
+import { chargebackDisputeKeyOf } from "@packages/utils/seller-ledger";
 import {
   chargebackLossStampWhere,
   chargebackWinClearData,
@@ -104,6 +109,10 @@ const lostChargebackOrder = (over: Record<string, any> = {}) => ({
   paymentMethod: "Credit Card",
   refundStatus: "disputed",
   refundedMinor: 0,
+  // What the row records as the loss. The close now reads this back instead of echoing the request,
+  // so a fixture that answers nothing would make every receipt say 0.00; this is the figure the
+  // close writes on the ordinary arm, and a case about the cap overrides it.
+  chargebackLostMinor: 48700,
   // Null on the rows this file builds, the answer a row written before the column existed gives;
   // the case that pins the number overrides it.
   orderNumber: null,
@@ -183,6 +192,9 @@ describe("closing a lost chargeback", () => {
       OR: disputeStampWhere().OR,
     });
     expect(write.data.needsReconciliationAt).toBeNull();
+    // The bank's figure, written by this update on purpose: the ledger writer prices the order's
+    // debit FROM this column, so a row that reached the sync with nothing recorded would be debited
+    // the whole earning. What the row keeps afterwards is the debit read back, not this.
     expect(write.data.chargebackLostMinor).toBe(48700);
     expect(write.data.chargebackLostAt).toBeInstanceOf(Date);
     expect(write.data.reconciliationClearedBy).toBe("admin-1");
@@ -203,7 +215,9 @@ describe("closing a lost chargeback", () => {
   it("prints the receipt figures the way the shared formatter prints them", async () => {
     const { res } = await call(
       { reason: "Stripe shows the dispute closed as lost", amountMinor: 1234567 },
-      lostChargebackOrder({ total: 12345.67 }),
+      // The row records the figure the close read back, so this case's own figure is on the
+      // fixture: a row that recorded nothing would make the sentence name a 0.00 loss.
+      lostChargebackOrder({ total: 12345.67, chargebackLostMinor: 1234567 }),
     );
 
     expect(statusOf(res)).toBe(200);
@@ -221,6 +235,8 @@ describe("closing a lost chargeback", () => {
     const data = db.orders.updateMany.mock.calls[0][0].data;
     expect(Object.keys(data).sort()).toEqual(
       [
+        // The bank's figure is one of this update's keys again: the ledger writer caps the debit by
+        // it, so it has to be on the row before the sync runs.
         "chargebackLostAt",
         "chargebackLostMinor",
         "needsReconciliationAt",
@@ -269,7 +285,12 @@ describe("closing a lost chargeback", () => {
     // case in tests/integration/lost-chargeback-close-pending-refund.spec.ts. This case is the other
     // side of the same arm, and it used to pin a sentence that refused every refunded row; that
     // sentence is gone with the arm that made this one closable.
-    const { res } = await call(undefined, lostChargebackOrder({ refundedMinor: 10000, refundStatus: "refunded" }));
+    const { res } = await call(undefined, lostChargebackOrder({
+      refundedMinor: 10000,
+      refundStatus: "refunded",
+      // No figure on the row: that is what makes this close refuse it.
+      chargebackLostMinor: null,
+    }));
 
     expect(statusOf(res)).toBe(409);
     expect(refusal(res)).toContain("names no dispute");
@@ -302,6 +323,8 @@ describe("closing a lost chargeback", () => {
         // so this is the term that carries the settled half of the price.
         stateVersion: 4,
         chargebackDisputeId: "dp_beside_1",
+        // Not a row that already records a loss: this arm is the one that records it.
+        chargebackLostMinor: null,
       }),
     );
 
@@ -816,6 +839,9 @@ describe("closing a lost chargeback", () => {
     const write = db.orders.updateMany.mock.calls[0][0];
     expect(write.where.refundStatus).toBe("manual");
     expect(write.data.refundStatus).toBeNull();
+    // The bank's figure, written by this update on purpose: the ledger writer prices the order's
+    // debit FROM this column, so a row that reached the sync with nothing recorded would be debited
+    // the whole earning. What the row keeps afterwards is the debit read back, not this.
     expect(write.data.chargebackLostMinor).toBe(48700);
   });
 
@@ -860,6 +886,9 @@ describe("closing a lost chargeback", () => {
     const { res } = await call({ reason: "Stripe shows the dispute closed as lost", amountMinor: "48700" });
 
     expect(statusOf(res)).toBe(200);
+    // The bank's figure, written by this update on purpose: the ledger writer prices the order's
+    // debit FROM this column, so a row that reached the sync with nothing recorded would be debited
+    // the whole earning. What the row keeps afterwards is the debit read back, not this.
     expect(db.orders.updateMany.mock.calls[0][0].data.chargebackLostMinor).toBe(48700);
   });
 
@@ -891,6 +920,46 @@ describe("closing a lost chargeback", () => {
       "This order no longer matches the reconciliation row this close read: its status, its stamp or the refund it records moved since it was read, so nothing on the order was changed - the loss was not recorded, the refund it would have cancelled was left alone and the hand-refund notice was not cleared. Reload the queue before acting again.",
     );
     expect(db.audit_logs.create).not.toHaveBeenCalled();
+  });
+
+  it("reports the loss the row records, and names the bank's figure beside it", async () => {
+    // The measurement the row was filed on: the bank took 340.00, the shop had earned 306.00 on
+    // the order, and the ledger's debit is capped at the earning. The response used to echo the
+    // request, so a person read 340.00 in two places while the order kept 306.00 - a receipt that
+    // is true about the input and false about the system.
+    const preClose = lostChargebackOrder({ total: 340, chargebackLostMinor: null });
+    db.orders.findUnique.mockImplementation(async (args: any) =>
+      args?.select?.chargebackLostMinor ? { chargebackLostMinor: 30600 } : preClose,
+    );
+    (db.ledger_entries.findFirst as jest.Mock).mockResolvedValue({ amountMinor: 30600, direction: "debit" });
+
+    const res = makeRes();
+    const next = jest.fn();
+    await closeLostChargeback(
+      {
+        params: { orderId: ORDER_ID },
+        body: { reason: "Stripe shows the dispute closed as lost", amountMinor: 34000 },
+        user: { id: "admin-1", role: "admin" },
+        requestId: "req-1",
+      } as any,
+      res,
+      next,
+    );
+
+    const body = res.json.mock.calls[0][0];
+    // The order's figure is the row's, and the bank's travels under its own name.
+    expect(body.order.chargebackLostMinor).toBe(30600);
+    expect(body.chargebackLossMinor).toBe(34000);
+    // The sentence names both and says who carries the difference.
+    expect(body.message).toContain("the bank took 340.00 EGP of the 340.00 EGP it charged");
+    expect(body.message).toContain("306.00 EGP of it is recorded as the shop's loss");
+    expect(body.message).toContain("The platform carries the other 34.00 EGP");
+    // The log is the record, so it carries both figures too.
+    const audit = db.audit_logs.create.mock.calls[0][0].data;
+    expect(audit.metadata).toMatchObject({
+      chargebackLostMinor: 30600,
+      chargebackLossMinor: 34000,
+    });
   });
 
   it("writes an audit row that carries the amount and says no money moved", async () => {
@@ -1116,6 +1185,12 @@ describe("a loss is recorded only on a dispute the bank decided", () => {
     // row closable by nothing.
     db.chargeback_disputes.findFirst.mockResolvedValue({ state: "open" });
     disputeStateAtProvider.mockResolvedValue("lost");
+    // The debit the seller sync writes for this dispute, which the roll-up now sums AFTER that
+    // sync: without it the roll-up answers `missing-ledger-row` and the close refuses, which is
+    // the guard this fixture has to satisfy.
+    db.ledger_entries.findMany.mockResolvedValue([
+      { idempotencyKey: chargebackDisputeKeyOf(ORDER_ID, "dp_A"), amountMinor: 48700, direction: "debit" },
+    ]);
 
     const { res } = await call(undefined, stampedWith("dp_A"));
 
@@ -1131,6 +1206,10 @@ describe("a loss is recorded only on a dispute the bank decided", () => {
 
   it("asks the provider nothing when the record already says the dispute was lost", async () => {
     db.chargeback_disputes.findFirst.mockResolvedValue({ state: "lost" });
+    // The debit the sync writes, which the roll-up sums after it runs.
+    db.ledger_entries.findMany.mockResolvedValue([
+      { idempotencyKey: chargebackDisputeKeyOf(ORDER_ID, "dp_A"), amountMinor: 48700, direction: "debit" },
+    ]);
 
     const { res } = await call(undefined, stampedWith("dp_A"));
 

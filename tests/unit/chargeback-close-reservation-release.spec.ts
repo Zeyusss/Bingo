@@ -248,6 +248,15 @@ const makeTx = (row: Row, options: { closedMiss?: boolean } = {}) => {
         const wanted: string[] = args?.where?.idempotencyKey?.in ?? [];
         return ledgerRows.filter((entry: any) => wanted.includes(entry.idempotencyKey));
       }),
+      // A row that names no dispute takes the debit the sync wrote, read back by its own key
+      // (`order:<id>:chargeback`). These cases declare no such row, so the read answers nothing and
+      // the figure the close recorded stays on the order - the same thing an order whose sync
+      // planned no debit holds in production.
+      findFirst: jest.fn(async (args: any) => {
+        const key = args?.where?.idempotencyKey;
+        if (typeof key !== "string") return null;
+        return ledgerRows.find((entry: any) => entry.idempotencyKey === key) ?? null;
+      }),
     },
     // The loss goes onto the order's own log in this same transaction. These cases assert
     // on the order's columns, so the fake answers a fresh append; the event's own shape is

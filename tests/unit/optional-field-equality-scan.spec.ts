@@ -122,7 +122,7 @@ describe("the schema it reads", () => {
 type Exemption = { file: string; field: string; text: string; count: number; reason: string };
 
 const EXEMPT: Exemption[] = [
-  {
+ {
     file: "apps/order-service/src/controllers/order/payment.ts",
     field: "orders.sessionId",
     text: "sessionId: { not: sessionId }",
@@ -132,6 +132,20 @@ const EXEMPT: Exemption[] = [
     reason:
       "the stale-session sweep's `sessionId: { not: sessionId }` never matches a pending order with no sessionId. Adding the absent arm changes which orders the sweep abandons - an order with no session yet may be one being created right now - so it is a decision about the sweep's intent, not a clause shape. Filed as its own row.",
   },
+  {
+    file: "apps/order-service/src/controllers/order/reconciliation.ts",
+    field: "orders.needsReconciliationAt",
+    text: "needsReconciliationAt: null",
+    // One finding: the lost-chargeback close's read-back of the figure the sync wrote. Its claim is
+    // the row this transaction has just closed, so the stamp is present on it - as an explicit null,
+    // which is what the close's own update wrote - and matching that null is the intent: a row that
+    // left the queue between the read and this write must not take the figure. Reading it as absent
+    // is the opposite of what the clause means here, so it is named rather than rewritten.
+    count: 1,
+    reason:
+      "the clause is a compare-and-set on a stamp this same transaction wrote to null, not a filter over a population: the field is present by construction, so an absent-arm would widen it to rows this close did not write. The one legitimate way to see this clause as a finding is a reader that treats `null` as absent; that reading is wrong for a row the close itself just stamped.",
+  },
+ 
 ];
 
 // A finding as the tree case reads it: the scan's own fields, plus the file relative to the root.
@@ -163,6 +177,9 @@ const compare = (entries: Exemption[], findings: Site[]) => {
 };
 
 describe("the exemption list", () => {
+  // These three drive the list's own mechanics with the entry that came first, so they hold it as a
+  // one-entry fixture: a second real exemption would otherwise read as a stale entry in every one of
+  // them, which says nothing about the mechanic each case is about.
   const site = (over: Partial<Site> = {}): Site => ({
     file: "apps/order-service/src/controllers/order/payment.ts",
     field: "orders.sessionId",
@@ -175,14 +192,14 @@ describe("the exemption list", () => {
     // The row this cut comes from: the same clause, ten lines further down, after an unrelated
     // comment block landed above it. Nothing about the clause changed, so nothing should red - and
     // before this cut the line in the key made exactly that red until the number was bumped.
-    const { unexpected, stale } = compare(EXEMPT, [site({ line: 1787 })]);
+    const { unexpected, stale } = compare([EXEMPT[0]], [site({ line: 1787 })]);
     expect(unexpected).toEqual([]);
     expect(stale).toEqual([]);
   });
 
   it("reds on a changed clause, and names both the site and the entry it left behind", () => {
     const changed = site({ line: 1787, text: "sessionId: { not: otherSessionId }" });
-    const { unexpected, stale } = compare(EXEMPT, [changed]);
+    const { unexpected, stale } = compare([EXEMPT[0]], [changed]);
     expect(unexpected.map(describeSite)).toEqual([describeSite(changed)]);
     expect(stale).toEqual([keyOf(EXEMPT[0])]);
   });
@@ -191,7 +208,7 @@ describe("the exemption list", () => {
     // Without a count this is a false green: the entry matches by file, field and text, so the
     // second site - a new bare equality on an optional field in the same file - is never reported.
     const second = site({ line: 2100 });
-    const { unexpected, stale } = compare(EXEMPT, [site({ line: 1777 }), second]);
+    const { unexpected, stale } = compare([EXEMPT[0]], [site({ line: 1777 }), second]);
     expect(unexpected.map(describeSite)).toEqual([describeSite(second)]);
     expect(stale).toEqual([]);
   });

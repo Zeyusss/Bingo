@@ -27,6 +27,41 @@ const pendingRow = {
   needsReconciliationAt: new Date(),
 };
 
+describe("the receipt when the bank's figure and the shop's loss differ", () => {
+  it("names both figures and says who carries the difference", () => {
+    // The bank took 340.00; the ledger's debit is capped at the 306.00 the shop had earned, so
+    // the order records 306.00. A receipt that named only one of them left a person reading a
+    // figure that was nowhere on the books.
+    const receipt = chargebackCloseReceipt({
+      lost: "306.00 EGP",
+      total: "340.00 EGP",
+      bankTook: "340.00 EGP",
+      platformCarried: "34.00 EGP",
+    });
+
+    expect(receipt).toContain("the bank took 340.00 EGP of the 340.00 EGP it charged");
+    expect(receipt).toContain("306.00 EGP of it is recorded as the shop's loss");
+    expect(receipt).toContain("The platform carries the other 34.00 EGP");
+    // And it still says what happened to the order, which is the half that must not be lost.
+    expect(receipt).toContain("it is no longer in the reconciliation queue");
+  });
+
+  it("keeps the one-figure sentence when the two are the same", () => {
+    // The ordinary row: what the bank took is what the shop lost, and the sentence must not
+    // grow a clause about a difference that does not exist.
+    const receipt = chargebackCloseReceipt({
+      lost: "487.00 EGP",
+      total: "487.00 EGP",
+      bankTook: "487.00 EGP",
+      platformCarried: "0.00 EGP",
+    });
+
+    expect(receipt).toContain("the bank took 487.00 EGP of the 487.00 EGP it charged");
+    expect(receipt).not.toContain("platform carries");
+    expect(receipt).not.toContain("recorded as the shop's loss");
+  });
+});
+
 describe("the lost-chargeback close that cancels a queued refund", () => {
   it("labels the control with what it will do, and only on the row where it does it", () => {
     // The pending row ends a refund, so the label says so.
@@ -87,5 +122,52 @@ describe("the lost-chargeback close that cancels a queued refund", () => {
     const receipt = chargebackCloseReceipt({ lost: "487.00 EGP", total: "487.00 EGP" });
     expect(receipt).toContain("nothing was moved");
     expect(receipt).not.toMatch(/cancel/i);
+  });
+});
+
+describe("the receipt when the close recorded no loss at all", () => {
+  const zero = (why: "never-collected" | "earning-already-gone" | "fee-never-recorded") =>
+    chargebackCloseReceipt({
+      lost: "0.00 EGP",
+      total: "487.00 EGP",
+      bankTook: "487.00 EGP",
+      platformCarried: "487.00 EGP",
+      nothingRecordedBecause: why,
+    });
+
+  it("says nothing is recorded rather than naming who carried a loss nobody recorded", () => {
+    // The state a destination-charge close reaches: the planner writes no debit, so the row holds
+    // no loss. The difference clause would say "the platform carries the other 487.00" and "the shop
+    // had earned no more than that" - naming the one party that lost nothing and asserting an
+    // earning the shop did have. Every one of those clauses is false here.
+    for (const why of ["never-collected", "earning-already-gone", "fee-never-recorded"] as const) {
+      const receipt = zero(why);
+      expect(receipt).toContain("The chargeback loss is not recorded on the order:");
+      expect(receipt).toContain("the bank took 487.00 EGP of the 487.00 EGP it charged");
+      expect(receipt).toContain("no loss is recorded against the shop");
+      expect(receipt).not.toContain("The platform carries the other");
+      expect(receipt).not.toContain("because the shop had earned no more than that");
+      expect(receipt).not.toContain("0.00 EGP is recorded");
+    }
+  });
+
+  it("names where the money was, one sentence per state", () => {
+    expect(zero("never-collected")).toContain("the money never entered the platform's wallet");
+    expect(zero("earning-already-gone")).toContain("the wallet had already given up this order's earning");
+    expect(zero("fee-never-recorded")).toContain("the platform fee was never recorded on this order");
+  });
+
+  it("keeps the difference clause when something WAS recorded", () => {
+    // The guard on the other side: a row that recorded a real loss keeps the sentence that names
+    // both figures and who carries the difference.
+    const receipt = chargebackCloseReceipt({
+      lost: "306.00 EGP",
+      total: "400.00 EGP",
+      bankTook: "400.00 EGP",
+      platformCarried: "94.00 EGP",
+    });
+    expect(receipt).toContain("306.00 EGP of it is recorded as the shop's loss");
+    expect(receipt).toContain("The platform carries the other 94.00 EGP");
+    expect(receipt).not.toContain("not recorded on the order");
   });
 });

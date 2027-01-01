@@ -659,14 +659,55 @@ export const chargebackCloseNote = (asksProvider: boolean): string =>
  * to tell what they did. The amounts arrive formatted, because the currency belongs to the
  * caller and this only words the sentence.
  */
+/**
+ * Why a close records no loss, in words. Each one is a fact about where the money was, not a guess at
+ * who absorbed it: the first is a row the platform never collected, the second a wallet that had
+ * already paid the earning out, the third a row whose fee is missing so the debit cannot be priced.
+ */
+const NOTHING_RECORDED_WHY: Record<"never-collected" | "earning-already-gone" | "fee-never-recorded", string> = {
+  "never-collected":
+    "the money never entered the platform's wallet - the order was charged to the seller for delivery, so the platform did not collect it",
+  "earning-already-gone": "the wallet had already given up this order's earning, so there was nothing left to take back",
+  "fee-never-recorded":
+    "the platform fee was never recorded on this order, so the earning a debit would be priced from cannot be computed",
+};
+
 export const chargebackCloseReceipt = (input: {
+  /** The loss the ORDER records - the ledger's debit, read back from the row, not the request. */
   lost: string;
   total: string;
   cancelledRefund?: string | null;
-}): string =>
-  input.cancelledRefund
-    ? `The chargeback loss is recorded on the order: the bank took ${input.lost} of the ${input.total} it charged. The queued refund of ${input.cancelledRefund} was cancelled and will not be sent, so the buyer's money came back through the bank instead. The order keeps its status and its stock, and it is no longer in the reconciliation queue.`
-    : `The chargeback loss is recorded on the order: the bank took ${input.lost} of the ${input.total} it charged. The order keeps its status, its stock and its refunded amount, nothing was moved, and it is no longer in the reconciliation queue.`;
+  /**
+   * What the bank took, when it is not what the order recorded. The two differ whenever the loss
+   * is larger than what the shop had earned on the order: the ledger's debit is capped at the
+   * earning, and the difference is the platform's to carry. Naming only one of the two figures is
+   * what this input exists to stop - a receipt that says 340.00 while the row keeps 306.00 reads as
+   * a record of money that is nowhere on the books.
+   */
+  bankTook?: string | null;
+  /** The part of the bank's figure the platform carries: `bankTook` less `lost`, formatted. */
+  platformCarried?: string | null;
+  /**
+   * Why the order records no loss at all, when it records none. The planner writes no debit for a row
+   * it will not debit - the platform never collected the money, the wallet had already given up the
+   * order's earning, or the fee the debit would be priced from was never recorded - so there is no
+   * figure to record and no party this receipt can name as having carried it. Saying "the platform
+   * carries the other 487.00" there names the one party that lost nothing, which is why the zero case
+   * gets its own sentence rather than the difference clause with a zero in it.
+   */
+  nothingRecordedBecause?: "never-collected" | "earning-already-gone" | "fee-never-recorded" | null;
+}): string => {
+  // The opening clause, which is the same on every arm: what the bank took, and - when that is not
+  // what the order recorded - the figure that was recorded and who carries the rest.
+  const opening = input.nothingRecordedBecause
+    ? `The chargeback loss is not recorded on the order: the bank took ${input.bankTook ?? input.lost} of the ${input.total} it charged, and no loss is recorded against the shop, because ${NOTHING_RECORDED_WHY[input.nothingRecordedBecause]}.`
+    : input.bankTook && input.bankTook !== input.lost
+      ? `The chargeback loss is recorded on the order: the bank took ${input.bankTook} of the ${input.total} it charged, and ${input.lost} of it is recorded as the shop's loss, because the shop had earned no more than that on the order. The platform carries the other ${input.platformCarried}.`
+      : `The chargeback loss is recorded on the order: the bank took ${input.lost} of the ${input.total} it charged.`;
+  return input.cancelledRefund
+    ? `${opening} The queued refund of ${input.cancelledRefund} was cancelled and will not be sent, so the buyer's money came back through the bank instead. The order keeps its status and its stock, and it is no longer in the reconciliation queue.`
+    : `${opening} The order keeps its status, its stock and its refunded amount, nothing was moved, and it is no longer in the reconciliation queue.`;
+};
 
 /**
  * Whether the clear action's completion claim takes this order at all.

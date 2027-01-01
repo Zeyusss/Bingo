@@ -17,7 +17,7 @@ import { releaseExcessUnits } from "../../utils/stock-reservation";
 import { appendRefundSettledIn } from "../../utils/order-refund-record";
 import { refundCloseWrite } from "../../utils/refund-close-write";
 import { chargebackLossIdsOf, chargebackLossIdsToName, lostChargebackProviderRefusal } from "@packages/utils/reconciliation-chargeback";
-import { chargebackShareMinorOf } from "@packages/utils/seller-ledger";
+import { chargebackDisputeKeyOf, chargebackShareMinorOf, legacyChargebackKeyOf } from "@packages/utils/seller-ledger";
 import { orderMoneyOf } from "@packages/utils/order-money";
 import { recomputeChargebackLoss } from "../../utils/chargeback-loss-rollup";
 import {
@@ -952,6 +952,13 @@ export const closeLostChargeback = async (
     // transaction with the loss. A row recorded as lost over an order whose loss was never written
     // is a record every later read prices, and the person who tried to close it was told it failed.
     let recordDisputeLoss = false;
+    // What the close ends up recording, read back from the row inside the transaction. The request's
+    // figure is not a fallback: an order that recorded no loss answers zero here, and saying 340.00
+    // because that is what the caller sent is the defect this variable exists to close.
+    let recordedLossMinor = 0;
+    // Why the row records no loss, when it records none. Set inside the transaction from the writer's
+    // own report, because the sentence outside it must not guess at a state the writer decided.
+    let nothingRecordedBecause: "never-collected" | "earning-already-gone" | "fee-never-recorded" | null = null;
     if (disputeId) {
       const recorded = await prisma.chargeback_disputes.findFirst({
         where: { orderId: order.id, disputeId },
@@ -1555,6 +1562,12 @@ export const closeLostChargeback = async (
           // identity cannot be recomputed and dropping it would report the seller's revenue as whole.
           ...(lossIdsToName.length > 0
             ? { chargebackLossIds: { push: lossIdsToName } }
+            // The bank's figure, written BEFORE the sync on purpose, because the ledger writer
+            // prices this order's debit FROM this column: `chargebackEntryFor` caps the debit at
+            // what the shop earned and at this figure, so a row that reaches the sync with no
+            // figure recorded is debited the whole earning - a bank that took 100.00 taking 306.00
+            // out of the wallet. It is overwritten below with the debit the sync actually wrote, so
+            // what the order keeps is the wallet's figure and the request is only the cap's input.
             : { chargebackLostMinor: amountMinor, chargebackLostAt: now }),
           // The queued refund ends here. Nothing is sent and nothing is owed: the
           // provider holds no refund on this payment, and the buyer's money came back
@@ -1667,22 +1680,6 @@ export const closeLostChargeback = async (
           discriminator: disputeId ? `dispute:${disputeId}:abandoned` : `close:${order.id}:abandoned`,
           actorType: "admin",
           actorId: req.user.id,
-        });
-      }
-
-      // The figure last, derived: the id this close named is written above, and the ledger already
-      // holds each lost dispute's debit under its own key, so the sum is the roll-up rather than a
-      // second guess at it. Idempotent - a re-delivered close recomputes the same number.
-      //
-      // It sits after the miss check, not before it, because it is not a write a returning arm commits:
-      // it only runs once the claim matched, and a close that missed has already thrown. Written before
-      // the check it reads as a pre-claim write to anything that scans this block, which is how
-      // tests/unit/transaction-miss-rollback-shape.spec.ts reads it.
-      if (lossIdsToName.length > 0) {
-        await recomputeChargebackLoss(tx, {
-          orderId: order.id,
-          ids: [...chargebackLossIdsOf(order), ...lossIdsToName],
-          now,
         });
       }
 
@@ -1821,7 +1818,102 @@ export const closeLostChargeback = async (
       // had already marked "disputed" has the row from that sync - so this writes
       // nothing twice and is the only thing that writes it at all on a row whose refund
       // was still pending.
-      await syncSellerLedgerInTransaction(order.id, tx);
+      const syncResult = await syncSellerLedgerInTransaction(order.id, tx);
+
+      // The figure, derived, and it runs HERE rather than before the sync - the order is the whole
+      // point. The id this close named is written above and the sync above is what writes each lost
+      // dispute's debit; a roll-up asked before it found no row under the id it was given, answered
+      // `missing-ledger-row`, and left the column null - so the receipt, the audit row and the
+      // sentence all reported a loss of 0.00 over a ledger that held the shop's whole earning. The
+      // sum is the roll-up rather than a second guess at it, and it is idempotent: a re-delivered
+      // close recomputes the same number.
+      //
+      // A `missing-ledger-row` here is a defect and not a race: the sync this transaction just ran
+      // writes a debit for every dispute the row names, so a sum that cannot find one means the two
+      // disagree about the same order inside one commit. It throws rather than closing the row with
+      // no figure on it, which is the shape this whole close exists to prevent.
+      if (lossIdsToName.length > 0) {
+        const rolled = await recomputeChargebackLoss(tx, {
+          orderId: order.id,
+          ids: [...chargebackLossIdsOf(order), ...lossIdsToName],
+          now,
+        });
+        // A row with no debit is not a fault on its own. The planner refuses one for an order the
+        // platform did not collect - a destination charge, or a row whose platform fee was never
+        // recorded, so the seller earned nothing - and there the wallet gives up nothing, so there
+        // is no loss to record and the close is correct: the columns keep what they hold and the
+        // reported figure is zero, which is what the receipt then says beside the bank's figure.
+        // Refusing that close would answer 500 on a row the base closed, for a state this route
+        // exists to handle.
+        //
+        // What IS a fault is the writer saying it wrote the debit and this transaction's own sum
+        // not finding it: one commit, two views of the same ledger. That is the only case this
+        // throws on, and it names the key so the reader knows which row went missing.
+        if (rolled === "missing-ledger-row") {
+          const namedKeys = [...chargebackLossIdsOf(order), ...lossIdsToName].map((id) =>
+            chargebackDisputeKeyOf(order.id, id),
+          );
+          const wroteOne = namedKeys.find((key) => syncResult.written.includes(key));
+          if (wroteOne) {
+            throw new Error(
+              `the sync wrote ${wroteOne} and the roll-up for order ${order.id} cannot see that row in the same transaction, so the loss cannot be recorded and nothing was written`,
+            );
+          }
+        }
+      }
+
+      // The figure the order keeps, read from the ledger and then from the row, never from the
+      // request. Two things make that necessary and both were measured: the debit the writer just
+      // wrote is capped at what the shop earned on the order, so a bank's 340.00 becomes a 306.00
+      // loss; and on a row that names no dispute the column has nothing to be recomputed from, so
+      // this is the one arm that has to write it here. The named figure is not lost - it travels in
+      // the audit metadata and in the receipt under `chargebackLossMinor`, because it is a fact
+      // about the bank and the difference is the platform's to carry.
+      if (lossIdsToName.length === 0) {
+        const legacyDebit = (await tx.ledger_entries.findFirst({
+          where: { idempotencyKey: legacyChargebackKeyOf(order.id) },
+          select: { amountMinor: true, direction: true },
+        })) as { amountMinor: number; direction: string } | null;
+        if (legacyDebit && legacyDebit.direction === "debit") {
+          const wroteFigure = await tx.orders.updateMany({
+            where: { id: order.id, needsReconciliationAt: null },
+            data: {
+              chargebackLostMinor: Math.max(0, Math.round(Number(legacyDebit.amountMinor ?? 0))),
+            },
+          });
+          // A miss here is the same fact as a miss on the write above: the row left the queue
+          // between the read and this write. It rolls the transaction back rather than closing
+          // an order with no loss figure on it, which is the shape this whole close exists to
+          // prevent - a stamp cleared over money nothing records.
+          if (Number(wroteFigure?.count ?? 0) !== 1) {
+            throw new ChargebackCloseMovedOn(
+              `order ${order.id} left the reconciliation queue before the loss the ledger recorded could be written on it, so the close wrote nothing`,
+            );
+          }
+        }
+      }
+      const closedRow = (await tx.orders.findUnique({
+        where: { id: order.id },
+        select: { chargebackLostMinor: true },
+      })) as { chargebackLostMinor: number | null } | null;
+      recordedLossMinor = Math.max(0, Math.round(Number(closedRow?.chargebackLostMinor ?? 0)));
+      // A close that recorded nothing says where the money was instead of naming a party as having
+      // carried a loss nobody recorded. The writer's own report picks the sentence: a row the platform
+      // never collected is `destination-charge`, a fee that was never recorded leaves a
+      // `chargeback-unknown` refusal against the dispute's key, and anything else that planned no debit
+      // is a wallet whose earning had already gone.
+      if (recordedLossMinor === 0 && lossIdsToName.length > 0) {
+        nothingRecordedBecause =
+          syncResult.earningWhy === "destination-charge"
+            ? "never-collected"
+            : syncResult.refusals.some(
+                  (refusal) =>
+                    refusal.reason === "chargeback-unknown" &&
+                    refusal.movementKey.startsWith(`order:${order.id}:chargeback`),
+                )
+              ? "fee-never-recorded"
+              : "earning-already-gone";
+      }
 
       await writeAuditLog({
         actorType: "admin",
@@ -1835,8 +1927,14 @@ export const closeLostChargeback = async (
           completed: false,
           refunded: false,
           // The order's own field as well as this row's: the number a report reads
-          // is on the order, and a log is not a field.
-          chargebackLostMinor: amountMinor,
+          // is on the order, and a log is not a field. Read back from the row rather than
+          // echoed from the request - the two differ whenever the loss is larger than what
+          // the shop earned, and a log carrying the request would record money the order
+          // never kept.
+          chargebackLostMinor: recordedLossMinor,
+          // The bank's figure under its own name, so a reader of the log can see the
+          // difference and that the platform carried it.
+          chargebackLossMinor: amountMinor,
           totalMinor,
           // Named so a reader can see this action took no money and moved none.
           providerAsked: abandonedRefund !== null,
@@ -1919,8 +2017,18 @@ export const closeLostChargeback = async (
       // a refund the buyer was owed, and the sentence that says "nothing was moved" cannot
       // be the only confirmation of that: it is true of the money and false of the decision.
       message: chargebackCloseReceipt({
-        lost: formatEgp(amountMinor / 100),
+        // The row's figure, not the request's: the debit is capped at what the shop earned, and the
+        // sentence names both when they differ rather than reporting the bank's number as the loss.
+        lost: formatEgp(recordedLossMinor / 100),
         total: formatEgp(totalMinor / 100),
+        bankTook: formatEgp(amountMinor / 100),
+        platformCarried: formatEgp(Math.max(0, amountMinor - recordedLossMinor) / 100),
+        // A close that recorded nothing says so, and says where the money was instead of naming a
+        // party as having carried a loss nobody recorded. The writer's own report picks the sentence:
+        // a row the platform never collected is `destination-charge`, a fee that was never recorded
+        // leaves a `chargeback-unknown` refusal against the dispute's key, and anything else that
+        // planned no debit is a wallet whose earning had already gone.
+        nothingRecordedBecause,
         // No owed clause at zero: a refund that owed nothing because the money had
         // already gone back is not "a queued refund of 0.00 was cancelled", and a
         // zero in a money sentence reads as a formatting fault or as an instruction
@@ -1930,6 +2038,10 @@ export const closeLostChargeback = async (
             ? formatEgp(abandonedRefund.owedMinor / 100)
             : null,
       }),
+      // The bank's figure as its own field, under the name this codebase already uses for "the
+      // figure the caller named" (refund-queue.ts:687, and the hand-payout route's own answer). A
+      // caller that wants what the order recorded reads `order.chargebackLostMinor`.
+      chargebackLossMinor: amountMinor,
       // The same fact as a field, so a caller does not have to parse the sentence to know
       // a refund was cancelled and for how much.
       ...(abandonedRefund
@@ -1943,7 +2055,8 @@ export const closeLostChargeback = async (
       order: {
         id: order.id,
         status: order.status,
-        chargebackLostMinor: amountMinor,
+        // The figure the row keeps, read back after the sync and the rollup wrote it.
+        chargebackLostMinor: recordedLossMinor,
       },
     });
   } catch (error) {

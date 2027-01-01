@@ -16,7 +16,7 @@ jest.mock("@packages/libs/prisma", () => {
   const db: any = {
     orders: { findUnique: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
     // The recompute reads the seller ledger for the disputes the order names (row 2054).
-    ledger_entries: { findMany: jest.fn(async () => []) },
+    ledger_entries: { findMany: jest.fn(async () => []) , findFirst: jest.fn(async () => null) },
     $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     order_events: {
         // The writer reads the log's highest seq before it appends (a row whose version
@@ -110,7 +110,15 @@ const makeTx = () => {
     $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
     // The close names the dispute it records and recomputes the figure from the ledger (row 2054); this
     // handle carries the read, so a miss here is the close's own refusal and not a missing model.
-    ledger_entries: { findMany: jest.fn(async () => []) },
+    // The named disputes' debits, and - on a row that names none - the order's own legacy debit,
+    // which is the figure the close writes rather than the request's.
+    // The named disputes' debits, and - on a row that names none - the order's own legacy debit,
+    // which is the figure the close writes: the ledger's capped debit, not the request's number.
+    // The sync is mocked out here, so this read is the only thing standing in for it.
+    ledger_entries: {
+      findMany: jest.fn(async () => []),
+      findFirst: jest.fn(async () => ({ amountMinor: 48700, direction: "debit" })),
+    },
     orders: {
       findUnique: jest.fn(async () => txRow),
       count: jest.fn(async (args: any) => {
