@@ -252,6 +252,15 @@ const SidebarMobile = ({
         tabIndex={-1}
         onKeyDown={onPanelKeyDown}
         aria-hidden={!isOpen}
+        // A drawer that is a dialog only in its comment is not one in the DOM (row 4170). Without a
+        // role and `aria-modal` a screen reader reads the panel as an ordinary div and walks straight
+        // past it into the page underneath - the content the drawer was opened to cover. Both are
+        // stated only while it is open: a closed drawer is `aria-hidden` and is not a dialog, and an
+        // `aria-modal` on a hidden element is a claim about a surface that is not there. The name is
+        // the panel's own, so the announcement is "Menu, dialog" rather than an unnamed group.
+        role={isOpen ? "dialog" : undefined}
+        aria-modal={isOpen ? true : undefined}
+        aria-label="Menu"
         data-testid="mobile-drawer-panel"
         data-layer="drawer"
         style={{
