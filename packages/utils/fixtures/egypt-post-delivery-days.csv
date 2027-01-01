@@ -1,0 +1,726 @@
+from_id,from_governorate_ar,from_governorate_en,to_id,to_governorate_ar,to_governorate_en,days_parcels_CP,days_ems,days_easybox,days_registered_prints,source_url,retrieved_at
+1,القاهره,Cairo,1,القاهره,Cairo,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,2,الجيزه,Giza,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,3,الاسكندريه,Alexandria,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,4,البحيره,Beheira,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,5,القليوبيه,Qalyubia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,6,الغربيه,Gharbia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,7,المنوفيه,Menoufia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,8,دمياط,Damietta,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,9,الدقهليه,Dakahlia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,10,كفر الشيخ,Kafr El-Sheikh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,11,مطروح,Matrouh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,12,الاسماعيليه,Ismailia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,13,السويس,Suez,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,14,بورسعيد,Port Said,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,15,الشرقيه,Sharqia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,16,الفيوم,Fayoum,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,17,بنى سويف,Beni Suef,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,18,المنيا,Minya,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,19,اسيوط,Asyut,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+1,القاهره,Cairo,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,1,القاهره,Cairo,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,2,الجيزه,Giza,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,3,الاسكندريه,Alexandria,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,4,البحيره,Beheira,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,5,القليوبيه,Qalyubia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,6,الغربيه,Gharbia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,7,المنوفيه,Menoufia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,8,دمياط,Damietta,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,9,الدقهليه,Dakahlia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,10,كفر الشيخ,Kafr El-Sheikh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,11,مطروح,Matrouh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,12,الاسماعيليه,Ismailia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,13,السويس,Suez,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,14,بورسعيد,Port Said,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,15,الشرقيه,Sharqia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,16,الفيوم,Fayoum,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,17,بنى سويف,Beni Suef,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,18,المنيا,Minya,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,19,اسيوط,Asyut,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+2,الجيزه,Giza,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,1,القاهره,Cairo,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,2,الجيزه,Giza,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,3,الاسكندريه,Alexandria,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,4,البحيره,Beheira,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,5,القليوبيه,Qalyubia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,6,الغربيه,Gharbia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,7,المنوفيه,Menoufia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,8,دمياط,Damietta,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,9,الدقهليه,Dakahlia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,10,كفر الشيخ,Kafr El-Sheikh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,11,مطروح,Matrouh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,12,الاسماعيليه,Ismailia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,13,السويس,Suez,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,14,بورسعيد,Port Said,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,15,الشرقيه,Sharqia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,16,الفيوم,Fayoum,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,17,بنى سويف,Beni Suef,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,18,المنيا,Minya,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,19,اسيوط,Asyut,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+3,الاسكندريه,Alexandria,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,1,القاهره,Cairo,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,2,الجيزه,Giza,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,3,الاسكندريه,Alexandria,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,4,البحيره,Beheira,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,5,القليوبيه,Qalyubia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,6,الغربيه,Gharbia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,7,المنوفيه,Menoufia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,8,دمياط,Damietta,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,9,الدقهليه,Dakahlia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,10,كفر الشيخ,Kafr El-Sheikh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,11,مطروح,Matrouh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,12,الاسماعيليه,Ismailia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,13,السويس,Suez,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,14,بورسعيد,Port Said,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,15,الشرقيه,Sharqia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,16,الفيوم,Fayoum,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,17,بنى سويف,Beni Suef,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,18,المنيا,Minya,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,19,اسيوط,Asyut,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+4,البحيره,Beheira,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,1,القاهره,Cairo,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,2,الجيزه,Giza,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,3,الاسكندريه,Alexandria,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,4,البحيره,Beheira,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,5,القليوبيه,Qalyubia,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,6,الغربيه,Gharbia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,7,المنوفيه,Menoufia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,8,دمياط,Damietta,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,9,الدقهليه,Dakahlia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,10,كفر الشيخ,Kafr El-Sheikh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,11,مطروح,Matrouh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,12,الاسماعيليه,Ismailia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,13,السويس,Suez,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,14,بورسعيد,Port Said,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,15,الشرقيه,Sharqia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,16,الفيوم,Fayoum,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,17,بنى سويف,Beni Suef,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,18,المنيا,Minya,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,19,اسيوط,Asyut,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+5,القليوبيه,Qalyubia,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,1,القاهره,Cairo,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,2,الجيزه,Giza,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,3,الاسكندريه,Alexandria,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,4,البحيره,Beheira,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,5,القليوبيه,Qalyubia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,6,الغربيه,Gharbia,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,7,المنوفيه,Menoufia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,8,دمياط,Damietta,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,9,الدقهليه,Dakahlia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,10,كفر الشيخ,Kafr El-Sheikh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,11,مطروح,Matrouh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,12,الاسماعيليه,Ismailia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,13,السويس,Suez,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,14,بورسعيد,Port Said,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,15,الشرقيه,Sharqia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,16,الفيوم,Fayoum,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,17,بنى سويف,Beni Suef,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,18,المنيا,Minya,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,19,اسيوط,Asyut,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+6,الغربيه,Gharbia,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,1,القاهره,Cairo,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,2,الجيزه,Giza,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,3,الاسكندريه,Alexandria,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,4,البحيره,Beheira,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,5,القليوبيه,Qalyubia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,6,الغربيه,Gharbia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,7,المنوفيه,Menoufia,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,8,دمياط,Damietta,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,9,الدقهليه,Dakahlia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,10,كفر الشيخ,Kafr El-Sheikh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,11,مطروح,Matrouh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,12,الاسماعيليه,Ismailia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,13,السويس,Suez,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,14,بورسعيد,Port Said,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,15,الشرقيه,Sharqia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,16,الفيوم,Fayoum,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,17,بنى سويف,Beni Suef,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,18,المنيا,Minya,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,19,اسيوط,Asyut,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+7,المنوفيه,Menoufia,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,1,القاهره,Cairo,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,2,الجيزه,Giza,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,3,الاسكندريه,Alexandria,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,4,البحيره,Beheira,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,5,القليوبيه,Qalyubia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,6,الغربيه,Gharbia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,7,المنوفيه,Menoufia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,8,دمياط,Damietta,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,9,الدقهليه,Dakahlia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,10,كفر الشيخ,Kafr El-Sheikh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,11,مطروح,Matrouh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,12,الاسماعيليه,Ismailia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,13,السويس,Suez,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,14,بورسعيد,Port Said,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,15,الشرقيه,Sharqia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,16,الفيوم,Fayoum,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,17,بنى سويف,Beni Suef,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,18,المنيا,Minya,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,19,اسيوط,Asyut,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+8,دمياط,Damietta,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,1,القاهره,Cairo,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,2,الجيزه,Giza,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,3,الاسكندريه,Alexandria,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,4,البحيره,Beheira,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,5,القليوبيه,Qalyubia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,6,الغربيه,Gharbia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,7,المنوفيه,Menoufia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,8,دمياط,Damietta,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,9,الدقهليه,Dakahlia,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,10,كفر الشيخ,Kafr El-Sheikh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,11,مطروح,Matrouh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,12,الاسماعيليه,Ismailia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,13,السويس,Suez,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,14,بورسعيد,Port Said,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,15,الشرقيه,Sharqia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,16,الفيوم,Fayoum,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,17,بنى سويف,Beni Suef,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,18,المنيا,Minya,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,19,اسيوط,Asyut,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+9,الدقهليه,Dakahlia,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,1,القاهره,Cairo,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,2,الجيزه,Giza,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,3,الاسكندريه,Alexandria,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,4,البحيره,Beheira,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,5,القليوبيه,Qalyubia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,6,الغربيه,Gharbia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,7,المنوفيه,Menoufia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,8,دمياط,Damietta,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,9,الدقهليه,Dakahlia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,10,كفر الشيخ,Kafr El-Sheikh,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,11,مطروح,Matrouh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,12,الاسماعيليه,Ismailia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,13,السويس,Suez,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,14,بورسعيد,Port Said,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,15,الشرقيه,Sharqia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,16,الفيوم,Fayoum,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,17,بنى سويف,Beni Suef,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,18,المنيا,Minya,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,19,اسيوط,Asyut,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+10,كفر الشيخ,Kafr El-Sheikh,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,1,القاهره,Cairo,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,2,الجيزه,Giza,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,3,الاسكندريه,Alexandria,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,4,البحيره,Beheira,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,5,القليوبيه,Qalyubia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,6,الغربيه,Gharbia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,7,المنوفيه,Menoufia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,8,دمياط,Damietta,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,9,الدقهليه,Dakahlia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,10,كفر الشيخ,Kafr El-Sheikh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,11,مطروح,Matrouh,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,12,الاسماعيليه,Ismailia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,13,السويس,Suez,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,14,بورسعيد,Port Said,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,15,الشرقيه,Sharqia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,16,الفيوم,Fayoum,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,17,بنى سويف,Beni Suef,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,18,المنيا,Minya,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,19,اسيوط,Asyut,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+11,مطروح,Matrouh,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,1,القاهره,Cairo,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,2,الجيزه,Giza,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,3,الاسكندريه,Alexandria,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,4,البحيره,Beheira,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,5,القليوبيه,Qalyubia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,6,الغربيه,Gharbia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,7,المنوفيه,Menoufia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,8,دمياط,Damietta,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,9,الدقهليه,Dakahlia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,10,كفر الشيخ,Kafr El-Sheikh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,11,مطروح,Matrouh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,12,الاسماعيليه,Ismailia,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,13,السويس,Suez,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,14,بورسعيد,Port Said,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,15,الشرقيه,Sharqia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,16,الفيوم,Fayoum,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,17,بنى سويف,Beni Suef,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,18,المنيا,Minya,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,19,اسيوط,Asyut,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+12,الاسماعيليه,Ismailia,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,1,القاهره,Cairo,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,2,الجيزه,Giza,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,3,الاسكندريه,Alexandria,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,4,البحيره,Beheira,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,5,القليوبيه,Qalyubia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,6,الغربيه,Gharbia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,7,المنوفيه,Menoufia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,8,دمياط,Damietta,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,9,الدقهليه,Dakahlia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,10,كفر الشيخ,Kafr El-Sheikh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,11,مطروح,Matrouh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,12,الاسماعيليه,Ismailia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,13,السويس,Suez,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,14,بورسعيد,Port Said,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,15,الشرقيه,Sharqia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,16,الفيوم,Fayoum,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,17,بنى سويف,Beni Suef,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,18,المنيا,Minya,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,19,اسيوط,Asyut,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+13,السويس,Suez,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,1,القاهره,Cairo,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,2,الجيزه,Giza,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,3,الاسكندريه,Alexandria,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,4,البحيره,Beheira,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,5,القليوبيه,Qalyubia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,6,الغربيه,Gharbia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,7,المنوفيه,Menoufia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,8,دمياط,Damietta,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,9,الدقهليه,Dakahlia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,10,كفر الشيخ,Kafr El-Sheikh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,11,مطروح,Matrouh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,12,الاسماعيليه,Ismailia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,13,السويس,Suez,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,14,بورسعيد,Port Said,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,15,الشرقيه,Sharqia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,16,الفيوم,Fayoum,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,17,بنى سويف,Beni Suef,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,18,المنيا,Minya,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,19,اسيوط,Asyut,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+14,بورسعيد,Port Said,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,1,القاهره,Cairo,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,2,الجيزه,Giza,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,3,الاسكندريه,Alexandria,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,4,البحيره,Beheira,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,5,القليوبيه,Qalyubia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,6,الغربيه,Gharbia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,7,المنوفيه,Menoufia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,8,دمياط,Damietta,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,9,الدقهليه,Dakahlia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,10,كفر الشيخ,Kafr El-Sheikh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,11,مطروح,Matrouh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,12,الاسماعيليه,Ismailia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,13,السويس,Suez,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,14,بورسعيد,Port Said,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,15,الشرقيه,Sharqia,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,16,الفيوم,Fayoum,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,17,بنى سويف,Beni Suef,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,18,المنيا,Minya,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,19,اسيوط,Asyut,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+15,الشرقيه,Sharqia,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,1,القاهره,Cairo,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,2,الجيزه,Giza,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,3,الاسكندريه,Alexandria,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,4,البحيره,Beheira,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,5,القليوبيه,Qalyubia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,6,الغربيه,Gharbia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,7,المنوفيه,Menoufia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,8,دمياط,Damietta,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,9,الدقهليه,Dakahlia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,10,كفر الشيخ,Kafr El-Sheikh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,11,مطروح,Matrouh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,12,الاسماعيليه,Ismailia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,13,السويس,Suez,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,14,بورسعيد,Port Said,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,15,الشرقيه,Sharqia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,16,الفيوم,Fayoum,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,17,بنى سويف,Beni Suef,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,18,المنيا,Minya,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,19,اسيوط,Asyut,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+16,الفيوم,Fayoum,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,1,القاهره,Cairo,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,2,الجيزه,Giza,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,3,الاسكندريه,Alexandria,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,4,البحيره,Beheira,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,5,القليوبيه,Qalyubia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,6,الغربيه,Gharbia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,7,المنوفيه,Menoufia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,8,دمياط,Damietta,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,9,الدقهليه,Dakahlia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,10,كفر الشيخ,Kafr El-Sheikh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,11,مطروح,Matrouh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,12,الاسماعيليه,Ismailia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,13,السويس,Suez,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,14,بورسعيد,Port Said,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,15,الشرقيه,Sharqia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,16,الفيوم,Fayoum,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,17,بنى سويف,Beni Suef,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,18,المنيا,Minya,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,19,اسيوط,Asyut,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+17,بنى سويف,Beni Suef,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,1,القاهره,Cairo,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,2,الجيزه,Giza,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,3,الاسكندريه,Alexandria,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,4,البحيره,Beheira,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,5,القليوبيه,Qalyubia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,6,الغربيه,Gharbia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,7,المنوفيه,Menoufia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,8,دمياط,Damietta,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,9,الدقهليه,Dakahlia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,10,كفر الشيخ,Kafr El-Sheikh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,11,مطروح,Matrouh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,12,الاسماعيليه,Ismailia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,13,السويس,Suez,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,14,بورسعيد,Port Said,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,15,الشرقيه,Sharqia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,16,الفيوم,Fayoum,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,17,بنى سويف,Beni Suef,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,18,المنيا,Minya,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,19,اسيوط,Asyut,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+18,المنيا,Minya,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,1,القاهره,Cairo,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,2,الجيزه,Giza,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,3,الاسكندريه,Alexandria,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,4,البحيره,Beheira,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,5,القليوبيه,Qalyubia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,6,الغربيه,Gharbia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,7,المنوفيه,Menoufia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,8,دمياط,Damietta,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,9,الدقهليه,Dakahlia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,10,كفر الشيخ,Kafr El-Sheikh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,11,مطروح,Matrouh,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,12,الاسماعيليه,Ismailia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,13,السويس,Suez,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,14,بورسعيد,Port Said,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,15,الشرقيه,Sharqia,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,16,الفيوم,Fayoum,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,17,بنى سويف,Beni Suef,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,18,المنيا,Minya,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,19,اسيوط,Asyut,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,20,سوهاج,Sohag,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,21,قنا,Qena,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,22,اسوان,Aswan,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,23,الاقصر,Luxor,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,24,البحر الاحمر,Red Sea,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+19,اسيوط,Asyut,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,1,القاهره,Cairo,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,2,الجيزه,Giza,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,3,الاسكندريه,Alexandria,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,4,البحيره,Beheira,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,5,القليوبيه,Qalyubia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,6,الغربيه,Gharbia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,7,المنوفيه,Menoufia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,8,دمياط,Damietta,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,9,الدقهليه,Dakahlia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,10,كفر الشيخ,Kafr El-Sheikh,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,11,مطروح,Matrouh,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,12,الاسماعيليه,Ismailia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,13,السويس,Suez,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,14,بورسعيد,Port Said,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,15,الشرقيه,Sharqia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,16,الفيوم,Fayoum,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,17,بنى سويف,Beni Suef,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,18,المنيا,Minya,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,19,اسيوط,Asyut,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,20,سوهاج,Sohag,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,21,قنا,Qena,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,22,اسوان,Aswan,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,23,الاقصر,Luxor,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,24,البحر الاحمر,Red Sea,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,25,الوادى الجديد,New Valley,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,26,شمال سيناء,North Sinai,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+20,سوهاج,Sohag,27,جنوب سيناء,South Sinai,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,1,القاهره,Cairo,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,2,الجيزه,Giza,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,3,الاسكندريه,Alexandria,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,4,البحيره,Beheira,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,5,القليوبيه,Qalyubia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,6,الغربيه,Gharbia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,7,المنوفيه,Menoufia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,8,دمياط,Damietta,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,9,الدقهليه,Dakahlia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,10,كفر الشيخ,Kafr El-Sheikh,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,11,مطروح,Matrouh,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,12,الاسماعيليه,Ismailia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,13,السويس,Suez,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,14,بورسعيد,Port Said,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,15,الشرقيه,Sharqia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,16,الفيوم,Fayoum,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,17,بنى سويف,Beni Suef,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,18,المنيا,Minya,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,19,اسيوط,Asyut,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,20,سوهاج,Sohag,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,21,قنا,Qena,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,22,اسوان,Aswan,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,23,الاقصر,Luxor,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,24,البحر الاحمر,Red Sea,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,25,الوادى الجديد,New Valley,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+21,قنا,Qena,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,1,القاهره,Cairo,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,2,الجيزه,Giza,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,3,الاسكندريه,Alexandria,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,4,البحيره,Beheira,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,5,القليوبيه,Qalyubia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,6,الغربيه,Gharbia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,7,المنوفيه,Menoufia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,8,دمياط,Damietta,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,9,الدقهليه,Dakahlia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,10,كفر الشيخ,Kafr El-Sheikh,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,11,مطروح,Matrouh,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,12,الاسماعيليه,Ismailia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,13,السويس,Suez,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,14,بورسعيد,Port Said,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,15,الشرقيه,Sharqia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,16,الفيوم,Fayoum,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,17,بنى سويف,Beni Suef,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,18,المنيا,Minya,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,19,اسيوط,Asyut,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,20,سوهاج,Sohag,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,21,قنا,Qena,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,22,اسوان,Aswan,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,23,الاقصر,Luxor,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,24,البحر الاحمر,Red Sea,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,25,الوادى الجديد,New Valley,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+22,اسوان,Aswan,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,1,القاهره,Cairo,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,2,الجيزه,Giza,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,3,الاسكندريه,Alexandria,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,4,البحيره,Beheira,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,5,القليوبيه,Qalyubia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,6,الغربيه,Gharbia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,7,المنوفيه,Menoufia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,8,دمياط,Damietta,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,9,الدقهليه,Dakahlia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,10,كفر الشيخ,Kafr El-Sheikh,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,11,مطروح,Matrouh,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,12,الاسماعيليه,Ismailia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,13,السويس,Suez,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,14,بورسعيد,Port Said,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,15,الشرقيه,Sharqia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,16,الفيوم,Fayoum,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,17,بنى سويف,Beni Suef,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,18,المنيا,Minya,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,19,اسيوط,Asyut,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,20,سوهاج,Sohag,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,21,قنا,Qena,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,22,اسوان,Aswan,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,23,الاقصر,Luxor,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,24,البحر الاحمر,Red Sea,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,25,الوادى الجديد,New Valley,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+23,الاقصر,Luxor,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,1,القاهره,Cairo,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,2,الجيزه,Giza,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,3,الاسكندريه,Alexandria,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,4,البحيره,Beheira,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,5,القليوبيه,Qalyubia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,6,الغربيه,Gharbia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,7,المنوفيه,Menoufia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,8,دمياط,Damietta,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,9,الدقهليه,Dakahlia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,10,كفر الشيخ,Kafr El-Sheikh,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,11,مطروح,Matrouh,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,12,الاسماعيليه,Ismailia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,13,السويس,Suez,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,14,بورسعيد,Port Said,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,15,الشرقيه,Sharqia,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,16,الفيوم,Fayoum,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,17,بنى سويف,Beni Suef,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,18,المنيا,Minya,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,19,اسيوط,Asyut,4,3,3,4,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,20,سوهاج,Sohag,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,21,قنا,Qena,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,22,اسوان,Aswan,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,23,الاقصر,Luxor,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,24,البحر الاحمر,Red Sea,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,25,الوادى الجديد,New Valley,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+24,البحر الاحمر,Red Sea,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,1,القاهره,Cairo,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,2,الجيزه,Giza,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,3,الاسكندريه,Alexandria,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,4,البحيره,Beheira,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,5,القليوبيه,Qalyubia,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,6,الغربيه,Gharbia,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,7,المنوفيه,Menoufia,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,8,دمياط,Damietta,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,9,الدقهليه,Dakahlia,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,10,كفر الشيخ,Kafr El-Sheikh,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,11,مطروح,Matrouh,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,12,الاسماعيليه,Ismailia,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,13,السويس,Suez,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,14,بورسعيد,Port Said,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,15,الشرقيه,Sharqia,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,16,الفيوم,Fayoum,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,17,بنى سويف,Beni Suef,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,18,المنيا,Minya,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,19,اسيوط,Asyut,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,20,سوهاج,Sohag,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,21,قنا,Qena,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,22,اسوان,Aswan,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,23,الاقصر,Luxor,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,24,البحر الاحمر,Red Sea,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,25,الوادى الجديد,New Valley,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+25,الوادى الجديد,New Valley,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,1,القاهره,Cairo,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,2,الجيزه,Giza,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,3,الاسكندريه,Alexandria,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,4,البحيره,Beheira,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,5,القليوبيه,Qalyubia,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,6,الغربيه,Gharbia,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,7,المنوفيه,Menoufia,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,8,دمياط,Damietta,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,9,الدقهليه,Dakahlia,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,10,كفر الشيخ,Kafr El-Sheikh,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,11,مطروح,Matrouh,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,12,الاسماعيليه,Ismailia,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,13,السويس,Suez,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,14,بورسعيد,Port Said,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,15,الشرقيه,Sharqia,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,16,الفيوم,Fayoum,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,17,بنى سويف,Beni Suef,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,18,المنيا,Minya,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,19,اسيوط,Asyut,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,20,سوهاج,Sohag,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,21,قنا,Qena,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,23,الاقصر,Luxor,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,24,البحر الاحمر,Red Sea,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,26,شمال سيناء,North Sinai,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+26,شمال سيناء,North Sinai,27,جنوب سيناء,South Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,1,القاهره,Cairo,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,2,الجيزه,Giza,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,3,الاسكندريه,Alexandria,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,4,البحيره,Beheira,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,5,القليوبيه,Qalyubia,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,6,الغربيه,Gharbia,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,7,المنوفيه,Menoufia,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,8,دمياط,Damietta,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,9,الدقهليه,Dakahlia,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,10,كفر الشيخ,Kafr El-Sheikh,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,12,الاسماعيليه,Ismailia,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,13,السويس,Suez,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,14,بورسعيد,Port Said,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,15,الشرقيه,Sharqia,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,16,الفيوم,Fayoum,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,17,بنى سويف,Beni Suef,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,18,المنيا,Minya,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,19,اسيوط,Asyut,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,20,سوهاج,Sohag,3,2,2,3,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,21,قنا,Qena,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,22,اسوان,Aswan,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,23,الاقصر,Luxor,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,24,البحر الاحمر,Red Sea,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,25,الوادى الجديد,New Valley,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,26,شمال سيناء,North Sinai,5,4,4,5,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00
+27,جنوب سيناء,South Sinai,27,جنوب سيناء,South Sinai,2,1,1,2,https://egyptpost.gov.eg/ar-eg/home/eservices/%D8%A7%D8%AD%D8%B3%D8%A8-%D8%B4%D8%AD%D9%86%D8%AA%D9%83/,2027-01-01T13:45+02:00

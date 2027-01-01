@@ -1,0 +1,5 @@
+# The carrier CSVs are bytes, not text: their sha256 is what the fixture records and what a rebuild
+# is checked against. Declared binary so git never normalises line endings and the patch carries them
+# as base64 rather than as lines - a line-oriented patch turns this file CRLF into LF and the
+# recorded digest then matches nothing.
+*.csv binary
