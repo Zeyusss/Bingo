@@ -179,6 +179,42 @@ const isDuplicateKey = (error: any): boolean =>
   // difference between "already written" and a crash on a retry.
   error?.code === 11000;
 
+/**
+ * A duplicate key that was caught and dropped.
+ *
+ * This is the shape that costs a whole transaction without ever being the error a person sees:
+ * inside a MongoDB transaction the server aborts on a duplicate key even though the client catches
+ * it, so the caller's NEXT statement fails with P2028 "Transaction ... has been aborted" and the
+ * message names a read that did nothing wrong. Measured on 2027-01-01: a closed-dispute write failed
+ * on `ledger_entries.findMany` with no duplicate-key error anywhere in the log, because the write
+ * that caused it had been swallowed here.
+ *
+ * So each swallow logs the key and whether the read-first had already seen the row, because that
+ * second half is what decides whether a retry can ever succeed: a key re-planned against a row that
+ * was already committed duplicates on every attempt, while one that lost a race duplicates once.
+ *
+ * `console.warn` rather than a refusal row: this is instrumentation for a failure that is being
+ * diagnosed, it must not itself write inside the transaction it is describing.
+ */
+const logSwallowedDuplicate = (
+  where: string,
+  key: string,
+  readFirstSawRow: boolean | null,
+  error: unknown,
+): void => {
+  const code = (error as { code?: unknown } | null)?.code ?? null;
+  console.warn(
+    `[ledger] duplicate key swallowed at ${where} for ${key} (code ${String(code)}); ` +
+      `read-first ${
+        readFirstSawRow === null
+          ? "did not run for this write"
+          : readFirstSawRow
+            ? "SAW the row before the write, so this key was planned against committed state"
+            : "saw no row, so this lost a race"
+      }. Inside a transaction this aborts it server-side and the next statement fails with P2028.`,
+  );
+};
+
 const writePlanned = async (
   shopId: string,
   orderId: string,
@@ -334,6 +370,7 @@ const recordRefusal = async (
     // Already recorded: the movement is still refused, and the caller still reports
     // it. Only the second row is what the key prevents.
     if (!isDuplicateKey(error)) throw error;
+    logSwallowedDuplicate("ledger_refusals.create", refusal.movementKey, null, error);
   }
   return refusal;
 };
@@ -413,6 +450,7 @@ const claimChargebackMinor = async (
     });
   } catch (error) {
     if (!isDuplicateKey(error)) throw error;
+    logSwallowedDuplicate("chargeback_caps.upsert", `order:${orderId}`, null, error);
   }
   // Reconcile before claiming. The ledger is the truth and this is the pass that just read
   // it: a counter above the ledger is a claim that was made and never became a row, and
