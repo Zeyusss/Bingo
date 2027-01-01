@@ -1363,6 +1363,21 @@ describe("a commits file the gate cannot read", () => {
     expect(result.stderr).toContain("one full sha per line");
   });
 
+  it("refuses a file with one readable sha and one it cannot read", () => {
+    // The shape a person produces: a full sha and `git log --oneline` pasted beside it, or a short sha
+    // typed by hand. The short line used to be dropped in silence, so the run answered OK about a
+    // subset of the file and nothing said which subset. One bad line is enough now.
+    const { dir, head } = repo();
+    fs.writeFileSync(path.join(dir, "commits.txt"), `${head}\n${head.slice(0, 7)}\n`);
+
+    const result = runGate(dir, `Reviewed-by: a lane, head ${head}\n`, ["--require-signatures", "1"]);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("a line this gate cannot read");
+    expect(result.stderr).toContain("Line 2 of 2");
+    expect(result.stderr).toContain("could not be read");
+  });
+
   it("still passes when the file is one sha per line", () => {
     const { dir, head } = repo();
 

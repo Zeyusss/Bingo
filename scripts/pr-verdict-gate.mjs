@@ -234,7 +234,7 @@
 //                           comment counts only from the write set above, and a missing or
 //                           unreadable file is a refusal rather than an empty list.
 //   --head <sha>            the head commit as the merge will see it
-//   --commits-file <path>   the PR's commits, one sha per line
+//   --commits-file <path>   the PR's commits, one full 40-character sha per line
 //   --head-tree <sha>       optional: the head commit's tree, so a verdict may name it
 //   --base <sha>            the branch being merged into, so a patch-id verdict can be checked.
 //                           Without it a patch-id verdict is refused rather than assumed
@@ -546,14 +546,36 @@ try {
 // exactly that at 23:05 on 31 Dec and read the OK line as a pass. The shape is one full sha per line,
 // which is what the flag's own help says; anything else is refused here, naming what it found.
 const commitsAsGiven = commits;
-commits = commits.filter((line) => /^[0-9a-f]{40}$/.test(line));
-if (commits.length === 0 && commitsAsGiven.length > 0) {
+const readableCommits = commits.filter((line) => /^[0-9a-f]{40}$/.test(line));
+if (readableCommits.length === 0 && commitsAsGiven.length > 0) {
   fail(
     "the commits file named no commit this gate could read",
     `Read ${commitsAsGiven.length} line(s) from it and none is a full 40-character sha. The first is ${JSON.stringify(commitsAsGiven[0]).slice(0, 160)}.` +
       "\nThe file is one full sha per line, which is what `--commits-file` documents. An input this gate cannot read is not a pass: a JSON array, a short sha or a header line leaves the identity rule with nothing to check, and a run that checked no labels must not read as one that did."
   );
 }
+
+// One unreadable line among readable ones is the same defect in a quieter form, and it is the shape a
+// person actually produces: `git log --oneline` pasted beside a full sha, or a short sha typed by hand.
+// The line was dropped, so the run judged fewer commits than the file named and said so nowhere - the
+// count a reader sees is of commits this checkout lacks, not of lines the gate could not read.
+//
+// Refused rather than reported in the OK line, and the difference is who can fix it. A malformed line
+// is an input the caller can correct in one edit; a commit this checkout does not have is a shallow
+// clone the caller cannot correct, and that one keeps its note in the OK line. A note on a green run
+// is still a green run, and the row this closes exists because notes are skimmed.
+const unreadableLines = commitsAsGiven
+  .map((line, at) => ({ line, at }))
+  .filter(({ line }) => !/^[0-9a-f]{40}$/.test(line));
+if (unreadableLines.length > 0) {
+  const first = unreadableLines[0];
+  fail(
+    "the commits file has a line this gate cannot read",
+    `Line ${first.at + 1} of ${commitsAsGiven.length} is ${JSON.stringify(first.line).slice(0, 160)}, which is not a full 40-character sha; ${unreadableLines.length} of the ${commitsAsGiven.length} line(s) could not be read, so a pass here would answer about ${readableCommits.length} of them.` +
+      "\nThe file is one full sha per line, which is what `--commits-file` documents. A dropped line is a commit this run does not judge, and the count in the OK line is of commits this checkout lacks rather than of lines the gate could not read.",
+  );
+}
+commits = readableCommits;
 
 // A review line names a reviewer and then one or more fields, in any order and separated by commas
 // or by nothing but spaces: `head`, `tree`, `patch-id`, and the three that identify a range and are
@@ -1344,11 +1366,9 @@ const pullIdentities = (() => {
 // base, and nothing in the workflow refuses that. So this says it out loud rather than stopping the
 // run - a stop would fail a landing for a reason that is not the cut - and the count it is about to
 // report is marked as unchecked by the identity rule.
-if (commits.length === 0) {
-  console.log(
-    "pr verdict: the commits file named no commits, so no label was checked against an author of this pull: the count below is unchecked by the identity rule."
-  );
-}
+// It is not printed here any more: the fact travels in the OK line, which is the line a reader
+// quotes. A caveat on a separate stdout line above a green verdict is the shape this row exists to
+// close - the run passes and the qualification is somewhere else.
 for (const review of verdicts) {
   const patchField = fieldOf(review, "patch-id");
   const headField = fieldOf(review, "head");
@@ -1555,6 +1575,12 @@ if (matching.length >= requiredSignatures) {
       // enforcement, and a green run here is not evidence that any label was checked.
       (pullIdentities.unreadable.length > 0
         ? ` The identity rule did not run: ${pullIdentities.unreadable.length} of this pull's commit(s) are not in this checkout, so no label was checked against their authors or committers.`
+        : "") +
+      // An empty commits file is legitimate - `git rev-list base..head` prints nothing when the branch
+      // carries no commits ahead of its base - but it means the identity rule looked at nobody, and
+      // that used to be said on a stdout line of its own above the verdict.
+      (commits.length === 0
+        ? " The commits file named no commits, so no label was checked against an author of this pull: the count above is unchecked by the identity rule."
         : "")
   );
   // The other half of the same question. The count above is about lines this gate read; a body can
