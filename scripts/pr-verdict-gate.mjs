@@ -540,6 +540,20 @@ try {
 } catch (error) {
   fail("the commit list could not be read", String(error && error.message));
 }
+// A commits file this gate cannot read is not a pass. Until this, the lines were taken as commits
+// with no shape asked of them: a JSON array became one "commit" that matched nothing, the identity
+// rule found nothing to check, and the run answered OK with no label checked - the landing hand hit
+// exactly that at 23:05 on 31 Dec and read the OK line as a pass. The shape is one full sha per line,
+// which is what the flag's own help says; anything else is refused here, naming what it found.
+const commitsAsGiven = commits;
+commits = commits.filter((line) => /^[0-9a-f]{40}$/.test(line));
+if (commits.length === 0 && commitsAsGiven.length > 0) {
+  fail(
+    "the commits file named no commit this gate could read",
+    `Read ${commitsAsGiven.length} line(s) from it and none is a full 40-character sha. The first is ${JSON.stringify(commitsAsGiven[0]).slice(0, 160)}.` +
+      "\nThe file is one full sha per line, which is what `--commits-file` documents. An input this gate cannot read is not a pass: a JSON array, a short sha or a header line leaves the identity rule with nothing to check, and a run that checked no labels must not read as one that did."
+  );
+}
 
 // A review line names a reviewer and then one or more fields, in any order and separated by commas
 // or by nothing but spaces: `head`, `tree`, `patch-id`, and the three that identify a range and are
@@ -1534,7 +1548,14 @@ if (matching.length >= requiredSignatures) {
       ` (head ${head}${headTree ? `, tree ${headTree}` : ""})` +
       (requiredSignatures > 1
         ? `, and this cut requires ${requiredSignatures} signatures: ${names.length} distinct reviewer(s) signed.`
-        : ".")
+        : ".") +
+      // The warning below goes to stderr on a run that exits 0, and a reader who skims past it reads
+      // the OK line as a checked label. The line a person quotes is this one, so the fact travels in
+      // it: the identity rule is the local convenience, the required `identity` job is the
+      // enforcement, and a green run here is not evidence that any label was checked.
+      (pullIdentities.unreadable.length > 0
+        ? ` The identity rule did not run: ${pullIdentities.unreadable.length} of this pull's commit(s) are not in this checkout, so no label was checked against their authors or committers.`
+        : "")
   );
   // The other half of the same question. The count above is about lines this gate read; a body can
   // carry more review lines than the ones it read, and until this printed, a line that started with

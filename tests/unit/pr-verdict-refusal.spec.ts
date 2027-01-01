@@ -1347,3 +1347,44 @@ it("row 4363 hole: `reviewer 2` and `reviewer2` are admitted as two signatures, 
   expect(result.status).toBe(0);
   expect(result.stdout).toContain("2 distinct reviewer(s) signed");
 });
+
+// A commits file the gate cannot read is not a pass. The landing hand hit this at 23:05 on 31 Dec: a
+// JSON array where the flag wants one sha per line became one "commit" that matched nothing, the
+// identity rule found nothing to check, and the run answered OK with no label checked.
+describe("a commits file the gate cannot read", () => {
+  it("is a refusal naming what it found, not a green run", () => {
+    const { dir, head } = repo();
+    fs.writeFileSync(path.join(dir, "commits.txt"), JSON.stringify([{ sha: head }]) + "\n");
+
+    const result = runGate(dir, `Reviewed-by: a lane, head ${head}\n`, ["--require-signatures", "1"]);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("named no commit this gate could read");
+    expect(result.stderr).toContain("one full sha per line");
+  });
+
+  it("still passes when the file is one sha per line", () => {
+    const { dir, head } = repo();
+
+    const result = runGate(dir, `Reviewed-by: a lane, head ${head}\n`, ["--require-signatures", "1"]);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("pr verdict: OK");
+  });
+});
+
+// And when the file is right but the checkout does not have the commits, the OK line itself has to say
+// the rule did not run: the warning is on stderr and a green run is quoted by its OK line.
+describe("a commit the checkout does not have", () => {
+  it("says in the OK line that the identity rule did not run", () => {
+    const { dir, head } = repo();
+    const missing = "0".repeat(40);
+    fs.writeFileSync(path.join(dir, "commits.txt"), `${head}\n${missing}\n`);
+
+    const result = runGate(dir, `Reviewed-by: a lane, head ${head}\n`, ["--require-signatures", "1"]);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("The identity rule did not run");
+    expect(result.stdout).toContain("1 of this pull's commit(s)");
+  });
+});
