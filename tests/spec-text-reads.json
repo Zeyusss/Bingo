@@ -538,6 +538,15 @@
   "packages/utils/date.ts": [
     "tests/unit/marketplace-zone-one-literal.spec.ts"
   ],
+  "packages/utils/fixtures/egypt-post-delivery-days.csv": [
+    "tests/unit/shipping-fixture-provenance.spec.ts"
+  ],
+  "packages/utils/fixtures/egypt-post-pairs.ts": [
+    "tests/unit/shipping-fixture-provenance.spec.ts"
+  ],
+  "packages/utils/fixtures/egypt-post-parcels-matrix.csv": [
+    "tests/unit/shipping-fixture-provenance.spec.ts"
+  ],
   "packages/utils/order-state.ts": [
     "tests/unit/order-ending-writers.spec.ts",
     "tests/unit/order-state-fold-reduce.spec.ts"

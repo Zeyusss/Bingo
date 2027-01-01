@@ -380,6 +380,9 @@
   "tests/unit/session-recovery-notice.spec.tsx": {
     "built-at-runtime": 1
   },
+  "tests/unit/shipping-fixture-provenance.spec.ts": {
+    "built-at-runtime": 1
+  },
   "tests/unit/shops-filter-category-list.spec.tsx": {
     "built-at-runtime": 2,
     "name-followed-to-nothing": 2
