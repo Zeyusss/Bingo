@@ -11,6 +11,7 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
+import { spawnSync } from "child_process";
 
 const { audit } = require("../../scripts/check-guard-manifest");
 
@@ -746,5 +747,32 @@ describe("a smoke entry, which names a workflow other than ci.yml", () => {
       (finding: any) => finding.code === "UNWIRED_SMOKE"
     );
     expect(smokeFindings).toEqual([]);
+  });
+});
+
+describe("the checker's own command line", () => {
+  const run = (args: string[]) =>
+    spawnSync(process.execPath, [path.join(ROOT, "scripts/check-guard-manifest.js"), ...args], {
+      encoding: "utf8",
+      cwd: ROOT,
+    });
+
+  it("refuses an option it does not implement, by name", () => {
+    // The live instance: docs/gates-before-a-cut.md told readers to run this with `--strict`, the
+    // script never read the flag, and `--strict --nonsense-flag` exited 0 and printed ok. The
+    // document was wrong because the tool agreed with it. A refusal fails the first person who
+    // types it, which is what fixes the document.
+    const result = run(["--strict"]);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("unknown option --strict");
+    expect(result.stderr).toContain("--json");
+  });
+
+  it("still runs with the option it does implement", () => {
+    const result = run(["--json"]);
+    expect(result.status).toBe(0);
+    const parsed = JSON.parse(result.stdout);
+    expect(parsed.scripts).toBeGreaterThan(0);
+    expect(Array.isArray(parsed.findings)).toBe(true);
   });
 });

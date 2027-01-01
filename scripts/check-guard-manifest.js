@@ -28,6 +28,12 @@
 //
 //     node scripts/check-guard-manifest.js [--json]
 //
+// `--json` is the only option it implements, and anything else on the command line is refused by
+// name rather than ignored. `--strict` reached `docs/gates-before-a-cut.md` and this script accepted
+// it for as long as nobody checked: a reader followed the document, got "ok", and learned nothing,
+// because the flag they typed was never read. A tool that refuses what it does not do fails the
+// first person who types it, and the document gets fixed instead of being copied.
+//
 // Exit: 1 on any finding, 0 when every script is accounted for. Unlike
 // count-guard-check this one has no advisory mode: a register with holes is the
 // defect, and a hole that prints and exits 0 is the thing being fixed.
@@ -528,6 +534,24 @@ function report(result, { json = false } = {}) {
   return 1;
 }
 
-if (require.main === module) process.exit(report(audit(), { json: process.argv.includes("--json") }));
+/** The options this script implements. Anything else on the command line is a refusal, not a no-op. */
+const KNOWN_OPTIONS = ["--json"];
 
-module.exports = { audit, report, ciSteps, ciStepsByJob, ciJobs, ciScriptRuns, scriptFiles, e2ePinnedUsages, runsScript };
+function parseOptions(argv) {
+  const unknown = argv.filter((arg) => arg.startsWith("-") && !KNOWN_OPTIONS.includes(arg));
+  if (unknown.length > 0) {
+    console.error(
+      `check-guard-manifest: unknown option ${unknown.join(", ")}. It implements ${KNOWN_OPTIONS.join(", ")} and nothing else, so this run would not have done what the option says.`,
+    );
+    return { ok: false, json: false };
+  }
+  return { ok: true, json: argv.includes("--json") };
+}
+
+if (require.main === module) {
+  const options = parseOptions(process.argv.slice(2));
+  if (!options.ok) process.exit(2);
+  process.exit(report(audit(), { json: options.json }));
+}
+
+module.exports = { audit, report, parseOptions, KNOWN_OPTIONS, ciSteps, ciStepsByJob, ciJobs, ciScriptRuns, scriptFiles, e2ePinnedUsages, runsScript };
