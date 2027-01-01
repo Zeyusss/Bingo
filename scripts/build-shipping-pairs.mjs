@@ -111,7 +111,7 @@ const PROVENANCE = {
   },
   notes: [
     "The four absent directed pairs are (11,27), (27,11), (22,26), (26,22) - Matrouh and South Sinai, Aswan and North Sinai. They are holes in the carrier's table, not transcription losses: the matrix view has them blank too.",
-    "Every row's EMS and EasyBox figures equal the parcels figure, and both are exactly one day faster. The promise uses the parcels column because that is the service an order ships on; the other two are recorded here and not read.",
+    "The fixture carries two of the carrier's four figures for each pair - `days_parcels_CP` and `days_ems` - as the pair's third and fourth numbers. EMS is exactly one day faster than parcels in all 725 pairs, which is why the carrier publishes a separate express figure at all. EasyBox equals EMS in all 725 rows, so it is the same population rather than a third one, and it is not carried; registered prints equals parcels in all 725 rows, so it is not carried either. The promise reads the parcels column, because that is the service an order ships on.",
     "The matrix agrees with the long form in all 725 cells it carries.",
   ],
 };
