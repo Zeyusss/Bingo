@@ -109,10 +109,23 @@ it("lists only the workflows that can report on a pull, and reports one it canno
     fs.writeFileSync(path.join(dir, "dispatch.yml"), "name: Manual\non: workflow_dispatch\njobs:\n  main:\n    steps: []\n");
     fs.writeFileSync(path.join(dir, "broken.yml"), "name: Broken\non:\n  pull_request:\njobs:\n   bad: [\n");
 
+    // A workflow that listens only for an edit is not owed to a head: `edited` happens to a pull
+    // request body, not to a head, so a permanent "no-run" line under every head is the noise the
+    // rule above exists to keep out. A workflow that listens for an edit *and* a lifecycle event
+    // still is.
+    fs.writeFileSync(
+      path.join(dir, "edited-only.yml"),
+      "name: Body on edit\non:\n  pull_request:\n    types: [edited]\njobs:\n  main:\n    steps: []\n",
+    );
+    fs.writeFileSync(
+      path.join(dir, "edited-and-opened.yml"),
+      "name: Both\non:\n  pull_request:\n    types: [opened, edited]\njobs:\n  main:\n    steps: []\n",
+    );
+
     const found = workflowsForPull(dir);
     const names = found.map((workflow) => workflow.file).sort();
 
-    expect(names).toEqual(["broken.yml", "pull.yml"]);
+    expect(names).toEqual(["broken.yml", "edited-and-opened.yml", "pull.yml"]);
     // A file the read could not parse is a hole in the answer, so it is named with the reason instead of
     // being dropped - a silent skip is the shape this script exists to remove.
     expect(found.find((workflow) => workflow.file === "broken.yml").unreadable).toBeTruthy();

@@ -1,0 +1,56 @@
+name: Body shas on edit
+
+# A pull request body is read at the events ci.yml listens for: opened, synchronize and reopened. A
+# body edited after that - by the hand that owns it, or by a lane re-cutting - leaves the last
+# verdict standing until somebody reruns a job by hand, and #3255 was red twice in one day on body
+# staleness with no run anyone could trigger. This is the run an edit needs.
+#
+# Its own workflow rather than `types: [edited]` on ci.yml: ci.yml's concurrency group cancels
+# in-progress runs for the same pull, so a body edit would cancel the checks that are actually
+# running. The group here is this workflow's own, so an edit cancels the previous edit and nothing
+# else.
+on:
+  pull_request:
+    types: [edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: body-shas-edit-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  body-shas:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      # The head and the base as the check will see them, fetched by ref rather than read off the
+      # event payload, so a force-push between the event and the run is judged as it is now. The two
+      # names are the ones ci.yml and pr-verdict.yml fetch.
+      - name: Fetch the head and the base the check reads
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin \
+            "+refs/pull/${PR_NUMBER}/head:refs/remotes/origin/pr-head" \
+            "+refs/heads/${BASE_REF}:refs/remotes/origin/pr-base"
+
+      # The body as it stands now, against the head and the base as they stand now. No npm ci: the
+      # check is node builtins and git, so this costs a checkout and a few seconds.
+      - name: Every sha in the pull request body means something
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPOSITORY: ${{ github.repository }}
+        run: node scripts/check-body-shas.mjs --pull "$PR_NUMBER" --repo "$REPOSITORY"
