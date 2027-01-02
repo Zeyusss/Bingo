@@ -106,7 +106,10 @@ describe("the shop's delivery screen", () => {
   it("starts on Bingo's rates and says what that means", async () => {
     await renderPage(payload());
 
-    expect(screen.getByText(/Bingo's rates price every address for this shop/)).toBeTruthy();
+    // The pill card says what the control does; what the prices are is the table's sentence, next to
+    // the numbers. Two explanations that nearly agree is one too many.
+    expect(screen.getByText(/Switch to your own to set your own zones and prices/)).toBeTruthy();
+    expect(screen.queryByText(/Bingo's rates price every address for this shop/)).toBeNull();
     // No zone list until the shop prices its own: there is nothing to show on the platform's table.
     expect(screen.queryByRole("button", { name: "Add a zone" })).toBeNull();
   });
@@ -140,6 +143,100 @@ describe("the shop's delivery screen", () => {
     expect(
       screen.getByText(/An address none of them covers is priced at Bingo's rate, so nothing ever goes unpriced/),
     ).toBeTruthy();
+  });
+
+  it("shows Bingo's own table, read-only, on the state most sellers see first", async () => {
+    // The default state used to be a pill row and one sentence. A seller should be able to read what
+    // they are charged today before deciding to change it - and the rows are not a control, so they
+    // carry no buttons that would look broken if they were greyed out.
+    await renderPage(
+      payload({
+        mode: "platform",
+        platformZones: [
+          zone({
+            key: "greater-cairo",
+            name: "Greater Cairo",
+            governorateIds: [1],
+            locations: [{ kind: "governorate", code: "1" }],
+          }),
+          zone({
+            key: "rest-of-egypt",
+            name: "Rest of Egypt",
+            position: 1,
+            isFallback: true,
+            governorateIds: [],
+            locations: [],
+          }),
+        ],
+      }),
+    );
+
+    expect(screen.getByText(/Bingo's prices for this shop/)).toBeTruthy();
+    expect(screen.getByText("Greater Cairo")).toBeTruthy();
+    expect(screen.getByText("Cairo")).toBeTruthy();
+    expect(screen.getAllByText(/45\.00 EGP/).length).toBeGreaterThan(0);
+    // Said once above the table rather than on every row: six repetitions of the same tag is the kind
+    // of thing that makes a screen look generated.
+    expect(screen.getAllByText(/read-only/).length).toBe(1);
+    expect(screen.queryByRole("button", { name: /^Edit / })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Delete / })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Move / })).toBeNull();
+  });
+
+  it("names a country rather than printing its code", async () => {
+    await renderPage(
+      payload({
+        mode: "platform",
+        platformZones: [
+          zone({
+            key: "kenya",
+            name: "Kenya only",
+            governorateIds: [],
+            locations: [{ kind: "country", code: "KE" }],
+          }),
+        ],
+      }),
+    );
+
+    expect(screen.getByText("Kenya")).toBeTruthy();
+    expect(screen.queryByText(/country KE/)).toBeNull();
+  });
+
+  it("puts the coverage and the rate on their own lines, under a name that outranks them", async () => {
+    await renderPage(
+      payload({
+        mode: "own",
+        zones: [zone({ name: "Cairo only", governorateIds: [1], locations: [{ kind: "governorate", code: "1" }] })],
+        pricedZoneCount: 1,
+      }),
+    );
+
+    const coverage = screen.getByText("Cairo");
+    const rate = screen.getByText("45.00 EGP");
+    // Separate lines: sharing one line with a middot is how a long name and a long rate sentence ran
+    // into the buttons beside them.
+    expect(coverage).not.toBe(rate);
+    expect(coverage.contains(rate)).toBe(false);
+    expect(rate.contains(coverage)).toBe(false);
+  });
+
+  it("writes the unit inside every rate box, and keeps the free-above empty state empty", async () => {
+    await renderPage(payload({ mode: "own", zones: [zone()], pricedZoneCount: 1 }));
+    fireEvent.click(screen.getByRole("button", { name: "Edit Cairo" }));
+
+    // A box holding 50.00 and nothing else could be pounds, piastres or a percentage.
+    expect(screen.getByText("EGP")).toBeTruthy();
+    expect(screen.getByText("EGP per item")).toBeTruthy();
+
+    // The free-above box reads empty until a figure is typed. `0.00` beside "ships free" offered the
+    // one value that waives the fee on every order, because the waiver is goods >= threshold and goods
+    // are always >= 0 - and the sentence around it said free delivery was on.
+    const freeAbove = screen.getByLabelText("Free above amount for Cairo") as HTMLInputElement;
+    expect(freeAbove.placeholder).toBe("none");
+    expect(screen.queryByText("EGP and above ships free")).toBeNull();
+
+    fireEvent.change(freeAbove, { target: { value: "500" } });
+    expect(screen.getByText("EGP and above ships free")).toBeTruthy();
   });
 
   it("saves a flat rate typed in pounds as piastres", async () => {

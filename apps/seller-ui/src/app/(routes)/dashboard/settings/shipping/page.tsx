@@ -24,10 +24,13 @@ type Rate = {
   perItemMinor: number | null;
   freeAboveMinor: number | null;
 };
+type Place = { kind: "governorate" | "country" | "continent" | "postcode"; code: string };
 type Zone = {
   key: string;
   name: string;
   governorateIds: number[];
+  /** What the zone covers, as places. Present on every row the service sends. */
+  locations?: Place[] | null;
   position: number;
   isFallback: boolean;
   priced: boolean;
@@ -39,6 +42,8 @@ type Shipping = {
   zones: Zone[];
   governorates: Governorate[];
   pricedZoneCount: number;
+  /** Bingo's own table, read-only: what a buyer pays this shop while it is on the platform's rates. */
+  platformZones?: Zone[];
 };
 
 const asEgp = (minor: number) => `${(Math.round(minor) / 100).toFixed(2)} EGP`;
@@ -63,11 +68,79 @@ const rateSentence = (rate: Rate | null): string => {
   return parts.join(" + ");
 };
 
+/** The continents this build can name. A code absent here reads as itself rather than as a guess. */
+const CONTINENT_NAMES: Record<string, string> = {
+  AF: "Africa",
+  EU: "Europe",
+  AS: "Asia",
+  NA: "North America",
+  SA: "South America",
+  OC: "Oceania",
+  AN: "Antarctica",
+};
+
+/**
+ * A country's name from its code, so a zone covering Kenya reads "Kenya" and not "country KE".
+ *
+ * `Intl.DisplayNames` is the platform's own table of region names, which is one source of truth for
+ * every country rather than a list this file would keep and fall behind. A runtime without it - or a
+ * code it does not know - falls back to the code, which is at least true.
+ */
+const countryName = (code: string): string => {
+  const upper = code.trim().toUpperCase();
+  try {
+    const name = new Intl.DisplayNames(["en"], { type: "region" }).of(upper);
+    if (name && name !== upper) return name;
+  } catch {
+    // Older runtimes have no DisplayNames; the code below is the honest answer then.
+  }
+  return upper;
+};
+
+/**
+ * A place's name, in words that are true about its kind.
+ *
+ * A postcode is not a governorate and a country is not a governorate id, so each kind says what it is:
+ * printing "Governorate 44519" for a postcode, or "country KE" for Kenya, is a row that reads as
+ * though the zone covered something it does not.
+ */
+const placeName = (place: Place, governorates: Governorate[]): string => {
+  switch (place.kind) {
+    case "governorate": {
+      const id = Number(place.code);
+      return Number.isInteger(id) ? governorateName(governorates, id) : `governorate ${place.code}`;
+    }
+    case "country":
+      return countryName(place.code);
+    case "continent":
+      return CONTINENT_NAMES[place.code.trim().toUpperCase()] ?? `continent ${place.code.toUpperCase()}`;
+    case "postcode":
+      return place.code.endsWith("*")
+        ? `postcodes starting ${place.code.slice(0, -1)}`
+        : `postcode ${place.code}`;
+    default:
+      return String(place.code);
+  }
+};
+
+/**
+ * The places a zone covers, as this screen reads them.
+ *
+ * The list the row holds when it holds one - an empty list included, because a zone with an empty list
+ * covers nothing on purpose. The carrier's ids answer only for a row written before zones carried
+ * places, which is the only case they still describe.
+ */
+const zonePlaces = (zone: Zone): Place[] => {
+  if (Array.isArray(zone.locations)) return zone.locations;
+  return zone.governorateIds.map((id) => ({ kind: "governorate" as const, code: String(id) }));
+};
+
 /** The places a zone covers, by name: six then a remainder. */
 const coverageSentence = (zone: Zone, governorates: Governorate[]): string => {
   if (zone.isFallback) return "Prices every address no zone above covers";
-  if (zone.governorateIds.length === 0) return "Covers no governorate";
-  const names = zone.governorateIds.map((id) => governorateName(governorates, id));
+  const places = zonePlaces(zone);
+  if (places.length === 0) return "Covers no place";
+  const names = places.map((place) => placeName(place, governorates));
   if (names.length <= 6) return names.join(", ");
   return `${names.slice(0, 6).join(", ")} +${names.length - 6} more`;
 };
@@ -192,9 +265,38 @@ const ShippingSettingsPage = () => {
         <p className="mt-2 text-xs text-gray-600">
           {data.mode === "own"
             ? "Your own zones price the addresses they cover. An address none of them covers is priced at Bingo's rate, so nothing ever goes unpriced - and you can be cheaper than Bingo without breaking a checkout."
-            : "Bingo's rates price every address for this shop. Switch to your own to set your own zones and prices; Bingo's rates stay the fallback for anything you do not cover."}
+            : "Switch to your own to set your own zones and prices."}
         </p>
       </div>
+
+      {data.mode === "platform" && (
+        <div className="mt-6">
+          <p className="text-sm font-medium text-gray-900">Bingo&apos;s prices for this shop</p>
+          <p className="mt-1 text-sm text-gray-700">
+            These are the prices a buyer pays this shop today. Switching to your own rates replaces
+            them, and any address your own zones do not cover falls back to them. This table is
+            read-only: Bingo&apos;s prices are set by the platform, not here.
+          </p>
+          <div className="mt-3 divide-y divide-gray-100 rounded border border-gray-200">
+            {(data.platformZones ?? []).map((zone) => (
+              <div key={zone.key} className="flex flex-wrap items-start justify-between gap-3 p-3">
+                <div className="min-w-0 flex-1">
+                  <p className="text-base font-semibold text-gray-900">
+                    {zone.name}
+                    {zone.isFallback && (
+                      <span className="ml-2 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-normal uppercase tracking-wide text-gray-600">
+                        fallback
+                      </span>
+                    )}
+                  </p>
+                  <p className="mt-0.5 text-xs text-gray-600">{coverageSentence(zone, data.governorates)}</p>
+                  <p className="mt-0.5 text-xs text-gray-600">{rateSentence(zone.rate)}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {data.mode === "own" && (
         <div className="mt-6">
@@ -239,22 +341,24 @@ const ZoneRow: React.FC<{
 
   return (
     <div className="mt-4 border-t border-gray-200 pt-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <p className="text-sm font-medium text-gray-900">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        {/* The name outranks its coverage, and the two sentences stack rather than sharing a line with
+            a middot: on one line a long zone name and a long rate sentence ran into the buttons, and the
+            name and the coverage read as one block of the same weight. */}
+        <div className="min-w-0 flex-1">
+          <p className="text-base font-semibold text-gray-900">
             {zone.name}
             {zone.isFallback && (
-              <span className="ml-2 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-gray-600">
+              <span className="ml-2 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] font-normal uppercase tracking-wide text-gray-600">
                 fallback
               </span>
             )}
           </p>
-          <p className="text-xs text-gray-600">
-            {coverageSentence(zone, governorates)} · {rateSentence(zone.rate)}
-          </p>
+          <p className="mt-0.5 break-words text-xs text-gray-600">{coverageSentence(zone, governorates)}</p>
+          <p className="mt-0.5 break-words text-xs text-gray-600">{rateSentence(zone.rate)}</p>
           {shadow && <p className="mt-1 text-xs text-amber-700">{shadow}</p>}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
             disabled={busy || first}
@@ -456,27 +560,49 @@ const RateEditor: React.FC<{
           <option value="percent">Percentage of order</option>
         </select>
       </label>
-      <input
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        placeholder={type === "percent" ? "percent" : "EGP"}
-        aria-label={`${type === "percent" ? "Percent" : "Amount"} for ${zone.name}`}
-        className="w-24 rounded border border-gray-300 px-2 py-1 text-sm"
-      />
-      <input
-        value={perItem}
-        onChange={(e) => setPerItem(e.target.value)}
-        placeholder="per item"
-        aria-label={`Per item amount for ${zone.name}`}
-        className="w-24 rounded border border-gray-300 px-2 py-1 text-sm"
-      />
-      <input
-        value={freeAbove}
-        onChange={(e) => setFreeAbove(e.target.value)}
-        placeholder="free above"
-        aria-label={`Free above amount for ${zone.name}`}
-        className="w-28 rounded border border-gray-300 px-2 py-1 text-sm"
-      />
+      {/* The unit is written inside every box, not only in the sentence above it: a box holding 50.00
+          and nothing else could be piastres, pounds or a percentage, and the figure a seller types is
+          the one thing this screen must not leave ambiguous. */}
+      <span className="flex items-center gap-1 rounded border border-gray-300 pl-2">
+        <input
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          aria-label={`${type === "percent" ? "Percent" : "Amount"} for ${zone.name}`}
+          className="w-20 bg-transparent py-1 text-sm outline-none"
+        />
+        <span aria-hidden="true" className="pr-2 text-xs text-gray-500">
+          {type === "percent" ? "%" : "EGP"}
+        </span>
+      </span>
+      <span className="flex items-center gap-1 rounded border border-gray-300 pl-2">
+        <input
+          value={perItem}
+          onChange={(e) => setPerItem(e.target.value)}
+          placeholder="0.00"
+          aria-label={`Per item amount for ${zone.name}`}
+          className="w-20 bg-transparent py-1 text-sm outline-none"
+        />
+        <span aria-hidden="true" className="pr-2 text-xs text-gray-500">
+          EGP per item
+        </span>
+      </span>
+      <span className="flex items-center gap-1 rounded border border-gray-300 pl-2">
+        {/* The empty state reads empty on purpose. A placeholder of 0.00 beside "ships free" offers
+            the one value that waives the fee on every order - the waiver is goods >= threshold and
+            goods are always >= 0 - so a seller who typed nothing would be told free delivery was on. */}
+        <input
+          value={freeAbove}
+          onChange={(e) => setFreeAbove(e.target.value)}
+          placeholder="none"
+          aria-label={`Free above amount for ${zone.name}`}
+          className="w-20 bg-transparent py-1 text-sm outline-none"
+        />
+        {freeAbove.trim() !== "" && (
+          <span aria-hidden="true" className="pr-2 text-xs text-gray-500">
+            EGP and above ships free
+          </span>
+        )}
+      </span>
       <button
         type="button"
         disabled={busy}

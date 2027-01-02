@@ -101,6 +101,39 @@ describe("reading the shop's delivery", () => {
 });
 
 describe("the switch", () => {
+  it("answers Bingo's own table beside the shop's, so a seller can read what they are charged", async () => {
+    db.shipping_zones.findMany.mockImplementation(async (args: any) =>
+      (args?.where ?? {}).ownerShopId === null
+        ? [
+            {
+              key: "greater-cairo",
+              name: "Greater Cairo",
+              governorateIds: [1],
+              locations: [{ kind: "governorate", code: "1" }],
+              position: 0,
+              isFallback: false,
+              defaultParcelsDays: null,
+            },
+          ]
+        : [],
+    );
+    db.shipping_zone_methods.findMany.mockResolvedValue([
+      { zoneKey: "greater-cairo", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 4500, perItemMinor: null, freeAboveMinor: null },
+    ]);
+
+    const { res, body } = await call(getShopShipping, {});
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(body.platformZones).toHaveLength(1);
+    expect(body.platformZones[0]).toMatchObject({
+      key: "greater-cairo",
+      name: "Greater Cairo",
+      priced: true,
+      rate: { rateValue: 4500 },
+    });
+    expect(body.platformZones[0].locations).toEqual([{ kind: "governorate", code: "1" }]);
+  });
+
   it("writes the mode the seller chose", async () => {
     const { res, body } = await call(updateShopShippingMode, { body: { mode: "own" } });
 

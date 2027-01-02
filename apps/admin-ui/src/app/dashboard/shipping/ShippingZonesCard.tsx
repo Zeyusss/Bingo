@@ -847,6 +847,9 @@ export const ShippingZonesCard: React.FC = () => {
         </div>
       )}
 
+      {/* A table with no missing pair printed "The 0 pairs the carrier publishes no time for" above an
+          empty list - a sentence about nothing, on the state a healthy table is in. */}
+      {data.missingPairs.length > 0 && (
       <div className="mt-4">
         <h3 className="text-sm font-medium text-white">
           The {data.missingPairs.length} pairs the carrier publishes no time for
@@ -870,6 +873,7 @@ export const ShippingZonesCard: React.FC = () => {
           ))}
         </ul>
       </div>
+      )}
     </div>
   );
 };

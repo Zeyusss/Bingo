@@ -259,6 +259,13 @@ describe("the delivery card", () => {
     expect(screen.queryByText(/^8 governorates/)).toBeNull();
   });
 
+  it("says nothing about missing pairs when the table has none", async () => {
+    // A healthy table printed "The 0 pairs the carrier publishes no time for" above an empty list.
+    await renderCard(payload({ missingPairs: [] }));
+
+    expect(screen.queryByText(/pairs the carrier publishes no time for/)).toBeNull();
+  });
+
   it("words the fallback row as the arm that prices what nothing above covers", async () => {
     await renderCard(
       payload({

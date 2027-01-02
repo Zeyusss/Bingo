@@ -139,10 +139,16 @@ const renumber = async (keysInOrder: string[]) => {
   }
 };
 
-/** The shop's zones in the order checkout tries them, each with the rate its first method charges. */
-const shopZones = async (shopId: string) => {
+/**
+ * A delivery table in the order checkout tries it, each zone with the rate its first method charges.
+ *
+ * `null` is the platform's own table (`ownerShopId: null`) and a shop id is that shop's. Both are read
+ * the same way on purpose: the seller screen shows the platform's prices to a shop that is on them, and
+ * a second reader for the same rows is how the two would come to disagree about what a shop is charged.
+ */
+const zonesOf = async (ownerShopId: string | null) => {
   const zones = await prisma.shipping_zones.findMany({
-    where: { ownerShopId: shopId },
+    where: { ownerShopId },
     select: {
       key: true,
       name: true,
@@ -207,7 +213,7 @@ const shopZones = async (shopId: string) => {
 export const getShopShipping = async (req: any, res: Response, next: NextFunction) => {
   try {
     const shop = await shopFor(req);
-    const zones = await shopZones(shop.id);
+    const zones = await zonesOf(shop.id);
     return res.status(200).json({
       success: true,
       mode: shop.shippingMode === "own" ? "own" : "platform",
@@ -220,6 +226,9 @@ export const getShopShipping = async (req: any, res: Response, next: NextFunctio
       // What the screen needs to say when a shop is on its own table with nothing priced yet: the
       // platform's prices still apply, so nothing is broken and nothing is hidden.
       pricedZoneCount: zones.filter((zone) => zone.priced).length,
+      // Bingo's own table, read-only: a seller deciding whether to price delivery themselves should be
+      // able to see what they are charged today, which is what the platform's prices are for them.
+      platformZones: await zonesOf(null),
     });
   } catch (error) {
     return next(error);
