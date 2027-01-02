@@ -69,7 +69,9 @@ function tree({
     for (const name of lib) fs.writeFileSync(path.join(dir, "scripts/lib", name), "// planted\n");
   }
   const ciText = jobs
-    ? `jobs:\n${Object.entries(jobs).map(([name, body]) => `  ${name}:\n    steps:\n${withVisibility(body)}`).join("")}`
+    ? `jobs:\n${Object.entries(jobs)
+        .map(([name, body]) => `  ${name}:\n    steps:\n${name === "unit" ? withVisibility(body) : body}`)
+        .join("")}`
     : `jobs:\n  unit:\n    steps:\n${withVisibility(steps)}`;
   fs.writeFileSync(path.join(dir, ".github/workflows/ci.yml"), ciText);
   for (const [name, text] of Object.entries(workflows)) {
@@ -300,6 +302,37 @@ describe("the script register", () => {
     // the same wrong sentence one level out.
     expect(result.findings[0].detail).toContain('the job "typecheck" names no ci.yml step "Guarded writes read their count"');
     expect(result.findings[0].detail).toContain('that step lives in job "unit"');
+  });
+
+  it("refuses to choose when two jobs anchor to the unit suite, instead of reading the first one", () => {
+    // The money lane's decoy: a job ahead of the real one carrying both a `Unit suite` step and a
+    // matching `Which steps ran` line. Taking the first job in document order printed ok while the
+    // real job was never read, so the check answered about a job it had chosen rather than the one the
+    // workflow has. Two anchors is a fact this check cannot resolve, and it says so.
+    const decoy = `${step("Unit suite", "npm run test:unit")}      - name: Which steps ran\n        if: always()\n        run: |\n            report "Unit suite" "\${{ steps.s1.outcome }}"\n`;
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF],
+      manifest: base(),
+      steps: "",
+      jobs: { other: decoy, unit: baseSteps },
+    });
+    expect(codes(result)).toContain("AMBIGUOUS_UNIT_JOB");
+    const finding = result.findings.find((f: any) => f.code === "AMBIGUOUS_UNIT_JOB");
+    expect(finding.detail).toContain("2 jobs carry");
+    expect(finding.detail).toContain('"other"');
+    expect(finding.detail).toContain('"unit"');
+  });
+
+  it("still reads the one job that anchors, so the refusal above is about the second job", () => {
+    // The positive control: without it a checker that refused every workflow with more than one job
+    // would pass the case above, and every real workflow would be refused with it.
+    const result = tree({
+      scripts: ["count-guard-check.js", SELF],
+      manifest: base(),
+      steps: "",
+      jobs: { unit: baseSteps, typecheck: step("Type-check the services", "node scripts/typecheck.js") },
+    });
+    expect(codes(result)).not.toContain("AMBIGUOUS_UNIT_JOB");
   });
 
   it("accepts a gate whose step is in the job it names, so the refusal above is about the job", () => {

@@ -177,7 +177,7 @@
     "check-guard-manifest.js": {
       "kind": "guard",
       "step": "Every check script is wired or declared",
-      "covers": "Every script in scripts/ against ci.yml: wired to a step, declared manual with its document, a tool, or a library.",
+      "covers": "Every script in scripts/ against ci.yml: wired to a step, declared manual with its document, a tool, or a library. The visibility arm reads the job that runs the unit suite and holds the steps between the suite and the `Which steps ran` line in both directions: a step in that range with no `id` is a guard whose skip nobody will see, and a report line naming an id that no longer exists is a claim about a run that did not happen. It does not choose that job when more than one carries a `Unit suite` step: two anchors is a fact about the workflow this check cannot resolve, so it reports AMBIGUOUS_UNIT_JOB naming how many anchored and which, rather than reading the first one in document order - measured with a decoy ahead of the real job, where taking the first printed ok while the real job was never read. The claim is \"the job that runs the unit suite reports which steps ran\"; taking the first job that mentions a suite measures something else, and it fails open against a job that reports too.",
       "doesNotCover": "Whether a wired guard's own logic is right. That is what its spec and its planted violations are for."
     },
     "typecheck.js": {

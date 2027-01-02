@@ -483,11 +483,24 @@ function audit({ rootDir = ROOT, manifest, ciText } = {}) {
   // order behind the unit suite, and a job called `main` that runs no suite has no order to report on.
   // A tree that has lost the step still reds, with NO_UNIT_STEP, which is the finding that matters
   // more than the line.
-  const unitJob = [...stepsByJob.entries()].find(([, jobSteps]) => jobSteps.some((step) => step.name === "Unit suite"));
+  // Which job anchors is a fact about the workflow, not something this check may settle by taking the
+  // first one it meets. The claim is "the job that runs the unit suite reports which steps ran"; a
+  // second job carrying a `Unit suite` step makes that claim ambiguous, and a checker that picked one
+  // would report on a job it chose rather than the one the workflow has - measured by the money lane
+  // with a decoy that carried both a `Unit suite` step and a `Which steps ran` line ahead of the real
+  // job: the check printed ok while the real job was never read.
+  const anchored = [...stepsByJob.entries()].filter(([, jobSteps]) => jobSteps.some((step) => step.name === "Unit suite"));
+  const unitJob = anchored.length === 1 ? anchored[0] : null;
   const mainSteps = unitJob ? unitJob[1] : [];
   const unitAt = mainSteps.findIndex((step) => step.name === "Unit suite");
   const visAt = mainSteps.findIndex((step) => step.name === "Which steps ran");
-  if (unitAt === -1) add("NO_UNIT_STEP", "ci.yml", "no job in ci.yml has a \"Unit suite\" step, so the visibility line has nothing to anchor to");
+  if (anchored.length > 1) {
+    add(
+      "AMBIGUOUS_UNIT_JOB",
+      "ci.yml",
+      `${anchored.length} jobs carry a "Unit suite" step (${anchored.map(([name]) => `"${name}"`).join(", ")}), so there is no single job whose order behind the suite this check can read - the visibility line is a claim about one job and the workflow now has more than one candidate`,
+    );
+  } else if (unitAt === -1) add("NO_UNIT_STEP", "ci.yml", "no job in ci.yml has a \"Unit suite\" step, so the visibility line has nothing to anchor to");
   else if (visAt === -1) add("NO_VISIBILITY_STEP", "ci.yml", "the job that runs the unit suite has no \"Which steps ran\" step, so a skipped guard reads as a passed one");
   else if (visAt < unitAt) add("NO_VISIBILITY_STEP", "ci.yml", "\"Which steps ran\" sits before the unit suite, so it reports on nothing");
   else {
