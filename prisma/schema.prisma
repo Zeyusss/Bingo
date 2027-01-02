@@ -174,6 +174,12 @@ model shops {
   reviews       shopReviws[]
   sellers       sellers        @relation(fields: [sellerId], references: [id])
   sellerId      String         @unique @db.ObjectId
+  // Whose delivery prices a checkout from this shop pays. "platform" is the table the dashboard
+  // edits, and it is the default and the only mode anything reads today; "own" means the shop keeps
+  // its own zones (shipping_zones rows carrying this shop's id), which is the seller-side editor's
+  // half of the feature and is not built yet. The column is here first so that editor adds a switch
+  // and a screen rather than a migration through the money path.
+  shippingMode  String         @default("platform")
   createdAt     DateTime       @default(now())
   updatedAt     DateTime       @updatedAt
   products      products[]
@@ -250,30 +256,81 @@ model sellers {
 
 // A shipping zone: the unit a delivery price hangs off.
 //
-// Price is a business figure an admin edits, so it hangs off a few rows rather than off the
-// carrier's table: a name, the governorates in it, and a figure. The delivery TIME is not here - it
-// is the pair table's (packages/utils/shipping-promise.ts), because Egypt Post publishes it per
-// directed pair and it is not collapsible into bands.
+// A zone is a name, the governorates it covers, and the rates inside it. The delivery TIME is not
+// here - it is the pair table's (packages/utils/shipping-promise.ts), because Egypt Post publishes it
+// per directed pair and it is not collapsible into bands.
+//
+// Zones are tried in `position` order and the FIRST zone covering the address prices it, so an
+// overlap is how an exception is expressed: "Cairo" above "Egypt" sends a Cairo address to the
+// narrower row. A zone flagged `isFallback` prices whatever no other zone covers, which is the one
+// row that answers an address naming no governorate we serve.
 model shipping_zones {
   id                 String   @id @default(auto()) @map("_id") @db.ObjectId
   // The seed's stable key, so reseeding updates a row rather than adding a second one for the same
   // zone - the same shape as the carrier's own governorate ids in the pair fixture.
   key                String   @unique
   name               String
-  // The carrier's governorate ids this zone prices. A governorate in two zones is an ambiguous
-  // price and in none is a checkout that cannot price the order; both are refused where the table
-  // is written (packages/utils/shipping-zones.ts).
+  // The carrier's governorate ids this zone covers. A governorate in two zones is not a fault: the
+  // earlier zone wins, which is how a narrow zone is put above a wide one. A governorate in none is
+  // a checkout with nothing to charge it, unless a fallback zone exists to price it.
   governorateIds     Int[]
-  // The price in minor units, or null for "nobody has set this zone's price yet". Null is not zero:
-  // zero is a decision to ship free. Checkout refuses an order to an unpriced zone rather than
-  // charging a number no person chose.
-  priceMinor         Int?
+  // The order zones are tried in, low first. Written by the server when a zone is created or moved,
+  // never typed by hand: two rows sharing a position would make the answer depend on row order.
+  position           Int      @default(0)
+  // The zone that prices an address no other zone covers - the last resort rather than the last row,
+  // because an address naming no governorate matches no coverage list at all. One row at most, which
+  // the write path refuses to break.
+  isFallback         Boolean  @default(false)
+  // Whose table this row belongs to. Null is the platform's own table, which is the only one that
+  // prices a checkout today; a shop's id marks a zone a seller wrote for their own shipping, and every
+  // platform read filters on null so a seller's row can never price somebody else's order.
+  //
+  // The column exists before the seller editor does, so that editor adds rows rather than reshaping
+  // this table: a shop's zones live here under their own `key` (namespaced by the shop, because the
+  // key is unique across the collection), and `shops.shippingMode` decides which table prices an
+  // order from that shop.
+  ownerShopId        String?
+  @@index([ownerShopId])
   // The days the promise falls back to where the carrier's table has no pair. Null means use the
   // seeded worst case in packages/utils/shipping-promise.ts. This is live rather than decorative:
   // the published table has no row for four of the 729 directed pairs.
   defaultParcelsDays Int?
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
+}
+
+// How a zone prices delivery: one rate a buyer can be charged.
+//
+// A zone may carry several - standard, express, pickup - because they are different products at
+// different prices, not one price with variants. The first method by `position` is the one checkout
+// charges today; letting the buyer pick between them is the next cut, and the rows exist now so that
+// cut does not need a migration.
+model shipping_zone_methods {
+  id             String   @id @default(auto()) @map("_id") @db.ObjectId
+  // The zone this prices, by its stable key. No relation on purpose: MongoDB cannot enforce one, and
+  // a required relation onto a unique non-_id column is a constraint the database never checks.
+  zoneKey        String
+  name           String
+  // Which method checkout charges when a zone carries more than one: the lowest wins, for the same
+  // reason zones are ordered - a table with two answers needs a rule, not a row order.
+  position       Int      @default(0)
+  // How the figure is read: "flat" is a number of piastres, "percent" is a share of the order's
+  // goods after coupon in basis points (500 is 5%). The type is stored beside the figure because one
+  // column carrying two meanings is a number nobody can interpret alone.
+  rateType       String   @default("flat")
+  // The figure, in the unit `rateType` names. Null is "nobody has set this rate yet" - not zero,
+  // which is a decision to ship free. A checkout to a zone whose first method has no figure is
+  // refused rather than charged a number no person chose.
+  rateValue      Int?
+  // Per unit ordered, in piastres, added to the rate. Null is nothing per item.
+  perItemMinor   Int?
+  // Free delivery once the order's goods after coupon reach this figure, in piastres. Null is no
+  // threshold - the rate always applies.
+  freeAboveMinor Int?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([zoneKey])
 }
 
 // An admin's own figure for one directed pair, which beats the carrier's table.

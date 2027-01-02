@@ -1,49 +1,82 @@
-// The zone table: five seeds covering the carrier's 27 governorates, and the two rules that make a
-// zone table usable at all.
+// The zone table: six seeds covering the carrier's 27 governorates plus the fallback, and the rules
+// that make a zone table usable at all.
+//
+// The rule that changed when zones became ordered: a governorate in two zones is no longer a fault.
+// The first zone covering the address prices it, which is how a narrow zone sits above a wide one.
 import { SHIPPING_GOVERNORATES } from "@packages/utils/shipping-promise";
 import {
   SHIPPING_ZONE_SEED,
+  fallbackZoneOf,
+  orderedZones,
   shippingZoneProblems,
   zoneOfGovernorate,
 } from "@packages/utils/shipping-zones";
 
+const cairo = SHIPPING_GOVERNORATES.find((g) => g.en === "Cairo")!;
+
 describe("the zone seed", () => {
-  it("puts every governorate the carrier serves in exactly one zone", () => {
+  it("covers every governorate the carrier serves exactly once, plus the fallback", () => {
     expect(shippingZoneProblems(SHIPPING_ZONE_SEED)).toEqual([]);
     const covered = SHIPPING_ZONE_SEED.flatMap((zone) => zone.governorateIds);
     expect(covered).toHaveLength(SHIPPING_GOVERNORATES.length);
+    expect(new Set(covered).size).toBe(SHIPPING_GOVERNORATES.length);
   });
 
-  it("leaves every price unset rather than inventing one", () => {
-    // Null is "nobody has set this", zero is "free". A price in a fixture would be charged to
-    // buyers as if an admin had chosen it, which is the one thing a seed must not do with money.
-    for (const zone of SHIPPING_ZONE_SEED) expect(zone.priceMinor).toBeNull();
+  it("leaves every rate unset rather than inventing one", () => {
+    // Null is "nobody has set this", zero is "free". A figure in a fixture would be charged to buyers
+    // as if an admin had chosen it, which is the one thing a seed must not do with money.
+    for (const zone of SHIPPING_ZONE_SEED) {
+      for (const method of zone.methods) expect(method.rateValue).toBeNull();
+    }
   });
 
   it("keeps the zone keys unique, so a reseed updates rows instead of adding them", () => {
     expect(new Set(SHIPPING_ZONE_SEED.map((zone) => zone.key)).size).toBe(SHIPPING_ZONE_SEED.length);
   });
 
-  it("refuses a governorate in two zones, because its price would be ambiguous", () => {
+  it("gives every zone its own place in the order, and the fallback the last one", () => {
+    const positions = SHIPPING_ZONE_SEED.map((zone) => zone.position);
+    expect(new Set(positions).size).toBe(positions.length);
+    const ordered = orderedZones(SHIPPING_ZONE_SEED);
+    expect(ordered[ordered.length - 1].isFallback).toBe(true);
+  });
+
+  it("has exactly one fallback, and it covers no governorate of its own", () => {
+    const fallbacks = SHIPPING_ZONE_SEED.filter((zone) => zone.isFallback);
+    expect(fallbacks).toHaveLength(1);
+    expect(fallbacks[0].governorateIds).toEqual([]);
+    expect(fallbackZoneOf(SHIPPING_ZONE_SEED)?.key).toBe(fallbacks[0].key);
+  });
+
+  it("does not treat a governorate in two zones as a fault, because the order decides", () => {
     const doubled = [
       ...SHIPPING_ZONE_SEED,
-      { name: "Second Cairo", governorateIds: [SHIPPING_GOVERNORATES[0].id] },
+      { key: "cairo-centre", name: "Cairo centre", governorateIds: [cairo.id], position: -1, isFallback: false, defaultParcelsDays: null, methods: [] },
     ];
-    const problems = shippingZoneProblems(doubled);
-    expect(problems.some((p) => p.includes("two zones"))).toBe(true);
+    expect(shippingZoneProblems(doubled)).toEqual([]);
   });
 
-  it("refuses a governorate in no zone, because a checkout could not price it", () => {
-    const thin = SHIPPING_ZONE_SEED.map((zone, index) =>
+  it("refuses two fallbacks, because an address no zone covers would have two answers", () => {
+    const twoFallbacks = [
+      ...SHIPPING_ZONE_SEED,
+      { key: "elsewhere", name: "Elsewhere", governorateIds: [], position: 99, isFallback: true, defaultParcelsDays: null, methods: [] },
+    ];
+    const problems = shippingZoneProblems(twoFallbacks);
+    expect(problems.some((problem) => problem.includes("fallback"))).toBe(true);
+  });
+
+  it("refuses a governorate in no zone when there is no fallback to price it", () => {
+    const noFallback = SHIPPING_ZONE_SEED.filter((zone) => !zone.isFallback).map((zone, index) =>
       index === 0 ? { ...zone, governorateIds: zone.governorateIds.slice(1) } : zone,
     );
-    const problems = shippingZoneProblems(thin);
-    expect(problems.some((p) => p.includes("in no zone"))).toBe(true);
+    const problems = shippingZoneProblems(noFallback);
+    expect(problems.some((problem) => problem.includes("in no zone"))).toBe(true);
   });
 
-  it("finds the zone a governorate is priced by", () => {
-    const cairo = SHIPPING_GOVERNORATES.find((g) => g.en === "Cairo")!;
+  it("finds the zone a governorate is priced by, first in the order winning", () => {
     expect(zoneOfGovernorate(SHIPPING_ZONE_SEED, cairo.id)?.key).toBe("greater-cairo");
     expect(zoneOfGovernorate(SHIPPING_ZONE_SEED, 999)).toBeNull();
+    const narrow = { key: "narrow", name: "Narrow", governorateIds: [cairo.id], position: -1, isFallback: false };
+    expect(zoneOfGovernorate([...SHIPPING_ZONE_SEED, narrow], cairo.id)?.key).toBe("narrow");
   });
 });

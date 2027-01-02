@@ -740,14 +740,15 @@ await check("seed: the zone table, with Greater Cairo priced so a checkout can b
     Array.isArray(seeded.json?.problems) && seeded.json.problems.length === 0,
     `the zone seed has problems: ${JSON.stringify(seeded.json?.problems)}`,
   );
-  const priced = await call("PATCH", "/admin/api/shipping-zones/greater-cairo/price", {
+  // The rate hangs off the zone's method, and a flat rate is a number of piastres.
+  const priced = await call("PATCH", "/admin/api/shipping-zones/greater-cairo/rate", {
     jar: adminJar,
-    body: { priceMinor: E2E_ZONE_PRICE_MINOR },
+    body: { rateType: "flat", rateValue: E2E_ZONE_PRICE_MINOR },
   });
   expectStatus(priced, [200], "price the Greater Cairo zone");
   expect(
-    priced.json?.priceMinor === E2E_ZONE_PRICE_MINOR,
-    `the price did not land: ${priced.json?.priceMinor}`,
+    priced.json?.rateValue === E2E_ZONE_PRICE_MINOR,
+    `the rate did not land: ${priced.json?.rateValue}`,
   );
 });
 

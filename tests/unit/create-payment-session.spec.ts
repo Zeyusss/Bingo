@@ -64,6 +64,9 @@ jest.mock("@packages/libs/prisma", () => ({
     // read them refuses. They are mocked rather than left undefined for the same reason the other
     // tables are: a real call here would be a database read from a unit test.
     shipping_zones: { findMany: jest.fn() },
+    // A zone's rate hangs off a method, read beside the zones: a zone with no method has no rate, and
+    // the checkout refuses it rather than charging nothing.
+    shipping_zone_methods: { findMany: jest.fn() },
     shipping_pair_overrides: { findMany: jest.fn() },
     order_events: {
       // The log, for the writer's fallback: a row past version 0 whose snapshot
@@ -216,9 +219,13 @@ beforeEach(() => {
     city: "Cairo",
   });
   // One zone, priced, covering Cairo - the destination every case in this file delivers to. The
-  // figure is the fixture's, and the cases that care about the charge read it from here.
+  // figure is the fixture's, and the cases that care about the charge read it from here. The rate is a
+  // method inside the zone: 45.00 EGP flat, nothing per item, no free-above threshold.
   db.shipping_zones.findMany.mockResolvedValue([
-    { key: "greater-cairo", name: "Greater Cairo", governorateIds: [1], priceMinor: 4500, defaultParcelsDays: null },
+    { key: "greater-cairo", name: "Greater Cairo", governorateIds: [1], position: 0, isFallback: false, defaultParcelsDays: null },
+  ]);
+  db.shipping_zone_methods.findMany.mockResolvedValue([
+    { zoneKey: "greater-cairo", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 4500, perItemMinor: null, freeAboveMinor: null },
   ]);
   db.shipping_pair_overrides.findMany.mockResolvedValue([]);
   db.shops.findMany.mockResolvedValue([
@@ -2408,7 +2415,11 @@ describe("delivery, priced before anything is charged", () => {
   // without taking a payment.
   it("refuses an unpriced zone before any order row or reservation exists", async () => {
     db.shipping_zones.findMany.mockResolvedValue([
-      { key: "greater-cairo", name: "Greater Cairo", governorateIds: [1], priceMinor: null, defaultParcelsDays: null },
+      { key: "greater-cairo", name: "Greater Cairo", governorateIds: [1], position: 0, isFallback: false, defaultParcelsDays: null },
+    ]);
+    // A zone whose method carries no figure is the state the audit counts, and it refuses.
+    db.shipping_zone_methods.findMany.mockResolvedValue([
+      { zoneKey: "greater-cairo", name: "Standard delivery", position: 0, rateType: "flat", rateValue: null, perItemMinor: null, freeAboveMinor: null },
     ]);
 
     const { res } = await call();
@@ -2461,6 +2472,187 @@ describe("delivery, priced before anything is charged", () => {
     expect(storedSession.totalAmount).toBe(190);
   });
 
+  it("charges a percentage of each order's own goods, not of the cart", async () => {
+    // 10% of what each shop sells. The cart is 2 x 50 in one shop and 1 x 30 in the other, so the two
+    // parcels owe different amounts and the session carries their sum: a per-destination figure
+    // multiplied by the number of parcels would charge the small shop for the big shop's goods.
+    db.shipping_zone_methods.findMany.mockResolvedValue([
+      { zoneKey: "greater-cairo", name: "Standard delivery", position: 0, rateType: "percent", rateValue: 1000, perItemMinor: null, freeAboveMinor: null },
+    ]);
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    const rows = db.orders.create.mock.calls.map((c: any[]) => c[0].data);
+    expect(rows.map((row: any) => row.shippingFeeMinor)).toEqual([1000, 300]);
+    const storedSession = JSON.parse(mockedRedis.setex.mock.calls[0][2]);
+    expect(storedSession.shippingTotalMinor).toBe(1300);
+    expect(storedSession.totalAmount).toBe(143);
+  });
+
+  // A coupon that lands on the first shop's line, with the collections the claim reads. The rate
+  // cases below need an order whose goods and whose coupon differ, because a rate taken on the goods
+  // BEFORE the coupon and one taken after it are the same number on an order with no coupon - which
+  // is why the shape had no case behind it until the caller was mutated and every case stayed green.
+  const couponOnFirstProduct = async () => {
+    (resolveCouponFromDb as jest.Mock).mockResolvedValue({
+      code: "SAVE20",
+      discount: 20,
+      discountAmount: 20,
+      discountType: "flat",
+      discountedProductId: "product-a",
+      discountedProductIds: ["product-a"],
+      discountPercent: 0,
+    });
+    (db as any).discount_codes = {
+      findUnique: jest.fn().mockResolvedValue({ id: "code-20", perUserLimit: null, maxUses: null, usedCount: 0 }),
+    };
+    (db as any).coupon_claims = {
+      findMany: jest.fn().mockResolvedValue([]),
+      count: jest.fn().mockResolvedValue(0),
+      findUnique: jest.fn().mockResolvedValue(null),
+      upsert: jest.fn().mockResolvedValue({ id: "claim-1" }),
+    };
+    (db as any).coupon_redemptions = { count: jest.fn().mockResolvedValue(0) };
+    (db as any).coupon_user_usage = {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findUnique: jest.fn().mockResolvedValue(null),
+      create: jest.fn().mockResolvedValue({ id: "usage-1" }),
+    };
+  };
+  const clearCouponDoubles = () => {
+    delete (db as any).discount_codes;
+    delete (db as any).coupon_claims;
+    delete (db as any).coupon_redemptions;
+    delete (db as any).coupon_user_usage;
+  };
+
+  it("charges a percentage of the goods the buyer paid for, after the coupon", async () => {
+    // The cart is 100.00 EGP in one shop and 30.00 in the other, and the coupon takes 20.00 off the
+    // first shop's line. 10% is therefore 8.00 and 3.00 - the figure the buyer actually paid for each
+    // shop's goods. A percentage of the 100.00 before the coupon would charge 10.00 for a shop that
+    // sold 80.00, which is a rate taken on money the buyer never paid.
+    db.shipping_zone_methods.findMany.mockResolvedValue([
+      { zoneKey: "greater-cairo", name: "Standard delivery", position: 0, rateType: "percent", rateValue: 1000, perItemMinor: null, freeAboveMinor: null },
+    ]);
+    await couponOnFirstProduct();
+
+    try {
+      const { res } = await call(undefined, { coupon: { code: "SAVE20" } });
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      const rows = db.orders.create.mock.calls.map((c: any[]) => c[0].data);
+      // The order the fee is taken on really does carry the coupon: 20.00 off, 80.00 of goods.
+      expect(rows[0].discountAmount).toBe(20);
+      expect(rows[0].total).toBe(80);
+      expect(rows.map((row: any) => row.shippingFeeMinor)).toEqual([800, 300]);
+      const storedSession = JSON.parse(mockedRedis.setex.mock.calls[0][2]);
+      expect(storedSession.shippingTotalMinor).toBe(1100);
+      // 110.00 of goods after the coupon, plus 11.00 of delivery.
+      expect(storedSession.totalAmount).toBe(121);
+    } finally {
+      clearCouponDoubles();
+    }
+  });
+
+  it("measures the free-above threshold on the goods after the coupon, not before it", async () => {
+    // The same cart and coupon with a 90.00 threshold: the shop that sold 100.00 and took a 20.00
+    // coupon sold 80.00, so it is under the threshold and pays. Read against the pre-coupon figure it
+    // would ship free, which is the shop keeping delivery on an order the buyer paid less for.
+    db.shipping_zone_methods.findMany.mockResolvedValue([
+      { zoneKey: "greater-cairo", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 4500, perItemMinor: null, freeAboveMinor: 9000 },
+    ]);
+    await couponOnFirstProduct();
+
+    try {
+      const { res } = await call(undefined, { coupon: { code: "SAVE20" } });
+
+      expect(res.status).toHaveBeenCalledWith(201);
+      const rows = db.orders.create.mock.calls.map((c: any[]) => c[0].data);
+      expect(rows[0].total).toBe(80);
+      expect(rows.map((row: any) => row.shippingFeeMinor)).toEqual([4500, 4500]);
+      const storedSession = JSON.parse(mockedRedis.setex.mock.calls[0][2]);
+      expect(storedSession.shippingTotalMinor).toBe(9000);
+      expect(storedSession.totalAmount).toBe(200);
+    } finally {
+      clearCouponDoubles();
+    }
+  });
+
+  it("charges the per-item figure on the units each order ships", async () => {
+    // 20.00 EGP plus 3.00 an item: the shop shipping two units pays 26.00 and the one shipping one
+    // pays 23.00. A per-item figure counted once per parcel would be the flat rate twice over.
+    db.shipping_zone_methods.findMany.mockResolvedValue([
+      { zoneKey: "greater-cairo", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 2000, perItemMinor: 300, freeAboveMinor: null },
+    ]);
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    const rows = db.orders.create.mock.calls.map((c: any[]) => c[0].data);
+    expect(rows.map((row: any) => row.shippingFeeMinor)).toEqual([2600, 2300]);
+  });
+
+  it("ships free once an order's goods reach the threshold, and charges a piaster before it", async () => {
+    // The threshold is on the order's own goods after coupon, so one shop can cross it while the
+    // other does not - which is what makes the free-above figure a decision about a parcel rather
+    // than about a cart.
+    db.shipping_zone_methods.findMany.mockResolvedValue([
+      { zoneKey: "greater-cairo", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 4500, perItemMinor: null, freeAboveMinor: 5000 },
+    ]);
+
+    const free = await call();
+    expect(free.res.status).toHaveBeenCalledWith(201);
+    const freeRows = db.orders.create.mock.calls.map((c: any[]) => c[0].data);
+    // The 100 EGP shop crosses 50 EGP and ships free; the 30 EGP shop does not and pays the rate.
+    expect(freeRows.map((row: any) => row.shippingFeeMinor)).toEqual([0, 4500]);
+    const freeSession = JSON.parse(mockedRedis.setex.mock.calls[0][2]);
+    expect(freeSession.shippingTotalMinor).toBe(4500);
+
+    // One piaster higher and neither parcel is free: the threshold is a figure, not a direction.
+    db.shipping_zone_methods.findMany.mockResolvedValue([
+      { zoneKey: "greater-cairo", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 4500, perItemMinor: null, freeAboveMinor: 10001 },
+    ]);
+    db.orders.create.mockClear();
+    mockedRedis.setex.mockClear();
+
+    const charged = await call();
+    expect(charged.res.status).toHaveBeenCalledWith(201);
+    const chargedRows = db.orders.create.mock.calls.map((c: any[]) => c[0].data);
+    expect(chargedRows.map((row: any) => row.shippingFeeMinor)).toEqual([4500, 4500]);
+  });
+
+  it("prices an address no zone covers from the fallback zone, and says which zone it was", async () => {
+    // The last resort: an address naming no governorate we serve is priced by the zone flagged as the
+    // fallback rather than refused - and the order records which zone that was, so a fee nobody can
+    // place is still a fee with a provenance.
+    db.address.findFirst.mockResolvedValue({
+      id: "0123456789abcdef01234567",
+      name: "Z",
+      street: "1",
+      city: "Nowhereville",
+    });
+    db.shipping_zones.findMany.mockResolvedValue([
+      { key: "greater-cairo", name: "Greater Cairo", governorateIds: [1], position: 0, isFallback: false, defaultParcelsDays: null },
+      { key: "rest-of-egypt", name: "Rest of Egypt", governorateIds: [], position: 1, isFallback: true, defaultParcelsDays: 7 },
+    ]);
+    db.shipping_zone_methods.findMany.mockResolvedValue([
+      { zoneKey: "greater-cairo", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 4500, perItemMinor: null, freeAboveMinor: null },
+      { zoneKey: "rest-of-egypt", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 9000, perItemMinor: null, freeAboveMinor: null },
+    ]);
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    const rows = db.orders.create.mock.calls.map((c: any[]) => c[0].data);
+    expect(rows.map((row: any) => row.shippingFeeMinor)).toEqual([9000, 9000]);
+    expect(rows.map((row: any) => row.shippingZoneKey)).toEqual(["rest-of-egypt", "rest-of-egypt"]);
+    // No pair can be named for a destination with no governorate, so the promise is the fallback
+    // zone's own default and the row says so rather than claiming a pair.
+    expect(rows[0].promisedDeliveryDays).toBe(7);
+    expect(rows[0].promisedDeliverySource).toBe("zone_default");
+  });
+
   it("records where the promise came from, including when it is the unchosen seed", async () => {
     // The shop's address names no governorate in this fixture, so the pair is unknown and the answer
     // is the seed. The row says so: the seed is the one number here nobody chose, so it is the one
@@ -2482,7 +2674,10 @@ describe("delivery, priced before anything is charged", () => {
     // An admin reprices the zone and shortens its default afterwards. The order already placed is a
     // record of what the buyer was told, not a live view of the table.
     db.shipping_zones.findMany.mockResolvedValue([
-      { key: "greater-cairo", name: "Greater Cairo", governorateIds: [1], priceMinor: 9900, defaultParcelsDays: 2 },
+      { key: "greater-cairo", name: "Greater Cairo", governorateIds: [1], position: 0, isFallback: false, defaultParcelsDays: 2 },
+    ]);
+    db.shipping_zone_methods.findMany.mockResolvedValue([
+      { zoneKey: "greater-cairo", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 9900, perItemMinor: null, freeAboveMinor: null },
     ]);
 
     expect(row.shippingFeeMinor).toBe(placedAt.fee);
@@ -2499,7 +2694,7 @@ describe("an admin's own figure for the pair", () => {
       { id: "shop-a", sellerId: "seller-a", address: "12 Nile St, Cairo", sellers: { stripeId: "acct_a" } },
     ]);
     db.shipping_zones.findMany.mockResolvedValue([
-      { key: "greater-cairo", name: "Greater Cairo", governorateIds: [1], priceMinor: 4500, defaultParcelsDays: null },
+      { key: "greater-cairo", name: "Greater Cairo", governorateIds: [1], position: 0, isFallback: false, defaultParcelsDays: null },
     ]);
     // Cairo to Cairo, three days by the carrier's table; the admin's figure is two.
     db.shipping_pair_overrides.findMany.mockResolvedValue([
@@ -2521,7 +2716,7 @@ describe("an admin's own figure for the pair", () => {
       { id: "shop-a", sellerId: "seller-a", address: "12 Nile St, Giza", sellers: { stripeId: "acct_a" } },
     ]);
     db.shipping_zones.findMany.mockResolvedValue([
-      { key: "greater-cairo", name: "Greater Cairo", governorateIds: [1, 2], priceMinor: 4500, defaultParcelsDays: null },
+      { key: "greater-cairo", name: "Greater Cairo", governorateIds: [1, 2], position: 0, isFallback: false, defaultParcelsDays: null },
     ]);
     // The override is Cairo to Cairo; this shop ships from Giza, so the pair is Giza to Cairo and the
     // carrier's table answers it.

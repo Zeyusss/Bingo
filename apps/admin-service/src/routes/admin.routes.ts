@@ -70,9 +70,13 @@ import {
   uploadSliderImage,
   getWithdrawalMinimum,
   getShippingZoneAudit,
-  updateShippingZonePrice,
+  updateShippingZoneRate,
   updateShippingPairOverride,
   seedShippingZones,
+  createShippingZone,
+  updateShippingZone,
+  deleteShippingZone,
+  moveShippingZone,
   updateWithdrawalMinimum,
   getPayoutDestinationHold,
   updatePayoutDestinationHold,
@@ -321,14 +325,53 @@ router.post(
   requireRecentAdminMfa,
   seedShippingZones,
 );
-router.patch(
-  "/shipping-zones/:key/price",
+// The zone list is the table's rule, so adding, renaming, re-covering, moving and deleting a zone are
+// five doors rather than one: each changes what a buyer is charged, and each is audited with what it
+// replaced. The rate is its own door because it is the one a refused checkout points at.
+router.post(
+  "/shipping-zones",
   isAuthenticatedFresh,
   isAdmin,
   adminCsrf,
   adminWriteLimiter,
   requireRecentAdminMfa,
-  updateShippingZonePrice,
+  createShippingZone,
+);
+router.patch(
+  "/shipping-zones/:key",
+  isAuthenticatedFresh,
+  isAdmin,
+  adminCsrf,
+  adminWriteLimiter,
+  requireRecentAdminMfa,
+  updateShippingZone,
+);
+router.delete(
+  "/shipping-zones/:key",
+  isAuthenticatedFresh,
+  isAdmin,
+  adminCsrf,
+  adminWriteLimiter,
+  requireRecentAdminMfa,
+  deleteShippingZone,
+);
+router.patch(
+  "/shipping-zones/:key/position",
+  isAuthenticatedFresh,
+  isAdmin,
+  adminCsrf,
+  adminWriteLimiter,
+  requireRecentAdminMfa,
+  moveShippingZone,
+);
+router.patch(
+  "/shipping-zones/:key/rate",
+  isAuthenticatedFresh,
+  isAdmin,
+  adminCsrf,
+  adminWriteLimiter,
+  requireRecentAdminMfa,
+  updateShippingZoneRate,
 );
 router.put(
   "/shipping-pair-overrides",

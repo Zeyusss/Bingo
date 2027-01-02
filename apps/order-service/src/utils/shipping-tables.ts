@@ -1,10 +1,10 @@
-// The two tables delivery is priced from, read once per checkout.
+// The tables delivery is priced from, read once per checkout.
 //
-// No cache, deliberately. These are two small collections read once per checkout, and a cache would
-// mean an admin who sets a zone's price watches orders keep refusing for a minute afterwards - the
-// one moment the number has to be the number they just typed.
+// No cache, deliberately. These are three small collections read once per checkout, and a cache would
+// mean an admin who sets a zone's rate watches orders keep refusing for a minute afterwards - the one
+// moment the number has to be the number they just typed.
 import prisma from "@packages/libs/prisma";
-import type { ShippingZoneRow } from "@packages/utils/shipping-price";
+import type { ShippingMethodRow, ShippingZoneRow } from "@packages/utils/shipping-price";
 
 export type ShippingTables = {
   zones: ShippingZoneRow[];
@@ -13,22 +13,49 @@ export type ShippingTables = {
 };
 
 export const loadShippingTables = async (): Promise<ShippingTables> => {
-  const [zones, overrides] = await Promise.all([
+  const [zones, methods, overrides] = await Promise.all([
     prisma.shipping_zones.findMany({
+      // The platform's own table only. A shop's zones carry its id and price that shop's orders, so a
+      // read that left them in would let one shop's rate price another shop's buyer.
+      where: { ownerShopId: null },
       select: {
         key: true,
         name: true,
         governorateIds: true,
-        priceMinor: true,
+        position: true,
+        isFallback: true,
         defaultParcelsDays: true,
+      },
+    }),
+    prisma.shipping_zone_methods.findMany({
+      select: {
+        zoneKey: true,
+        name: true,
+        position: true,
+        rateType: true,
+        rateValue: true,
+        perItemMinor: true,
+        freeAboveMinor: true,
       },
     }),
     prisma.shipping_pair_overrides.findMany({
       select: { fromGovernorateId: true, toGovernorateId: true, days: true },
     }),
   ]);
+  // The methods are read beside the zones rather than through a relation, because MongoDB cannot
+  // enforce one: a relation onto a unique non-_id column is a constraint the database never checks,
+  // and a required one would make a method row that outlived its zone unreadable instead of orphaned.
+  const byZone = new Map<string, ShippingMethodRow[]>();
+  for (const method of methods) {
+    const bucket = byZone.get(method.zoneKey);
+    if (bucket) bucket.push(method as ShippingMethodRow);
+    else byZone.set(method.zoneKey, [method as ShippingMethodRow]);
+  }
   return {
-    zones: zones as ShippingZoneRow[],
+    zones: zones.map((zone) => ({
+      ...(zone as Omit<ShippingZoneRow, "methods">),
+      methods: byZone.get(zone.key) ?? [],
+    })),
     overrides: Object.fromEntries(
       overrides.map((row) => [`${row.fromGovernorateId}->${row.toGovernorateId}`, row.days]),
     ),

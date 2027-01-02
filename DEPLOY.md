@@ -518,6 +518,30 @@ write time, which is why the script writes them all.
 `phone`, `avatarId`, `avatarLastChanged` and `tokenVersion` are optional and can
 be left out.
 
+## 2g. Delivery pricing: push, seed, then rates
+
+The shipping zone table is reshaped in this release, and the order of these three steps is the whole
+of this section.
+
+`prisma db push` adds three columns to `shipping_zones` - `position`, `isFallback` and
+`ownerShopId` - adds `shops.shippingMode`, creates the `shipping_zone_methods` collection with its
+`zoneKey` index, and **drops `priceMinor`**. It must run before the services that read those columns.
+It lands on an empty table, because this deploys onto a clean database: there is no price to carry
+across and no backfill to write.
+
+Then seed the rows:
+
+    POST /admin/api/shipping-zones/seed          # the dashboard's "Create the zone rows" button
+
+It creates the six zones - the five geographic ones plus the Rest of Egypt fallback - each with its
+first method, and `ownerShopId: null` written explicitly on every row. Every rate is null on purpose:
+a figure invented by a seed would be charged to buyers as though an admin had chosen it.
+
+Then set a rate on each zone's first method, from the card at `/dashboard/shipping`. Until that is
+done a checkout refuses every destination with `shipping_zone_unpriced` - the correct answer for a
+table nobody has priced - and the card leads with the count of zones still waiting, so the number
+reaches zero as the last one is saved.
+
 ## 3. Build
 
 Next.js 16 across all three apps. Build each:

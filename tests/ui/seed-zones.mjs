@@ -87,9 +87,9 @@ export const seedZones = async ({ gateway, email, password, ip }) => {
     throw new Error(`the zone seed has problems: ${JSON.stringify(problems).slice(0, 300)}`);
   }
 
-  const priced = await call("PATCH", "/admin/api/shipping-zones/greater-cairo/price", { priceMinor: ZONE_PRICE_MINOR });
+  const priced = await call("PATCH", "/admin/api/shipping-zones/greater-cairo/rate", { rateType: "flat", rateValue: ZONE_PRICE_MINOR });
   if (priced.status !== 200) throw new Error(`pricing greater-cairo answered ${priced.status}: ${priced.text.slice(0, 150)}`);
-  if (priced.json?.priceMinor !== ZONE_PRICE_MINOR) throw new Error(`the price did not land: ${priced.json?.priceMinor}`);
+  if (priced.json?.rateValue !== ZONE_PRICE_MINOR) throw new Error(`the rate did not land: ${priced.json?.rateValue}`);
 
   // The key is returned, not used and dropped. Enrolling here is what makes the caller's browser
   // sign-in meet the code step instead of the enrolment screen - a screen that shows the key once -

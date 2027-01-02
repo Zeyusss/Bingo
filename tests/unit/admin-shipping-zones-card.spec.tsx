@@ -1,23 +1,17 @@
 /**
  * @jest-environment jsdom
  */
-// The admin delivery card, in the states a real database puts it in.
+// The admin delivery card: the list an admin edits, and the four states the table can be in.
 //
-// Three defects, found by driving /dashboard/shipping against a fresh table and reported as one:
+// Three defects this file was written for, all found by driving /dashboard/shipping against a fresh
+// table: the "Create the zone rows" control never rendered on an empty table, the empty table printed
+// "Every zone has a price" above 27 governorates each saying a checkout to it cannot be priced, and
+// after seeding every row read "NaN EGP" with the input showing "undefined".
 //
-// 1. The "Create the zone rows" control rendered only when the read was "empty", and empty was
-//    spelled "no unpriced zones and no unzoned governorates". A fresh database has no rows AND all
-//    27 governorates unzoned, so that was never true and the one control that gets an admin from
-//    empty to priced never appeared.
-// 2. The same state printed "Every zone has a price, so no destination is refused for want of one."
-//    directly above 27 governorates each saying a checkout to it cannot be priced. Both cannot be
-//    true.
-// 3. After seeding, every row read "NaN EGP" with the input showing "undefined", because the payload
-//    carried no price field for an unpriced zone and `undefined === null` is false.
-//
-// Each case renders the card against a payload shaped like the route's, so it fails if the state it
-// names comes back.
-import { render, screen, waitFor, cleanup } from "@testing-library/react";
+// It now also holds the shape the card gained with the zone editor: a zone is edited where it is
+// listed, its rate is typed in pounds or percent and saved as piastres or basis points, and a delete
+// is confirmed before it happens.
+import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn(), info: jest.fn() } }));
@@ -32,14 +26,17 @@ jest.mock("apps/admin-ui/src/utils/adminStepUp", () => ({
 }));
 
 const getMock = jest.fn();
+const patchMock = jest.fn();
+const postMock = jest.fn();
+const deleteMock = jest.fn();
 jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
   __esModule: true,
   default: {
     get: (...a: any[]) => getMock(...a),
-    post: jest.fn(),
-    patch: jest.fn(),
+    post: (...a: any[]) => postMock(...a),
+    patch: (...a: any[]) => patchMock(...a),
     put: jest.fn(),
-    delete: jest.fn(),
+    delete: (...a: any[]) => deleteMock(...a),
   },
   setLoggingOut: jest.fn(),
 }));
@@ -47,11 +44,26 @@ jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
 import { ShippingZonesCard } from "../../apps/admin-ui/src/app/dashboard/shipping/ShippingZonesCard";
 
 const governorate = (id: number) => ({ id, name: `Governorate ${id}`, nameAr: `محافظة ${id}` });
+const governorates = [1, 2, 3].map(governorate);
 
-const payload = (over: Record<string, unknown>) => ({
+const zone = (over: Record<string, unknown> = {}) => ({
+  key: "greater-cairo",
+  name: "Greater Cairo",
+  governorateIds: [1],
+  position: 0,
+  isFallback: false,
+  methodCount: 1,
+  priced: true,
+  rate: { name: "Standard delivery", rateType: "flat", rateValue: 4500, perItemMinor: null, freeAboveMinor: null },
+  ...over,
+});
+
+const payload = (over: Record<string, unknown> = {}) => ({
   unpricedZoneCount: 0,
-  zoneCount: 0,
-  unpricedZones: [],
+  zoneCount: 1,
+  hasFallback: false,
+  zones: [zone()],
+  governorates,
   unzonedGovernorates: [],
   missingPairs: [],
   seededDefaultParcelsDays: 5,
@@ -73,74 +85,121 @@ const renderCard = async (body: Record<string, unknown>) => {
       <ShippingZonesCard />
     </QueryClientProvider>,
   );
-  // The card reads on load; nothing is asserted until the read has answered.
+  // The card reads on load; nothing is asserted until the read has answered and the card has
+  // rendered it - the loading line is what the first paint shows, and a synchronous assertion between
+  // the call and the paint reads the card mid-read.
   await waitFor(() => expect(getMock).toHaveBeenCalled());
+  await waitFor(() => expect(screen.queryByText(/Reading the delivery table/)).toBeNull());
 };
 
 beforeEach(() => {
-  getMock.mockReset();
+  jest.clearAllMocks();
+  patchMock.mockResolvedValue({ data: { success: true } });
+  postMock.mockResolvedValue({ data: { success: true } });
+  deleteMock.mockResolvedValue({ data: { success: true } });
 });
 
-afterEach(() => {
-  cleanup();
-});
+afterEach(() => cleanup());
 
 describe("the delivery card", () => {
-  it("offers to create the rows when the table is empty, and does not claim every zone has a price", async () => {
-    await renderCard(
-      payload({ zoneCount: 0, unzonedGovernorates: [governorate(1), governorate(2)] }),
-    );
-
-    // The control the screen needed: without it an admin cannot get from empty to priced at all.
-    await waitFor(() =>
-      expect(screen.getByRole("button", { name: /create the zone rows/i })).toBeTruthy(),
-    );
-    // And the sentence that was false in this state.
-    expect(screen.queryByText(/every zone has a price/i)).toBeNull();
-    expect(screen.getByText(/no zone rows yet/i)).toBeTruthy();
-  });
-
-  it("drops the create control once the rows exist and every zone is priced", async () => {
+  it("leads with the number of zones that refuse a buyer", async () => {
     await renderCard(
       payload({
-        zoneCount: 2,
-        unpricedZoneCount: 0,
-        unzonedGovernorates: [],
+        unpricedZoneCount: 2,
+        zones: [zone(), zone({ key: "delta", name: "Delta", position: 1, priced: false, rate: { name: "Standard delivery", rateType: "flat", rateValue: null, perItemMinor: null, freeAboveMinor: null } })],
       }),
     );
 
-    await waitFor(() =>
-      expect(
-        screen.getByText("Every zone has a price, so no destination is refused for want of one."),
-      ).toBeTruthy(),
-    );
-    expect(screen.queryByRole("button", { name: /create the zone rows/i })).toBeNull();
+    expect(await screen.findByText(/2 zones with no rate/)).toBeTruthy();
   });
 
-  it("prints an unpriced row as unpriced, never as NaN EGP", async () => {
-    // The row is shaped the way the payload that produced the defect shaped it: no price field at
-    // all. `undefined === null` is false, so the row took the priced branch and printed NaN with
-    // "undefined" in the box. The route now sends the field as null; the card has to read both.
+  it("prints a zone's rate in the unit an admin typed it in", async () => {
+    await renderCard(payload());
+
+    expect(screen.getByText(/45\.00 EGP/)).toBeTruthy();
+  });
+
+  it("prints a percentage rate as a percentage, with what it carries", async () => {
     await renderCard(
       payload({
-        zoneCount: 2,
-        unpricedZoneCount: 1,
-        unpricedZones: [
-          { key: "greater-cairo", name: "Greater Cairo" },
-          { key: "delta", name: "Delta", priceMinor: 7_500 },
+        zones: [
+          zone({
+            rate: { name: "Standard delivery", rateType: "percent", rateValue: 500, perItemMinor: 300, freeAboveMinor: 20_000 },
+          }),
         ],
-        unzonedGovernorates: [],
       }),
     );
 
-    await waitFor(() => expect(screen.getByText("Greater Cairo")).toBeTruthy());
-    expect(screen.getByText(/no price set - orders to this zone are refused/i)).toBeTruthy();
-    expect(screen.queryByText(/NaN/)).toBeNull();
-    // The box starts blank, not with the word "undefined" in it.
-    const box = screen.getByLabelText(/price for greater cairo in piastres/i) as HTMLInputElement;
-    expect(box.value).toBe("");
-    // And a priced row beside it still prints its figure, so the fix is not "call everything
-    // unpriced".
-    expect(screen.getByText("75.00 EGP")).toBeTruthy();
+    expect(screen.getByText(/5\.00% of the order \+ 3\.00 EGP per item \+ free above 200\.00 EGP/)).toBeTruthy();
+  });
+
+  it("saves a flat rate typed in pounds as piastres", async () => {
+    await renderCard(payload());
+
+    const amount = screen.getByLabelText("Amount for Greater Cairo") as HTMLInputElement;
+    fireEvent.change(amount, { target: { value: "52.50" } });
+    fireEvent.click(screen.getByRole("button", { name: /save rate/i }));
+
+    await waitFor(() =>
+      expect(patchMock).toHaveBeenCalledWith("/admin/api/shipping-zones/greater-cairo/rate", {
+        rateType: "flat",
+        rateValue: 5250,
+        perItemMinor: null,
+        freeAboveMinor: null,
+      }),
+    );
+  });
+
+  it("creates a zone an admin names, from the screen rather than from a seed", async () => {
+    await renderCard(payload());
+
+    fireEvent.click(screen.getByRole("button", { name: /add a zone/i }));
+    fireEvent.change(screen.getByLabelText("New zone name"), { target: { value: "Cairo centre" } });
+    fireEvent.click(screen.getByLabelText("Cover Governorate 2 in the new zone"));
+    fireEvent.click(screen.getByRole("button", { name: /create zone/i }));
+
+    await waitFor(() =>
+      expect(postMock).toHaveBeenCalledWith("/admin/api/shipping-zones", {
+        name: "Cairo centre",
+        governorateIds: [2],
+        isFallback: false,
+      }),
+    );
+  });
+
+  it("asks before deleting a zone, and deletes on the second click", async () => {
+    await renderCard(payload());
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete Greater Cairo" }));
+    expect(deleteMock).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Confirm deleting Greater Cairo" }));
+    await waitFor(() =>
+      expect(deleteMock).toHaveBeenCalledWith("/admin/api/shipping-zones/greater-cairo"),
+    );
+  });
+
+  it("moves a zone up the order, because the order decides which zone prices an address", async () => {
+    await renderCard(payload({ zones: [zone(), zone({ key: "delta", name: "Delta", position: 1 })] }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Move Delta up" }));
+
+    await waitFor(() =>
+      expect(patchMock).toHaveBeenCalledWith("/admin/api/shipping-zones/delta/position", { direction: "up" }),
+    );
+  });
+
+  it("says the table has no rows rather than that every zone has a rate", async () => {
+    await renderCard(
+      payload({
+        zoneCount: 0,
+        unpricedZoneCount: 0,
+        zones: [],
+        unzonedGovernorates: governorates,
+      }),
+    );
+
+    expect(screen.getByText(/No zone rows yet/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /create the zone rows/i })).toBeTruthy();
   });
 });

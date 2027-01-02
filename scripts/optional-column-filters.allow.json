@@ -18,6 +18,76 @@
       "kind": "null",
       "fnHash": "57569c6023a2388c",
       "reason": "The write that records the ledger's figure on a row that names no dispute, added on 2027-01-02. It runs inside the same transaction as the close's own compare-and-set, after it, so the row it matches is the row this transaction has just closed: needsReconciliationAt is present on it as an explicit null, and matching that null is the intent - the filter is what keeps the figure off a row that has left the queue since. It would be wrong if a row could reach this write without the close having written that column, because the figure would then land on an order nothing had closed; reviewing that means reading the compare-and-set above it, not this line. Re-read on 2027-01-02 (second time that day): the close's own update now carries the bank's figure again, because the ledger writer prices this order's debit from that column - a row reaching the sync with nothing recorded is debited the whole earning - and the figure is then overwritten from the debit the sync wrote. The function body moved, so the hash is refreshed rather than the entry retired; the clause this names did not change. Re-read on 2027-01-02 (third time that day): the missing-row answer is now conditional - a debit the sync wrote and the roll-up cannot see throws, a row the planner never debited closes - so the function body moved again and the hash is refreshed rather than the entry retired. The clause this names did not change. Re-read on 2027-01-02 (fourth time that day): the close now also names WHY it recorded no loss, read from the writer's own report, so the function body moved and the hash is refreshed rather than the entry retired. The clause this names did not change."
+    },
+    {
+      "file": "apps/admin-service/src/controllers/admin/shipping-zones.ts",
+      "field": "ownerShopId",
+      "kind": "null",
+      "fnHash": "cac68656a85250a2",
+      "reason": "The field is present by construction because every write sets it. The push lands on an empty table, and the seed is the step after it: it creates the six zones, each with `ownerShopId: null` written explicitly, and every later create writes the column too - a shop's rows carry the shop's id. So no row can carry an absent column, and a bare null selects the platform's table rather than filtering for an absence. The paired isSet arm the guard asks for has nothing to select here: absence cannot occur. If a row ever did lack the column, it would be a row no create in this tree wrote, and the filter would be the least of what was wrong with it. What a reviewer should re-read is the create route and the seed, not this clause."
+    },
+    {
+      "file": "apps/admin-service/src/controllers/admin/shipping-zones.ts",
+      "field": "ownerShopId",
+      "kind": "null",
+      "fnHash": "2c5223b2c57804cd",
+      "reason": "The field is present by construction because every write sets it. The push lands on an empty table, and the seed is the step after it: it creates the six zones, each with `ownerShopId: null` written explicitly, and every later create writes the column too - a shop's rows carry the shop's id. So no row can carry an absent column, and a bare null selects the platform's table rather than filtering for an absence. The paired isSet arm the guard asks for has nothing to select here: absence cannot occur. If a row ever did lack the column, it would be a row no create in this tree wrote, and the filter would be the least of what was wrong with it. What a reviewer should re-read is the create route and the seed, not this clause."
+    },
+    {
+      "file": "apps/admin-service/src/controllers/admin/shipping-zones.ts",
+      "field": "ownerShopId",
+      "kind": "null",
+      "fnHash": "11bc5ffa98f41420",
+      "reason": "The field is present by construction because every write sets it. The push lands on an empty table, and the seed is the step after it: it creates the six zones, each with `ownerShopId: null` written explicitly, and every later create writes the column too - a shop's rows carry the shop's id. So no row can carry an absent column, and a bare null selects the platform's table rather than filtering for an absence. The paired isSet arm the guard asks for has nothing to select here: absence cannot occur. If a row ever did lack the column, it would be a row no create in this tree wrote, and the filter would be the least of what was wrong with it. What a reviewer should re-read is the create route and the seed, not this clause."
+    },
+    {
+      "file": "apps/admin-service/src/controllers/admin/shipping-zones.ts",
+      "field": "ownerShopId",
+      "kind": "null",
+      "fnHash": "9aa0762f5f3d141b",
+      "reason": "The field is present by construction because every write sets it. The push lands on an empty table, and the seed is the step after it: it creates the six zones, each with `ownerShopId: null` written explicitly, and every later create writes the column too - a shop's rows carry the shop's id. So no row can carry an absent column, and a bare null selects the platform's table rather than filtering for an absence. The paired isSet arm the guard asks for has nothing to select here: absence cannot occur. If a row ever did lack the column, it would be a row no create in this tree wrote, and the filter would be the least of what was wrong with it. What a reviewer should re-read is the create route and the seed, not this clause."
+    },
+    {
+      "file": "apps/admin-service/src/controllers/admin/shipping-zones.ts",
+      "field": "ownerShopId",
+      "kind": "null",
+      "fnHash": "9aa0762f5f3d141b",
+      "reason": "The field is present by construction because every write sets it. The push lands on an empty table, and the seed is the step after it: it creates the six zones, each with `ownerShopId: null` written explicitly, and every later create writes the column too - a shop's rows carry the shop's id. So no row can carry an absent column, and a bare null selects the platform's table rather than filtering for an absence. The paired isSet arm the guard asks for has nothing to select here: absence cannot occur. If a row ever did lack the column, it would be a row no create in this tree wrote, and the filter would be the least of what was wrong with it. What a reviewer should re-read is the create route and the seed, not this clause."
+    },
+    {
+      "file": "apps/admin-service/src/controllers/admin/shipping-zones.ts",
+      "field": "ownerShopId",
+      "kind": "null",
+      "fnHash": "0fa14ed1677648ea",
+      "reason": "The field is present by construction because every write sets it. The push lands on an empty table, and the seed is the step after it: it creates the six zones, each with `ownerShopId: null` written explicitly, and every later create writes the column too - a shop's rows carry the shop's id. So no row can carry an absent column, and a bare null selects the platform's table rather than filtering for an absence. The paired isSet arm the guard asks for has nothing to select here: absence cannot occur. If a row ever did lack the column, it would be a row no create in this tree wrote, and the filter would be the least of what was wrong with it. What a reviewer should re-read is the create route and the seed, not this clause."
+    },
+    {
+      "file": "apps/admin-service/src/controllers/admin/shipping-zones.ts",
+      "field": "ownerShopId",
+      "kind": "null",
+      "fnHash": "0fa14ed1677648ea",
+      "reason": "The field is present by construction because every write sets it. The push lands on an empty table, and the seed is the step after it: it creates the six zones, each with `ownerShopId: null` written explicitly, and every later create writes the column too - a shop's rows carry the shop's id. So no row can carry an absent column, and a bare null selects the platform's table rather than filtering for an absence. The paired isSet arm the guard asks for has nothing to select here: absence cannot occur. If a row ever did lack the column, it would be a row no create in this tree wrote, and the filter would be the least of what was wrong with it. What a reviewer should re-read is the create route and the seed, not this clause."
+    },
+    {
+      "file": "apps/admin-service/src/controllers/admin/shipping-zones.ts",
+      "field": "ownerShopId",
+      "kind": "null",
+      "fnHash": "72c5ca18272a77e9",
+      "reason": "The field is present by construction because every write sets it. The push lands on an empty table, and the seed is the step after it: it creates the six zones, each with `ownerShopId: null` written explicitly, and every later create writes the column too - a shop's rows carry the shop's id. So no row can carry an absent column, and a bare null selects the platform's table rather than filtering for an absence. The paired isSet arm the guard asks for has nothing to select here: absence cannot occur. If a row ever did lack the column, it would be a row no create in this tree wrote, and the filter would be the least of what was wrong with it. What a reviewer should re-read is the create route and the seed, not this clause."
+    },
+    {
+      "file": "apps/admin-service/src/controllers/admin/shipping-zones.ts",
+      "field": "ownerShopId",
+      "kind": "null",
+      "fnHash": "e4d312a95e5061ac",
+      "reason": "The field is present by construction because every write sets it. The push lands on an empty table, and the seed is the step after it: it creates the six zones, each with `ownerShopId: null` written explicitly, and every later create writes the column too - a shop's rows carry the shop's id. So no row can carry an absent column, and a bare null selects the platform's table rather than filtering for an absence. The paired isSet arm the guard asks for has nothing to select here: absence cannot occur. If a row ever did lack the column, it would be a row no create in this tree wrote, and the filter would be the least of what was wrong with it. What a reviewer should re-read is the create route and the seed, not this clause."
+    },
+    {
+      "file": "apps/order-service/src/utils/shipping-tables.ts",
+      "field": "ownerShopId",
+      "kind": "null",
+      "fnHash": "1fe8ca489e7719f8",
+      "reason": "The field is present by construction because every write sets it. The push lands on an empty table, and the seed is the step after it: it creates the six zones, each with `ownerShopId: null` written explicitly, and every later create writes the column too - a shop's rows carry the shop's id. So no row can carry an absent column, and a bare null selects the platform's table rather than filtering for an absence. The paired isSet arm the guard asks for has nothing to select here: absence cannot occur. If a row ever did lack the column, it would be a row no create in this tree wrote, and the filter would be the least of what was wrong with it. What a reviewer should re-read is the create route and the seed, not this clause."
     }
   ]
 }

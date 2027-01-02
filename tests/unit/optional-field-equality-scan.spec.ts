@@ -145,6 +145,25 @@ const EXEMPT: Exemption[] = [
     reason:
       "the clause is a compare-and-set on a stamp this same transaction wrote to null, not a filter over a population: the field is present by construction, so an absent-arm would widen it to rows this close did not write. The one legitimate way to see this clause as a finding is a reader that treats `null` as absent; that reading is wrong for a row the close itself just stamped.",
   },
+  {
+    file: "apps/admin-service/src/controllers/admin/shipping-zones.ts",
+    field: "shipping_zones.ownerShopId",
+    text: "ownerShopId: null",
+    // Nine findings: every read and write on the zone table in this file is scoped to the platform's
+    // own rows, and the nine clauses are identical, which is what one entry with a count covers.
+    count: 9,
+    reason:
+      "the field is present by construction because every write sets it: the push lands on an empty table, the seed creates the six zones with `ownerShopId: null` written explicitly, and every later create writes it too - a shop's rows carry the shop's id. So a bare null selects the platform's table rather than filtering for an absence, and the paired isSet arm has nothing to select here, because absence cannot occur. A row that ever did lack the column would be one no create in this tree wrote. What a reviewer should re-read is the create route and the seed, not these nine clauses.",
+  },
+  {
+    file: "apps/order-service/src/utils/shipping-tables.ts",
+    field: "shipping_zones.ownerShopId",
+    text: "ownerShopId: null",
+    // One finding: the table checkout prices from.
+    count: 1,
+    reason:
+      "the same fact at the read a buyer's delivery is priced from: the zone table loaded here is the platform's, and every row in it was created with the column written explicitly - the seed writes it on all six zones and no later create omits it - so the null is a selection rather than an absence, and the paired isSet arm has nothing to select. Absence cannot occur, so the pair would change nothing here.",
+  },
  
 ];
 

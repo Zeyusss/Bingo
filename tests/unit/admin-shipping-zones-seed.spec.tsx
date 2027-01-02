@@ -43,7 +43,9 @@ const governorate = (id: number) => ({ id, name: `Governorate ${id}`, nameAr: `Ù
 const emptyTable = {
   unpricedZoneCount: 0,
   zoneCount: 0,
-  unpricedZones: [],
+  hasFallback: false,
+  zones: [],
+  governorates: Array.from({ length: 27 }, (_, index) => governorate(index + 1)),
   unzonedGovernorates: Array.from({ length: 27 }, (_, index) => governorate(index + 1)),
   missingPairs: [],
   seededDefaultParcelsDays: 3,

@@ -12,7 +12,6 @@ import { cardPaymentEnabled, cashOnDeliveryEnabled } from "@packages/utils/payme
 
 import { PriceChangedError, PersonalizationRequiredAtConfirmError, revalidateSessionTotal, resolveCartFromDb, serializeCartForSessionCompare, sessionTotalFromSubtotal } from "../../utils/resolve-cart-pricing";
 import { resolveCouponFromDb } from "../../utils/resolve-coupon";
-import { sumLineAmounts, toPiastres } from "../../utils/money";
 import {
   CLAIM_GRACE_MS,
   claimCouponForCheckout,
@@ -37,10 +36,11 @@ import { recordOrderEventOnly, withOrderEvent } from "../../utils/order-events";
 import { allocateOrderNumbers } from "../../utils/order-number";
 import { orderNumberIndexName, orderNumberIndexNames } from "../../utils/order-number-index";
 import { isWriteConflict } from "@packages/utils/write-conflict";
-import { shippingPriceFor, type ShippingPrice } from "@packages/utils/shipping-price";
+import { pricedShippingFeeMinorFor, shippingPriceFor, type ShippingPrice } from "@packages/utils/shipping-price";
 import { deliveryPromiseFor } from "@packages/utils/shipping-promise";
 import { governorateFromAddress } from "@packages/utils/governorate-from-address";
 import { loadShippingTables } from "../../utils/shipping-tables";
+import { planShopOrders } from "../../utils/shop-order-split";
 
 /**
  * Did Stripe itself say the object does not exist?
@@ -1401,11 +1401,27 @@ export const createPaymentSession = async (
     if (!destination.ok) {
       return sendDestinationUnpriced(res, destination);
     }
-    // One delivery per shop's order, because two shops are two parcels. The figure is the same for
-    // every order in the cart - it is the destination's price - so the buyer is charged it once per
-    // shipment rather than a blended number, and the checkout page shows the total the intent will
-    // ask for because both read this one figure.
-    const shippingTotalMinor = destination.feeMinor * uniqueShopIds.length;
+    // One delivery per shop's order, because two shops are two parcels - and the parcels need not
+    // cost the same. A rate can be a share of what a shop sells (after the coupon) and a figure per
+    // unit it ships, so each order's fee is computed from its own goods and its own units, and the
+    // session carries their sum.
+    //
+    // The cart is split into orders here, once, and the rows below are written from the same split.
+    // The coupon's share per shop decides what each order's goods are worth, so a second copy of that
+    // arithmetic is how a session and the orders it creates come to disagree by a piaster.
+    const shopOrders = planShopOrders({ cart: resolvedCart, coupon: validatedCoupon }).map(
+      (plan) => ({
+        ...plan,
+        // The fee this order is charged, computed once: the session total is the sum of these and
+        // each row below writes its own, so the buyer is charged exactly what the intent asks for.
+        shippingFeeMinor: pricedShippingFeeMinorFor(
+          destination,
+          plan.goodsAfterCouponMinor,
+          plan.itemCount,
+        ),
+      }),
+    );
+    const shippingTotalMinor = shopOrders.reduce((sum, order) => sum + order.shippingFeeMinor, 0);
 
     // What the buyer pays: goods less the coupon, plus delivery. The order rows keep their goods
     // total and carry the delivery figure in their own column.
@@ -1444,14 +1460,6 @@ export const createPaymentSession = async (
     // One pending_payment order per shop, so the webhook only has to update a
     // status and never silently drops a paid order when the Redis session
     // expires.
-    const cartByShop = resolvedCart.reduce(
-      (acc: Record<string, typeof resolvedCart>, item) => {
-        if (!acc[item.shopId]) acc[item.shopId] = [];
-        acc[item.shopId].push(item);
-        return acc;
-      },
-      {},
-    );
 
     // Holding the stock and creating every order is one transaction. Reserved
     // units with no order behind them are invisible to the abandonment cron,
@@ -1573,34 +1581,14 @@ export const createPaymentSession = async (
             }
           }
 
-          // The coupon's value is spent once across the cart: each shop's order
-          // takes what is left of it, capped at that shop's own eligible lines,
-          // so the orders' discounts add up to exactly what the session total
-          // subtracted.
+          // The cart was split into these orders before the session was written, and the coupon's
+          // share per shop was decided there: the orders' discounts add up to exactly what the
+          // session total subtracted, and each order's delivery fee was computed from its own goods
+          // after that share. This transaction reads that split rather than recomputing it.
           //
-          // Nothing reachable changes today. The resolver keeps only the lines
-          // whose shop belongs to the coupon's seller (resolve-coupon.ts:79) and
-          // shops.sellerId is unique (prisma/schema.prisma:120), so one coupon is
-          // eligible in one shop and this loop discounts one order. The remainder
-          // is here so this path does not depend on that invariant staying true:
-          // without it the code is correct by an argument about two other files,
-          // and a coupon that ever spans sellers would write its full value off
-          // every shop it touches - discounts the session total never subtracted,
-          // and every per-order fee or refund figure taken from those totals wrong
-          // with them. Locally correct now, rather than correct by argument.
-          let couponDiscountLeft = Number(validatedCoupon?.discountAmount ?? 0);
-
-          // Sorted, so a cart that ever does split a coupon splits it the same way
-          // twice. The buyer pays the same either way, but the split would decide
-          // how much of the coupon sits on each shop's order, and that is what a
-          // per-shop refund or a per-order fee is computed from. Object key order
-          // is the cart's insertion order, which nobody could answer a seller's
-          // question from.
+          // The order is the sorted shop list, so a cart of two shops hands out ORD-1042 and
+          // ORD-1043 in a fixed order rather than in whatever order a map happened to iterate.
           //
-          // The same sorted list decides which order gets which number, so a cart of
-          // two shops hands out ORD-1042 and ORD-1043 in a fixed order rather than in
-          // whatever order the map happened to iterate.
-          const shopIds = Object.keys(cartByShop).sort();
           // One number per order this checkout creates, moved from the sequence in this
           // same transaction (utils/order-number.ts). Inside the transaction on purpose: a
           // checkout that fails after this rolls the move back with it, and the rows below
@@ -1612,36 +1600,14 @@ export const createPaymentSession = async (
           // (tests/integration/order-number-allocation.spec.ts): three attempts refused one
           // of them, five refused three in another run, ten refused none. That is why this
           // path retries ten times rather than the three it used to.
-          const orderNumbers = await allocateOrderNumbers(tx, shopIds.length);
+          const orderNumbers = await allocateOrderNumbers(tx, shopOrders.length);
           let shopIndex = 0;
 
-          for (const shopId of shopIds) {
-            const shopItems = cartByShop[shopId];
-
-            const orderTotalBeforeDiscount = toPiastres(sumLineAmounts(shopItems));
-            // A coupon is stamped only on the order it actually discounted.
-            // Copied onto every shop's order, the confirmation email added the
-            // discount up once per shop and printed a subtotal higher than the
-            // cart ever was. The code discounts every eligible line in its own
-            // shop; other shops in the cart pay full price.
-            const discountedIds = new Set(
-              validatedCoupon?.discountedProductIds ?? [],
-            );
-            const discountedTotalHere = toPiastres(
-              sumLineAmounts(shopItems.filter((item) => discountedIds.has(item.id))),
-            );
-            const shopDiscount =
-              discountedTotalHere > 0
-                ? toPiastres(Math.min(couponDiscountLeft, discountedTotalHere))
-                : 0;
-            // The rest of the coupon goes to the next shop in the cart. The
-            // coupon is capped at the cart's eligible total when it is validated,
-            // so this reaches zero by the last eligible shop rather than leaving
-            // a discount the buyer never got.
-            couponDiscountLeft = toPiastres(couponDiscountLeft - shopDiscount);
-            const orderTotal = toPiastres(
-              Math.max(0, orderTotalBeforeDiscount - shopDiscount),
-            );
+          for (const shopOrder of shopOrders) {
+            const shopId = shopOrder.shopId;
+            const shopItems = shopOrder.items;
+            const shopDiscount = shopOrder.discount;
+            const orderTotal = shopOrder.goodsAfterCoupon;
 
             // The whole-table replay in utils/order-events-replay.ts decides which rows
             // are the product's by inclusion: a row whose sessionId is a bare UUID is
@@ -1665,14 +1631,15 @@ export const createPaymentSession = async (
             // accurate about a promise nobody chose.
             const shopFrom = shopGovernorateById.get(shopId) ?? null;
             const shopPromise = deliveryPromiseFor({
-              from: shopFrom ?? destination.governorateId,
-              to: destination.governorateId,
+              // Both ends are named only when both are known: a fallback zone priced a destination
+              // that named no governorate we serve, and a pair nobody can name is not looked up.
+              from: shopFrom,
+              to: destination.governorateId ?? null,
               zoneDefaultDays: destination.zoneDefaultDays,
               overrideDays:
-                shopFrom === null
+                shopFrom === null || destination.governorateId === undefined
                   ? null
                   : (shippingTables.overrides[`${shopFrom}->${destination.governorateId}`] ?? null),
-              pairKnown: shopFrom != null,
             });
 
             let placed: any;
@@ -1710,7 +1677,7 @@ export const createPaymentSession = async (
                 // because somebody edited the zone afterwards, and the same is true of the promise.
                 // Null on an order placed before delivery was priced - which reads as "not priced",
                 // never as free.
-                shippingFeeMinor: destination.feeMinor,
+                shippingFeeMinor: shopOrder.shippingFeeMinor,
                 shippingZoneKey: destination.zoneKey,
                 promisedDeliveryDays: shopPromise.days,
                 promisedDeliveryService: shopPromise.service,

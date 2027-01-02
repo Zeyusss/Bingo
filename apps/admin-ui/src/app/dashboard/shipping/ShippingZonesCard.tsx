@@ -9,26 +9,47 @@ import { Button, Input } from "packages/ui";
 // Delivery, read and priced here.
 //
 // **The count is on the card, not behind a click.** A checkout refuses a destination it cannot price,
-// so an unpriced zone is a wall a buyer hits and nobody sees. A count somebody has to ask for is a
+// so a zone with no rate is a wall a buyer hits and nobody sees. A count somebody has to ask for is a
 // count nobody asks for, which is why this reads on load and leads with the number.
+//
+// **The list is the rule.** Zones are tried in the order they are shown and the FIRST one covering the
+// address prices it, so the up and down buttons are not presentation: a narrow zone above a wide one
+// is how an exception is expressed. The fallback zone answers an address no zone covers and sits last.
+//
+// **A rate is a flat figure or a share of the order.** Flat is a number of piastres and the screen
+// types it in pounds; a percentage is a share of the order's goods after the coupon, stored in basis
+// points and typed here as a percent. Both can carry a figure per item and a free-above threshold.
 //
 // **Unpriced and free are different states and must not look alike.** `null` is "nobody has decided",
 // and it refuses orders. `0` is "we ship this zone free", and it is a decision. A card that rendered
 // both as an empty box would let an admin believe they had priced a zone they had not.
-//
-// The three lists below are three different fixes: a zone with no price, a governorate no zone prices,
-// and the directed pairs the carrier's table has no row for - which are the only pairs allowed to
-// reach the fallback, and the fallback is the one figure nobody chose. A governorate two zones price
-// is not a list: it is a fault in the table, and it arrives in `problems` in the words the write path
-// refuses it with.
-type Zone = { key: string; name: string; priceMinor: number | null };
+type Rate = {
+  name: string;
+  rateType: "flat" | "percent";
+  rateValue: number | null;
+  perItemMinor: number | null;
+  freeAboveMinor: number | null;
+};
+type Zone = {
+  key: string;
+  name: string;
+  governorateIds: number[];
+  position: number;
+  isFallback: boolean;
+  methodCount: number;
+  priced: boolean;
+  rate: Rate | null;
+};
+type Governorate = { id: number; name: string; nameAr: string };
 type Pair = { from: number; to: number };
 type Audit = {
   unpricedZoneCount: number;
   /** How many zone rows exist at all: zero is "nothing created yet", which is its own state. */
   zoneCount: number;
-  unpricedZones: Zone[];
-  unzonedGovernorates: Array<{ id: number; name: string; nameAr: string }>;
+  hasFallback: boolean;
+  zones: Zone[];
+  governorates: Governorate[];
+  unzonedGovernorates: Governorate[];
   missingPairs: Pair[];
   seededDefaultParcelsDays: number;
   overrides: Array<{ from: number; to: number; days: number; inTable: boolean }>;
@@ -37,44 +58,382 @@ type Audit = {
 
 const asEgp = (minor: number) => `${(Math.round(minor) / 100).toFixed(2)} EGP`;
 
-const ZoneRow: React.FC<{ zone: Zone; onSaved: () => void }> = ({ zone, onSaved }) => {
+/** What a rate reads as, in the units an admin typed it in. */
+const rateSentence = (rate: Rate | null): string => {
+  if (!rate || typeof rate.rateValue !== "number") return "No rate set - orders to this zone are refused";
+  const figure =
+    rate.rateType === "percent"
+      ? `${(rate.rateValue / 100).toFixed(2)}% of the order`
+      : asEgp(rate.rateValue);
+  const parts = [figure];
+  if (typeof rate.perItemMinor === "number" && rate.perItemMinor > 0) {
+    parts.push(`${asEgp(rate.perItemMinor)} per item`);
+  }
+  if (typeof rate.freeAboveMinor === "number" && rate.freeAboveMinor > 0) {
+    parts.push(`free above ${asEgp(rate.freeAboveMinor)}`);
+  }
+  return parts.join(" + ");
+};
+
+/**
+ * One zone's rate, in the two shapes a rate comes in.
+ *
+ * The figure is typed in the unit a person thinks in - pounds for a flat rate, percent for a share -
+ * and converted once on save, because a screen that asked for basis points would be a screen an admin
+ * gets wrong by a factor of a hundred.
+ */
+const RateEditor: React.FC<{ zone: Zone; onSaved: () => void }> = ({ zone, onSaved }) => {
   const stepUp = useAdminStepUp();
-  // A price that is not a number is "nobody has decided", not a figure: the payload used to omit the
-  // field for an unpriced zone, and `undefined === null` is false, so the row took the priced branch
-  // and printed "NaN EGP" with the input showing "undefined".
-  const priced = typeof zone.priceMinor === "number";
-  const [draft, setDraft] = useState(priced ? String(zone.priceMinor) : "");
+  const [type, setType] = useState<"flat" | "percent">(zone.rate?.rateType ?? "flat");
+  const [value, setValue] = useState(
+    typeof zone.rate?.rateValue === "number" ? (zone.rate.rateValue / 100).toFixed(2) : "",
+  );
+  const [perItem, setPerItem] = useState(
+    typeof zone.rate?.perItemMinor === "number" && zone.rate.perItemMinor > 0
+      ? (zone.rate.perItemMinor / 100).toFixed(2)
+      : "",
+  );
+  const [freeAbove, setFreeAbove] = useState(
+    typeof zone.rate?.freeAboveMinor === "number" && zone.rate.freeAboveMinor > 0
+      ? (zone.rate.freeAboveMinor / 100).toFixed(2)
+      : "",
+  );
+  // A blank box is `null`, which leaves the rate unset; "0" is a decision to ship it free. The route
+  // reads the difference and this sends it as typed.
+  const minor = (raw: string): number | null => {
+    const trimmed = raw.trim();
+    if (trimmed === "") return null;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < 0) return null;
+    return Math.round(parsed * 100);
+  };
   const save = useMutation({
-    mutationFn: async (value: string) =>
+    mutationFn: async () =>
       withStepUp(stepUp.ensure, () =>
-        // A blank box is `null`, which unprices the zone; "0" is a decision to ship it free. The
-        // route reads the difference and this sends it as typed.
-        axiosInstance.patch(`/admin/api/shipping-zones/${zone.key}/price`, {
-          priceMinor: value.trim() === "" ? null : value,
+        axiosInstance.patch(`/admin/api/shipping-zones/${zone.key}/rate`, {
+          rateType: type,
+          rateValue: minor(value),
+          perItemMinor: minor(perItem),
+          freeAboveMinor: minor(freeAbove),
         }),
       ),
     onSuccess: () => onSaved(),
   });
 
   return (
-    <div className="flex items-center justify-between gap-3 border-b border-gray-800 py-2">
-      <div>
-        <div className="text-sm text-white">{zone.name}</div>
-        <div className="text-xs text-gray-400">
-          {priced ? asEgp(zone.priceMinor as number) : "No price set - orders to this zone are refused"}
+    <div className="mt-2 flex flex-wrap items-end gap-2">
+      <label className="text-xs text-gray-400">
+        Rate
+        <select
+          aria-label={`Rate type for ${zone.name}`}
+          className="ml-1 rounded border border-gray-700 bg-gray-900 px-2 py-1 text-xs text-white"
+          value={type}
+          onChange={(e) => setType(e.target.value === "percent" ? "percent" : "flat")}
+        >
+          <option value="flat">Flat amount</option>
+          <option value="percent">Percentage of order</option>
+        </select>
+      </label>
+      <Input
+        value={value}
+        onChange={(e) => setValue(e.target.value)}
+        placeholder={type === "percent" ? "percent" : "EGP"}
+        className="w-24"
+        aria-label={`${type === "percent" ? "Percent" : "Amount"} for ${zone.name}`}
+      />
+      <Input
+        value={perItem}
+        onChange={(e) => setPerItem(e.target.value)}
+        placeholder="per item"
+        className="w-24"
+        aria-label={`Per item amount for ${zone.name}`}
+      />
+      <Input
+        value={freeAbove}
+        onChange={(e) => setFreeAbove(e.target.value)}
+        placeholder="free above"
+        className="w-28"
+        aria-label={`Free above amount for ${zone.name}`}
+      />
+      <Button onClick={() => save.mutate()} disabled={save.isPending}>
+        {save.isPending ? "Saving" : "Save rate"}
+      </Button>
+      {save.isError && (
+        <span className="text-xs text-red-300">
+          {save.error instanceof Error && save.error.message
+            ? save.error.message
+            : "The rate was not saved. Try again."}
+        </span>
+      )}
+    </div>
+  );
+};
+
+/** The name, the coverage and the fallback flag, edited in place. */
+const ZoneEditor: React.FC<{
+  zone: Zone;
+  governorates: Governorate[];
+  onSaved: () => void;
+  onCancel: () => void;
+}> = ({ zone, governorates, onSaved, onCancel }) => {
+  const stepUp = useAdminStepUp();
+  const [name, setName] = useState(zone.name);
+  const [covered, setCovered] = useState<number[]>(zone.governorateIds);
+  const [isFallback, setIsFallback] = useState(zone.isFallback);
+  const toggle = (id: number) =>
+    setCovered((current) =>
+      current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id],
+    );
+  const save = useMutation({
+    mutationFn: async () =>
+      withStepUp(stepUp.ensure, () =>
+        axiosInstance.patch(`/admin/api/shipping-zones/${zone.key}`, {
+          name: name.trim(),
+          governorateIds: covered,
+          isFallback,
+        }),
+      ),
+    onSuccess: () => onSaved(),
+  });
+
+  return (
+    <div className="mt-2 rounded border border-gray-800 p-3">
+      <Input
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        className="w-64"
+        aria-label={`Name for ${zone.name}`}
+      />
+      <p className="mt-2 text-xs text-gray-400">
+        The governorates this zone covers. A governorate in two zones is priced by whichever zone is
+        higher in the list.
+      </p>
+      <div className="mt-1 grid grid-cols-2 gap-1 sm:grid-cols-3">
+        {governorates.map((governorate) => (
+          <label key={governorate.id} className="flex items-center gap-2 text-xs text-gray-300">
+            <input
+              type="checkbox"
+              checked={covered.includes(governorate.id)}
+              onChange={() => toggle(governorate.id)}
+              aria-label={`Cover ${governorate.name}`}
+            />
+            {governorate.name}
+          </label>
+        ))}
+      </div>
+      <label className="mt-2 flex items-center gap-2 text-xs text-gray-300">
+        <input
+          type="checkbox"
+          checked={isFallback}
+          onChange={(e) => setIsFallback(e.target.checked)}
+          aria-label={`Make ${zone.name} the fallback zone`}
+        />
+        This is the fallback zone: it prices an address no other zone covers
+      </label>
+      <div className="mt-2 flex items-center gap-2">
+        <Button onClick={() => save.mutate()} disabled={save.isPending}>
+          {save.isPending ? "Saving" : "Save zone"}
+        </Button>
+        <Button onClick={onCancel} disabled={save.isPending}>
+          Cancel
+        </Button>
+        {save.isError && (
+          <span className="text-xs text-red-300">
+            {save.error instanceof Error && save.error.message
+              ? save.error.message
+              : "The zone was not saved. Try again."}
+          </span>
+        )}
+      </div>
+    </div>
+  );
+};
+
+const ZoneRow: React.FC<{
+  zone: Zone;
+  governorates: Governorate[];
+  first: boolean;
+  last: boolean;
+  onChanged: () => void;
+}> = ({ zone, governorates, first, last, onChanged }) => {
+  const stepUp = useAdminStepUp();
+  const [editing, setEditing] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const move = useMutation({
+    mutationFn: async (direction: "up" | "down") =>
+      withStepUp(stepUp.ensure, () =>
+        axiosInstance.patch(`/admin/api/shipping-zones/${zone.key}/position`, { direction }),
+      ),
+    onSuccess: () => onChanged(),
+  });
+  const remove = useMutation({
+    mutationFn: async () =>
+      withStepUp(stepUp.ensure, () => axiosInstance.delete(`/admin/api/shipping-zones/${zone.key}`)),
+    onSuccess: () => onChanged(),
+  });
+
+  return (
+    <div className="border-b border-gray-800 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div className="text-sm text-white">
+            {zone.name}
+            {zone.isFallback && (
+              <span className="ml-2 rounded bg-gray-800 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-gray-300">
+                fallback
+              </span>
+            )}
+          </div>
+          <div className="text-xs text-gray-400">
+            {zone.governorateIds.length} governorate{zone.governorateIds.length === 1 ? "" : "s"} ·{" "}
+            {rateSentence(zone.rate)}
+            {zone.methodCount > 1 && ` · ${zone.methodCount} methods, the first is charged`}
+          </div>
+        </div>
+        <div className="flex items-center gap-1">
+          <Button
+            onClick={() => move.mutate("up")}
+            disabled={first || move.isPending}
+            aria-label={`Move ${zone.name} up`}
+          >
+            Up
+          </Button>
+          <Button
+            onClick={() => move.mutate("down")}
+            disabled={last || move.isPending}
+            aria-label={`Move ${zone.name} down`}
+          >
+            Down
+          </Button>
+          <Button onClick={() => setEditing((value) => !value)} aria-label={`Edit ${zone.name}`}>
+            Edit
+          </Button>
+          {confirming ? (
+            <Button
+              onClick={() => remove.mutate()}
+              disabled={remove.isPending}
+              aria-label={`Confirm deleting ${zone.name}`}
+            >
+              {remove.isPending ? "Deleting" : "Confirm delete"}
+            </Button>
+          ) : (
+            <Button onClick={() => setConfirming(true)} aria-label={`Delete ${zone.name}`}>
+              Delete
+            </Button>
+          )}
         </div>
       </div>
-      <div className="flex items-center gap-2">
-        <Input
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          placeholder="piastres"
-          className="w-28"
-          aria-label={`Price for ${zone.name} in piastres`}
+      {remove.isError && (
+        <p className="mt-1 text-xs text-red-300">
+          The zone was not deleted.{" "}
+          {remove.error instanceof Error && remove.error.message
+            ? remove.error.message
+            : "The request did not answer."}
+        </p>
+      )}
+      {editing && (
+        <ZoneEditor
+          zone={zone}
+          governorates={governorates}
+          onSaved={() => {
+            setEditing(false);
+            onChanged();
+          }}
+          onCancel={() => setEditing(false)}
         />
-        <Button onClick={() => save.mutate(draft)} disabled={save.isPending}>
-          {save.isPending ? "Saving" : "Save"}
+      )}
+      <RateEditor zone={zone} onSaved={onChanged} />
+    </div>
+  );
+};
+
+/** A new zone: a name, what it covers, and whether it is the last resort. */
+const AddZoneForm: React.FC<{ governorates: Governorate[]; onCreated: () => void }> = ({
+  governorates,
+  onCreated,
+}) => {
+  const stepUp = useAdminStepUp();
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [covered, setCovered] = useState<number[]>([]);
+  const [isFallback, setIsFallback] = useState(false);
+  const toggle = (id: number) =>
+    setCovered((current) =>
+      current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id],
+    );
+  const create = useMutation({
+    mutationFn: async () =>
+      withStepUp(stepUp.ensure, () =>
+        axiosInstance.post("/admin/api/shipping-zones", {
+          name: name.trim(),
+          governorateIds: covered,
+          isFallback,
+        }),
+      ),
+    onSuccess: () => {
+      setName("");
+      setCovered([]);
+      setIsFallback(false);
+      setOpen(false);
+      onCreated();
+    },
+  });
+
+  if (!open) {
+    return (
+      <Button onClick={() => setOpen(true)} aria-label="Add a zone">
+        Add a zone
+      </Button>
+    );
+  }
+  return (
+    <div className="rounded border border-gray-800 p-3">
+      <Input
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        placeholder="Zone name, e.g. Cairo centre"
+        className="w-64"
+        aria-label="New zone name"
+      />
+      <p className="mt-2 text-xs text-gray-400">
+        The new zone goes above the fallback. Move it up the list if it is narrower than a zone above it.
+      </p>
+      <div className="mt-1 grid grid-cols-2 gap-1 sm:grid-cols-3">
+        {governorates.map((governorate) => (
+          <label key={governorate.id} className="flex items-center gap-2 text-xs text-gray-300">
+            <input
+              type="checkbox"
+              checked={covered.includes(governorate.id)}
+              onChange={() => toggle(governorate.id)}
+              aria-label={`Cover ${governorate.name} in the new zone`}
+            />
+            {governorate.name}
+          </label>
+        ))}
+      </div>
+      <label className="mt-2 flex items-center gap-2 text-xs text-gray-300">
+        <input
+          type="checkbox"
+          checked={isFallback}
+          onChange={(e) => setIsFallback(e.target.checked)}
+          aria-label="Make the new zone the fallback"
+        />
+        This is the fallback zone
+      </label>
+      <div className="mt-2 flex items-center gap-2">
+        <Button onClick={() => create.mutate()} disabled={create.isPending || name.trim().length < 2}>
+          {create.isPending ? "Creating" : "Create zone"}
         </Button>
+        <Button onClick={() => setOpen(false)} disabled={create.isPending}>
+          Cancel
+        </Button>
+        {create.isError && (
+          <span className="text-xs text-red-300">
+            {create.error instanceof Error && create.error.message
+              ? create.error.message
+              : "The zone was not created. Try again."}
+          </span>
+        )}
       </div>
     </div>
   );
@@ -144,22 +503,24 @@ const OverrideRow: React.FC<{
   );
 };
 
-// What the screen says about the table, in the four states it can be in. The first one is the one
-// that lied: with no rows at all the card printed "every zone has a price" above 27 governorates
-// each saying a checkout to it cannot be priced - and both sentences cannot be true.
+// What the screen says about the table, in the states it can be in. The first one is the one that
+// lied: with no rows at all the card printed "every zone has a price" above 27 governorates each
+// saying a checkout to it cannot be priced - and both sentences cannot be true.
 const headline = (table: Audit): string => {
   if (table.zoneCount === 0) {
-    return "No zone rows yet, so every checkout is refused. Create the rows below, then set a price for each zone.";
+    return "No zone rows yet, so every checkout is refused. Create the rows below, then set a rate for each zone.";
   }
   if (table.unpricedZoneCount > 0) {
     const zones = table.unpricedZoneCount === 1 ? "zone" : "zones";
-    return `${table.unpricedZoneCount} ${zones} with no price. A checkout to ${table.unpricedZoneCount === 1 ? "it" : "them"} is refused before anything is charged.`;
+    return `${table.unpricedZoneCount} ${zones} with no rate. A checkout to ${table.unpricedZoneCount === 1 ? "it" : "them"} is refused before anything is charged.`;
   }
   if (table.unzonedGovernorates.length > 0) {
     const places = table.unzonedGovernorates.length === 1 ? "governorate is" : "governorates are";
-    return `Every zone has a price, but ${table.unzonedGovernorates.length} ${places} in no zone, so a checkout there cannot be priced at all.`;
+    return table.hasFallback
+      ? `Every zone has a rate. ${table.unzonedGovernorates.length} ${places} in no zone, so ${table.unzonedGovernorates.length === 1 ? "it is" : "they are"} priced by the fallback zone.`
+      : `Every zone has a rate, but ${table.unzonedGovernorates.length} ${places} in no zone, so a checkout there cannot be priced at all.`;
   }
-  return "Every zone has a price, so no destination is refused for want of one.";
+  return "Every zone has a rate, so no destination is refused for want of one.";
 };
 
 export const ShippingZonesCard: React.FC = () => {
@@ -180,23 +541,17 @@ export const ShippingZonesCard: React.FC = () => {
   });
   const { data, isLoading, error } = audit;
   // Empty in the guard's own sense: the read answered, and what it answered is that the table has no
-  // rows at all, so there is nothing to price and everything to create. That is the state the create
-  // control belongs to, and it used to be spelled "no unpriced zones and no unzoned governorates" -
-  // which a fresh database can never satisfy, because it has no rows AND all 27 governorates
-  // unzoned, so the one control that gets an admin from empty to priced never appeared. A read that
-  // has not answered must not wear that sentence either: a paused table has zones nobody has looked
-  // at yet.
+  // rows at all, so there is nothing to price and everything to create.
   const readState = readStateOf(audit, (payload) => {
     const table = payload as Audit;
     return table.zoneCount === 0;
   });
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["shipping-zone-audit"] });
 
-  // The prompt is reached during render, like the two rows that work (`:41` and `:98`), not from
-  // inside the mutation. `useAdminStepUp` is `useContext`, and a hook called from a callback runs with
-  // no dispatcher: it throws inside `mutationFn`, react-query swallows it because there is no onError,
-  // and the button answers nothing at all - no request, no dialog, no error. That is the shape a
-  // verifier found by clicking it on a running stack.
+  // The prompt is reached during render, like the rows that work, not from inside the mutation.
+  // `useAdminStepUp` is `useContext`, and a hook called from a callback runs with no dispatcher: it
+  // throws inside `mutationFn`, react-query swallows it because there is no onError, and the button
+  // answers nothing at all - no request, no dialog, no error.
   const stepUp = useAdminStepUp();
   const seed = useMutation({
     mutationFn: async () =>
@@ -251,16 +606,29 @@ export const ShippingZonesCard: React.FC = () => {
             Try again.
           </p>
         )}
-        {data.unpricedZones.map((zone) => (
-          <ZoneRow key={zone.key} zone={zone} onSaved={refresh} />
+        {data.zones.map((zone, index) => (
+          <ZoneRow
+            key={zone.key}
+            zone={zone}
+            governorates={data.governorates}
+            first={index === 0}
+            last={index === data.zones.length - 1}
+            onChanged={refresh}
+          />
         ))}
+      </div>
+
+      <div className="mt-4">
+        <AddZoneForm governorates={data.governorates} onCreated={refresh} />
       </div>
 
       {data.unzonedGovernorates.length > 0 && (
         <div className="mt-4">
-          <h3 className="text-sm font-medium text-white">Governorates no zone prices</h3>
+          <h3 className="text-sm font-medium text-white">Governorates no zone covers</h3>
           <p className="text-xs text-gray-400">
-            A checkout to any of these cannot be priced at all. Put it in a zone.
+            {data.hasFallback
+              ? "A checkout to any of these is priced by the fallback zone. Put it in a zone to price it on its own."
+              : "A checkout to any of these cannot be priced at all. Put it in a zone."}
           </p>
           <div className="mt-1 flex flex-wrap gap-2">
             {data.unzonedGovernorates.map((governorate) => (

@@ -88,16 +88,21 @@ export const missingPairDays = (): Array<{ from: number; to: number }> => {
  * default beats nothing, and is what answers the four holes.
  */
 export const deliveryPromiseFor = (input: {
-  from: number;
-  to: number;
+  /**
+   * The governorate the parcel ships from and the one it ships to. Null on either end means the pair
+   * cannot be named - a shop with no address, or a destination the fallback zone priced because no
+   * governorate matched - and a pair nobody can name is not looked up at all.
+   */
+  from: number | null;
+  to: number | null;
   /** An admin's figure for this pair, if one was set. */
   overrideDays?: number | null;
   /** The zone's own default, if the zone carries one. */
   zoneDefaultDays?: number | null;
   /**
-   * Whether both ends of the pair are known. Defaults to true. A caller that has no origin for the
-   * parcel passes false: the table cannot answer a pair nobody can name, and looking one up anyway
-   * is how the wrong row gets read.
+   * Whether both ends of the pair are known. Defaults to whether `from` and `to` are both numbers. A
+   * caller that has no origin for the parcel passes false: the table cannot answer a pair nobody can
+   * name, and looking one up anyway is how the wrong row gets read.
    */
   pairKnown?: boolean;
 }): DeliveryPromise => {
@@ -105,7 +110,13 @@ export const deliveryPromiseFor = (input: {
   if (typeof override === "number" && Number.isFinite(override) && override > 0) {
     return { days: Math.round(override), service: PROMISED_SERVICE, source: "override" };
   }
-  const pair = input.pairKnown === false ? null : pairDaysFor(input.from, input.to);
+  const named =
+    typeof input.from === "number" &&
+    Number.isFinite(input.from) &&
+    typeof input.to === "number" &&
+    Number.isFinite(input.to);
+  const pairKnown = input.pairKnown === false ? false : named;
+  const pair = pairKnown && named ? pairDaysFor(input.from as number, input.to as number) : null;
   if (pair) return { days: pair.parcels, service: PROMISED_SERVICE, source: "pair" };
   const zoneDefault = input.zoneDefaultDays;
   if (typeof zoneDefault === "number" && Number.isFinite(zoneDefault) && zoneDefault > 0) {

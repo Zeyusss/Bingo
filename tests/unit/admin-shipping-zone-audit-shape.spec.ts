@@ -1,26 +1,19 @@
-// The admin shipping screen's audit payload, and the one question it used to answer twice.
+// The admin shipping screen's audit payload.
 //
-// Two readings of "ambiguous" were in play: the governorates more than one zone prices - which is
-// what this file's own comment, the pull body and the card's type all said - and the keys of zones
-// whose governorate list is empty, which is what the route computed. Both were wrong in the same
-// way: the field was read by nothing. The card renders `problems`, and `shippingZoneProblems`
-// already says "governorate N is in two zones (...) so its price is ambiguous" in the words the
-// write path refuses with.
+// The screen edits the zone list, so the read has to carry the list it edits: every zone in the order
+// it is tried, with the rate its first method charges. Two things this file holds:
 //
-// So the field is gone rather than computed a second way, and this case holds that: the answer to
-// "is any governorate priced twice" is `problems`, and a per-zone list of keys cannot come back - in
-// either reading - without this file going red. The empty zone in the fixture is there because it is
-// the state the old computation mistook for ambiguity: it prices nothing, and the governorates it
-// leaves out are reported where they belong, as unzoned.
-//
-// The second thing this file holds is the shape the card needs to tell its states apart: how many
-// zone rows exist at all, and the price of a row that has none. Both were missing, and the screen
-// paid for it - with no rows it printed "every zone has a price" above 27 unzoned governorates, and
-// after seeding every row read "NaN EGP" because an unpriced row carried no price field at all.
+//  - a zone is priced when its FIRST method carries a figure, because that is the method checkout
+//    charges. A second method priced while the first is not is still a zone nobody can buy from, and
+//    reading "any method is priced" would report it as fine.
+//  - overlap between zones is not a fault any more. Zones are tried in order and the first one
+//    covering the address wins, so the audit must not report a narrow zone above a wide one as a
+//    broken table.
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
     shipping_zones: { findMany: jest.fn() },
+    shipping_zone_methods: { findMany: jest.fn() },
     shipping_pair_overrides: { findMany: jest.fn() },
   },
 }));
@@ -49,75 +42,103 @@ describe("the shipping zone audit", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     db.shipping_pair_overrides.findMany.mockResolvedValue([]);
+    db.shipping_zone_methods.findMany.mockResolvedValue([]);
   });
 
-  it("reports a governorate two zones price in `problems`, and carries no per-zone list of keys", async () => {
+  it("carries every zone in the order it is tried, with the rate its first method charges", async () => {
+    db.shipping_zones.findMany.mockResolvedValue([
+      // Read out of order on purpose: the payload's order is the table's rule, not the query's.
+      { key: "delta", name: "Delta", governorateIds: [SHIPPING_GOVERNORATES[1].id], position: 1, isFallback: false, defaultParcelsDays: null },
+      { key: "greater-cairo", name: "Greater Cairo", governorateIds: [SHIPPING_GOVERNORATES[0].id], position: 0, isFallback: false, defaultParcelsDays: null },
+    ]);
+    db.shipping_zone_methods.findMany.mockResolvedValue([
+      { zoneKey: "greater-cairo", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 4500, perItemMinor: null, freeAboveMinor: null },
+      { zoneKey: "delta", name: "Standard delivery", position: 0, rateType: "percent", rateValue: 500, perItemMinor: 300, freeAboveMinor: 20_000 },
+    ]);
+
+    const audit = await readAudit();
+
+    expect(audit.zones.map((zone: any) => zone.key)).toEqual(["greater-cairo", "delta"]);
+    expect(audit.zones[0].rate).toEqual({
+      name: "Standard delivery",
+      rateType: "flat",
+      rateValue: 4500,
+      perItemMinor: null,
+      freeAboveMinor: null,
+    });
+    expect(audit.zones[1].rate.rateType).toBe("percent");
+    expect(audit.zones[1].rate.freeAboveMinor).toBe(20_000);
+    expect(audit.unpricedZoneCount).toBe(0);
+    expect(audit.zoneCount).toBe(2);
+  });
+
+  it("counts a zone whose first method has no figure as unpriced, even when a later method is priced", async () => {
+    db.shipping_zones.findMany.mockResolvedValue([
+      { key: "delta", name: "Delta", governorateIds: [SHIPPING_GOVERNORATES[1].id], position: 0, isFallback: false, defaultParcelsDays: null },
+    ]);
+    db.shipping_zone_methods.findMany.mockResolvedValue([
+      { zoneKey: "delta", name: "Standard delivery", position: 0, rateType: "flat", rateValue: null, perItemMinor: null, freeAboveMinor: null },
+      { zoneKey: "delta", name: "Express", position: 1, rateType: "flat", rateValue: 9000, perItemMinor: null, freeAboveMinor: null },
+    ]);
+
+    const audit = await readAudit();
+
+    expect(audit.unpricedZoneCount).toBe(1);
+    expect(audit.zones[0].priced).toBe(false);
+    expect(audit.zones[0].methodCount).toBe(2);
+  });
+
+  it("reports an empty table as empty rather than as a table with nothing wrong", async () => {
+    db.shipping_zones.findMany.mockResolvedValue([]);
+
+    const audit = await readAudit();
+
+    expect(audit.zoneCount).toBe(0);
+    expect(audit.hasFallback).toBe(false);
+    expect(audit.zones).toEqual([]);
+    // Every governorate is unzoned on a fresh table, and that is what the screen's "create the rows"
+    // state is read from - the count alone cannot tell an empty table from a finished one.
+    expect(audit.unzonedGovernorates).toHaveLength(SHIPPING_GOVERNORATES.length);
+  });
+
+  it("does not report a governorate covered twice as a problem, and lists the uncovered ones", async () => {
     const doubled = SHIPPING_GOVERNORATES[0].id;
     db.shipping_zones.findMany.mockResolvedValue([
-      // Two zones price the same governorate: the ambiguous figure.
-      { key: "delta", name: "Delta", governorateIds: [doubled], priceMinor: 5_000, defaultParcelsDays: 3 },
-      { key: "delta-north", name: "Delta North", governorateIds: [doubled], priceMinor: 6_000, defaultParcelsDays: 2 },
-      // A zone that prices nothing. This is the state the old computation reported as ambiguity, so
-      // it stands in the fixture: the answer must not move to it.
-      { key: "empty", name: "Empty", governorateIds: [], priceMinor: 5_000, defaultParcelsDays: 3 },
+      { key: "delta", name: "Delta", governorateIds: [doubled], position: 0, isFallback: false, defaultParcelsDays: null },
+      { key: "delta-north", name: "Delta North", governorateIds: [doubled], position: 1, isFallback: false, defaultParcelsDays: null },
+      // The fallback, so the governorates neither zone covers are priced rather than reported as a
+      // hole: this case is about overlap, and an uncovered table would answer for a different reason.
+      { key: "rest-of-egypt", name: "Rest of Egypt", governorateIds: [], position: 2, isFallback: true, defaultParcelsDays: null },
     ]);
 
-    const payload = await readAudit();
+    const audit = await readAudit();
 
-    // The ambiguity answer is the sentence, in the words the write path refuses with...
-    expect(payload.problems.some((problem: string) => problem.includes("so its price is ambiguous"))).toBe(true);
-    // ...and there is no second answer beside it. A list of zone keys here was the field the two
-    // readings disagreed about, and nothing rendered it: it cannot come back, either way.
-    expect(payload).not.toHaveProperty("ambiguousGovernorates");
-    expect(Object.keys(payload)).not.toContain("ambiguousGovernorates");
+    expect(audit.problems).toEqual([]);
+    expect(audit.unzonedGovernorates.length).toBe(SHIPPING_GOVERNORATES.length - 1);
   });
 
-  it("counts the zone rows, so the screen can tell an empty table from a finished one", async () => {
-    // Zero rows is its own state: nothing has been created yet. It has no unpriced zone AND every
-    // governorate unzoned, which is also what a finished table with holes looks like from the two
-    // lists alone - so the count is what separates them.
+  it("reports two fallback zones in `problems`, because one address would have two answers", async () => {
+    db.shipping_zones.findMany.mockResolvedValue([
+      { key: "rest-of-egypt", name: "Rest of Egypt", governorateIds: [], position: 0, isFallback: true, defaultParcelsDays: null },
+      { key: "elsewhere", name: "Elsewhere", governorateIds: [], position: 1, isFallback: true, defaultParcelsDays: null },
+    ]);
+
+    const audit = await readAudit();
+
+    expect(audit.problems.some((problem: string) => problem.includes("fallback"))).toBe(true);
+    expect(audit.hasFallback).toBe(true);
+  });
+
+  it("offers the carrier's governorate list, so the screen can pick coverage without the pair table", async () => {
     db.shipping_zones.findMany.mockResolvedValue([]);
-    const empty = await readAudit();
-    expect(empty.zoneCount).toBe(0);
-    expect(empty.unpricedZones).toEqual([]);
-    expect(empty.unzonedGovernorates.length).toBe(SHIPPING_GOVERNORATES.length);
 
-    db.shipping_zones.findMany.mockResolvedValue([
-      { key: "greater-cairo", name: "Greater Cairo", governorateIds: [SHIPPING_GOVERNORATES[0].id], priceMinor: 7_500, defaultParcelsDays: 3 },
-      { key: "delta", name: "Delta", governorateIds: [SHIPPING_GOVERNORATES[1].id], priceMinor: null, defaultParcelsDays: 3 },
-    ]);
-    const seeded = await readAudit();
-    expect(seeded.zoneCount).toBe(2);
-  });
+    const audit = await readAudit();
 
-  it("carries the price of an unpriced zone as null rather than leaving the field out", async () => {
-    // The card decides a row is priced by asking whether its price is a number. A payload that
-    // omitted the field made `undefined === null` false, so the row took the priced branch and
-    // printed "NaN EGP" with the input showing "undefined".
-    db.shipping_zones.findMany.mockResolvedValue([
-      { key: "greater-cairo", name: "Greater Cairo", governorateIds: [SHIPPING_GOVERNORATES[0].id], priceMinor: null, defaultParcelsDays: 3 },
-    ]);
-
-    const payload = await readAudit();
-
-    expect(payload.unpricedZones).toHaveLength(1);
-    expect(payload.unpricedZones[0]).toEqual({ key: "greater-cairo", name: "Greater Cairo", priceMinor: null });
-    expect(Object.prototype.hasOwnProperty.call(payload.unpricedZones[0], "priceMinor")).toBe(true);
-  });
-
-  it("still reports the governorates an empty zone leaves out, as unzoned", async () => {
-    // Dropping the field must not drop the coverage answer with it. A zone whose list is empty is a
-    // hole in the table, and the holes are the list this screen exists to show.
-    db.shipping_zones.findMany.mockResolvedValue([
-      { key: "delta", name: "Delta", governorateIds: [SHIPPING_GOVERNORATES[0].id], priceMinor: 5_000, defaultParcelsDays: 3 },
-      { key: "empty", name: "Empty", governorateIds: [], priceMinor: 5_000, defaultParcelsDays: 3 },
-    ]);
-
-    const payload = await readAudit();
-
-    const unzonedIds = payload.unzonedGovernorates.map((row: { id: number }) => row.id);
-    expect(unzonedIds).toContain(SHIPPING_GOVERNORATES[1].id);
-    expect(unzonedIds).not.toContain(SHIPPING_GOVERNORATES[0].id);
-    expect(payload.unzonedGovernorates.length).toBe(SHIPPING_GOVERNORATES.length - 1);
+    expect(audit.governorates).toHaveLength(SHIPPING_GOVERNORATES.length);
+    expect(audit.governorates[0]).toEqual({
+      id: SHIPPING_GOVERNORATES[0].id,
+      name: SHIPPING_GOVERNORATES[0].en,
+      nameAr: SHIPPING_GOVERNORATES[0].ar,
+    });
   });
 });

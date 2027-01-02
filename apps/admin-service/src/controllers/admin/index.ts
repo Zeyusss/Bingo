@@ -8,7 +8,16 @@ export { getAllEvents } from "./catalog";
 export { getAllCustomizations } from "./catalog";
 export { getPlatformFeeRate, updatePlatformFeeRate } from "./platform-fee-rate";
 export { getWithdrawalMinimum, updateWithdrawalMinimum } from "./withdrawal-minimum";
-export { getShippingZoneAudit, updateShippingZonePrice, updateShippingPairOverride, seedShippingZones } from "./shipping-zones";
+export {
+  getShippingZoneAudit,
+  updateShippingZoneRate,
+  updateShippingPairOverride,
+  seedShippingZones,
+  createShippingZone,
+  updateShippingZone,
+  deleteShippingZone,
+  moveShippingZone,
+} from "./shipping-zones";
 export { getPayoutDestinationHold, updatePayoutDestinationHold } from "./payout-destination-hold";
 export { getWithdrawalsOpen, updateWithdrawalsOpen } from "./withdrawals-open";
 export { getTrustLadder, updateTrustLadder } from "./trust-ladder";

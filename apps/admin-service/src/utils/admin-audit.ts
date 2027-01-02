@@ -54,6 +54,13 @@ export type AdminAuditAction =
   // set the figure that was in force when an order was refused or placed.
   | "settings.shipping_zone_price"
   | "settings.shipping_zones_seeded"
+  // The zone list itself: a zone added, renamed or re-covered, deleted, or moved in the order that
+  // decides which one prices an address. Each changes what a buyer is charged for delivery, so each
+  // carries the before and after rather than only the new row.
+  | "settings.shipping_zone_created"
+  | "settings.shipping_zone_updated"
+  | "settings.shipping_zone_deleted"
+  | "settings.shipping_zone_moved"
   // An admin's own delivery time for one directed pair, and its removal. Both change a promise the
   // buyer is given, which is why the row carries the days before and after.
   | "settings.shipping_pair_override"
