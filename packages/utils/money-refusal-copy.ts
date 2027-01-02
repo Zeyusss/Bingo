@@ -240,6 +240,14 @@ export const MONEY_REFUSALS = {
    */
   chargebackCloseWriteConflict:
     "Another change to this order was saved at the same moment as this close, so nothing was changed by this click and the loss is not recorded by it. Open the order again: if the loss is on it, the other change recorded it and there is nothing left to do; if it is not, close it again.",
+  /**
+   * Cash on delivery, on a shop that delivers with its own courier. Bingo's money model depends on
+   * collecting the payment and paying the shop from the wallet; a seller's own courier taking the
+   * cash leaves the commission as a debt nothing holds money against. So the order is refused before
+   * it is placed, in the buyer's terms rather than in ours.
+   */
+  ownDeliveryNeedsPrepaid:
+    "This shop delivers its own orders, so cash on delivery is not available for it. Nothing was charged and nothing was placed. Pay online to order from this shop.",
 } as const;
 
 /**

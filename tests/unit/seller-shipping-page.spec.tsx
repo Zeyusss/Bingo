@@ -110,6 +110,9 @@ describe("the shop's delivery screen", () => {
     // the numbers. Two explanations that nearly agree is one too many.
     expect(screen.getByText(/Switch to your own to set your own zones and prices/)).toBeTruthy();
     expect(screen.queryByText(/Bingo's rates price every address for this shop/)).toBeNull();
+    // Told before they switch, not after: a shop on its own delivery cannot take cash, and the seller
+    // is the one who has to know that before the choice rather than after it.
+    expect(screen.getByText(/Your own delivery needs prepaid payment/)).toBeTruthy();
     // No zone list until the shop prices its own: there is nothing to show on the platform's table.
     expect(screen.queryByRole("button", { name: "Add a zone" })).toBeNull();
   });
@@ -135,6 +138,14 @@ describe("the shop's delivery screen", () => {
       screen.getByText(/No zones of your own yet, so Bingo's rates price every address/),
     ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add a zone" })).toBeTruthy();
+  });
+
+  it("still says how orders are paid when a seller comes back to an own-rates shop", async () => {
+    // Not only at the moment of switching: a seller who switched last week and returns to change a
+    // rate is told here why cash orders for their products are refused.
+    await renderPage(payload({ mode: "own", zones: [zone()], pricedZoneCount: 1 }));
+
+    expect(screen.getByText(/Orders are paid online, never in cash/)).toBeTruthy();
   });
 
   it("says an address the shop does not cover is still priced by Bingo", async () => {
