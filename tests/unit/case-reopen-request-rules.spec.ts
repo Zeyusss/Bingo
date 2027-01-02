@@ -130,6 +130,12 @@ describe("what the case read carries", () => {
     expect(refused.request?.answer).toContain("did not reopen the case");
     expect(refused.request?.answer).toContain("The photos do not show damage.");
 
+    // The ask is spent, and the sentence that answers it says so. The one-request rule used to be
+    // printed only while no request existed, so the buyer who had just used their only ask was the
+    // one reader who never met it - and the screen offered them nothing afterwards, which reads as
+    // a missing control rather than as a used-up allowance.
+    expect(refused.request?.answer).toMatch(/one request this case allows/i);
+
     const accepted = reopenRequestView({
       request: { status: "accepted", requestedAt: now },
       decidedAt: decided,

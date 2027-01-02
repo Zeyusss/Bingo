@@ -2194,7 +2194,12 @@ export default function CaseRefundPanel({
                 <p className="mt-1 text-sm text-gray-200 whitespace-pre-line">{reopenRequest.request.note}</p>
                 <p className="mt-1 text-xs text-gray-400">
                   Asked on {new Date(reopenRequest.request.requestedAt).toLocaleDateString()}
-                  {reopenRequest.request.photoCount ? ` - ${reopenRequest.request.photoCount} photo(s)` : ""}
+                  {/* The absence, printed. A note that says "see the photo" with no photo attached
+                      used to read as a note with no evidence line at all, which is the one place the
+                      admin decides. */}
+                  {reopenRequest.request.photoCount
+                    ? ` - ${reopenRequest.request.photoCount} photo(s)`
+                    : " - no photos attached"}
                   {reopenRequest.request.windowEndsAt
                     ? ` - the window closed on ${new Date(reopenRequest.request.windowEndsAt).toLocaleDateString()}`
                     : ""}

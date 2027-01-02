@@ -198,6 +198,11 @@ const page = () => {
   const [reopenRequest, setReopenRequest] = useState<any>(null);
   const [reopenNote, setReopenNote] = useState("");
   const [reopenSending, setReopenSending] = useState(false);
+  // The evidence the approved shape asks for: one request, with new evidence attached. The route
+  // has taken up to six photos since it landed; this screen had nowhere to put one, so the request
+  // it produced carried photoCount 0 by construction.
+  const [reopenPhotos, setReopenPhotos] = useState<{ fileId: string; path: string; url: string }[]>([]);
+  const [reopenUploading, setReopenUploading] = useState(false);
   // The order's own refund state, so this screen and the order page cannot read
   // the same money two ways.
   const [order, setOrder] = useState<any>(null);
@@ -382,8 +387,11 @@ const page = () => {
   const photoRequired = caseReason === "damaged" || caseReason === "not_as_described";
   const photoMissing = photoRequired && photos.length === 0;
 
-  const addPhotos = async (files: File[]) => {
-    if (files.length === 0) return;
+  // The upload path, shared by the two places a buyer attaches evidence: opening a case, and the one
+  // ask after a decision. The route stores a batch together and gives back what it stored, so both
+  // callers get the same handles.
+  const storePhotos = async (files: File[]): Promise<{ fileId: string; path: string; url: string }[]> => {
+    if (files.length === 0) return [];
     // One request for the whole batch: the route stores them together, so it can give back
     // what it stored when one of them fails. Uploading them one at a time left the earlier
     // files in the store with nothing here able to remove them.
@@ -403,24 +411,30 @@ const page = () => {
       );
     } catch {
       toast.error("That photo could not be read. Try another one.");
-      return;
+      return [];
     }
-    setUploadingPhoto(true);
     try {
       const res = await axiosInstance.post(`/order/api/cases/photos`, {
         files: asDataUrls.map((file, index) => ({ file, fileName: files[index]?.name ?? "" })),
       });
       const stored: { fileId?: string; path?: string }[] = Array.isArray(res.data?.photos) ? res.data.photos : [];
-      setPhotos((current) => [
-        ...current,
-        ...stored
-          .map((photo, index) => ({ fileId: String(photo?.fileId ?? ""), path: String(photo?.path ?? ""), url: asDataUrls[index] ?? "" }))
-          .filter((photo) => photo.fileId && photo.path),
-      ]);
+      return stored
+        .map((photo, index) => ({ fileId: String(photo?.fileId ?? ""), path: String(photo?.path ?? ""), url: asDataUrls[index] ?? "" }))
+        .filter((photo) => photo.fileId && photo.path);
     } catch (error: any) {
       if (!(error as any)?.__timeoutToastShown) {
         toast.error(error?.response?.data?.message || "That photo could not be added. Try again.");
       }
+      return [];
+    }
+  };
+
+  const addPhotos = async (files: File[]) => {
+    if (files.length === 0) return;
+    setUploadingPhoto(true);
+    try {
+      const stored = await storePhotos(files);
+      setPhotos((current) => [...current, ...stored]);
     } finally {
       setUploadingPhoto(false);
     }
@@ -454,8 +468,12 @@ const page = () => {
     if (!text || reopenSending) return;
     try {
       setReopenSending(true);
-      await axiosInstance.post(`/order/api/cases/${orderId}/reopen-request`, { note: text });
+      await axiosInstance.post(`/order/api/cases/${orderId}/reopen-request`, {
+        note: text,
+        photos: reopenPhotos.map(({ fileId, path }) => ({ fileId, path })),
+      });
       setReopenNote("");
+      setReopenPhotos([]);
       toast.success("Sent to an admin.");
       setReloadKey((key) => key + 1);
     } catch (error: any) {
@@ -575,6 +593,11 @@ const page = () => {
                     once, within {REOPEN_REQUEST_WINDOW_DAYS} days of the decision, and an admin decides
                     whether it reopens.
                   </p>
+                  {reopenRequest.window?.endsAt ? (
+                    <p className="mt-1 text-xs text-gray-600">
+                      You can ask until {dateWords(reopenRequest.window.endsAt)}.
+                    </p>
+                  ) : null}
                   <label htmlFor="reopen-note" className="mt-3 block text-sm font-medium text-gray-800">
                     What is new?
                   </label>
@@ -586,6 +609,48 @@ const page = () => {
                     className="mt-1 w-full rounded-md border border-gray-300 p-2 text-sm"
                     placeholder="What changed, or what you found out since the decision"
                   />
+                  {/* The evidence, on the one ask. The route takes up to six; this offers the same
+                      picker the case-open form uses, so a buyer who has a photo of what changed can
+                      attach it rather than describing it. */}
+                  <label className="mt-3 block text-sm font-medium text-gray-800" htmlFor="reopen-photo">
+                    Photos of what changed (optional)
+                  </label>
+                  <input
+                    id="reopen-photo"
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    disabled={reopenUploading || reopenSending || reopenPhotos.length >= 6}
+                    onChange={async (event) => {
+                      const files = Array.from(event.target.files ?? []).slice(0, 6 - reopenPhotos.length);
+                      event.target.value = "";
+                      if (files.length === 0) return;
+                      setReopenUploading(true);
+                      try {
+                        const stored = await storePhotos(files);
+                        setReopenPhotos((current) => [...current, ...stored].slice(0, 6));
+                      } finally {
+                        setReopenUploading(false);
+                      }
+                    }}
+                    className="mt-1 text-sm"
+                  />
+                  {reopenPhotos.length > 0 ? (
+                    <div className="mt-2 flex flex-wrap gap-2" data-testid="reopen-photos">
+                      {reopenPhotos.map((photo) => (
+                        <img
+                          key={photo.fileId}
+                          src={photo.url}
+                          alt="What you attached"
+                          className="h-16 w-16 rounded border border-gray-200 object-cover"
+                        />
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="mt-1 text-xs text-gray-500">
+                      {reopenUploading ? "Adding your photo..." : "A photo is the clearest evidence; a note alone is allowed."}
+                    </p>
+                  )}
                   <button
                     type="button"
                     onClick={askForReopen}

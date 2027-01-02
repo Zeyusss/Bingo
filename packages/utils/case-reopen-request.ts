@@ -137,9 +137,13 @@ export const reopenRequestAnswerSentence = (request: { status: string; refusalRe
   if (request.status === "accepted") return "The admin reopened this case, so it is being looked at again.";
   if (request.status === "refused") {
     const reason = String(request.refusalReason ?? "").trim();
+    // The ask is spent, and the buyer is told so in the same sentence that answers it. The sentence
+    // that names the one-request rule only rendered while no request existed, so the buyer who had
+    // just used their only ask was the one reader who never met it.
+    const spent = " This was the one request this case allows.";
     return reason
-      ? `The admin looked at your request and did not reopen the case: ${reason}`
-      : "The admin looked at your request and did not reopen the case.";
+      ? `The admin looked at your request and did not reopen the case: ${reason}${spent}`
+      : `The admin looked at your request and did not reopen the case.${spent}`;
   }
   return "Your request is with an admin. They will decide whether the case reopens.";
 };
