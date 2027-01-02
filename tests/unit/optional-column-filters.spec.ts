@@ -36,6 +36,7 @@ import { receiptSweepQuery, receiptSweepWhere } from '../../apps/order-service/s
 // So the wheres are pure exported functions and this file asserts their clause
 // shape without a database. A mocked prisma can never prove what a filter means.
 import { prismaDouble } from "../helpers/prisma-double";
+import { liveDisputeWhere } from "../../apps/order-service/src/utils/live-dispute";
 // The refund queue's listing clause for a row that carries a recorded loss (row 1298). It lives
 // with the queue it narrows rather than in packages/utils, because it is that queue's question.
 import { listedAfterLossWhere } from "../../apps/order-service/src/controllers/order/orders";
@@ -1904,5 +1905,16 @@ describe("the clause that holds an optional column to the value a read saw", () 
     // The pair a caller must not write: a value pin that also accepts absence would let the column
     // be cleared under a write that computed a figure from it.
     expect(sameOptionalValueAsRead("refundStatus", "refunded")).not.toEqual(unset("refundStatus"));
+  });
+});
+
+describe("the clause the shipping guard, the reversal and the confirmation mail refuse on", () => {
+  it("asks for the order's disputes that are not a win, and nothing else", () => {
+    // `state` is the provider's own word for a dispute - open, won, lost, closed_other - and
+    // `not: "won"` is the whole claim: a won dispute hands the money back, and every other state is one
+    // the bank is still owed an answer on or has already answered against the shop. The clause is
+    // asserted here as well as through the three routes because this is the builder a new `*Where`
+    // shipping without a case would otherwise leave the registry blind to.
+    expect(liveDisputeWhere("order-1")).toEqual({ orderId: "order-1", state: { not: "won" } });
   });
 });
