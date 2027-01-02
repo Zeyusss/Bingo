@@ -22,6 +22,10 @@ export const loadShippingTables = async (): Promise<ShippingTables> => {
         key: true,
         name: true,
         governorateIds: true,
+        // Read beside the ids, not instead of them: a row migrated to places prices from them and a row
+        // not yet migrated prices from the ids, and which one a row is has to be visible here rather
+        // than assumed from the seed.
+        locations: true,
         position: true,
         isFallback: true,
         defaultParcelsDays: true,
@@ -53,7 +57,10 @@ export const loadShippingTables = async (): Promise<ShippingTables> => {
   }
   return {
     zones: zones.map((zone) => ({
-      ...(zone as Omit<ShippingZoneRow, "methods">),
+      // The cast is the column's type rather than a claim about it: `locations` arrives as JSON, and the
+      // matcher reads it defensively (`zoneLocations`) because nothing on this side can promise what a
+      // hand edit or an older writer left in it.
+      ...(zone as unknown as Omit<ShippingZoneRow, "methods">),
       methods: byZone.get(zone.key) ?? [],
     })),
     overrides: Object.fromEntries(

@@ -274,6 +274,18 @@ model shipping_zones {
   // earlier zone wins, which is how a narrow zone is put above a wide one. A governorate in none is
   // a checkout with nothing to charge it, unless a fallback zone exists to price it.
   governorateIds     Int[]
+  // What the zone covers, as a mixed list of `{ kind, code }`: a governorate (the carrier's id as text),
+  // a country (ISO 3166-1 alpha-2), a continent, or a postcode (a trailing `*` is a prefix, and that is
+  // the only pattern there is). One field rather than a second collection, because matching is a set
+  // intersection over a handful of rows and a places table would open a window in which a zone and its
+  // own coverage disagree.
+  //
+  // `governorateIds` above stays for one release as the migration source. A read prefers THIS field
+  // whenever it is present, an empty list included: the fallback zone covers nothing on purpose, and a
+  // read that treated an empty list as "nothing written" would price an address no zone covers at a
+  // zone's rate. The audit counts the rows still carrying only the ids, and that count reaching zero is
+  // the evidence for deleting the fallback rather than a guess that it is safe.
+  locations          Json?
   // The order zones are tried in, low first. Written by the server when a zone is created or moved,
   // never typed by hand: two rows sharing a position would make the answer depend on row order.
   position           Int      @default(0)

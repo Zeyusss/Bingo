@@ -646,6 +646,14 @@
       "kind": "tool",
       "why": "One-time backfill: record a dispute's opening on the order log for the disputes that are on the row and nowhere on the log. The plan lives in scripts/lib/chargeback-open-backfill.ts so a spec can drive it; this owns the argv, the client and the exit code. One-off against a live database, so it is not a ci.yml step."
     },
+    "backfill-shipping-zone-locations.ts": {
+      "kind": "tool",
+      "why": "One-time backfill: write a zone's coverage as places from the carrier's governorate ids it already carries, so the read can prefer places and the audit's not-yet-migrated count can reach zero. The plan lives in scripts/lib/shipping-zone-locations.ts so a spec can drive it; this owns the argv, the client and the exit code. Report-only unless run with --apply, and it proves its own idempotency by planning again after it writes. Nothing to enforce on every build."
+    },
+    "lib/shipping-zone-locations.ts": {
+      "kind": "library",
+      "why": "The plan for moving a zone's coverage onto places, and the only place that decides which rows need it and which are declined. Imported by scripts/backfill-shipping-zone-locations.ts and by tests/unit/shipping-zone-locations-migration.spec.ts."
+    },
     "check-body-file-list.mjs": {
       "kind": "manual",
       "documented": "docs/WORKFLOW.md",

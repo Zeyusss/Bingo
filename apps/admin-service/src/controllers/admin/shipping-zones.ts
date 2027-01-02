@@ -5,6 +5,11 @@ import {
   ZONE_DEFAULT_PARCELS_DAYS,
   missingPairDays,
 } from "@packages/utils/shipping-promise";
+import {
+  locationsFromGovernorateIds,
+  readZoneCoverage,
+  zoneLocations,
+} from "@packages/utils/shipping-places";
 import { auditAdminAction } from "../../utils/admin-audit";
 import {
   PERCENT_BASIS_POINTS,
@@ -52,6 +57,7 @@ export const getShippingZoneAudit = async (
           key: true,
           name: true,
           governorateIds: true,
+          locations: true,
           position: true,
           isFallback: true,
           defaultParcelsDays: true,
@@ -97,6 +103,10 @@ export const getShippingZoneAudit = async (
         key: zone.key,
         name: zone.name,
         governorateIds: zone.governorateIds ?? [],
+        // What the zone covers, in the shape the picker will edit: read through `zoneLocations` so a row
+        // still on the ids answers with the same places a migrated row does, and the screen never has to
+        // know which of the two columns a row happens to carry.
+        locations: zoneLocations(zone),
         position: zone.position ?? 0,
         isFallback: zone.isFallback === true,
         methodCount: (methodsByZone.get(zone.key) ?? []).length,
@@ -138,6 +148,16 @@ export const getShippingZoneAudit = async (
       // inferred from the lists: an empty table has no unpriced zone AND every governorate unzoned,
       // which is exactly what a finished table with one hole looks like from below.
       zoneCount: rows.length,
+      // The rows this platform's coverage cannot be stated from: the ones still carrying only the
+      // carrier's governorate ids, and the ones whose column holds something that is not a list of
+      // places. This is the migration's own meter - it reaching zero is the evidence that the fallback
+      // read in `zoneLocations` can be deleted, rather than an assumption that every row was migrated -
+      // so a row nobody can read holds it up too. That row is the one that most needs to: it is priced
+      // from its ids today and would be priced from nothing the moment the fallback went.
+      //
+      // Counted from the column and not from a query, because a filter on an absent optional field
+      // matches nothing on a row that never carried it - the row that most needs counting.
+      notMigratedZoneCount: zones.filter((zone) => readZoneCoverage(zone).state !== "places").length,
       hasFallback: rows.some((row) => row.isFallback),
       zones: rows,
       // The carrier's own governorate list, so the screen can offer coverage without shipping the
@@ -393,6 +413,9 @@ export const createShippingZone = async (
         key,
         name,
         governorateIds: governorates.value,
+        // Both columns from the one list: a zone created here is a migrated row, so the count above
+        // measures history rather than the rows this door writes.
+        locations: locationsFromGovernorateIds(governorates.value),
         position: order.indexOf(key),
         isFallback: wantsFallback,
         defaultParcelsDays: null,
@@ -444,7 +467,12 @@ export const updateShippingZone = async (
     if (!zone) return res.status(404).json({ success: false, message: "No zone with that key." });
 
     const body = req.body ?? {};
-    const data: { name?: string; governorateIds?: number[]; isFallback?: boolean } = {};
+    const data: {
+      name?: string;
+      governorateIds?: number[];
+      locations?: ReturnType<typeof locationsFromGovernorateIds>;
+      isFallback?: boolean;
+    } = {};
     if (body.name !== undefined) {
       const name = String(body.name).trim();
       if (name.length < 2 || name.length > 60) {
@@ -461,6 +489,9 @@ export const updateShippingZone = async (
         return res.status(400).json({ success: false, message: governorates.refusal });
       }
       data.governorateIds = governorates.value;
+      // Written together with the ids, because coverage is one answer: an edit that moved only the ids
+      // would leave a row whose places are the previous list, and the read prefers the places.
+      data.locations = locationsFromGovernorateIds(governorates.value);
     }
     if (body.isFallback !== undefined) {
       const wantsFallback = body.isFallback === true;
@@ -715,6 +746,7 @@ export const seedShippingZones = async (
           key: zone.key,
           name: zone.name,
           governorateIds: zone.governorateIds,
+          locations: zone.locations,
           position: zone.position,
           isFallback: zone.isFallback,
           defaultParcelsDays: zone.defaultParcelsDays,

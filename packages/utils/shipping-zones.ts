@@ -12,7 +12,19 @@
 // with neither a zone nor a fallback to price it. Overlap is deliberately NOT a fault any more: zones
 // are tried in order and the first one covering the address wins, which is how a narrow exception
 // ("Cairo") sits above a wide rule ("Egypt").
+//
+// What a zone covers is a list of PLACES - a governorate, a country, a continent, a postcode - mixed in
+// one list, because a rule is one fact and the kinds relate to each other in one function
+// (shipping-places.ts). `governorateIds` is still written beside them for one release: it is the
+// column the migration reads and the count that ends it, and a read prefers `locations` whenever that
+// field is present, an empty list included.
 import { SHIPPING_GOVERNORATES, type ShippingGovernorate } from "./shipping-promise";
+import {
+  locationsFromGovernorateIds,
+  placeCovers,
+  zoneLocations,
+  type ShippingPlace,
+} from "./shipping-places";
 
 /** How a rate is read: a number of piastres, or a share of the order's goods. */
 export type ShippingRateType = "flat" | "percent";
@@ -45,8 +57,10 @@ export type ShippingZoneSeed = {
   /** Stable key, so a reseed updates the same row rather than creating a second one. */
   key: string;
   name: string;
-  /** The carrier's own ids, from the table's governorate list. */
+  /** The carrier's own ids, from the table's governorate list. The migration source, for one release. */
   governorateIds: number[];
+  /** What the zone covers, as places. Written from `governorateIds` so the two cannot say different things. */
+  locations: ShippingPlace[];
   /** The order zones are tried in, low first. */
   position: number;
   /** The zone that prices what no other zone covers. One at most. */
@@ -78,7 +92,7 @@ const unpricedStandard = (): ShippingMethodSeed => ({
   freeAboveMinor: null,
 });
 
-export const SHIPPING_ZONE_SEED: ShippingZoneSeed[] = [
+const SEED_ROWS: Array<Omit<ShippingZoneSeed, "locations">> = [
   {
     key: "greater-cairo",
     name: "Greater Cairo",
@@ -161,6 +175,19 @@ export const SHIPPING_ZONE_SEED: ShippingZoneSeed[] = [
   },
 ];
 
+/**
+ * The seed, with each zone's coverage written twice on purpose: the ids it always carried and the
+ * places that replace them.
+ *
+ * Computed from the ids rather than typed beside them, because two lists of the same fact drift - and
+ * a seed that said one thing in `governorateIds` and another in `locations` would be a zone whose
+ * coverage depends on which column a reader happens to prefer.
+ */
+export const SHIPPING_ZONE_SEED: ShippingZoneSeed[] = SEED_ROWS.map((zone) => ({
+  ...zone,
+  locations: locationsFromGovernorateIds(zone.governorateIds),
+}));
+
 /** The zones in the order they are tried: lowest position first, key breaking a tie. */
 export const orderedZones = <T extends { position?: number | null; key: string }>(zones: T[]): T[] =>
   [...zones].sort((a, b) => {
@@ -169,11 +196,28 @@ export const orderedZones = <T extends { position?: number | null; key: string }
     return String(a.key).localeCompare(String(b.key));
   });
 
-/** The first zone covering a governorate, or null when no zone does. */
-export const zoneOfGovernorate = <T extends { governorateIds: number[]; position?: number | null; key: string }>(
+/**
+ * The first zone covering any place the address names, or null when none does.
+ *
+ * The order is the rule and the only rule. A zone whose places are all covered by an earlier zone's is
+ * a zone that never prices anything - which the shadow warning names, rather than a fault this refuses:
+ * a table is edited into that state one move at a time, and a save that refused the move would leave
+ * the admin with a list they cannot rearrange.
+ *
+ * The fallback is reached by matching nothing, which is why its own list is empty on purpose: it is a
+ * row in the same order like any other, and a fallback that covered a place would take that place from
+ * every zone below it.
+ */
+export const zoneOfPlaces = <
+  T extends { locations?: unknown; governorateIds?: number[] | null; position?: number | null; key: string },
+>(
   zones: T[],
-  governorateId: number,
-): T | null => orderedZones(zones).find((zone) => (zone.governorateIds ?? []).includes(governorateId)) ?? null;
+  places: ShippingPlace[],
+): T | null =>
+  orderedZones(zones).find((zone) => {
+    const covered = zoneLocations(zone);
+    return covered.some((place) => places.some((named) => placeCovers(place, named)));
+  }) ?? null;
 
 /** The zone that prices what no other zone covers, or null when the table has none. */
 export const fallbackZoneOf = <T extends { isFallback?: boolean | null; position?: number | null; key: string }>(

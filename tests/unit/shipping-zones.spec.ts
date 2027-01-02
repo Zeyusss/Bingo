@@ -9,7 +9,7 @@ import {
   fallbackZoneOf,
   orderedZones,
   shippingZoneProblems,
-  zoneOfGovernorate,
+  zoneOfPlaces,
 } from "@packages/utils/shipping-zones";
 
 const cairo = SHIPPING_GOVERNORATES.find((g) => g.en === "Cairo")!;
@@ -73,10 +73,23 @@ describe("the zone seed", () => {
     expect(problems.some((problem) => problem.includes("in no zone"))).toBe(true);
   });
 
-  it("finds the zone a governorate is priced by, first in the order winning", () => {
-    expect(zoneOfGovernorate(SHIPPING_ZONE_SEED, cairo.id)?.key).toBe("greater-cairo");
-    expect(zoneOfGovernorate(SHIPPING_ZONE_SEED, 999)).toBeNull();
+  it("writes each zone's places from the ids it covers, so the two columns cannot disagree", () => {
+    // The seed writes both columns on purpose for one release. Typing them apart would be two lists of
+    // one fact, and a row that said different things in each would price by whichever a reader preferred.
+    for (const zone of SHIPPING_ZONE_SEED) {
+      expect(zone.locations).toEqual(
+        zone.governorateIds.map((id) => ({ kind: "governorate", code: String(id) })),
+      );
+    }
+    const fallback = SHIPPING_ZONE_SEED.filter((zone) => zone.isFallback);
+    expect(fallback[0].locations).toEqual([]);
+  });
+
+  it("finds the zone a place is priced by, first in the order winning", () => {
+    const cairoPlace = { kind: "governorate" as const, code: String(cairo.id) };
+    expect(zoneOfPlaces(SHIPPING_ZONE_SEED, [cairoPlace])?.key).toBe("greater-cairo");
+    expect(zoneOfPlaces(SHIPPING_ZONE_SEED, [{ kind: "governorate", code: "999" }])).toBeNull();
     const narrow = { key: "narrow", name: "Narrow", governorateIds: [cairo.id], position: -1, isFallback: false };
-    expect(zoneOfGovernorate([...SHIPPING_ZONE_SEED, narrow], cairo.id)?.key).toBe("narrow");
+    expect(zoneOfPlaces([...SHIPPING_ZONE_SEED, narrow], [cairoPlace])?.key).toBe("narrow");
   });
 });

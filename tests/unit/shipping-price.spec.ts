@@ -6,6 +6,7 @@
 // threshold.
 import { shippingFeeMinorFor, shippingPriceFor, type ShippingZoneRow } from "../../packages/utils/shipping-price";
 import { SHIPPING_GOVERNORATES } from "../../packages/utils/shipping-promise";
+import type { ShippingPlace } from "../../packages/utils/shipping-places";
 
 const method = (over: Partial<NonNullable<ShippingZoneRow["methods"]>[number]> = {}) => ({
   name: "Standard delivery",
@@ -186,5 +187,79 @@ describe("pricing a destination", () => {
     if (!price.ok) throw new Error("expected priced");
     shop[0].methods![0].rateValue = 9999;
     expect(price.feeMinor).toBe(4500);
+  });
+});
+
+describe("coverage that moved from the carrier's ids onto places", () => {
+  const cairoPlace: ShippingPlace = { kind: "governorate", code: String(cairo.id) };
+
+  it("prices a migrated row exactly as the row it was migrated from", () => {
+    // The migration's whole promise: the same coverage written the new way is the same price, the same
+    // zone and the same governorate. A migration that moved a figure would change what buyers are
+    // charged in a cut that is supposed to change nothing.
+    const before = zone({ key: "greater-cairo", governorateIds: [cairo.id, giza.id] });
+    const after = zone({
+      key: "greater-cairo",
+      governorateIds: [],
+      locations: [cairoPlace, { kind: "governorate", code: String(giza.id) }],
+    });
+
+    const pricedBefore = shippingPriceFor({ address: { city: "Cairo" }, zones: [before] });
+    const pricedAfter = shippingPriceFor({ address: { city: "Cairo" }, zones: [after] });
+
+    expect(pricedAfter).toEqual(pricedBefore);
+  });
+
+  it("still prices a row that carries only the carrier's ids", () => {
+    // The fallback read, for the rows the migration has not reached: without it a row written before
+    // places existed would price nothing, and every buyer of it would land on the fallback.
+    const legacy = zone({ key: "delta", governorateIds: [cairo.id], methods: [method({ rateValue: 7000 })] });
+
+    const price = shippingPriceFor({ address: { city: "Cairo" }, zones: [legacy] });
+
+    if (!price.ok) throw new Error("expected priced");
+    expect(price.feeMinor).toBe(7000);
+    expect(price.zoneKey).toBe("delta");
+    expect(price.governorateId).toBe(cairo.id);
+  });
+
+  it("treats a present empty list as covering nothing, rather than as the ids beside it", () => {
+    // The state the migration rests on, priced: a zone whose places are empty covers nothing even when
+    // its old column still lists a governorate, so the address falls through to the fallback below it.
+    const emptied = zone({
+      key: "cairo-centre",
+      governorateIds: [cairo.id],
+      locations: [],
+      position: 0,
+      methods: [method({ rateValue: 3000 })],
+    });
+    const fallback = zone({
+      key: "rest-of-egypt",
+      governorateIds: [],
+      position: 1,
+      isFallback: true,
+      methods: [method({ rateValue: 9000 })],
+    });
+
+    const price = shippingPriceFor({ address: { city: "Cairo" }, zones: [emptied, fallback] });
+
+    if (!price.ok) throw new Error("expected priced");
+    expect(price.zoneKey).toBe("rest-of-egypt");
+    expect(price.feeMinor).toBe(9000);
+  });
+
+  it("lets a zone that covers a place price an address that names it", () => {
+    // The positive half of the case above: the same zone, with the place written in, answers.
+    const covering = zone({
+      key: "cairo-centre",
+      governorateIds: [],
+      locations: [cairoPlace],
+      methods: [method({ rateValue: 3000 })],
+    });
+
+    const price = shippingPriceFor({ address: { city: "Cairo" }, zones: [covering] });
+
+    if (!price.ok) throw new Error("expected priced");
+    expect(price.feeMinor).toBe(3000);
   });
 });

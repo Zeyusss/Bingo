@@ -24,7 +24,7 @@ import { SHIPPING_GOVERNORATES } from "./shipping-promise";
  * The spellings of Egypt a country field may carry. Empty means Egypt; anything written and not in
  * here is a destination the carrier's table does not cover.
  */
-const EGYPT_COUNTRY_NAMES = new Set(["egypt", "eg", "egp", "misr", "masr", "مصر"]);
+export const EGYPT_COUNTRY_NAMES = new Set(["egypt", "eg", "egp", "misr", "masr", "مصر"]);
 
 const ALIASES: Record<string, string> = {
   "elbeheira": "Beheira",

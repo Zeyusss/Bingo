@@ -70,6 +70,75 @@ describe("the shipping zone audit", () => {
     expect(audit.zones[1].rate.freeAboveMinor).toBe(20_000);
     expect(audit.unpricedZoneCount).toBe(0);
     expect(audit.zoneCount).toBe(2);
+    // Coverage arrives as places, read through the same function the matcher uses, so the screen shows
+    // what the checkout reads rather than a second interpretation of the same row.
+    expect(audit.zones[0].locations).toEqual([
+      { kind: "governorate", code: String(SHIPPING_GOVERNORATES[0].id) },
+    ]);
+    // Neither row carries `locations`: they are the rows the migration exists for, and the audit is where
+    // that count lives because it is what says the fallback read can eventually be deleted.
+    expect(audit.notMigratedZoneCount).toBe(2);
+  });
+
+  it("holds the count up for a row whose column is present and unreadable, not only for an absent one", async () => {
+    // The count is the evidence for deleting the fallback read, so it reaches zero only when every row's
+    // coverage can be stated. A row nobody can read is priced from its ids today and would be priced from
+    // nothing the moment the fallback went - the row that most needs to hold the count up.
+    db.shipping_zones.findMany.mockResolvedValue([
+      {
+        key: "greater-cairo",
+        name: "Greater Cairo",
+        governorateIds: [SHIPPING_GOVERNORATES[0].id],
+        locations: "12,13",
+        position: 0,
+        isFallback: false,
+        defaultParcelsDays: null,
+      },
+      {
+        key: "delta",
+        name: "Delta",
+        governorateIds: [SHIPPING_GOVERNORATES[1].id],
+        locations: [],
+        position: 1,
+        isFallback: false,
+        defaultParcelsDays: null,
+      },
+    ]);
+
+    const audit = await readAudit();
+
+    expect(audit.notMigratedZoneCount).toBe(1);
+    // And the row still answers with what it can be read as, which is nothing: an unreadable column is
+    // not a reason to resurrect the ids beside it.
+    expect(audit.zones[0].locations).toEqual([]);
+    expect(audit.zones[1].locations).toEqual([]);
+  });
+
+  it("counts the rows still carrying only the carrier's ids, and stops counting a migrated one", async () => {
+    db.shipping_zones.findMany.mockResolvedValue([
+      {
+        key: "greater-cairo",
+        name: "Greater Cairo",
+        governorateIds: [SHIPPING_GOVERNORATES[0].id],
+        locations: [{ kind: "governorate", code: String(SHIPPING_GOVERNORATES[0].id) }],
+        position: 0,
+        isFallback: false,
+        defaultParcelsDays: null,
+      },
+      { key: "delta", name: "Delta", governorateIds: [SHIPPING_GOVERNORATES[1].id], position: 1, isFallback: false, defaultParcelsDays: null },
+    ]);
+
+    const audit = await readAudit();
+
+    expect(audit.notMigratedZoneCount).toBe(1);
+    expect(audit.zones[0].locations).toEqual([
+      { kind: "governorate", code: String(SHIPPING_GOVERNORATES[0].id) },
+    ]);
+    // The row without the column still answers with its places, so the screen never has to know which
+    // column a row happens to carry.
+    expect(audit.zones[1].locations).toEqual([
+      { kind: "governorate", code: String(SHIPPING_GOVERNORATES[1].id) },
+    ]);
   });
 
   it("counts a zone whose first method has no figure as unpriced, even when a later method is priced", async () => {

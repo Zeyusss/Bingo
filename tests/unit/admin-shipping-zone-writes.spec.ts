@@ -171,6 +171,20 @@ describe("creating a zone", () => {
       ["cairo-centre", 1],
       ["rest-of-egypt", 2],
     ]);
+    // Coverage is written as both columns from the one list, so a zone created here is a migrated row and
+    // the audit's "not yet migrated" count measures history rather than the rows this door writes.
+    expect(db.shipping_zones.create).toHaveBeenCalledWith({
+      data: {
+        key: "cairo-centre",
+        name: "Cairo centre",
+        governorateIds: [cairo.id],
+        locations: [{ kind: "governorate", code: String(cairo.id) }],
+        position: 1,
+        isFallback: false,
+        defaultParcelsDays: null,
+        ownerShopId: null,
+      },
+    });
     // A zone with no method is a zone with no rate, so the method exists from birth and waits for one.
     expect(db.shipping_zone_methods.create).toHaveBeenCalledWith({
       data: { zoneKey: "cairo-centre", name: "Standard delivery", position: 0, rateType: "flat", rateValue: null, perItemMinor: null, freeAboveMinor: null },
@@ -221,7 +235,9 @@ describe("editing and deleting a zone", () => {
     expect(res.status).toHaveBeenCalledWith(200);
     expect(db.shipping_zones.update).toHaveBeenCalledWith({
       where: { key: "delta" },
-      data: { governorateIds: [cairo.id] },
+      // Both columns, because coverage is one answer: an edit that moved only the ids would leave the
+      // row's places on the previous list, and the read prefers the places.
+      data: { governorateIds: [cairo.id], locations: [{ kind: "governorate", code: String(cairo.id) }] },
     });
   });
 

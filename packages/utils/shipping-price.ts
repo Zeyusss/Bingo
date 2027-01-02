@@ -10,6 +10,13 @@
 // zone above a wide one is how an exception is expressed. A zone flagged as the fallback answers an
 // address no zone covers, including one naming no governorate we serve.
 //
+// "Covering the address" is a comparison of PLACES (shipping-places.ts): the address names the country,
+// the continent, the governorate and the postcode it can be read as, and a zone matches when a place it
+// covers answers one of them. A row that carries only the carrier's governorate ids still answers
+// exactly as it did before - `zoneLocations` reads those ids as places when the row holds no list of its
+// own - so moving coverage onto places changes no price, which is the whole reason the two columns
+// coexist for a release.
+//
 // A rate is one of two shapes and the difference is the whole reason this file changed:
 //
 //  - `flat` - a number of piastres, the figure an admin typed.
@@ -32,12 +39,12 @@
 // The refusal exists rather than a default because the alternatives both promise money nobody chose:
 // a platform default takes it from the buyer, free shipping takes it from the shop. A refusal takes
 // nothing from anyone and says why.
-import { governorateFromAddress } from "./governorate-from-address";
+import { placesFromAddress, type ShippingPlace } from "./shipping-places";
 import { deliveryPromiseFor, type DeliveryPromise } from "./shipping-promise";
 import {
   PERCENT_BASIS_POINTS,
   fallbackZoneOf,
-  zoneOfGovernorate,
+  zoneOfPlaces,
   type ShippingRateType,
 } from "./shipping-zones";
 
@@ -59,6 +66,11 @@ export type ShippingZoneRow = {
   key: string;
   name: string;
   governorateIds: number[];
+  /**
+   * The places the zone covers. Absent on a row written before zones carried places, and read as the
+   * governorate ids above when it is; present and empty means the zone covers nothing (the fallback).
+   */
+  locations?: ShippingPlace[] | null;
   /** The order zones are tried in, low first. Absent on a row written before zones were ordered. */
   position?: number | null;
   /** The zone that prices what no other zone covers. One at most. */
@@ -193,13 +205,14 @@ export const shippingPriceFor = (input: {
   /** The units in the order, when the caller has one. */
   itemCount?: number;
 }): ShippingPrice => {
-  const governorate = governorateFromAddress(input.address ?? {});
-  // The zone is the first one covering the governorate, and the fallback when no zone does - which is
-  // also the answer for an address naming no governorate at all. Order matters: a narrow zone above a
-  // wide one is how an exception is expressed, so this is the one place the order is read.
-  const zone = governorate
-    ? zoneOfGovernorate(input.zones, governorate.id) ?? fallbackZoneOf(input.zones)
-    : fallbackZoneOf(input.zones);
+  // What the address names, and the governorate it resolved to. Read once: the governorate is one of
+  // the places, so asking the resolver again for the answer would be a second read that could disagree.
+  const named = placesFromAddress(input.address ?? {});
+  const governorate = named.governorate;
+  // The zone is the first one covering a place the address names, and the fallback when none does -
+  // which is also the answer for an address naming nothing this table can read. Order matters: a narrow
+  // zone above a wide one is how an exception is expressed, so this is the one place the order is read.
+  const zone = zoneOfPlaces(input.zones, named.places) ?? fallbackZoneOf(input.zones);
   if (!zone) {
     // No zone covers it and there is no fallback: the table has no answer for this address at all.
     // A governorate the platform serves but no zone prices is a table that is wrong, not a buyer's
