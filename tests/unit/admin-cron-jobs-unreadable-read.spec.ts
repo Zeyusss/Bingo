@@ -280,3 +280,40 @@ describe("a job whose last run could not be read", () => {
     expect(descending.jobs.map((job: any) => job.id)).toEqual(["a_readable", "b_unreadable"]);
   });
 });
+
+// Row 01MB1VT9X3: the cards counted a list that could not be read and printed 0 for it.
+describe("the stats the cards are counted from", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (getJobStartedAt as jest.Mock).mockResolvedValue(null);
+  });
+
+  it("carries the list's read failure into the stats payload", async () => {
+    // The cards count rows; a list that could not be read in full cannot produce a count, and a
+    // zero there is the false all-clear the table already refuses to print.
+    (readCronJobSources as jest.Mock).mockResolvedValue({
+      registry: [],
+      recorded: [],
+      readError: "the job registry could not be read (Connection is closed.)",
+    });
+
+    const res = makeRes();
+    await getCronJobsStats(request(), res);
+    const stats = res.json.mock.calls[0][0].data;
+
+    expect(stats.readError).toContain("Connection is closed.");
+    expect(stats.total).toBe(0);
+  });
+
+  it("answers no failure when the list was read", async () => {
+    (readCronJobSources as jest.Mock).mockResolvedValue(sources("case_sweep"));
+    (getLastRunOfSchedule as jest.Mock).mockResolvedValue({ state: "never_ran", jobId: "case_sweep" });
+
+    const res = makeRes();
+    await getCronJobsStats(request(), res);
+    const stats = res.json.mock.calls[0][0].data;
+
+    expect(stats.readError).toBeNull();
+    expect(stats.total).toBe(1);
+  });
+});

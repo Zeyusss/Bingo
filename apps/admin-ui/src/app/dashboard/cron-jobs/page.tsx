@@ -110,6 +110,9 @@ interface CronJobStats {
   // number it was taken out of (row 2104).
   unreadable?: number;
   categories: Record<string, number>;
+  // Why the counts may be short: the list they are counted from could not be read in full. Null
+  // means the fleet was read, which is the only state in which 0 means no jobs (row 01MB1VT9X3).
+  readError?: string | null;
 }
 
 export default function CronJobsPage() {
@@ -127,6 +130,10 @@ export default function CronJobsPage() {
   // could not be read. Null means both were read, which is the only state in which
   // an empty table means an empty fleet (row 2104).
   const [readError, setReadError] = useState<string | null>(null);
+  // Services whose registry entry did not parse: the list was read and their jobs are not in it.
+  // This is not a read error, and it is not nothing either - the API names it, so the screen a
+  // person reads has to say it too (row 01MB1VT9X3, second half).
+  const [unparsed, setUnparsed] = useState<string[]>([]);
   const [recordHealth, setRecordHealth] = useState<ServiceRecordHealth[]>([]);
   // Which failure rows have their dropped-field list opened. A title attribute is
   // hover-only: no tap, no keyboard, nothing for a screen reader.
@@ -152,6 +159,15 @@ export default function CronJobsPage() {
     overdue: 0,
     categories: {}
   });
+
+  // The cards are counts of a list, so a list that could not be read in full cannot produce them.
+  // A zero here reads as "no jobs", which is the strongest false all-clear on this page.
+  // Two different reasons the cards cannot count, and two different sentences. A read that failed
+  // means the list could not be read; a dropped registry entry means the list was read and one
+  // service's jobs are not in it. The cards go Unknown for both; only the first says "could not be
+  // read", because saying that about a list the page is holding would be false.
+  const listReadFailed = Boolean(readError || stats.readError);
+  const countsUnreadable = Boolean(listReadFailed || unparsed.length > 0);
 
   useEffect(() => {
     fetchCronJobs();
@@ -204,6 +220,7 @@ export default function CronJobsPage() {
         setStats(statsData.data);
         setRecordFailures(jobsData.data.recordFailures ?? null);
         setReadError(jobsData.data.readError ?? null);
+        setUnparsed(Array.isArray(jobsData.data.unparsed) ? jobsData.data.unparsed : []);
       } else {
         toast.error('Failed to fetch cron jobs data');
       }
@@ -490,6 +507,18 @@ export default function CronJobsPage() {
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-3">
           <p className="text-xs font-semibold uppercase tracking-wide text-gray-500">Across all jobs</p>
           <p className="text-xs text-gray-500">The filters below narrow the table, not these counts.</p>
+          {unparsed.length > 0 ? (
+            <p className="text-xs font-medium text-amber-800" data-testid="cron-registry-unparsed">
+              The registry entry for {unparsed.join(", ")} could not be parsed, so its jobs are not
+              in this list.
+            </p>
+          ) : null}
+          {listReadFailed ? (
+            <p className="text-xs font-medium text-amber-800" data-testid="cron-stats-unreadable">
+              The list could not be read in full, so the counts are left as Unknown rather than
+              counted from the rows that happened to be readable.
+            </p>
+          ) : null}
         </div>
         {/* Five cards, but the row only holds five once the viewport does: at
             1024 a five-column grid pushed the Overdue card off the right edge,
@@ -502,7 +531,7 @@ export default function CronJobsPage() {
               </div>
               <div className="ml-4">
                 <p data-stat="Total" className="text-sm font-medium text-gray-600">Total</p>
-                <p className="text-2xl font-bold text-gray-900">{stats.total}</p>
+                <p className="text-2xl font-bold text-gray-900">{countsUnreadable ? "Unknown" : stats.total}</p>
               </div>
             </div>
           </div>
@@ -514,7 +543,7 @@ export default function CronJobsPage() {
               </div>
               <div className="ml-4">
                 <p data-stat="Successful" className="text-sm font-medium text-gray-600">Successful</p>
-                <p className="text-2xl font-bold text-gray-900">{stats.successful}</p>
+                <p className="text-2xl font-bold text-gray-900">{countsUnreadable ? "Unknown" : stats.successful}</p>
               </div>
             </div>
           </div>
@@ -526,7 +555,7 @@ export default function CronJobsPage() {
               </div>
               <div className="ml-4">
                 <p data-stat="Failed" className="text-sm font-medium text-gray-600">Failed</p>
-                <p className="text-2xl font-bold text-gray-900">{stats.failed}</p>
+                <p className="text-2xl font-bold text-gray-900">{countsUnreadable ? "Unknown" : stats.failed}</p>
               </div>
             </div>
           </div>
@@ -538,7 +567,7 @@ export default function CronJobsPage() {
               </div>
               <div className="ml-4">
                 <p data-stat="Running" className="text-sm font-medium text-gray-600">Running</p>
-                <p className="text-2xl font-bold text-gray-900">{stats.running}</p>
+                <p className="text-2xl font-bold text-gray-900">{countsUnreadable ? "Unknown" : stats.running}</p>
               </div>
             </div>
           </div>
@@ -550,7 +579,7 @@ export default function CronJobsPage() {
               </div>
               <div className="ml-4">
                 <p data-stat="Overdue" className="text-sm font-medium text-gray-600">Overdue</p>
-                <p className="text-2xl font-bold text-gray-900">{stats.overdue}</p>
+                <p className="text-2xl font-bold text-gray-900">{countsUnreadable ? "Unknown" : stats.overdue}</p>
               </div>
             </div>
           </div>

@@ -642,7 +642,7 @@ export const getCronJobCategories = async (req: Request, res: Response) => {
 // Get cron jobs statistics
 export const getCronJobsStats = async (req: Request, res: Response) => {
   try {
-    const { jobs } = await buildCronJobs();
+    const { jobs, readError } = await buildCronJobs();
 
     const categories: Record<string, number> = {};
     for (const job of jobs) {
@@ -661,6 +661,10 @@ export const getCronJobsStats = async (req: Request, res: Response) => {
       overdue: jobs.filter((job) => job.status === "Overdue").length,
       missing: jobs.filter((job) => job.status === "Missing").length,
       categories,
+      // The counts are of the rows that could be read. Without this the cards answer 0 for a
+      // fleet the list could not read, which is the same false all-clear the table already
+      // refuses to print (row 01MB1VT9X3).
+      readError,
     };
 
     return res.status(200).json({

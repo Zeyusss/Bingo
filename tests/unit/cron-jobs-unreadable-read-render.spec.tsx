@@ -170,3 +170,102 @@ describe("a row whose recorded run key is gone", () => {
     expect(options).toContain("Missing");
   });
 });
+
+// Row 01MB1VT9X3: the cards counted a list that could not be read and printed 0 for it.
+describe("the cards above the table when the list could not be read", () => {
+  const cardValue = (container: HTMLElement, stat: string) =>
+    container.querySelector(`[data-stat="${stat}"]`)?.nextElementSibling?.textContent;
+
+  it("reads Unknown rather than 0 when the list's read failed", async () => {
+    serve({
+      jobs: [],
+      readError: "the job registry could not be read (Connection is closed.)",
+    });
+
+    const { container } = render(<CronJobsPage />);
+
+    await waitFor(() => expect(screen.getByTestId("cron-stats-unreadable")).toBeTruthy());
+    // Every card, not only Total: a fleet that could not be read has no successful or failed jobs
+    // either, and 0 in those cards is the same claim as 0 in Total.
+    for (const stat of ["Total", "Successful", "Failed", "Running", "Overdue"]) {
+      expect(cardValue(container, stat)).toBe("Unknown");
+    }
+    expect(screen.getByTestId("cron-stats-unreadable").textContent).toContain("could not be read");
+  });
+
+  it("takes the failure from the stats answer too, because that is where the counts come from", async () => {
+    // The two answers come from two requests. A stats read that failed while the list read worked
+    // is the case where the cards alone are wrong, so the page must read the field off both.
+    const stats = { total: 0, active: 0, successful: 0, failed: 0, running: 0, pending: 0, overdue: 0, categories: {},
+      readError: "the recorded-run index could not be read (Command timed out)" };
+    (global as any).fetch = jest.fn((url: string) => {
+      if (url.startsWith("/admin/api/cron-jobs/all")) {
+        return jsonOk({
+          success: true,
+          data: {
+            jobs: [],
+            pagination: { currentPage: 1, totalPages: 1, totalItems: 0, itemsPerPage: 10, hasNext: false, hasPrev: false },
+            recordFailures: { rows: [], readError: null },
+            readError: null,
+          },
+        });
+      }
+      if (url === "/admin/api/cron-jobs/stats") return jsonOk({ success: true, data: stats });
+      if (url === "/admin/api/cron-jobs/categories") return jsonOk({ success: true, data: [] });
+      return jsonOk({ jobRecordHealth: { writeFailures: 0, lastWriteFailure: null } });
+    });
+
+    const { container } = render(<CronJobsPage />);
+
+    await waitFor(() => expect(screen.getByTestId("cron-stats-unreadable")).toBeTruthy());
+    expect(cardValue(container, "Total")).toBe("Unknown");
+  });
+
+  it("still prints the numbers when both reads worked, including a true zero", async () => {
+    serve({ jobs: [], readError: null });
+
+    const { container } = render(<CronJobsPage />);
+
+    await waitFor(() => expect(screen.getByTestId("cron-jobs-empty")).toBeTruthy());
+    expect(cardValue(container, "Total")).toBe("0");
+    expect(screen.queryByTestId("cron-stats-unreadable")).toBeNull();
+  });
+});
+
+// The other half of the cards row: the API names a registry entry that did not parse, and a fleet
+// missing a service's jobs is not a fleet the cards can count.
+describe("a registry entry that did not parse", () => {
+  const cardValue = (container: HTMLElement, stat: string) =>
+    container.querySelector(`[data-stat="${stat}"]`)?.nextElementSibling?.textContent;
+
+  it("names the service and stops the cards counting a list that lost its jobs", async () => {
+    serve({
+      jobs: [job],
+      readError: null,
+      unparsed: ["order-service"],
+    });
+
+    const { container } = render(<CronJobsPage />);
+
+    await waitFor(() => expect(screen.getByTestId("cron-registry-unparsed")).toBeTruthy());
+    const notice = screen.getByTestId("cron-registry-unparsed");
+    expect(notice.textContent).toContain("order-service");
+    expect(notice.textContent).toContain("could not be parsed");
+    expect(notice.textContent).toContain("not");
+    // The rows that were read are still shown: this is a partial fleet, not a failed read.
+    expect(screen.getByTestId("cron-job-row")).toBeTruthy();
+    expect(cardValue(container, "Total")).toBe("Unknown");
+    // A dropped entry is not a failed read, so the page must not say the list could not be read.
+    expect(screen.queryByTestId("cron-stats-unreadable")).toBeNull();
+  });
+
+  it("says nothing about parsing when every entry parsed", async () => {
+    serve({ jobs: [job], readError: null });
+
+    const { container } = render(<CronJobsPage />);
+
+    await waitFor(() => expect(screen.getByTestId("cron-job-row")).toBeTruthy());
+    expect(screen.queryByTestId("cron-registry-unparsed")).toBeNull();
+    expect(cardValue(container, "Total")).not.toBe("Unknown");
+  });
+});
