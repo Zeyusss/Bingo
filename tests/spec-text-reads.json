@@ -631,6 +631,9 @@
   "scripts/check-unread-input-fields.js": [
     "tests/unit/unread-input-fields.spec.ts"
   ],
+  "scripts/checkjs-deferred.json": [
+    "tests/unit/checkjs-coverage.spec.ts"
+  ],
   "scripts/count-guard-check.js": [
     "tests/unit/count-guard-check.spec.ts"
   ],

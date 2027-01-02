@@ -464,11 +464,12 @@ jobs:
           grep -q "/packages/libs/message-read.ts" "$RUNNER_TEMP/libs-files.txt" || { echo "::error::packages/libs type-check covered no files"; exit 1; }
         shell: bash
 
-      # The .mjs files under scripts/ that checkJs covers, and the ones only deferred. The include
-      # list in tsconfig.checkjs.json is a project, so this runs it and then reads the folder against
-      # it: a new .mjs that nobody lists is named here rather than sitting silently outside every lane.
-      # scripts/tsconfig.json is `allowJs: false`, which is why none of these files was reached by the
-      # lane above.
+      # The .mjs files under scripts/ that checkJs covers, and the ones only deferred. tsconfig.checkjs.json
+      # covers the folder with one glob and names the deferred files in `exclude`, so this reads the two
+      # lists against each other and against the tree: an exclude with no reason beside it, a deferred
+      # entry that is compiled anyway, or an include that has become a list is named here rather than
+      # sitting silently outside every lane. scripts/tsconfig.json is `allowJs: false`, which is why none
+      # of these files was reached by the lane above.
       - name: The .mjs files under scripts/ that checkJs covers are accounted for
         run: |
           set -e

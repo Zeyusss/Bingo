@@ -1,47 +1,83 @@
 {
-  // The .mjs files under scripts/ that checkJs covers today, and the list that grows.
+  // Every .mjs file under scripts/ is checkJs-covered unless it is named in `exclude` below.
   //
   // scripts/tsconfig.json is `allowJs: false, include: **/*.ts`, so nothing here was reached by the
   // scripts typecheck lane and a change to any of these files was checked by nothing but running it.
-  // Folding all of them in at once is not available: with this project's own settings - `checkJs` on,
-  // `strict` and `noImplicitAny` off - widening the include to every .mjs under scripts/ reports 156
-  // errors in 31 files, 29 of them .mjs, measured at 58 files with the Prisma client generated.
-  // So this project starts with the files listed below, each one clean under these settings, and grows
-  // one file at a time, each one paid down when it is added.
+  // The first version of this project listed the covered files in `include`, which meant a new .mjs
+  // was outside every lane until someone remembered to add it - the default was "unchecked". The
+  // default is now the other way round: one glob covers the folder, and the files that cannot be
+  // covered yet are named in `exclude` with a reason in `scripts/checkjs-deferred.json`.
   //
-  // The include list is also the register: `scripts/checkjs-coverage.mjs` reads it, walks scripts/
-  // for .mjs files, and fails when a file is in neither this list nor `scripts/checkjs-deferred.json`.
-  // That is the part that keeps the gap from reopening - a new .mjs that nobody lists is named rather
-  // than sitting silently outside every lane.
+  // Folding all of them in at once is not available: with this project's own settings - `checkJs` on,
+  // `strict` and `noImplicitAny` off - covering every .mjs under scripts/ reports 156 errors in 31
+  // files, 29 of them .mjs, measured at 58 files with the Prisma client generated. So each deferred
+  // file is paid down and then deleted from both places, and the two lists are kept equal by
+  // `scripts/checkjs-coverage.mjs`: an exclude with no entry there is a file dropped without a
+  // reason, and an entry there without an exclude is a reason for a file that is compiled anyway.
+  //
+  // That check also asserts the `include` below is this one glob rather than a list. A list here is
+  // how the gap reopens quietly, because nothing then says which files it leaves out.
   "extends": "./scripts/tsconfig.json",
   "compilerOptions": {
     "allowJs": true,
     "checkJs": true,
     // Not the base config's strictness yet: the folder is untyped JavaScript, and `noImplicitAny`
-    // alone reports 74 errors across the nine files this project covers, and 857 across all 58 - a
-    // rewrite rather than a lane. Strictness is a property of the project rather than of a file, so
-    // it is raised as the deferred files are paid down, by editing these two booleans.
+    // alone reports 74 errors across the eleven files this project covers today, and 857 across all
+    // 60 - a rewrite rather than a lane. Strictness is a property of the project rather than of a
+    // file, so it is raised as the deferred files are paid down, by editing these two booleans.
     "strict": false,
     "noImplicitAny": false
   },
-  "include": [
-    "scripts/backfill-order-numbers.mjs",
-    "scripts/check-collected-specs.mjs",
-    "scripts/check-open-cases-per-order.mjs",
-    "scripts/install-pre-push.mjs",
-    "scripts/jest-paths-guard.mjs",
-    "scripts/lint-summary.mjs",
-    "scripts/measure-public-verification-files.mjs",
-    "scripts/pr-base-sha.mjs",
-    "scripts/checkjs-coverage.mjs",
-    // The script that builds the delivery table from the carrier's CSV: it parses, it hashes and it
-    // does arithmetic over day counts, and every promise the platform makes is computed from what it
-    // writes. Leaving it out of the only check that reads the code would put the one file whose
-    // numbers everything else trusts outside every lane.
-    "scripts/build-shipping-pairs.mjs",
-    // Added with the cut that replaced ci.yml's eight-line apt build: its two jobs are verifying a
-    // tarball's digest and writing a $GITHUB_ENV line, and both are places where a typo is silent
-    // and the failure surfaces later as a wrong binary or a value that never reached the next step.
-    "scripts/ensure-redis.mjs"
+  "include": ["scripts/**/*.mjs"],
+  "exclude": [
+    "scripts/attribute-legacy-product-images.mjs",
+    "scripts/backfill-cart-variant-key.mjs",
+    "scripts/backfill-image-positions.mjs",
+    "scripts/backfill-legacy-defaults.mjs",
+    "scripts/backfill-message-client-ids.mjs",
+    "scripts/backfill-message-content.mjs",
+    "scripts/backfill-product-counters.mjs",
+    "scripts/check-body-file-list.mjs",
+    "scripts/check-body-shas.mjs",
+    "scripts/check-commit-identity-shape.mjs",
+    "scripts/check-email-case-duplicates.mjs",
+    "scripts/check-jest-paths-guard.mjs",
+    "scripts/check-ledger-idempotency-duplicates.mjs",
+    "scripts/check-mjs-coverage.mjs",
+    "scripts/check-objectid-columns.mjs",
+    "scripts/check-optional-column-filters.mjs",
+    "scripts/check-pr-verdict-gate.mjs",
+    "scripts/check-prepared-cut-duplicates.mjs",
+    "scripts/check-shared-payout-references.mjs",
+    "scripts/check-spec-parse-gate.mjs",
+    "scripts/check-use-directive-first.mjs",
+    "scripts/check-workflow-script-lines-read-only.mjs",
+    "scripts/create-admin.mjs",
+    "scripts/create-email-normalised-index.mjs",
+    "scripts/create-message-content-validator.mjs",
+    "scripts/create-open-case-index.mjs",
+    "scripts/create-order-case-help-request-index.mjs",
+    "scripts/create-order-number-index.mjs",
+    "scripts/create-withdrawal-reference-index.mjs",
+    "scripts/dedupe-image-file-ids.mjs",
+    "scripts/find-double-leaks.mjs",
+    "scripts/flows-scope.mjs",
+    "scripts/lane-typecheck.mjs",
+    "scripts/lib/db-name.mjs",
+    "scripts/migrate-string-objectids.mjs",
+    "scripts/notification-order-refs.mjs",
+    "scripts/objectid-gate.mjs",
+    "scripts/objectid-unaddressable-baseline.mjs",
+    "scripts/owed-checks.mjs",
+    "scripts/pr-verdict-gate.mjs",
+    "scripts/pre-push-spec-check.mjs",
+    "scripts/purge-public-verification-files.mjs",
+    "scripts/purge-unreferenced-blog-images.mjs",
+    "scripts/repair-refunded-minor-double-count.mjs",
+    "scripts/replay-patch.mjs",
+    "scripts/report-objectid-filters.mjs",
+    "scripts/reset-admin-2fa.mjs",
+    "scripts/stamp-legacy-product-deleted-at.mjs",
+    "scripts/ui-flows-scope.mjs"
   ]
 }
