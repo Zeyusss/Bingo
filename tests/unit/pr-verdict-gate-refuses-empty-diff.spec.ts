@@ -156,6 +156,12 @@ describe("the verdict gate", () => {
     // the recorded id read as though the gate had checked it: a body naming forty ones passed and
     // the output repeated the forty ones. The number a reader takes as a fact about the cut has to
     // be the one computed from the diff that was compared.
+    //
+    // That body now fails instead of passing: an id on a line is compared whenever it is there,
+    // whatever else the line names (row 01MB3G9NNTZ), so the fabricated id beside a matching range
+    // is refused and the refusal prints the id this gate computed. The point of the case is
+    // unchanged - the number in the message is a fact about the cut - and it is now asserted on the
+    // refusal rather than on a green line.
     const dir = scratchRepo();
     const base = git(dir, ["rev-parse", "HEAD"]);
     writeFileSync(path.join(dir, "file.txt"), "one\ntwo\n");
@@ -172,8 +178,11 @@ describe("the verdict gate", () => {
 
     const result = runGate(dir, bodyFile, head, base, commitsFile);
 
-    expect(result.status).toBe(0);
-    expect(result.stdout).toContain(`the diff's own patch-id is ${patchId}`);
-    expect(result.stdout).toContain(fabricated);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("names a patch-id that is not the diff being merged");
+    expect(result.stderr).toContain(`The diff being merged has patch-id ${patchId}`);
+    // The refusal names the id the line carried as well as the one the gate computed, so a reader can
+    // see both numbers rather than being told only that they disagree.
+    expect(result.stderr).toContain(fabricated);
   });
 });

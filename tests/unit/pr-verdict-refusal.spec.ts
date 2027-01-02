@@ -1537,3 +1537,37 @@ describe("what the gate says about itself", () => {
     expect(manifest.scripts["pr-verdict-gate.mjs"].covers).toContain("A line naming another diff is refused by name");
   });
 });
+
+// Row 01MB3G9NNTZ: the id is compared whenever the line carries one.
+//
+// The patch-id was compared only on a line that named nothing else, so a line naming a correct head
+// and a wrong id was admitted on the head alone - a signature pointing at a number nobody checked.
+// Both directions are driven here, because with only the refusal a lane that posts the right id in
+// the fuller form would be refused for being thorough.
+describe("a verdict line carrying a head and a patch-id", () => {
+  it("is refused when the id is not the diff being merged, however right the head is", () => {
+    const { dir, head } = repo();
+
+    const result = runGate(dir, `Reviewed-by: a lane, head ${head}, patch-id ${"b".repeat(40)}\n`, [
+      "--require-signatures",
+      "1",
+    ]);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("a verdict line names a patch-id that is not the diff being merged");
+    // The head is right, and the refusal says the head does not stand in for the id.
+    expect(result.stderr).toContain("A head beside the id does not stand in for it");
+  });
+
+  it("still passes when the id is the diff being merged, so being thorough is not punished", () => {
+    const { dir, head, patchId } = repo();
+
+    const result = runGate(dir, `Reviewed-by: a lane, head ${head}, patch-id ${patchId}\n`, [
+      "--require-signatures",
+      "1",
+    ]);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("pr verdict: OK");
+  });
+});

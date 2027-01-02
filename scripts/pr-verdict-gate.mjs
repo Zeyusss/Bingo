@@ -87,7 +87,7 @@
 // the code had changed, which is what the 2026-12-30 report was about. The patch-id is COMPARED on
 // BOTH sides. On the refusal side, `Refused-by: ..., patch-id <id>` blocks the cut when the id is
 // the one the gate computed (`namesPatchId`). On the verdict side, a `Reviewed-by:` line carrying
-// only a patch-id is admitted when that id is the id the gate computed - `patchOnly`, and the
+// a patch-id is admitted when that id is the id the gate computed, on its own or beside a head, and the
 // comparison is the admission - with no head, no tree and no base ON THE LINE required, because the
 // id is the claim. A run with no `--base` still stops (exit 2): the gate has nothing to compute the
 // id from, and that is a fact about the run rather than about the line. A line naming a head, a tree or a range is admitted by its own comparison instead: a range
@@ -1481,37 +1481,47 @@ if (selfSigned.length > 0) {
     "A signature is a second person's line. Sign with the lane you are, not with the account that posted it."
   );
 }
-// A line whose only identifying field is a patch-id names no diff: the id is a hash of the change and
-// not a pair of trees, so there is nothing for the gate to reconstruct and nothing to compare. It
-// stops rather than refuses, for the same reason a head without a base does - the line is not wrong,
-// it is uncheckable, and the reader needs to know what to write instead.
-const patchOnly = verdicts.filter((review) => {
+// A patch-id on a line is compared whenever the line carries one. It used to be compared only on a
+// line that named nothing else, so a line carrying a correct head and a wrong id was admitted on the
+// head alone: the signature pointed at a number nobody had checked (row 01MB3G9NNTZ). The head is a
+// second thing to verify now, not an alternative to verifying the id.
+//
+// A line whose only identifying field is a patch-id still names no diff, and is admitted on the id
+// alone - that shape is why the id is a field at all. It needs no base to be reconstructed from: the
+// gate computes the id for the diff being merged and compares the two.
+const idLines = verdicts.filter((review) => Boolean(fieldOf(review, "patch-id")));
+// A line that carries an id and nothing else has no other coordinate to be read on, so an id this run
+// cannot compute leaves it uncheckable and it stops. A line that also names a head, a tree or a range
+// is still read on those, and the comparison below simply cannot add to it.
+const idOnlyLines = idLines.filter((review) => {
   const fields = review.fields ?? [];
-  const identifying = fields.filter((field) => IDENTIFYING.has(field.field));
-  // A line that names a range, a base or a merge-base has said which two trees it read, so the reason
-  // below - that it names no base - would be false about it. Those lines reach the checks above.
-  const namesABase = fields.some(
-    (field) => field.field === "range" || field.field === "base" || field.field === "merge-base",
+  // A range, a base or a merge-base is a coordinate too, even though none of them is identifying on
+  // its own: it says which two trees the line read, so the line is read on that and never reaches
+  // the "names nothing this gate can check" answer.
+  const namesACoordinate = fields.some(
+    (field) =>
+      field.field !== "patch-id" &&
+      (IDENTIFYING.has(field.field) ||
+        field.field === "range" ||
+        field.field === "base" ||
+        field.field === "merge-base"),
   );
-  return !namesABase && identifying.length > 0 && identifying.every((field) => field.field === "patch-id");
+  return !namesACoordinate;
 });
-if (patchOnly.length > 0) {
-  // THE LINE THAT SURVIVES A TEST-ONLY COMMIT ON TOP. A reviewer who names the patch-id of the diff
-  // they read and nothing else has named the one thing that does not move when the head moves for a
-  // reason the diff does not: #2998 was a one-file test fix on top of a signed cut, which changed the
-  // head, changed the tree, and left the change the reviewers read exactly as it was - and the range
-  // form failed there too, because the range's own diff had changed with the head. The id is the
-  // claim, so the gate compares the id it computes to the id the line names, whole, and that
-  // comparison is the admission: no head, no tree and no base are required.
+if (idLines.length > 0) {
   const computed = cutPatchId();
-  if (!computed) {
+  if (!computed && idOnlyLines.length > 0) {
     stop(
-      "a verdict line carries a patch-id and no base, so the signed diff cannot be reconstructed",
-      patchOnly.map((review) => `Verdict: ${review.reviewer}: ${review.fields.map((field) => `${field.field} ${field.sha}`).join(", ")}`).join("\n") +
-        "\nA line naming only a patch-id is admitted by comparing that id to the one this gate computes for the diff being merged, and this run has nothing to compute it from: pass `--base`, the base the pull request was based on."
+      "a verdict line carries a patch-id and nothing else, and this run has nothing to compute it from",
+      idOnlyLines.map((review) => `Verdict: ${review.reviewer}: ${review.fields.map((field) => `${field.field} ${field.sha}`).join(", ")}`).join("\n") +
+        "\nA patch-id is checked by comparing it to the id this gate computes for the diff being merged, and this run has nothing to compute it from: pass `--base`, the base the pull request was based on."
     );
   }
-  const wrong = patchOnly.filter((review) => (fieldOf(review, "patch-id") ?? {}).sha !== computed);
+  // Nothing to compare against when the diff is empty: there is no id for the change, and the line is
+  // answered on whatever else it names.
+  const wrong = computed
+    ? idLines.filter((review) => (fieldOf(review, "patch-id") ?? {}).sha !== computed)
+    : [];
   if (wrong.length > 0) {
     fail(
       "a verdict line names a patch-id that is not the diff being merged",
@@ -1523,6 +1533,7 @@ if (patchOnly.length > 0) {
         )
         .join("\n") +
         `\nThe diff being merged has patch-id ${computed}. A patch-id names the change itself, so this line is about a different change - the one it signed has moved, or it was written for another cut.` +
+        "\nA head beside the id does not stand in for it: the head says which commit the reviewer read, the id says which change, and a line can carry a correct head while the id belongs to something else." +
         "\nWithdraw it: delete the comment that carries it, or take it out of the body, so the only patch-id lines left name the diff being merged. This check runs before either signature check is reported - before the identity arm and before the count - so a pull is told about a stale line whatever its signature count is, rather than learning it one run after it adds the signature that hid it."
     );
   }
@@ -1736,7 +1747,7 @@ fail(
   verdicts.map((v) => `Verdict: ${v.reviewer}: ${v.fields.map((f) => `${f.field} ${f.sha}`).join(", ")}`).join("\n") +
     `\nHead: ${head}${headTree ? ` (tree ${headTree})` : " (its tree was not given, so a verdict naming a tree could not match)"}` +
     `\nNone of those shas is the head, the head's tree, or one of the ${commits.length} commit(s) this pull request would merge.` +
-    "\nA patch-id on the line is compared, not recorded: a line whose id is the one this gate computes is admitted on it. The form that survives a replay names the head and the base together: `head <sha>, base <sha>` is accepted when the diff it names is the diff being merged - the same file set, the same changed lines of each file in order with the same code beside them, and the same file blobs when both sides were cut from the same base. A re-parent that leaves all three alone keeps the line. A move that changes what the changed lines sit beside, or that changes a file's blob, voids it - the line then names a diff this pull no longer carries - and a voided line is refused by name rather than dropped from the count." +
+    "\nA patch-id on the line is compared whenever the line carries one, not recorded: a line whose id is the one this gate computes is admitted on it, and a line carrying a head as well is not admitted on the head alone. The form that survives a replay names the head and the base together: `head <sha>, base <sha>` is accepted when the diff it names is the diff being merged - the same file set, the same changed lines of each file in order with the same code beside them, and the same file blobs when both sides were cut from the same base. A re-parent that leaves all three alone keeps the line. A move that changes what the changed lines sit beside, or that changes a file's blob, voids it - the line then names a diff this pull no longer carries - and a voided line is refused by name rather than dropped from the count." +
     (base ? "" : " Pass --base so a range can be compared.") +
       movedHeadSentence() +
       // A refusal that is about one line must not leave another line unreadable in silence: a body
