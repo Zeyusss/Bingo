@@ -1727,3 +1727,46 @@ describe("a verdict line naming a different change", () => {
     expect(result.stderr).toContain(otherHead);
   });
 });
+
+// The shape the gate is actually fed. The workflow read comments with
+// `gh pr view --json comments --jq '[.comments[] | {author, authorAssociation, body}]'`, which carries
+// no id, and the newest-per-reviewer rule ordered by id - so under the real payload every line stayed
+// current and the gate kept the first line it met. #3304's re-signed pull was refused on the
+// reviewer's superseded pid because of it. Every case above feeds the REST shape, which carries ids;
+// that is what let this through.
+describe("a payload with no comment ids", () => {
+  const stalePid = "1".repeat(40);
+  const projection = (first: string, second: string) =>
+    JSON.stringify([
+      { author: { login: "the lane" }, authorAssociation: "MEMBER", body: first },
+      { author: { login: "the lane" }, authorAssociation: "MEMBER", body: second },
+    ]);
+
+  it("takes the last line in the array as the newest, so a superseded pid does not refuse the re-signed pull", () => {
+    const built = repo();
+    const file = path.join(built.dir, "comments-projection.json");
+    fs.writeFileSync(
+      file,
+      projection(`Reviewed-by: the lane, patch-id ${stalePid}\n`, `Reviewed-by: the lane, patch-id ${built.patchId}\n`),
+    );
+
+    const result = runGate(built.dir, "nothing in the body\n", ["--require-signatures", "1", "--comments-file", file]);
+
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain("a verdict line names a patch-id that is not the diff being merged");
+  });
+
+  it("still refuses a stale pid on the last line, so the fallback is an order and not an exemption", () => {
+    const built = repo();
+    const file = path.join(built.dir, "comments-projection-stale.json");
+    fs.writeFileSync(
+      file,
+      projection(`Reviewed-by: the lane, patch-id ${built.patchId}\n`, `Reviewed-by: the lane, patch-id ${stalePid}\n`),
+    );
+
+    const result = runGate(built.dir, "nothing in the body\n", ["--require-signatures", "1", "--comments-file", file]);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("a verdict line names a patch-id that is not the diff being merged");
+  });
+});

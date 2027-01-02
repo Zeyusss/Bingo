@@ -98,7 +98,13 @@ const acceptedComments = (raw) => {
       continue;
     }
     const who = (comment && comment.author && comment.author.login) || "a comment";
-    accepted.push({ who, body: String((comment && comment.body) || ""), id: (comment && comment.id) ?? null });
+    const id = (comment && comment.id) ?? null;
+    // A key every accepted comment has, so a caller can order a payload that carries no id. The
+    // workflow's `gh pr view --json comments --jq` projection used to carry `{author,
+    // authorAssociation, body}` and nothing else, and a rule that ordered by id silently kept every
+    // line as current under it - #3302's own defect, one layer down, refusing #3304's re-signed pull
+    // on the reviewer's superseded pid. The id is still the strong key; the position is the fallback.
+    accepted.push({ who, body: String((comment && comment.body) || ""), id, key: id === null ? `index:${accepted.length}` : String(id) });
   }
   return { accepted, skipped };
 };
@@ -123,20 +129,38 @@ const reviewComments = (accepted) => accepted.filter((comment) => opensVerdictBl
  * Newest is by comment id and by nothing in the text. The id is the one order GitHub gives that a
  * reviewer cannot change by editing, and text order would let a quoted line - a line reading back a
  * superseded signature, which is how a reviewer explains the correction - look newer than the line
- * that superseded it. A comment with no id cannot be ordered, so it is not in this set and keeps its
- * check: the safe direction, because the other one silently exempts a line from the rule.
+ * that superseded it.
+ *
+ * Where an author's comments carry no id, the order falls back to the position in the array, because
+ * that is what such a payload carries: `gh pr view --json comments` returns comments oldest first,
+ * and the REST endpoint the gate is tested against does the same. That fallback is not decoration -
+ * the workflow's own jq projection dropped the id for as long as the rule existed, so the gate was
+ * fed a payload with no order at all and kept the first line it met rather than the newest. #3304's
+ * re-signed pull was refused on a superseded pid because of it. The projection now carries the id as
+ * well, and the fallback covers every caller that still does not.
  *
  * The set is per author, so a stale line from one lane is still a finding when a different lane has
- * posted a newer one.
+ * posted a newer one. It holds keys, not ids, so a caller can ask the same question of a payload that
+ * has no ids; `acceptedComments` gives every comment a key.
  */
 const newestPerAuthor = (comments) => {
-  const newest = new Map();
+  const byAuthor = new Map();
   for (const comment of comments) {
-    if (comment.id === null || comment.id === undefined) continue;
-    const at = newest.get(comment.who);
-    if (at === undefined || Number(comment.id) > at) newest.set(comment.who, Number(comment.id));
+    const list = byAuthor.get(comment.who) ?? [];
+    list.push(comment);
+    byAuthor.set(comment.who, list);
   }
-  return new Set(newest.values());
+  const newest = [];
+  for (const list of byAuthor.values()) {
+    const everyId = list.every((comment) => comment.id !== null && comment.id !== undefined);
+    if (everyId) {
+      newest.push(list.reduce((best, comment) => (Number(comment.id) > Number(best.id) ? comment : best)).key);
+    } else {
+      // Array order: the last comment the payload carries for this author is the newest one it has.
+      newest.push(list[list.length - 1].key);
+    }
+  }
+  return new Set(newest);
 };
 
 module.exports = {

@@ -631,6 +631,26 @@ describe("the wiring, driven the way the command line drives it", () => {
     expect(String(result.stderr)).not.toContain("VERDICT_HEAD_UNRESOLVED");
   });
 
+  it("orders a payload that carries no comment ids by position, which is the shape the workflow feeds", () => {
+    // `gh pr view --json comments --jq '[.comments[] | {author, authorAssociation, body}]'` carries no
+    // id, so the id-ordered rule had nothing to order by and kept the first line it met: #3304's
+    // re-signed pull was refused on the reviewer's superseded pid for exactly this. Same two lines as
+    // the case above, with the ids dropped, older first - the corrected line is the last one.
+    const built = repo();
+    const dead = "0".repeat(40);
+    fs.writeFileSync(path.join(built.dir, "body.txt"), `Provenance: head ${built.head}, tree ${built.tree}, patch-id ${built.patchId}, 1 file changed.\n`);
+    fs.writeFileSync(
+      path.join(built.dir, "no-ids.json"),
+      JSON.stringify([
+        { author: { login: "the lane" }, authorAssociation: "MEMBER", body: `Reviewed-by: the lane, head ${dead}\n` },
+        { author: { login: "the lane" }, authorAssociation: "MEMBER", body: `Reviewed-by: the lane, patch-id ${built.patchId}\n` },
+      ]),
+    );
+    const result = runScript(built.dir, "body.txt", "no-ids.json");
+    expect(result.status).toBe(0);
+    expect(String(result.stderr)).not.toContain("VERDICT_HEAD_UNRESOLVED");
+  });
+
   it("takes the newest by id even when the array lists it first, so arrival order cannot decide it", () => {
     // The property the whole change rests on, and the one nothing held: every other fixture lists the
     // older comment first, so "the last one in the array wins" passed all of them. The order the API

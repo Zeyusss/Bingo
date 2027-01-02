@@ -885,11 +885,11 @@ if (commentsFile) {
     readReviewLines(
       comment.body,
       comment.id === null || comment.id === undefined ? `a comment by ${comment.who}` : `comment ${comment.id} by ${comment.who}`,
-      { id: comment.id, who: comment.who }
+      { id: comment.id, key: comment.key, who: comment.who }
     );
     // Only a comment that carried a verdict line takes part in the ordering. A later prose comment
     // from the same reviewer must not make their last signature look superseded.
-    if (verdicts.length > before) commentOrigins.push({ id: comment.id, who: comment.who });
+    if (verdicts.length > before) commentOrigins.push({ id: comment.id, key: comment.key, who: comment.who });
   }
 }
 
@@ -899,11 +899,7 @@ if (commentsFile) {
 // says why), and the newest line still fails on either: a dead head or a stale pid on the line a
 // reviewer is standing behind is exactly what those rules exist to catch.
 const currentCommentIds = newestPerAuthor(commentOrigins);
-const isCurrentLine = (review) =>
-  !review.origin ||
-  review.origin.id === null ||
-  review.origin.id === undefined ||
-  currentCommentIds.has(Number(review.origin.id));
+const isCurrentLine = (review) => !review.origin || currentCommentIds.has(review.origin.key);
 
 if (rangeOnly.length > 0) {
   fail(

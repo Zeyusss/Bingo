@@ -162,7 +162,7 @@ const reviewing = reviewComments(comments.accepted);
 // line - and the superseded one then named a commit that is gone, which refused the pull the gate
 // itself read OK (#3298 at 02e94a28). The order is comment id, and `newestPerAuthor` says why.
 const newest = newestPerAuthor(reviewing);
-const isCurrent = (comment) => comment.id === null || comment.id === undefined || newest.has(Number(comment.id));
+const isCurrent = (comment) => newest.has(comment.key);
 const commentProblems = reviewing.flatMap((comment) =>
   checkBodyShas(comment.body, known, { resolves, pull, signedValues, resolveHeads: isCurrent(comment) }).problems.map((problem) => ({
     ...problem,
