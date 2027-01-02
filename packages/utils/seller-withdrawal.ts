@@ -422,6 +422,71 @@ export const WITHDRAWAL_WAIT: Record<
   failed: "closed",
 };
 
+/**
+ * The statement line a request makes while it is still holding the seller's money.
+ *
+ * The wallet's balance subtracts the live requests (`withdrawalWaitSplitOf`), and the statement under
+ * it is built from `ledger_entries` - which a request does not write. So a seller who asked for their
+ * money watched the available figure fall with nothing in the list accounting for it: the money was
+ * in the arithmetic and invisible on the page. This is the line that closes that gap, and it is a
+ * statement line rather than a ledger row on purpose:
+ *
+ * - the ledger is the record of money that moved, and at request time none has. Writing a row would
+ *   put a debit on the books for a payout that may still be declined, and every reader that sums the
+ *   ledger - the balance itself included - would then subtract the same money twice.
+ * - a `paid` request already has its own row, written when the decision pays it (`withdrawal_paid`).
+ *   A live request gets this line and nothing else, so the two never stand together for one payout.
+ *
+ * The line says the money is spoken for, not sent, which is the page's own rule for a hold: it is a
+ * debit against what the seller can ask for, and the memo says which wait it is in.
+ */
+export const WITHDRAWAL_REQUEST_STATEMENT_TYPE = "withdrawal_requested";
+
+export type WithdrawalStatementLine = {
+  at: Date | string | null;
+  type: string;
+  direction: "debit";
+  amountMinor: number;
+  availableAt: null;
+  memo: string;
+  orderId: null;
+  /** The request this line stands for, so a screen can link to it rather than guess. */
+  requestId: string | null;
+};
+
+const REQUEST_STATEMENT_MEMO: Record<"awaiting_decision" | "awaiting_payment", string> = {
+  awaiting_decision: "Requested - waiting for us to approve it",
+  awaiting_payment: "Approved - waiting to be paid",
+};
+
+/**
+ * One line per request that is still holding the seller's money, and none for a closed one.
+ *
+ * Only the two live waits make a line: a declined, cancelled, failed or paid request is not holding
+ * anything, and a paid one is on the statement as its own `withdrawal_paid` row. The amount is the
+ * same `rowAmountMinor` the balance subtracts, so the lines and the subtraction cannot disagree.
+ */
+export const withdrawalRequestStatementLines = (
+  rows: ReadonlyArray<{ id?: unknown; status?: unknown; amountMinor?: unknown; requestedAt?: unknown }>,
+): WithdrawalStatementLine[] => {
+  const lines: WithdrawalStatementLine[] = [];
+  for (const row of rows ?? []) {
+    const wait = WITHDRAWAL_WAIT[String(row?.status ?? "") as WithdrawalStatus];
+    if (wait !== "awaiting_decision" && wait !== "awaiting_payment") continue;
+    lines.push({
+      at: (row?.requestedAt as Date | string | null | undefined) ?? null,
+      type: WITHDRAWAL_REQUEST_STATEMENT_TYPE,
+      direction: "debit",
+      amountMinor: Math.max(0, rowAmountMinor(row?.amountMinor, "withdrawalRequestStatementLines")),
+      availableAt: null,
+      memo: REQUEST_STATEMENT_MEMO[wait],
+      orderId: null,
+      requestId: row?.id === undefined || row?.id === null ? null : String(row.id),
+    });
+  }
+  return lines;
+};
+
 export type WithdrawalWaitSplit = {
   /** Requests nobody has decided yet: waiting on us to decide. */
   awaitingDecisionMinor: number;

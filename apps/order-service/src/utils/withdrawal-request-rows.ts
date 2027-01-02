@@ -26,18 +26,25 @@ export const pendingRequestRowsFor = async (
   client: any,
   shopId: string,
   statuses: readonly string[],
-): Promise<Array<{ id: string; status: string; amountMinor: unknown }>> =>
+): Promise<Array<{ id: string; status: string; amountMinor: unknown; requestedAt: unknown }>> =>
   rowsFromRaw(
     await client.withdrawal_requests.aggregateRaw({
       pipeline: [
         { $match: { shopId: orderIdEitherType(shopId), status: { $in: [...statuses] } } },
-        { $project: { status: 1, amountMinor: 1 } },
+        // `requestedAt` is projected because the wallet's statement line carries it: the line is
+        // merged with the ledger's rows by date, so a row that arrives without one sorts below every
+        // dated row and a page of fifty drops it. The amount and the status alone are enough for the
+        // subtraction; the date is what makes the line visible.
+        { $project: { status: 1, amountMinor: 1, requestedAt: 1 } },
       ],
     }),
     `pending withdrawals for shop ${shopId}`,
   ).map((row) => ({
     id: String(row._id ?? ""),
     status: String(row.status ?? ""),
+    // The stored value, read by the statement line as the date it shows: the request's own time,
+    // not the read's.
+    requestedAt: row.requestedAt as unknown,
     // The stored value, not a number: `rowAmountMinor` refuses a row whose amount was not read,
     // and a helper that answered 0 for it would let a payout commit against money nobody counted.
     amountMinor: row.amountMinor as unknown,

@@ -91,6 +91,16 @@ describe("the wallet's available figure", () => {
     // The read is raw now, so the assertion is on the pipeline's own match: the shop in both id
     // forms, and the statuses the caps count.
     const match = (db.withdrawal_requests.aggregateRaw as jest.Mock).mock.calls[0][0].pipeline[0].$match;
+    // And the projection asks for the date the statement line shows, asserted on the pipeline rather
+    // than proved through the rows. The double above answers the `findMany` fixture whatever pipeline
+    // it is handed, so a case that only reads the answer cannot tell whether the query asked for the
+    // field - which is how the missing `requestedAt` walked back in through a green suite once
+    // already: dropping it from the `$project` left every case in this file green, and only the
+    // `.map` was pinned. A double that answers the fixture cannot prove the query asked for the field;
+    // only the pipeline can. The same weakness is row todo-01MB7A5KYYB7MH1PHQF9K7YF23, where seven of
+    // ten either-type match sites are pinned only by integration cases for the same reason.
+    const pipeline = (db.withdrawal_requests.aggregateRaw as jest.Mock).mock.calls[0][0].pipeline;
+    expect(pipeline[1].$project).toMatchObject({ requestedAt: 1, amountMinor: 1, status: 1 });
     expect(match).toEqual({
       shopId: { $in: [{ $oid: "shop_1" }, "shop_1"] },
       status: { $in: ["pending", "approved"] },
@@ -149,6 +159,45 @@ beforeEach(() => {
       _id: { $oid: `wd-${index}` },
       status: row.status ?? "pending",
       ...("amountMinor" in row ? { amountMinor: row.amountMinor } : {}),
+      ...("requestedAt" in row ? { requestedAt: row.requestedAt } : {}),
     }));
+  });
+});
+
+// The line the seller reads, on the page the seller reads it on.
+//
+// The first version of this cut proved the helper and not the route: its fixture wrote a
+// `requestedAt` into the row by hand, while the route's own read projected the status and the amount
+// only. Every request line therefore arrived with a null date, the statement sorts newest first and
+// keeps fifty, and a null sorts below every dated row - so for a shop with fifty movements the
+// "Withdrawal requested" line was not on the page at all, and the balance still fell with nothing
+// accounting for it. The case below builds the row the way the route builds it, through the read the
+// route makes, and asks only whether the line is on the page.
+describe("the request's line on the wallet's statement", () => {
+  it("is on the page, dated, among fifty dated ledger rows", async () => {
+    const requestedAt = new Date("2027-01-02T08:00:00.000Z");
+    // Fifty dated rows, so the page is full and the merge has to sort the line rather than keep it
+    // because there was room. Every one of them is older than the request.
+    const ledgerPage = Array.from({ length: 50 }, (_, index) => ({
+      direction: "credit",
+      entryType: "sale_earning",
+      amountMinor: 1_000,
+      createdAt: new Date(Date.parse("2026-12-30T00:00:00.000Z") - index * 60_000),
+      availableAt: new Date("2026-12-01T00:00:00.000Z"),
+    }));
+    (readShopLedger as jest.Mock).mockResolvedValue(ledgerPage);
+    db.withdrawal_requests.findMany.mockResolvedValue([{ amountMinor: 100_000, requestedAt }]);
+
+    const res = response();
+    await getSellerWallet({ seller: { id: "seller_1" } }, res, jest.fn());
+
+    const lines = res.body.statement.filter((row: any) => row.type === "withdrawal_requested");
+    expect(lines).toHaveLength(1);
+    expect(lines[0].at).toEqual(requestedAt);
+    expect(lines[0].amountMinor).toBe(100_000);
+    // Newest first, and the page is fifty: the line takes a place and the oldest ledger row is what
+    // falls off the end.
+    expect(res.body.statement).toHaveLength(50);
+    expect(res.body.statement[0].type).toBe("withdrawal_requested");
   });
 });

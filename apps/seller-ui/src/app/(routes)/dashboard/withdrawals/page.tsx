@@ -265,6 +265,11 @@ export const statementLabelOf = (type?: string | null): string => {
       return "Commission corrected";
     case "withdrawal_paid":
       return "Paid out to you";
+    case "withdrawal_requested":
+      // The line a request makes before it is paid. Not "Paid out": at this point no money has left,
+      // and the row's memo says which wait it is in. The balance below has already taken it off, which
+      // is the whole reason the line exists.
+      return "Withdrawal requested";
     default: {
       const raw = String(type ?? "").trim();
       return raw ? raw.replace(/_/g, " ") : "Movement";

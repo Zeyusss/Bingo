@@ -2,7 +2,11 @@ import { Response } from "express";
 import prisma from "@packages/libs/prisma";
 import { sendApiError } from "@packages/error-handler/send-api-error";
 import { earningKeyOf, walletBalanceOf } from "@packages/utils/seller-ledger";
-import { COUNTED_TOWARD_CAPS, withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
+import {
+  COUNTED_TOWARD_CAPS,
+  withdrawalRequestStatementLines,
+  withdrawalWaitSplitOf,
+} from "@packages/utils/seller-withdrawal";
 import { currentWithdrawalsOpen } from "../../utils/withdrawals-open";
 import { releaseTermsForShop } from "@packages/libs/seller-trust";
 import { pendingRequestRowsFor } from "../../utils/withdrawal-request-rows";
@@ -223,15 +227,30 @@ export const getSellerWallet = async (req: any, res: Response, next: any) => {
             ? ` ${ledgerRead.gap.count} row(s) of your ledger could not be read and are left out of every figure here, so the amounts below are incomplete until those rows are repaired.`
             : ""),
       },
-      statement: rows.slice(0, 50).map((row) => ({
-        at: row.createdAt,
-        type: row.entryType,
-        direction: row.direction,
-        amountMinor: row.amountMinor,
-        availableAt: row.availableAt,
-        memo: row.memo,
-        orderId: row.orderId,
-      })),
+      // The ledger's page plus the requests that are holding money without having written a ledger
+      // row: a withdrawal asked for but not yet paid is in the balance's subtraction and was in no
+      // line, so a seller watched the available figure fall with nothing accounting for it. The two
+      // are merged by date rather than one appended to the other, because a request made this
+      // morning belongs above an earning from last week, and the page stays one page of 50.
+      //
+      // Nothing here touches the arithmetic: the balance subtracts these requests once
+      // (`pendingRequestMinor` above), and these lines are the statement of that same subtraction -
+      // they are not added to any figure. A request that is paid leaves this list and appears as its
+      // own `withdrawal_paid` row, so one payout is never two lines.
+      statement: [
+        ...withdrawalRequestStatementLines(pendingRequests as any[]),
+        ...rows.map((row: any) => ({
+          at: row.createdAt,
+          type: row.entryType,
+          direction: row.direction,
+          amountMinor: row.amountMinor,
+          availableAt: row.availableAt,
+          memo: row.memo,
+          orderId: row.orderId,
+        })),
+      ]
+        .sort((a: any, b: any) => (Date.parse(String(b.at ?? "")) || 0) - (Date.parse(String(a.at ?? "")) || 0))
+        .slice(0, 50),
     });
   } catch (error) {
     return next(error);
