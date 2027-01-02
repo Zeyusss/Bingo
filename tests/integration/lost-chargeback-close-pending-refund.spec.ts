@@ -274,7 +274,16 @@ it("records the loss, abandons the queued refund, and takes the earning out of t
   expect(res.code).toBe(200);
 
   const order = await prisma.orders.findUnique({ where: { id: orderId } });
-  expect(order.chargebackLostMinor).toBe(50000);
+  // 45000, the earning the wallet gave up - not the 500.00 the bank took. The row records the
+  // wallet's loss, and the bank's figure travels beside it: `chargebackLossMinor` in the response
+  // and in the audit row. This assertion used to say 50000, which was the shape the close wrote
+  // before it started reading the figure back from the ledger; the number moved because the row
+  // stopped recording a loss the wallet never gave up, not because anything else changed.
+  expect(order.chargebackLostMinor).toBe(45000);
+  // The two figures the same close reports, which is the split the sentence and the audit row are
+  // built from: the bank's 500.00, and the 450.00 the order and the wallet hold.
+  expect(res.body.chargebackLossMinor).toBe(50000);
+  expect(res.body.order.chargebackLostMinor).toBe(45000);
   expect(order.chargebackLostAt).toBeInstanceOf(Date);
   expect(order.needsReconciliationAt).toBeNull();
   // The refund that was queued is gone from the order, and says why: nothing is going
