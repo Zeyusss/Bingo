@@ -86,6 +86,44 @@ it("prints the absence of photos, so a note with no evidence is not read as one 
   expect(screen.queryByText(/\d+ photo\(s\)/)).toBeNull();
 });
 
+it("draws the buyer's request photos as links an admin can open, not as a count", async () => {
+  // The same photos the line counts, openable. A count tells the decider how much evidence exists
+  // and nothing about it, and this screen is where the decision is made.
+  const links = ["https://signed.example/case_photos/r1.webp?expires=600", "https://signed.example/case_photos/r2.webp?expires=600"];
+  getMock.mockResolvedValue({
+    data: {
+      case: decidedCase,
+      events: [],
+      photos: [],
+      refundSettledMinor: null,
+      refundSettledBaseMinor: null,
+      reopen: { available: false, refusal: null },
+      reopenRequest: {
+        request: {
+          status: "requested",
+          note: "The crack got worse. See the photo.",
+          requestedAt: "2026-12-21T10:00:00.000Z",
+          photoCount: 2,
+          photos: links,
+          windowEndsAt: "2026-12-27T10:00:00.000Z",
+          refusalReason: null,
+        },
+        window: { startsAt: "2026-12-20T10:00:00.000Z", endsAt: "2026-12-27T10:00:00.000Z" },
+        canRequest: false,
+        refusalSentence: null,
+      },
+    },
+  });
+  mount();
+
+  await waitFor(() => expect(screen.getByText(/2 photo\(s\)/)).toBeTruthy());
+  for (const [index, link] of links.entries()) {
+    const anchor = screen.getByAltText(new RegExp(`Photo ${index + 1} of 2, attached to the buyer's request`)).closest("a");
+    expect(anchor?.getAttribute("href")).toBe(link);
+    expect(anchor?.getAttribute("target")).toBe("_blank");
+  }
+});
+
 it("prints the count when there are photos, which is the line it already had", async () => {
   serve(3);
   mount();

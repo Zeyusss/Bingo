@@ -136,6 +136,19 @@ describe("what the case read carries", () => {
     // a missing control rather than as a used-up allowance.
     expect(refused.request?.answer).toMatch(/one request this case allows/i);
 
+    // The photos the admin decides on, as links minted by the read. The view takes them rather than
+    // making them - it holds a row, not a storage client - and passes them through in the order the
+    // caller signed them.
+    const withLinks = reopenRequestView({
+      request: { status: "requested", requestedAt: now, photos: [{ fileId: "f1" }, { fileId: "f2" }] },
+      decidedAt: now,
+      photoUrls: ["https://signed.example/a?expires=600", "https://signed.example/b?expires=600"],
+    });
+    expect(withLinks.request?.photos).toEqual(["https://signed.example/a?expires=600", "https://signed.example/b?expires=600"]);
+    // And no links is an empty list rather than a missing key: a screen reading it does not have to
+    // ask whether the field exists.
+    expect(reopenRequestView({ request: { status: "requested", requestedAt: now }, decidedAt: now }).request?.photos).toEqual([]);
+
     const accepted = reopenRequestView({
       request: { status: "accepted", requestedAt: now },
       decidedAt: decided,

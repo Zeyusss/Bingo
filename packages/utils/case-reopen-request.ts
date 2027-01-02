@@ -169,12 +169,23 @@ export const reopenRequestView = (input: {
   decidedAt: Date | string | null | undefined;
   deliveryDueAt?: Date | string | null;
   now?: Date;
+  /**
+   * The request's photos as links, minted by the caller for this read.
+   *
+   * The view stays free of the storage client: it is a projection of a row, and a row carries a
+   * `{ fileId, path }` handle rather than something a browser can open. The controller signs the
+   * paths the same way it signs the case's own photos and passes the links in, so the admin who
+   * decides reads the buyer's evidence instead of a count of it.
+   */
+  photoUrls?: string[];
 }): {
   request: {
     status: string;
     requestedAt: string;
     note: string;
     photoCount: number;
+    /** The same photos, openable. Empty when the caller minted no links. */
+    photos: string[];
     windowEndsAt: string | null;
     refusalReason: string | null;
     answer: string | null;
@@ -199,6 +210,9 @@ export const reopenRequestView = (input: {
           requestedAt: new Date(existing.requestedAt).toISOString(),
           note: String(existing.note ?? ""),
           photoCount: Array.isArray(existing.photos) ? existing.photos.length : 0,
+          photos: Array.isArray(input.photoUrls)
+            ? input.photoUrls.filter((url) => typeof url === "string" && url.length > 0)
+            : [],
           windowEndsAt: existing.windowEndsAt ? new Date(existing.windowEndsAt).toISOString() : null,
           refusalReason: existing.refusalReason ? String(existing.refusalReason) : null,
           answer: reopenRequestAnswerSentence(existing),

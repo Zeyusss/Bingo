@@ -2192,6 +2192,26 @@ export default function CaseRefundPanel({
                       : "The buyer asked, and the request was refused"}
                 </p>
                 <p className="mt-1 text-sm text-gray-200 whitespace-pre-line">{reopenRequest.request.note}</p>
+                {/* The evidence the buyer attached, openable. The line below counts it; a count is not
+                    evidence, and the rule this screen decides on rests on an admin having read what
+                    the buyer attached. The links are the case read's own signed URLs, minted per read
+                    and expiring in ten minutes, so this is the same treatment the case's photos get. */}
+                {Array.isArray(reopenRequest.request.photos) && reopenRequest.request.photos.length > 0 ? (
+                  <div className="mt-2 flex flex-wrap gap-3">
+                    {reopenRequest.request.photos.map((url: string, index: number) => (
+                      <a key={url} href={url} target="_blank" rel="noreferrer" className="block">
+                        <Image
+                          src={url}
+                          alt={`Photo ${index + 1} of ${reopenRequest.request.photos.length}, attached to the buyer's request`}
+                          width={96}
+                          height={96}
+                          unoptimized
+                          className="h-24 w-24 rounded-md border border-gray-700 object-cover"
+                        />
+                      </a>
+                    ))}
+                  </div>
+                ) : null}
                 <p className="mt-1 text-xs text-gray-400">
                   Asked on {new Date(reopenRequest.request.requestedAt).toLocaleDateString()}
                   {/* The absence, printed. A note that says "see the photo" with no photo attached

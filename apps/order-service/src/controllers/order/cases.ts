@@ -105,6 +105,17 @@ import {
   reopenWindowOf,
 } from "@packages/utils/case-reopen-request";
 
+/**
+ * The two events the buyer's request writes into the case's log.
+ *
+ * One list, read by both writers and by the seller's copy of the case: the request is between the
+ * buyer and the platform, and the shop's copy leaves it out. The writers name these rather than
+ * repeating the strings, so the filter and the writes cannot drift apart. It lives here, not in the
+ * shared module, because the shared module is stubbed whole by specs that drive these routes - a
+ * constant imported from it reads as undefined under those doubles and throws inside the write.
+ */
+const REOPEN_REQUEST_EVENT_KINDS = ["reopen_requested", "reopen_refused"] as const;
+
 // One sentence for one fact: the reopen's transaction lost its rows to another writer and nothing
 // was written. Two arms reach it - a transaction abort that the server refused, and the status pin
 // missing on the case row - and they read the same string because they describe the same thing. It
@@ -1592,10 +1603,17 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
           .findUnique({ where: { id: orderCase.orderId }, select: { estimatedDeliveryAt: true } })
           .catch(() => null),
       ]);
+      // The request's photos, signed for this read and this reader, like the case's own. A count
+      // tells the admin how much evidence exists and not one thing about it; the module's rule rests
+      // on the admin having read what the buyer attached, so the links travel with the answer.
+      const requestPhotoUrls = (Array.isArray((requestRow as any)?.photos) ? ((requestRow as any).photos as any[]) : [])
+        .map((photo) => signedCasePhotoUrl(photo && photo.path))
+        .filter((url): url is string => Boolean(url));
       reopenRequest = reopenRequestView({
         request: requestRow ?? null,
         decidedAt: orderCase.decidedAt,
         deliveryDueAt: orderDelivery?.estimatedDeliveryAt ?? null,
+        photoUrls: requestPhotoUrls,
       });
     }
     // The admin's panel is the screen that records a hand payout, so it is the one
@@ -1814,7 +1832,14 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     return res.status(200).json({
       case: shown,
       photos,
-      events,
+      // The seller's copy leaves the buyer's request out, and the log was where it still leaked: the
+      // request writes the buyer's note and the admin's reason into `case_events`, and this response
+      // hands `events` to every reader. The two kinds the request writes are filtered out for the
+      // shop, so the null below is true rather than a front door with an open window beside it.
+      events:
+        isSeller && !isBuyer && !isAdmin
+          ? events.filter((event) => !(REOPEN_REQUEST_EVENT_KINDS as readonly string[]).includes(String(event.kind)))
+          : events,
       handPayoutBlocked,
       // Always a number: `caseHandRefundPrice` is what decides whether a figure may be named,
       // and it needs the marker to answer - 0 for a column that holds nothing, so a refunded
@@ -2358,7 +2383,7 @@ export const requestCaseReopen = async (req: Request, res: Response, next: NextF
           at: now,
           actorType: "buyer",
           actorId: userId,
-          kind: "reopen_requested",
+          kind: REOPEN_REQUEST_EVENT_KINDS[0],
           fromStatus: orderCase.status,
           toStatus: orderCase.status,
           note: `the buyer asked for this case to be looked at again: ${note}`.slice(0, 1200),
@@ -2415,7 +2440,7 @@ export const refuseCaseReopenRequest = async (req: Request, res: Response, next:
           at: now,
           actorType: "admin",
           actorId: adminId,
-          kind: "reopen_refused",
+          kind: REOPEN_REQUEST_EVENT_KINDS[1],
           note: `the admin did not reopen this case: ${reason}`.slice(0, 1200),
         },
       });
