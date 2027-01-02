@@ -349,6 +349,21 @@ const SidebarWrapper = () => {
               <FileClock size={20} color={activeSidebar === "/dashboard/loggers" ? "#dc2626" : "#6b7280"} />
               <span className="font-medium font-Roboto">Loggers</span>
             </Link>
+
+            {/* The trail: every admin action, filterable by the admin who took it. It sits beside
+                the log stream because both answer "what happened", and neither replaces the other -
+                the stream is what the services said at the time, the trail is what a person decided. */}
+            <Link
+              href="/dashboard/activity"
+              className={`flex items-center gap-3 px-4 py-3 rounded-xl transition-all duration-200 group ${
+                activeSidebar === "/dashboard/activity"
+                  ? "bg-red-50 text-red-600 shadow-sm"
+                  : "text-gray-700 hover:bg-gray-50 hover:text-gray-900"
+              }`}
+            >
+              <ListOrdered size={20} color={activeSidebar === "/dashboard/activity" ? "#dc2626" : "#6b7280"} />
+              <span className="font-medium font-Roboto">Admin activity</span>
+            </Link>
           </nav>
         </div>
 

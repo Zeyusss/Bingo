@@ -50,6 +50,10 @@ jest.mock("@packages/libs/prisma", () => ({
     shops: { findMany: jest.fn(async (args: any) => [pick({ id: "shop1", name: "Nour Crafts" }, args.select)]) },
     sellers: { findMany: jest.fn(async (args: any) => [pick({ id: "sel1", name: "Nour" }, args.select)]) },
     seller_payout_methods: { findMany: jest.fn(async (args: any) => [pick(method, args.select)]) },
+    // The queue names the admin who decided a request and the one who paid it, in one batched read.
+    // The rows here carry no admin id, so the read is not reached; the member has to exist or the
+    // handler throws on a queue these cases are not about.
+    users: { findMany: jest.fn(async () => []) },
   },
 }));
 jest.mock("../../apps/order-service/src/utils/shop-wallet-figures", () => ({

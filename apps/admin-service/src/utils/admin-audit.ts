@@ -1,76 +1,19 @@
 import { sendLog } from "@packages/libs/logs/send-logs";
-import { reportAuditFailure, safeAuditMetadata, writeAuditLog } from "@packages/libs/audit/audit-log";
+import { reportAuditFailure, writeAuditLog } from "@packages/libs/audit/audit-log";
 
 // Every admin action that changes someone else's account or content leaves an
 // entry here. Until now nothing did: a blocked seller, a deleted user or a
 // revoked verification left no trace of who did it.
-export type AdminAuditAction =
-  | "user.block"
-  | "user.unblock"
-  | "user.delete"
-  | "user.restore"
-  | "user.update"
-  | "user.promote_seller"
-  | "seller.block"
-  | "seller.unblock"
-  | "seller.update"
-  | "seller.delete"
-  | "seller.restore"
-  | "seller.demote_user"
-  | "seller.promote_admin"
-  | "admin.role_change"
-  | "verification.approve"
-  | "verification.reject"
-  | "verification.require_resubmission"
-  // A repair of a verificationStatus this build cannot read: the row is unopenable until the
-  // value is corrected, so the record of what it was and what it became is the whole point.
-  | "verification.repair_unreadable"
-  | "review.hide"
-  | "review.delete"
-  | "chat.view"
-  | "settings.platform_fee_rate"
-  // A withdrawal minimum of zero is a decision, so the row records who made it and the figure
-  // before it - the same audit the commission rate carries, for the same reason.
-  | "settings.withdrawal_minimum"
-  // Whether sellers can ask for their money at all. It used to be an environment variable, which left
-  // no record of who closed the door; the row is the answer to "who did this and when".
-  | "settings.withdrawals_open"
-  // How long a new payout destination waits before it can be paid. It landed as a column with a
-  // default and no door, so the row is both the first record of anyone changing it and the answer
-  // to "who shortened the hold" - the question that matters when a takeover pays out early.
-  | "settings.payout_destination_hold"
-  // The four numbers the trust ladder is decided on. The waits are constants; these decide who earns
-  // the fast one, so the row records which of them moved and both sets of values.
-  | "settings.trust_ladder"
-  // One seller's own release hold. It is a wait rather than a switch, and it still needs a name on it:
-  // it changes when that shop's money can leave.
-  | "seller.release_delay"
-  // One payout destination's hold, cleared by a person. A date write on one row, audited with the
-  // date it replaced - the only way a legitimate seller who changed their wallet gets unblocked
-  // before the hold runs out, and the row is what keeps it attributable.
-  | "seller.payout_destination_release"
-  // Delivery pricing. Each of these changes what a buyer is charged or what they are promised, and
-  // the price one is the door a refused checkout points at - so the row is how a person can see who
-  // set the figure that was in force when an order was refused or placed.
-  | "settings.shipping_zone_price"
-  | "settings.shipping_zones_seeded"
-  // The zone list itself: a zone added, renamed or re-covered, deleted, or moved in the order that
-  // decides which one prices an address. Each changes what a buyer is charged for delivery, so each
-  // carries the before and after rather than only the new row.
-  | "settings.shipping_zone_created"
-  | "settings.shipping_zone_updated"
-  | "settings.shipping_zone_deleted"
-  | "settings.shipping_zone_moved"
-  // An admin's own delivery time for one directed pair, and its removal. Both change a promise the
-  // buyer is given, which is why the row carries the days before and after.
-  | "settings.shipping_pair_override"
-  | "settings.shipping_pair_override_removed";
-
-export type AdminAuditTarget = {
-  type: "user" | "seller" | "admin" | "verification" | "review" | "chat" | "settings" | "shipping_zone" | "shipping_pair";
-  id: string;
-  label?: string | null;
-};
+// The vocabulary and the entry shape are shared: the order service takes the money decisions
+// (approve, refuse, pay a withdrawal) and cannot import this service's wrapper, so the list and the
+// row live in `@packages/libs/audit/admin-action` and both services write into one collection. This
+// module keeps the admin service's own request shape and its log-stream copy.
+export type { AdminAuditAction, AdminAuditTarget } from "@packages/libs/audit/admin-action";
+import {
+  adminAuditEntry as sharedAdminAuditEntry,
+  type AdminAuditAction,
+  type AdminAuditTarget,
+} from "@packages/libs/audit/admin-action";
 
 /**
  * The durable row an admin action leaves, as the value `writeAuditLog` takes.
@@ -90,15 +33,15 @@ export const adminAuditEntry = (
   action: AdminAuditAction,
   target: AdminAuditTarget,
   metadata: Record<string, any> = {},
-) => ({
-  actorType: "admin" as const,
-  actorId: req?.user?.id ?? null,
-  action,
-  targetType: target.type,
-  targetId: target.id,
-  metadata: safeAuditMetadata(metadata),
-  requestId: req?.requestId,
-});
+) =>
+  // This service's admin arrives on `req.user`; the shared builder takes the id and the request id
+  // it needs and nothing about which service is calling.
+  sharedAdminAuditEntry(
+    { id: req?.user?.id ?? null, requestId: req?.requestId },
+    action,
+    target,
+    metadata,
+  );
 
 /**
  * The log stream's copy of an admin action, best effort by construction.

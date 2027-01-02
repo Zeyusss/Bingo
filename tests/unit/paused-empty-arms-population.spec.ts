@@ -57,12 +57,12 @@ describe("the paused-empty-arms guard's population", () => {
     // files away from the react-query set would be the same defect with a better sentence.
     const report = runGuard();
 
-    // 76 since the shipping zones card: `ShippingZonesCard` reads the zone audit with useQuery and
-    // has its own arms for a read that answered nothing and a read that has not finished - the same
-    // shape `PayoutDestinationHoldCard` brought at 75 and `WithdrawalsOpenCard` at 74. The number
-    // moves with the file that joined the population, which is what this control exists to make
-    // visible.
-    expect(report.reactQueryFiles).toBe(76);
+    // 77 since the admin activity page: it reads the audit trail with useQuery and its empty arm asks
+    // the predicate, so it joined the population rather than being exempt from it - the same shape
+    // `ShippingZonesCard` brought at 76, `PayoutDestinationHoldCard` at 75 and `WithdrawalsOpenCard`
+    // at 74. The number moves with the file that joined the population, which is what this control
+    // exists to make visible.
+    expect(report.reactQueryFiles).toBe(77);
     expect(report.findings).toBe(0);
     expect(report.outsidePopulation).toBeGreaterThan(0);
   });

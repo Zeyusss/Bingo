@@ -28,6 +28,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import AdminWithdrawalsPage, {
   settledLine,
+  decisionLine,
 } from "../../apps/admin-ui/src/app/dashboard/withdrawals/page";
 
 const http = axiosInstance as any;
@@ -178,4 +179,58 @@ it("says the line for a paid row in one shape, and nothing for the others", () =
     /^settled 445\.00 EGP on \d{1,2} \w{3}, \d{2}:\d{2} \u00b7 ref TRX-8891$/,
   );
   expect(settledLine(waitingRow as any)).toBeNull();
+});
+
+// Who decided it, on the row that decided it.
+//
+// The queue read `decidedBy` and `decidedAt` and printed neither, so "Approved" was a state with
+// nobody behind it on the screen that sends money. These cases pin the sentence and the two shapes
+// it has to survive: an admin account that is gone, and a row nobody has decided yet.
+describe("the decision line", () => {
+  const base = {
+    id: "w1",
+    shopId: "shop_a",
+    sellerId: "sell_1",
+    amountMinor: 45000,
+    status: "approved",
+    decidedAt: "2027-01-02T08:30:00.000Z",
+    decidedBy: "admin_a",
+    decidedByName: "Nour",
+  };
+
+  it("names the admin and the day on an approved row", () => {
+    const line = decisionLine(base as any)!;
+    expect(line).toContain("approved");
+    expect(line).toContain("Nour");
+    expect(line).toMatch(/on \d{1,2} [A-Z][a-z]{2}, \d{2}:\d{2}/);
+  });
+
+  it("says declined on a refused row, in the same words the queue uses", () => {
+    const line = decisionLine({ ...base, status: "declined" } as any)!;
+    expect(line).toContain("declined");
+    expect(line).toContain("Nour");
+  });
+
+  it("says who approved it on a row whose rail sent the money back, and never declined", () => {
+    // A `failed` row is one that was approved and whose transfer came back. The block above the line
+    // already says the money returned, so this line carries the approval - and a line that said
+    // "declined" here would name the approving admin as the one who refused it. No case covered
+    // `failed` at all, which is how the arm lived.
+    const line = decisionLine({ ...base, status: "failed" } as any)!;
+    expect(line).toContain("approved");
+    expect(line).not.toContain("declined");
+    expect(line).toContain("Nour");
+    expect(line).toMatch(/on \d{1,2} [A-Z][a-z]{2}, \d{2}:\d{2}/);
+  });
+
+  it("keeps the day and says the account is gone rather than printing the id", () => {
+    const line = decisionLine({ ...base, decidedByName: null } as any)!;
+    expect(line).toContain("no longer exists");
+    expect(line).not.toContain("admin_a");
+    expect(line).toMatch(/on \d{1,2} [A-Z][a-z]{2}, \d{2}:\d{2}/);
+  });
+
+  it("says nothing on a row nobody has decided", () => {
+    expect(decisionLine({ ...base, status: "pending", decidedAt: null, decidedBy: null, decidedByName: null } as any)).toBeNull();
+  });
 });

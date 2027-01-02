@@ -20,6 +20,9 @@ jest.mock("@packages/libs/prisma", () => ({
   default: {
     withdrawal_requests: { findUnique: jest.fn(async () => null) },
     seller_payout_methods: { findUnique: jest.fn(async () => null) },
+    // The trail row a decision leaves. It exists here so a case can read what the route wrote; with
+    // the member missing the write failed into the logger and the assertion had nothing to read.
+    audit_logs: { create: jest.fn(async () => ({})) },
   },
 }));
 jest.mock("@packages/libs/logs/structured-logger", () => ({
@@ -43,6 +46,7 @@ jest.mock("../../apps/order-service/src/utils/withdrawal-notify", () => ({
   notifySellerOfWithdrawalDecision: jest.fn(async () => ({})),
 }));
 
+import prisma from "@packages/libs/prisma";
 import { adminDecideWithdrawal } from "../../apps/order-service/src/controllers/order/withdrawals";
 import { decideWithdrawalById } from "../../apps/order-service/src/utils/withdrawal-decide";
 import { currentWithdrawalsOpen } from "../../apps/order-service/src/utils/withdrawals-open";
@@ -75,4 +79,51 @@ it("decides a queued request while intake is closed", async () => {
   // door, which is the opposite of what the console promises.
   expect(decide).toHaveBeenCalledTimes(1);
   expect(res.status).toHaveBeenCalledWith(200);
+});
+
+// The decision names the admin who took it, in the trail every other admin action already leaves.
+//
+// The request's own row records who approved it and who paid it, and nothing recorded who refused
+// one or which admin answered for the click - so the activity page could not answer "which money
+// decisions did this admin take". These cases read the row the route wrote, because a case that only
+// asserted the response would pass with no audit at all.
+describe("the trail row a money decision leaves", () => {
+  const written = () => (prisma as any).audit_logs.create.mock.calls[0]?.[0]?.data;
+
+  it("names the admin, the request and the transition on an approval", async () => {
+    const res = respond();
+    await adminDecideWithdrawal(
+      { params: { id: "w1" }, body: { action: "approve" }, admin: { id: "a1" }, requestId: "req-1" },
+      res,
+      jest.fn(),
+    );
+
+    expect(written()).toMatchObject({
+      actorType: "admin",
+      actorId: "a1",
+      action: "withdrawal.approve",
+      targetType: "withdrawal_request",
+      targetId: "w1",
+      requestId: "req-1",
+    });
+    expect(written().metadata).toMatchObject({ statusTo: "approved", amountMinor: 1000 });
+  });
+
+  it("says refuse on a decline, pay on a payment and fail when the rail did not pay, so the four are told apart", async () => {
+    for (const [action, expected] of [
+      ["decline", "withdrawal.refuse"],
+      ["pay", "withdrawal.pay"],
+      ["fail", "withdrawal.fail"],
+    ] as const) {
+      jest.clearAllMocks();
+      const res = respond();
+      await adminDecideWithdrawal(
+        { params: { id: "w1" }, body: { action, note: "why not" }, admin: { id: "a2" } },
+        res,
+        jest.fn(),
+      );
+      expect({ action, wrote: written().action }).toEqual({ action, wrote: expected });
+      expect(written().actorId).toBe("a2");
+    }
+  });
 });

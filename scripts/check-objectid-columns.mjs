@@ -1,20 +1,22 @@
 // The columns below, checked for rows that are not an ObjectId - the ones where a typed read misses
 // a row and answers cleanly while doing it.
 //
-// Seventeen of the schema's 172 `@db.ObjectId` columns, chosen rather than derived. The failure the
+// Seventeen of the schema's 173 `@db.ObjectId` columns, chosen rather than derived. The failure the
 // set is for: a read filters on the column, so a value of the wrong type makes that read match
 // nothing and answer as if the row were absent - a refusal that reads empty instead of refusing, a
 // duplicate check that admits the duplicate, a list that comes back short.
 //
 // This is a chosen set and not a complete one. A column with that same failure may not be in the
-// table, and this file does not claim the other 155 are safe - only that these seventeen are checked.
+// table, and this file does not claim the other 156 are safe - only that these seventeen are checked.
 //
-// The last six the schema gained are the reopen request's, and they are in that 172 and not in this
-// table: `case_reopen_requests._id`, `.caseId`, `.orderId`, `.userId`, `.shopId` and `.decidedBy`. They
-// are named here so the next reader can check the figure without diffing the schema, and they are out
-// of the table for the reason every other absent column is out - which of them a read filters on, and
-// therefore whether a wrong-typed value there hides a row from a guard, is a classification on
-// evidence rather than a count. Nothing about them is claimed safe.
+// The last seven the schema gained are the reopen request's six and this cut's one. The reopen
+// request's are in that 173 and not in this table: `case_reopen_requests._id`, `.caseId`, `.orderId`,
+// `.userId`, `.shopId` and `.decidedBy`. The one this cut added is `withdrawal_requests.paidBy`: the
+// admin who paid a request, on its own column since the pay write stopped overwriting the approver's.
+// They are named here so the next reader can check the figure without diffing the schema, and they
+// are out of the table for the reason every other absent column is out - which of them a read filters
+// on, and therefore whether a wrong-typed value there hides a row from a guard, is a classification
+// on evidence rather than a count. Nothing about them is claimed safe.
 //
 // scripts/report-objectid-filters.mjs is the map of those others: it lists every @db.ObjectId column
 // a `where:` filters on that this table does not carry, 63 of them at this table's seventeen, and it is a

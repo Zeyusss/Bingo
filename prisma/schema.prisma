@@ -2265,6 +2265,12 @@ model withdrawal_requests {
   settledAt     DateTime?
   requestedAt   DateTime  @default(now())
   decidedAt     DateTime?
+  // The admin who approved or refused this request. It is NOT the admin who paid it: the pay
+  // transition used to write this column too, so a second admin paying an approved request
+  // overwrote the approver's id with the payer's and left `decidedAt` at the approval time - a row
+  // that said one person approved and paid at the same instant, which is a false statement about
+  // who did what. The payer has its own column now, and the sequence the seller asks about (asked,
+  // approved or refused, paid, each with its own date) is readable from the row itself.
   decidedBy     String?   @db.ObjectId
   // Why it was declined, in the words the seller needs. A request refused with no reason
   // is a support message waiting to happen.
@@ -2279,6 +2285,12 @@ model withdrawal_requests {
   // field as null, so every unpaid request of a shop would collide with the next one.
   payoutReference String?
   payoutAt        DateTime?
+  // The admin who paid it, beside the rail's reference and the date. Null on every row paid before
+  // this column existed, and on those rows `decidedBy` holds the payer's id because the pay write
+  // overwrote the approver's - a paid row whose `decidedAt` predates its `payoutAt` and whose
+  // `decidedBy` is the payer is a row from before this cut, and the surfaces say so rather than
+  // guessing which admin approved it.
+  paidBy          String?  @db.ObjectId
   cancelledAt     DateTime?
   // Whether the fee came out of what the seller received. Null is "nobody has decided":
   // the rail charges fees and VAT to our balance unless the payout asks otherwise, and

@@ -207,6 +207,31 @@ describe("pay", () => {
     expect((decision.update as any).amountMinor).toBeUndefined();
   });
 
+  it("records the payer without overwriting the admin who approved it", () => {
+    // The history Zeyad asks for, on the row itself: asked on a date, approved by this admin on a
+    // date, paid by this admin on a date with this reference. The pay write used to set `decidedBy`
+    // too, so a second admin paying an approved request replaced the approver's id with the payer's
+    // while `decidedAt` stayed at the approval - one name standing for two acts at one instant.
+    const decision = decideWithdrawal({
+      action: "pay",
+      status: "approved",
+      now: NOW,
+      amountMinor: 50_000,
+      actor: "admin",
+      // The acting admin arrives in `decidedBy` - that is the field the route fills with the
+      // caller's id - and on this arm it is recorded as the payer rather than as the decider.
+      decidedBy: "admin_payer",
+      settledMinor: 49_500,
+      payoutReference: "PMB-778812",
+    });
+
+    expect(decision.ok).toBe(true);
+    if (!decision.ok) return;
+    expect((decision.update as any).paidBy).toBe("admin_payer");
+    // The approval's own actor column is not this write's to touch.
+    expect((decision.update as any).decidedBy).toBeUndefined();
+  });
+
   it("writes the admin's sentence only on a rail that cannot have paid it", () => {
     // A destination can be retired under an approved request: no rail can pay it, a person
     // does, and the transfer's reference is typed into the rail's field. The sentence is then

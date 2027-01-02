@@ -43,6 +43,13 @@ type QueueRow = {
   status: string;
   requestedAt?: string;
   decidedAt?: string | null;
+  // Who decided it and who paid it, by id and by name. The queue read the ids and printed neither,
+  // so "Approved" was a word with no name behind it on the screen that releases money; the name is
+  // the proof a money decision is one a person can be asked about.
+  decidedBy?: string | null;
+  decidedByName?: string | null;
+  paidBy?: string | null;
+  paidByName?: string | null;
   decisionNote?: string | null;
   payoutReference?: string | null;
   shopName?: string | null;
@@ -152,6 +159,30 @@ export const settledParts = (
     // case is a hand transfer's, typed into the rail's field.
     note: (row.decisionNote ?? "").trim() || null,
   };
+};
+
+/**
+ * Who decided this request, and when.
+ *
+ * The row carried `decidedBy` and `decidedAt` and the screen printed neither. "Approved" with no
+ * name and no date is a state with nobody behind it, on the one screen that sends money - and the
+ * approval is exactly the decision a seller is told about. A row whose admin account is gone keeps
+ * its date and says the name could not be read, rather than dropping the clause or printing an id.
+ *
+ * The seller's copy of the same request says when it was approved and never who: it is his record of
+ * where his money is, not a record of who did what.
+ */
+export const decisionLine = (row: QueueRow): string | null => {
+  if (row.status !== "approved" && row.status !== "declined" && row.status !== "failed") return null;
+  // `failed` is a request that WAS approved and whose rail then sent the money back. The block above
+  // this line already says the transfer came back, so this line says who approved it and when, and it
+  // must never say "declined": that would attribute a refusal to the admin who approved the request,
+  // on the screen an admin reads to decide whether the money is right.
+  const verb = row.status === "declined" ? "declined" : "approved";
+  const who = row.decidedByName ?? (row.decidedBy ? "by an account that no longer exists" : null);
+  const when_ = row.decidedAt ? `on ${when(row.decidedAt)}` : null;
+  const parts = [verb, who, when_].filter(Boolean);
+  return parts.length > 1 ? parts.join(" ") : null;
 };
 
 export const settledLine = (row: QueueRow): string | null => {
@@ -873,6 +904,13 @@ const WithdrawalsQueuePage = () => {
                     {settled.note ? (
                       <p className="mt-1 max-w-xs text-xs text-gray-500">{settled.note}</p>
                     ) : null}
+                    {/* Who sent it. The approval names one admin and the payout can name another,
+                        which is the whole reason the payer has a column of its own. */}
+                    {row.paidBy ? (
+                      <p className="mt-1 max-w-xs text-xs text-gray-400">
+                        {`paid by ${row.paidByName ?? "an account that no longer exists"}`}
+                      </p>
+                    ) : null}
                     </>
                   ) : (
                   <>
@@ -893,6 +931,9 @@ const WithdrawalsQueuePage = () => {
                       {row.decisionNote ??
                         (row.status === "failed" ? "The bank sent the transfer back." : null)}
                     </p>
+                  ) : null}
+                  {decisionLine(row) ? (
+                    <p className="mt-1 max-w-xs text-xs text-gray-400">{decisionLine(row)}</p>
                   ) : null}
                   {row.payRefusedAt ? (
                     <div className="mt-1 text-xs text-amber-700">

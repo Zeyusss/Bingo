@@ -37,7 +37,7 @@ import { readShopLedgerWithGaps } from "../../utils/seller-ledger-gap";
 import { commitWithdrawalRequest } from "../../utils/withdrawal-commit";
 import { capsCommittedFor, capMethodHashOf, capShopIdOf, type CapShopId } from "../../utils/withdrawal-caps";
 import { decideWithdrawalById } from "../../utils/withdrawal-decide";
-import { withShopAndSellerNames } from "../../utils/withdrawal-queue-names";
+import { withAdminNames, withShopAndSellerNames } from "../../utils/withdrawal-queue-names";
 import { shopWalletFigures } from "../../utils/shop-wallet-figures";
 import { shopsWithoutALiveDestination } from "../../utils/shops-without-a-live-destination";
 import { attachDestinationFacts, attachShopFigures } from "../../utils/withdrawal-queue-figures";
@@ -46,6 +46,8 @@ import {
   notifySellerOfWithdrawalDecision,
 } from "../../utils/withdrawal-notify";
 import { ACTION_SOURCE } from "@packages/utils/seller-withdrawal-decision";
+import { writeAuditLog } from "@packages/libs/audit/audit-log";
+import { adminAuditEntry } from "@packages/libs/audit/admin-action";
 import { createLogger } from "@packages/libs/logs/structured-logger";
 
 // The service's own logger, taken from the module that owns it rather than from ./shared: that
@@ -624,6 +626,10 @@ export const adminWithdrawalQueue = async (req: any, res: Response, next: any) =
         requestedAt: true,
         decidedAt: true,
         decidedBy: true,
+        // The payer, on its own column since the pay write stopped overwriting the approver. The
+        // queue is the screen that has to show which admin approved a request and which one paid
+        // it, and until this cut the second name was lost the moment it was written.
+        paidBy: true,
         decisionNote: true,
         payoutReference: true,
         // The promise stored at approval. The seller reads it; the admin paying had no way to
@@ -677,6 +683,23 @@ export const adminWithdrawalQueue = async (req: any, res: Response, next: any) =
     // so an admin deciding whether to send money sees the figure at the moment they decide.
     // A shop whose read fails carries null and the screen shows a dash: a missing figure must
     // read as missing, not as zero, on the screen that releases money.
+    // The two admins a row's history names, read once for the page like the shop and seller names
+    // beside them: an id alone is not something an operator can act on, and a per-row lookup is two
+    // hundred round trips on the screen that releases money.
+    const adminIds = [
+      ...new Set(
+        page
+          .flatMap((row: any) => [row.decidedBy, row.paidBy])
+          .filter((id: unknown) => Boolean(id))
+          .map((id: unknown) => String(id)),
+      ),
+    ];
+    const admins = adminIds.length
+      ? await prisma.users.findMany({
+          where: { id: { in: adminIds } },
+          select: { id: true, name: true },
+        })
+      : [];
     const figuresByShop = new Map<
       string,
       Awaited<ReturnType<typeof shopWalletFigures>> | null
@@ -715,7 +738,10 @@ export const adminWithdrawalQueue = async (req: any, res: Response, next: any) =
           ? null
           : { count: retiredRailCount, types: [...RETIRED_DESTINATION_TYPES] },
       withdrawals: attachDestinationFacts(
-        attachShopFigures(withShopAndSellerNames(page, shops, sellers), figuresByShop),
+        attachShopFigures(
+          withAdminNames(withShopAndSellerNames(page, shops, sellers), admins),
+          figuresByShop,
+        ),
         methods,
       ),
       // Whether a seller can send a new request at all, which is the console's own question:
@@ -873,6 +899,42 @@ export const adminDecideWithdrawal = async (req: any, res: Response, next: any) 
         );
       }
       return sendApiError(res, outcome.status, outcome.message);
+    }
+
+    // Who decided it, in the trail every other admin action already leaves. The money decisions are
+    // taken here, in this service, and until now they recorded the admin on the request's own row and
+    // nowhere else: the activity page could not answer "which money decisions did this admin take",
+    // and a refusal carried no actor at all. Written after the decision has committed and best effort,
+    // because a trail that failed must not turn a recorded decision into an error the admin retries;
+    // the vocabulary and the row shape are the admin service's own, shared through `packages/libs`.
+    const auditedActions = {
+      approve: "withdrawal.approve",
+      decline: "withdrawal.refuse",
+      pay: "withdrawal.pay",
+      // The rail's answer, recorded by a person: the request leaves approved without the money
+      // arriving, and the seller is told why.
+      fail: "withdrawal.fail",
+    } as const;
+    const auditAction = auditedActions[action as keyof typeof auditedActions];
+    if (auditAction) {
+      try {
+        await writeAuditLog(
+          adminAuditEntry(
+            { id: req.admin?.id ? String(req.admin.id) : null, requestId: req.requestId },
+            auditAction,
+            { type: "withdrawal_request", id: String(id) },
+            {
+              statusFrom: ACTION_SOURCE[action as keyof typeof ACTION_SOURCE],
+              statusTo: String((outcome as any).withdrawal?.status ?? ""),
+              amountMinor: Number((outcome as any).withdrawal?.amountMinor ?? 0),
+            },
+          ),
+        );
+      } catch (error: any) {
+        logger.error(
+          `withdrawal ${id} was ${action}d but its audit row could not be written (${error?.message ?? error}); the decision stands and the row names the admin`,
+        );
+      }
     }
     // The seller hears every decision about their own request, and only the decisions an
     // admin makes: a cancel is the seller's own act and the page already says what happened.

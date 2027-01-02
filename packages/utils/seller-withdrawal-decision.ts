@@ -323,7 +323,13 @@ export const decideWithdrawal = (input: WithdrawalDecisionInput): WithdrawalDeci
           payoutAt: now,
           settledAt: now,
           settledMinor: settled,
-          decidedBy: String(input.decidedBy ?? "") || null,
+          // The payer, not the approver. `decidedBy` is left exactly as the decision wrote it: the
+          // pay transition used to write it too, so paying an approved request replaced the admin
+          // who approved it with the admin who paid, while `decidedAt` stayed at the approval - one
+          // name standing for two acts at one instant. The two acts have a column each now, and a
+          // request's history is readable from the row: asked on a date, approved (or refused) by
+          // this admin on a date, paid by this admin on a date with this reference.
+          paidBy: String(input.decidedBy ?? "") || null,
           ...(isRetiredDestination(input.methodType) && handNote ? { decisionNote: handNote } : {}),
         },
       };
