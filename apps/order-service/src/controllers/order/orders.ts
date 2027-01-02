@@ -3090,6 +3090,28 @@ export const createOrder = async (
               select: { refundStatus: true },
             });
             const status: string | null = fresh?.refundStatus ?? null;
+            // Row 4376. `unverified` is the one status that says nobody has confirmed this payment
+            // yet - a person has to look at it - and this arm is the one built for "the money has
+            // settled". The two meet because of how the arm decides that: the charge's refund list
+            // is read, and an empty one settles the charge in full. An unverified row is exactly the
+            // row whose list says nothing, so it walked through the arm built for the opposite
+            // state, had its figure raised to the order's whole total and was stamped "refunded" -
+            // the one status a person was still holding.
+            //
+            // Row 4221 decided this row in the partial path, and the decision holds here: the flag
+            // stays, the provider's report goes on a column of its own, and a person settles it. So
+            // neither the raise nor the status write happens - and the row is not left silent
+            // either: the report is recorded here, in this transaction, on a where that requires the
+            // flag so the write cannot clear it. It is the same field row 4221 writes, for the same
+            // reason: a sender must be able to see the provider's answer, and the operator's
+            // sentence in `refundNote` is the escalation's to own.
+            if (status === "unverified") {
+              await tx.orders.updateMany({
+                where: { id: order.id, refundStatus: "unverified" },
+                data: { refundProviderReportedAt: new Date() },
+              });
+              return { count: 0 };
+            }
             // The same three states the recorder next door refuses to overwrite, and for the same
             // reason: "refunded" and "disputed" are other writers' outcomes, and `manual_pending`
             // is a case's own money - it has recorded the amount a person is about to pay, and its

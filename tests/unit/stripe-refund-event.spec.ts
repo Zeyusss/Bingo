@@ -515,6 +515,69 @@ describe("charge.refunded", () => {
     expect(statusWrite.data.refundOwedMinor).toBeNull();
   });
 
+  it("neither raises nor stamps an unverified row the charge says settled in full", async () => {
+    // Row 4376, and the mirror of row 4221 above. `unverified` is the status that says nobody has
+    // confirmed this payment yet, so a person has to look at it. The settled arm is the one built for
+    // "the money has settled", and it decides that from the charge's refund list: read, and empty,
+    // settles the charge in full. An unverified row is exactly the row whose list says nothing, so it
+    // walked through the arm built for the opposite state - its figure was raised to the order's own
+    // total and it was stamped "refunded", which is the one status a person was still holding.
+    db.orders.findMany.mockResolvedValue([
+      { ...order, refundStatus: "unverified", refundedMinor: 0 },
+    ]);
+    // The fresh read inside the transaction is the one the arm decides on, and it is the row that
+    // still answers `unverified` by the time the write runs.
+    db.orders.findUnique.mockResolvedValue({ refundStatus: "unverified", refundedMinor: 0 });
+    // The provider answers an empty list, which is what makes `settledInFull` true on this row.
+    charges.retrieve.mockResolvedValue({ id: "ch_1", refunds: { data: [], has_more: false } });
+    // The write below would land if it ran: the refusal has to be the reason nothing moved, not a
+    // double that answered zero.
+    db.orders.updateMany.mockResolvedValue({ count: 1 });
+
+    const { res } = await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    // Acknowledged: a redelivery carries the same payload and meets the same flag, so a non-200 would
+    // be a retry loop over an event that can never move this row.
+    expect(res.status).toHaveBeenCalledWith(200);
+
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
+    // Neither half of the raise. The figure is the half that moves money...
+    expect(writes.some((w: any) => w.data?.refundedMinor !== undefined)).toBe(false);
+    // ...and the stamp is the half that would close a row a person is still working.
+    expect(writes.some((w: any) => w.data?.refundStatus !== undefined)).toBe(false);
+    // The row is not left silent either: the provider's report goes on its own column, on a write
+    // whose where requires the flag, which is row 4221's shape on this arm.
+    const outcomeWrite = writes.find((w: any) => w.data?.refundProviderReportedAt);
+    expect(outcomeWrite).toBeTruthy();
+    expect(outcomeWrite.where).toEqual({ id: "o1", refundStatus: "unverified" });
+    // And the buyer is not told their money is back, because this door did not establish that.
+    const buyerNotices = db.notifications.create.mock.calls.filter(
+      (c: any) => c[0].data.title === "Your payment was refunded",
+    );
+    expect(buyerNotices).toHaveLength(0);
+  });
+
+  it("still raises and stamps a settled refund on a row that is merely pending", async () => {
+    // The control for the case above, on the same empty list: the fix must not become a change of
+    // behaviour for every row that arrives without refunds expanded. `pending` is a row nobody is
+    // holding, so the arm's ordinary answer stands.
+    db.orders.findMany.mockResolvedValue([{ ...order, refundStatus: "pending", refundedMinor: 0 }]);
+    // The fresh read too, so this case is about a row that is `pending` at the moment the arm
+    // decides rather than about a row with no status at all.
+    db.orders.findUnique.mockResolvedValue({ refundStatus: "pending", refundedMinor: 0 });
+    charges.retrieve.mockResolvedValue({ id: "ch_1", refunds: { data: [], has_more: false } });
+
+    await run({ id: "ch_1", payment_intent: "pi_1", amount_refunded: 25000, currency: "egp" });
+
+    const writes = db.orders.updateMany.mock.calls
+      .map((c: any) => c[0])
+      .filter((w: any) => !w?.data?.stateProjection);
+    expect(writes.some((w: any) => w.data?.refundedMinor !== undefined)).toBe(true);
+    expect(writes.some((w: any) => w.data?.refundStatus === "refunded")).toBe(true);
+  });
+
   it("sends a paid order to the refund queue, because the sweep only watches cancelled ones", async () => {
     // The reconciliation job's own query is status "Cancelled" with refundStatus
     // "pending": a paid order parked on "pending" would sit where nothing looks at
