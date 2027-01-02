@@ -51,6 +51,12 @@ jest.mock("@packages/libs/prisma", () => {
     // Row 693: the decision counts the order's holding cases before it releases.
     // Zero here, and an order this double returns without a fee, leaves the release
     // refused as an unknown earning, writing nothing.
+    case_reopen_requests: {
+      findFirst: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
     order_cases: { findFirst: jest.fn(async () => null), aggregateRaw: jest.fn(async () => []),
       update: jest.fn(),
       updateMany: jest.fn(),
@@ -62,6 +68,12 @@ jest.mock("@packages/libs/prisma", () => {
     // Declared, not defaulted: the drift reads and writes are on the payment, and a double without
     // the member is a TypeError rather than a silent empty answer.
     payment_drifts: { findUnique: jest.fn(async () => null), findMany: jest.fn(async () => []), upsert: jest.fn(async () => ({})), updateMany: jest.fn(async () => ({ count: 1 })) },
+    case_reopen_requests: {
+      findFirst: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
     order_cases: { findFirst: jest.fn(async () => null),
       findUnique: jest.fn(),
       findMany: jest.fn(async () => [{ id: "case-1" }]),

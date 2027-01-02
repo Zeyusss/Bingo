@@ -168,6 +168,14 @@ const orderCases = {
 const prisma: any = {
   order_cases: orderCases,
   case_events: caseEvents,
+  // The reopen marks the buyer's request accepted in its own transaction, so the store the reopen
+  // writes through has to carry the model. No request waits in these cases.
+  case_reopen_requests: {
+    findFirst: jest.fn(async () => null),
+    findMany: jest.fn(async () => []),
+    create: jest.fn(async (args: any) => args?.data ?? {}),
+    updateMany: jest.fn(async () => ({ count: 1 })),
+  },
   notifications,
   users: { findFirst: jest.fn(async () => ({ id: "admin-1" })) },
   help_requests: { findUnique: jest.fn(), updateMany: jest.fn(async () => ({ count: 1 })) },

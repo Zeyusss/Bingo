@@ -202,7 +202,12 @@ describe("every structural divider in the order screens", () => {
     const panelFields = (panel.match(/border border-gray-700/g) ?? []).length;
     const pageFields = (page.match(/border border-gray-700/g) ?? []).length;
 
-    expect(panelFields).toBe(5);
+    // Seven, and the count is of the class rather than of fields, which is worth writing down
+    // because the two stopped being the same number: five fields, the box the buyer's reopen request
+    // is drawn in, and the two image frames - the case's photos and the request's, each one
+    // occurrence in the source because each is drawn in a map. The number moved because blocks were
+    // added, not because a sweep touched a field, which is the distinction this case keeps.
+    expect(panelFields).toBe(7);
     // Four since the admin's record-receipt control landed: it is a text field on the order page
     // like the three beside it - the reason an operator writes when the buyer confirmed on the
     // phone - so it takes the same border. The count moved because a field was added, not because

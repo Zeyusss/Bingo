@@ -137,3 +137,36 @@ describe("the buyer's copy of the same case", () => {
     expect(JSON.stringify(body)).not.toContain("file-2");
   });
 });
+
+describe("a store that cannot answer the request read", () => {
+  it("still answers the case, without the reopen block rather than with a wrong one", async () => {
+    // The read that asks for the buyer's request was added last, and it is the only one in the case
+    // read that could take the page down: a client without the model - an older deployment, a
+    // double that was never taught it - threw, the handler answered through `next`, and the buyer's
+    // whole case became unreadable over the newest thing on it. It is caught now, and the failure is
+    // told apart from an empty answer: no block at all, rather than "you can ask" to a buyer who
+    // may have already used their one ask.
+    const saved = db.case_reopen_requests;
+    delete db.case_reopen_requests;
+    try {
+      const { res, next, body } = await read({ user: { id: "buyer-1", role: "user" } });
+
+      expect(next).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+      // The case, its decision and its money are what the page is for, and they are all here.
+      expect(body.case.id).toBe("case-1");
+      expect(body.case.decidedAt).toBeTruthy();
+      expect(body.role).toBe("buyer");
+      // And the one thing this read could not establish is absent rather than guessed.
+      expect(body.reopenRequest).toBeNull();
+    } finally {
+      db.case_reopen_requests = saved;
+    }
+  });
+
+  it("answers the same read with the block when the model is there", async () => {
+    // The control: without it, a read that never produced a block would pass the case above.
+    const { body } = await read({ user: { id: "buyer-1", role: "user" } });
+    expect(body.reopenRequest?.request?.status).toBe("refused");
+  });
+});

@@ -18,6 +18,12 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-gap", () => ({
 
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
+    case_reopen_requests: {
+      findFirst: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
     order_cases: { findFirst: jest.fn(async () => null), aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
@@ -36,6 +42,12 @@ jest.mock("@packages/libs/prisma", () => {
     withdrawal_requests: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []), aggregateRaw: jest.fn(async () => []) },
   };
   const prisma: any = {
+    case_reopen_requests: {
+      findFirst: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
     order_cases: { findFirst: jest.fn(async () => null), findUnique: jest.fn(), update: jest.fn() },
     $transaction: jest.fn(async (fn: any) => fn(require("../helpers/interactive-transaction-fixture").asTransactionHandle(tx))),
   };

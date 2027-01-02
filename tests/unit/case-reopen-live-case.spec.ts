@@ -38,6 +38,12 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 jest.mock("@packages/libs/prisma", () => {
   const g: any = global;
   const build = (state: () => Store) => ({
+    case_reopen_requests: {
+      findFirst: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
     order_cases: { findFirst: jest.fn(async () => null), aggregateRaw: jest.fn(async () => []), findMany: jest.fn(async () => []),
       update: jest.fn(async ({ data }: any) => Object.assign(state().case, data)),
       updateMany: jest.fn(async ({ where, data }: any) => {
@@ -60,6 +66,12 @@ jest.mock("@packages/libs/prisma", () => {
     withdrawal_requests: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
   });
   const prisma: any = {
+    case_reopen_requests: {
+      findFirst: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
     order_cases: { findFirst: jest.fn(async () => null), findUnique: jest.fn(async () => ({ ...g.__store.case })) },
     $transaction: jest.fn(async (fn: any) => {
       const staged = { case: { ...g.__store.case }, order: { ...g.__store.order } };

@@ -49,6 +49,12 @@ function matches(row: any, where: any): boolean {
 
 jest.mock("@packages/libs/prisma", () => {
   const build = (state: () => any) => ({
+    case_reopen_requests: {
+      findFirst: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
     order_cases: { findFirst: jest.fn(async () => null), aggregateRaw: jest.fn(async () => []),
       findMany: jest.fn(async () => []),
       update: jest.fn(async ({ data }: any) => Object.assign(state().case, data)),
@@ -82,6 +88,12 @@ jest.mock("@packages/libs/prisma", () => {
     withdrawal_requests: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []) },
   });
   const prisma: any = {
+    case_reopen_requests: {
+      findFirst: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
     order_cases: { findFirst: jest.fn(async () => null),
       findUnique: jest.fn(async (args: any) => {
         const row = (global as any).__committed.case;

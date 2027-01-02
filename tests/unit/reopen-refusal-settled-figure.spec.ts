@@ -12,6 +12,12 @@ const { orderCasesAggregateDouble } = require("../helpers/order-cases-double");
 
 jest.mock("@packages/libs/prisma", () => {
   const tx = {
+    case_reopen_requests: {
+      findFirst: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
     order_cases: { findFirst: jest.fn(async () => null), aggregateRaw: jest.fn(async () => []), update: jest.fn(), updateMany: jest.fn(), findMany: jest.fn() },
     orders: { findUnique: jest.fn(), updateMany: jest.fn() },
     case_events: { create: jest.fn() },
@@ -24,6 +30,12 @@ jest.mock("@packages/libs/prisma", () => {
     $runCommandRaw: require("../helpers/raw-command").rawCommandDouble(),
   };
   const prisma: any = {
+    case_reopen_requests: {
+      findFirst: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
     order_cases: { findUnique: jest.fn(), findFirst: jest.fn() },
     case_events: { findMany: jest.fn() },
     orders: tx.orders,
@@ -160,6 +172,12 @@ const refusalFor = async (
     // column can hold a plain string, so the pipeline asks for both types). It comes from the
     // shared double - a hand-built member missing the method throws from the read instead of
     // answering it, which is a crash, not an assertion diff.
+    case_reopen_requests: {
+      findFirst: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
     order_cases: { aggregateRaw: orderCasesAggregateDouble([orderCase]),
       findFirst: jest.fn(async () => null),
       findMany: jest.fn(async (args: any) => {

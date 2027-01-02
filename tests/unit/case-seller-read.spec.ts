@@ -8,6 +8,12 @@ jest.mock("@packages/libs/prisma", () => {
     // getCase asks the id question first, and it is asked in the database's own types: the
     // column is @db.ObjectId and six live rows hold a plain string, so the id is matched
     // against both and the typed read then follows by _id.
+    case_reopen_requests: {
+      findFirst: jest.fn(async () => null),
+      findMany: jest.fn(async () => []),
+      create: jest.fn(async (args: any) => args?.data ?? {}),
+      updateMany: jest.fn(async () => ({ count: 1 })),
+    },
     order_cases: { findFirst: jest.fn(), aggregateRaw: jest.fn(async () => [{ _id: { $oid: "case-1" } }]) },
     case_events: { findMany: jest.fn() },
     shops: { findUnique: jest.fn() },
@@ -161,12 +167,15 @@ describe("the hand payout the panel must not offer", () => {
     expect(body.handPayoutBlocked).toBeNull();
   });
 
-  it("does not read the order at all for a buyer", async () => {
-    // The buyer's copy never carried the field and must not start: the order read is
-    // the admin branch's, and a buyer asking for their own case pays for no query.
+  it("reads the order for a buyer for one column, and none of the money", async () => {
+    // The buyer's copy never carried the field and must not start: the order read that prices a
+    // hand payout is the admin branch's. The buyer's copy does make one order read of its own - the
+    // delivery date the reopen window is measured from - so this pins what that read may ask for
+    // rather than whether it happens: one call, one column, and no money column on it.
     const { body } = await read({ user: { id: "buyer-1", role: "buyer" } });
 
-    expect(db.orders.findUnique).not.toHaveBeenCalled();
+    expect(db.orders.findUnique).toHaveBeenCalledTimes(1);
+    expect(db.orders.findUnique.mock.calls[0][0].select).toEqual({ estimatedDeliveryAt: true });
     // The field is on every response and null for a buyer: the panel's sentence is
     // an admin's, and the buyer's page has no hand payout to refuse.
     expect(body.handPayoutBlocked).toBeNull();
@@ -180,8 +189,12 @@ describe("the hand payout the panel must not offer", () => {
     // the select is pinned whole rather than by the four keys being present.
     await read({ user: { id: "admin-1", role: "admin" } });
 
-    expect(db.orders.findUnique).toHaveBeenCalledTimes(1);
-    const [call] = db.orders.findUnique.mock.calls[0];
+    // Two reads, two questions: the delivery date the reopen window is measured from, and the
+    // hand-payout columns below. The second is the one this case pins.
+    expect(db.orders.findUnique).toHaveBeenCalledTimes(2);
+    const delivery = db.orders.findUnique.mock.calls.map(([arg]: any) => arg.select).find((select: any) => select?.estimatedDeliveryAt);
+    expect(delivery).toEqual({ estimatedDeliveryAt: true });
+    const call = db.orders.findUnique.mock.calls.map(([arg]: any) => arg).find((arg: any) => !arg.select?.estimatedDeliveryAt);
     expect(call.where).toEqual({ id: ORDER_ID });
     expect(call.select).toEqual({
       // Row 1302: the order's own status rides with the stamp, for the screen that
@@ -283,11 +296,14 @@ describe("what the hand payout panel is told", () => {
     const { body } = await read({ user: { id: "buyer-1", role: "buyer" } });
 
     // The non-admin arm reaches the same default as the no-record arm, so it now sends the
-    // resolved 0 rather than null. What must not happen is the order read: a buyer's request
-    // never reaches the order's money at all.
+    // resolved 0 rather than null. What must not happen is a money read: the buyer's one order
+    // read is the delivery date the reopen window is measured from, and it asks for that column
+    // alone.
     expect(body.refundSettledMinor).toBe(0);
     expect(body.refundSettledBaseMinor).toBeNull();
-    expect(db.orders.findUnique).not.toHaveBeenCalled();
+    expect(db.orders.findUnique.mock.calls.map(([arg]: any) => arg.select)).toEqual([
+      { estimatedDeliveryAt: true },
+    ]);
   });
 });
 

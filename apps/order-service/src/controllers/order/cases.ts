@@ -1594,27 +1594,45 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     // rather than invites.
     let reopenRequest: ReturnType<typeof reopenRequestView> | null = null;
     if (isBuyer || isAdmin) {
-      const [requestRow, orderDelivery] = await Promise.all([
-        prisma.case_reopen_requests.findFirst({
-          where: { caseId: orderCase.id },
-          orderBy: { requestedAt: "desc" },
-        }),
+      // The request read is caught, and it is the only read here whose failure is told apart from an
+      // empty answer. The case, its decision and its money are this page's job; a request between the
+      // buyer and the platform is the newest thing on it, and a store that cannot answer it must not
+      // make the case unreadable. But "could not read" is not "there is none": a buyer who already
+      // asked would be offered the ask again, and the panel would tell an admin there is nothing
+      // waiting. So the failure answers nothing at all and the block is left off the page - the
+      // honest shape for a state this read could not establish. The orders read beside it is caught
+      // for the same reason and answers null, because a missing delivery date only shortens a window.
+      const [requestRead, orderDelivery] = await Promise.all([
+        (async () => {
+          try {
+            const row = await prisma.case_reopen_requests.findFirst({
+              where: { caseId: orderCase.id },
+              orderBy: { requestedAt: "desc" },
+            });
+            return { answered: true as const, row };
+          } catch {
+            return { answered: false as const, row: null };
+          }
+        })(),
         prisma.orders
           .findUnique({ where: { id: orderCase.orderId }, select: { estimatedDeliveryAt: true } })
           .catch(() => null),
       ]);
-      // The request's photos, signed for this read and this reader, like the case's own. A count
-      // tells the admin how much evidence exists and not one thing about it; the module's rule rests
-      // on the admin having read what the buyer attached, so the links travel with the answer.
-      const requestPhotoUrls = (Array.isArray((requestRow as any)?.photos) ? ((requestRow as any).photos as any[]) : [])
-        .map((photo) => signedCasePhotoUrl(photo && photo.path))
-        .filter((url): url is string => Boolean(url));
-      reopenRequest = reopenRequestView({
-        request: requestRow ?? null,
-        decidedAt: orderCase.decidedAt,
-        deliveryDueAt: orderDelivery?.estimatedDeliveryAt ?? null,
-        photoUrls: requestPhotoUrls,
-      });
+      const requestRow = requestRead.row;
+      if (requestRead.answered) {
+        // The request's photos, signed for this read and this reader, like the case's own. A count
+        // tells the admin how much evidence exists and not one thing about it; the module's rule rests
+        // on the admin having read what the buyer attached, so the links travel with the answer.
+        const requestPhotoUrls = (Array.isArray((requestRow as any)?.photos) ? ((requestRow as any).photos as any[]) : [])
+          .map((photo) => signedCasePhotoUrl(photo && photo.path))
+          .filter((url): url is string => Boolean(url));
+        reopenRequest = reopenRequestView({
+          request: requestRow ?? null,
+          decidedAt: orderCase.decidedAt,
+          deliveryDueAt: orderDelivery?.estimatedDeliveryAt ?? null,
+          photoUrls: requestPhotoUrls,
+        });
+      }
     }
     // The admin's panel is the screen that records a hand payout, so it is the one
     // that has to know a chargeback stands in the way. Without this it reads "pay

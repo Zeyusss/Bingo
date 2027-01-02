@@ -46,6 +46,8 @@ jest.mock("@packages/libs/prisma", () => {
     // Row 804: a refunding decision names the order lines it gives back.
     order_items: [],
     case_events: [],
+    // The buyer's one request to look at a decided case again, and the admin's answer to it.
+    case_reopen_requests: [],
     // A refunding decision now appends `refund_committed` in the same transaction that clears the
     // case mark: the fold has read that kind since it was written and nothing wrote it, so the
     // money window a refund sits in reached no money axis at all. The store models the log.
@@ -211,6 +213,9 @@ jest.mock("@packages/libs/prisma", () => {
     order_cases: collection("order_cases"),
     order_items: collection("order_items"),
     case_events: collection("case_events"),
+    // The reopen marks the buyer's request accepted in its own transaction, so this store carries
+    // the model. No request waits in these cases.
+    case_reopen_requests: collection("case_reopen_requests"),
     // The decision now appends `refund_committed` in the transaction that clears the case mark.
     order_events: collection("order_events"),
     ledger_entries: collection("ledger_entries"),
