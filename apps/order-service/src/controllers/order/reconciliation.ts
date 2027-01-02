@@ -1874,22 +1874,31 @@ export const closeLostChargeback = async (
           where: { idempotencyKey: legacyChargebackKeyOf(order.id) },
           select: { amountMinor: true, direction: true },
         })) as { amountMinor: number; direction: string } | null;
-        if (legacyDebit && legacyDebit.direction === "debit") {
-          const wroteFigure = await tx.orders.updateMany({
-            where: { id: order.id, needsReconciliationAt: null },
-            data: {
-              chargebackLostMinor: Math.max(0, Math.round(Number(legacyDebit.amountMinor ?? 0))),
-            },
-          });
-          // A miss here is the same fact as a miss on the write above: the row left the queue
-          // between the read and this write. It rolls the transaction back rather than closing
-          // an order with no loss figure on it, which is the shape this whole close exists to
-          // prevent - a stamp cleared over money nothing records.
-          if (Number(wroteFigure?.count ?? 0) !== 1) {
-            throw new ChargebackCloseMovedOn(
-              `order ${order.id} left the reconciliation queue before the loss the ledger recorded could be written on it, so the close wrote nothing`,
-            );
-          }
+        // The figure is the wallet's, and the absence of one is a fact this write has to record too.
+        // The close's own update put the bank's figure on the row because the writer prices the
+        // debit from that column; on a row the planner will not debit - nothing to earn on, a
+        // destination charge, a fee that was never recorded - no debit comes back, and a row that
+        // kept the request's figure would record a loss the shop's wallet never gave up. So the
+        // column is written from the read in both cases: the debit when there is one, nothing when
+        // there is not. That is the same answer the arm that names its disputes gives (a recompute
+        // over an empty ledger writes 0), and it is why the two arms cannot disagree about one
+        // fact any more.
+        const debitMinor =
+          legacyDebit && legacyDebit.direction === "debit"
+            ? Math.max(0, Math.round(Number(legacyDebit.amountMinor ?? 0)))
+            : null;
+        const wroteFigure = await tx.orders.updateMany({
+          where: { id: order.id, needsReconciliationAt: null },
+          data: { chargebackLostMinor: debitMinor && debitMinor > 0 ? debitMinor : null },
+        });
+        // A miss here is the same fact as a miss on the write above: the row left the queue
+        // between the read and this write. It rolls the transaction back rather than closing
+        // an order with no loss figure on it, which is the shape this whole close exists to
+        // prevent - a stamp cleared over money nothing records.
+        if (Number(wroteFigure?.count ?? 0) !== 1) {
+          throw new ChargebackCloseMovedOn(
+            `order ${order.id} left the reconciliation queue before the loss the ledger recorded could be written on it, so the close wrote nothing`,
+          );
         }
       }
       const closedRow = (await tx.orders.findUnique({
@@ -1902,7 +1911,7 @@ export const closeLostChargeback = async (
       // never collected is `destination-charge`, a fee that was never recorded leaves a
       // `chargeback-unknown` refusal against the dispute's key, and anything else that planned no debit
       // is a wallet whose earning had already gone.
-      if (recordedLossMinor === 0 && lossIdsToName.length > 0) {
+      if (recordedLossMinor === 0) {
         nothingRecordedBecause =
           syncResult.earningWhy === "destination-charge"
             ? "never-collected"

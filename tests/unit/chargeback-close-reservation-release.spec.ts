@@ -81,7 +81,11 @@ jest.mock("../../apps/order-service/src/utils/seller-ledger-write", () => ({
 
 import prisma from "@packages/libs/prisma";
 import { closeLostChargeback } from "../../apps/order-service/src/controllers/order/reconciliation";
-import { reservedRefundHoldMinorForShop } from "../../apps/order-service/src/utils/seller-ledger-write";
+import {
+  reservedRefundHoldMinorForShop,
+  syncSellerLedgerInTransaction,
+} from "../../apps/order-service/src/utils/seller-ledger-write";
+import { legacyChargebackKeyOf } from "@packages/utils/seller-ledger";
 import { SELLER_ENTRY } from "@packages/utils/seller-ledger";
 import { CHARGEBACK_LOSS_NO_REFUND_NOTE } from "@packages/utils/reconciliation-chargeback";
 import { DISPUTE_RECONCILIATION_REASON } from "@packages/utils/reconciliation-reason";
@@ -99,6 +103,20 @@ beforeEach(() => {
   const create = prisma.notifications.create as jest.Mock;
   create.mockReset();
   create.mockResolvedValue({});
+  // The close reads the sync's own report to know whether the ledger owes a debit at all - the
+  // figure it records is the debit the sync wrote, not the request's. These cases are about the
+  // reservation, so the sync answers "nothing written, nothing refused": a row whose wallet gives
+  // up nothing, which is the state the column is now cleared in.
+  // These fixtures close a row whose ledger holds the loss: the sync wrote the order's chargeback
+  // debit, so the figure the close reads back is that debit (200.00, the figure these cases send).
+  // A row the planner debits nothing for clears the column instead, and that state has its own
+  // cases in lost-chargeback-close.spec.ts.
+  ledgerRows = [{ idempotencyKey: legacyChargebackKeyOf(ORDER_ID), amountMinor: 20000, direction: "debit" }];
+  (syncSellerLedgerInTransaction as jest.Mock).mockResolvedValue({
+    written: [legacyChargebackKeyOf(ORDER_ID)],
+    dropped: null,
+    refusals: [],
+  });
 });
 
 // The members this file installs once, in the factory, and never puts back. Everything the
@@ -369,9 +387,12 @@ describe("the lost chargeback close, on a hand refund still held as a reservatio
     // over money that is still being sent. The where clause is the only thing that
     // carries that guard, so it is pinned here rather than left to the fixture.
     const { tx } = await closeOnce(reservationOrder());
+    // The close's own write is the one that carries the reservation guard in its where; the write
+    // that records the figure read back from the ledger carries no refund status, because by then
+    // the reservation decision has already been made and written.
     const writes = (tx.orders.updateMany as jest.Mock).mock.calls
       .map((call) => call[0])
-      .filter((args) => "chargebackLostMinor" in (args?.data ?? {}));
+      .filter((args) => "chargebackLostMinor" in (args?.data ?? {}) && "refundStatus" in (args?.where ?? {}));
     expect(writes).toHaveLength(1);
     expect(writes[0].where.refundStatus).toBe("manual_pending");
     expect(writes[0].data.refundStatus).toBeNull();

@@ -338,7 +338,14 @@ it("closes a cancelled order whose payment the bank took back, after asking the 
   expect(res.code).toBe(200);
 
   const order = await prisma.orders.findUnique({ where: { id: orderId } });
-  expect(order.chargebackLostMinor).toBe(50000);
+  // Nothing, and that is the state this close now records. The seller was never credited for this
+  // order, so the wallet gave up nothing and the planner writes no debit; a row that kept the
+  // bank's 500.00 would record a loss the wallet never took, which is the shape the sibling case
+  // above used to assert too. The bank's figure is not lost - it is the close's own `chargebackLossMinor`
+  // below, beside the zero the order reports.
+  expect(order.chargebackLostMinor).toBeNull();
+  expect(res.body.order.chargebackLostMinor).toBe(0);
+  expect(res.body.chargebackLossMinor).toBe(50000);
   expect(order.chargebackLostAt).toBeInstanceOf(Date);
   expect(order.needsReconciliationAt).toBeNull();
   expect(order.refundStatus).toBeNull();

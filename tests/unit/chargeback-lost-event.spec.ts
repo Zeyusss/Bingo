@@ -290,6 +290,10 @@ describe("the loss on the order's log", () => {
 
     expect(next).not.toHaveBeenCalled();
     expect(statusOf(res)).toBe(200);
+    // The same figure the other arm reports for the same state: zero. Both arms answer the surface
+    // with a number, and the column behind it holds nothing on either - see the legacy arm's own
+    // case in lost-chargeback-close.spec.ts, where the column is cleared.
+    expect(res.json.mock.calls[0][0].order.chargebackLostMinor).toBe(0);
     // The loss is still named on the row, and no figure was invented for it.
     expect(tx.orders.updateMany.mock.calls[0][0].data.chargebackLossIds).toEqual({ push: [expect.any(String)] });
     expect(tx.orders.updateMany.mock.calls.every((c: any[]) => !("chargebackLostMinor" in (c[0]?.data ?? {})))).toBe(true);

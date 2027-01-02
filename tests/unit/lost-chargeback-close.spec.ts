@@ -656,10 +656,44 @@ describe("closing a lost chargeback", () => {
     expect(statusOf(res)).toBe(200);
     // The store above is this order's one holding case; a reader that asked any other
     // question would find nothing and refuse instead of closing.
-    // Two: the close's own conditional write, then the projection write the event append
-    // makes on the row it just closed. Both in the one transaction.
-    expect(db.orders.updateMany).toHaveBeenCalledTimes(2);
+    // Three: the close's own conditional write, the write that records the figure read back from
+    // the ledger (this row names no dispute, so the figure comes from the order's own debit), then
+    // the projection write the event append makes on the row it just closed. All in one transaction.
+    expect(db.orders.updateMany).toHaveBeenCalledTimes(3);
     expect(db.orders.updateMany.mock.calls[1][0].where).toEqual({ id: ORDER_ID, needsReconciliationAt: null });
+    expect(db.orders.updateMany.mock.calls[2][0].where).toEqual({ id: ORDER_ID, needsReconciliationAt: null });
+  });
+
+  it("records no loss when the ledger owes no debit, and says so instead of naming who carried it", async () => {
+    // The other half of the same fact. This row names no dispute, so the figure can only come from
+    // the order's own chargeback debit - and the planner writes none for an order the platform did
+    // not collect. The close's own update put the bank's figure on the column as the cap's input;
+    // leaving it there records a loss the shop's wallet never gave up, and the receipt then named
+    // the platform as carrying a difference nobody recorded. Both are gone: the column is cleared
+    // from the read, the response reports 0.00, and the sentence says where the money was.
+    syncSellerLedgerInTransaction.mockResolvedValue({
+      written: [],
+      dropped: null,
+      refusals: [],
+      earningWhy: "destination-charge",
+    });
+
+    // The row as the clear leaves it: no figure, because the wallet gave up none.
+    const { res } = await call(undefined, lostChargebackOrder({ chargebackLostMinor: null }));
+
+    expect(statusOf(res)).toBe(200);
+    const body = res.json.mock.calls[0][0];
+    expect(body.order.chargebackLostMinor).toBe(0);
+    // The bank's figure is still a fact about the bank, under its own name.
+    expect(body.chargebackLossMinor).toBe(48700);
+    expect(body.message).toContain("The chargeback loss is not recorded on the order:");
+    expect(body.message).toContain("the money never entered the platform's wallet");
+    expect(body.message).not.toContain("The platform carries the other");
+    // And the row itself holds nothing: the column the queue, the seller's card and the revenue
+    // readers consult does not carry a figure the wallet never gave up.
+    expect(db.orders.updateMany.mock.calls.map((c: any[]) => c[0]?.data ?? {})).toContainEqual({
+      chargebackLostMinor: null,
+    });
   });
 
   it("refuses while a second case on the order is still open, with no reservation on it", async () => {
@@ -788,6 +822,10 @@ describe("closing a lost chargeback", () => {
     // marker. Preserve the order document here so the assertion checks the resulting
     // state, not just that an updateMany call was shaped to request a clear.
     const persistedOrder = lostChargebackOrder({ refundStatus: "disputed" });
+    // The row's own chargeback debit, which the close reads back as the figure it records. Without
+    // it the wallet gave up nothing and the close clears the column instead - the state that has its
+    // own case below.
+    db.ledger_entries.findFirst.mockResolvedValue({ amountMinor: 48700, direction: "debit" });
     db.orders.findUnique.mockResolvedValue(persistedOrder);
     db.orders.updateMany.mockImplementation(async ({ where, data }: any) => {
       if (where.refundStatus && persistedOrder.refundStatus !== where.refundStatus) {
