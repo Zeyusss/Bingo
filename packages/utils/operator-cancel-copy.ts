@@ -1,5 +1,5 @@
 /**
- * The operator's copy for the one money action whose failure has no server sentence.
+ * The operator's copy for the money actions whose failure has no server sentence.
  *
  * Every other refusal in this tree is written by the server and read off the answer. This one is
  * the opposite case: the request never reached a route - a dropped connection, a proxy error, a
@@ -16,6 +16,18 @@
  */
 export const OPERATOR_CANCEL_UNREACHED =
   "The cancel did not reach the order. Reload this page and check the order before trying again.";
+
+/**
+ * The same failure on the buyer's request to look at a decided case again: the operator refused it
+ * and the answer never came back, so there is nothing to quote.
+ *
+ * It said "Nothing was changed" before it lived here, and that is the sentence the doctrine above
+ * forbids: an unreached request may have landed, so the operator must not read a promise about it.
+ * It says what to do next instead - and the reload is not decoration: the panel re-reads the case on
+ * it, which is what turns "did it land?" into a fact on the screen.
+ */
+export const OPERATOR_REOPEN_REFUSAL_UNREACHED =
+  "The refusal did not reach the case. Reload this page and check the request before trying again.";
 
 /**
  * What the operator is told after the cancel landed, derived from the route's own answer.

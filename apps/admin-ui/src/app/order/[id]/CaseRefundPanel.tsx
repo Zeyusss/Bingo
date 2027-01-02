@@ -6,6 +6,7 @@ import axiosInstance from 'apps/admin-ui/src/utils/axiosInstance';
 import { stepUpPrompt, withStepUp } from '../../../utils/adminStepUp';
 import { formatEgp } from "../../../utils/format-currency";
 import { toMinorUnits } from "@packages/utils/currency";
+import { OPERATOR_REOPEN_REFUSAL_UNREACHED } from "@packages/utils/operator-cancel-copy";
 import { PAYOUT_NOTE_MIN_CHARS, payoutNoteIsASentence } from "@packages/utils/case-note";
 import { noRefundConfirmation, REOPEN_SENTENCE, REPLACEMENT_SENTENCE } from "../../../utils/case-close-copy";
 import { caseRefusalCopy, splitRefusalText } from "./case-refusal-copy";
@@ -1140,7 +1141,10 @@ export default function CaseRefundPanel({
     } catch (error: any) {
       raiseFailure(
         "reopen",
-        caseFailureText(error, "The request was not refused. Nothing was changed; reload the page and try again.")
+        // The sentence lives in the operator copy module, beside the cancel's, because an
+        // unreached refusal has no server answer to quote and must not promise that nothing
+        // changed - the refusal may have landed and the answer been lost.
+        caseFailureText(error, OPERATOR_REOPEN_REFUSAL_UNREACHED)
       );
     } finally {
       setPosting(false);
