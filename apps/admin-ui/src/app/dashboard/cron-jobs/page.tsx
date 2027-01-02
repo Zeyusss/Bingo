@@ -462,7 +462,7 @@ export default function CronJobsPage() {
         },
         {
           title: "Job Status",
-          content: "Success: Job completed successfully. Failed: Job encountered errors. Running: a run is in flight right now. Pending: Job scheduled but not yet started. Overdue: the job has run before and its last recorded run is older than its own schedule plus slack, so it is not keeping to its schedule. Missing: this job has run before, and the record of its last run is gone - it did start, so it is not Pending, and nothing failed to be read."
+          content: "Success: Job completed successfully. Failed: Job encountered errors. Running: a run is in flight right now. Pending: Job scheduled but not yet started. Overdue: the job has run before and its last recorded run is older than its own schedule plus slack, so it is not keeping to its schedule. Missing: this job has run before, and the record of its last run is gone - it did start, so it is not Pending, and nothing failed to be read. Unreadable: the last run could not be read, so the row says nothing about whether the job is healthy."
         }
       ]
     },
@@ -476,7 +476,7 @@ export default function CronJobsPage() {
         },
         {
           title: "Filtering",
-          content: "Use the search bar to find specific jobs. Filter by status (Success, Failed, Running, Pending, Overdue) or category to focus on specific job types. A filter matches the word the row shows, so a job reading Overdue is found under Overdue and its last run's outcome is written under the badge."
+          content: "Use the search bar to find specific jobs. Filter by status (Success, Failed, Running, Pending, Overdue, Missing) or category to focus on specific job types. A filter matches the word the row shows, so a job reading Overdue is found under Overdue and its last run's outcome is written under the badge. Missing and Unreadable are not verdicts on the job: they mean the platform lost the data it would need to judge one, which is why a filtered table can read empty while the counts above it still have their numbers."
         }
       ]
     }
