@@ -22,7 +22,7 @@ import {
 } from "@packages/utils/seller-payout-destinations";
 import { logger } from "./shared";
 import { writePayoutDestination } from "../../utils/payout-default-guard";
-import { capsCommittedFor, remainingCapsOf } from "../../utils/withdrawal-caps";
+import { capsCommittedFor, capMethodHashOf, capShopIdOf, remainingCapsOf, type CapShopId } from "../../utils/withdrawal-caps";
 import { MONEY_REFUSALS } from "@packages/utils/money-refusal-copy";
 
 /**
@@ -71,12 +71,14 @@ const destinationHoldDaysNow = async (): Promise<number> => {
 //
 // No provider client is called from here, and none exists in this slice.
 
-const shopIdFor = async (sellerId: string): Promise<string | null> => {
+// Minted here, from the row this read returns, for the reason withdrawals.ts gives: the shop a cap is
+// counted on comes out of the query rather than out of a string.
+const shopIdFor = async (sellerId: string): Promise<CapShopId | null> => {
   const shop = await prisma.shops.findUnique({
     where: { sellerId },
     select: { id: true },
   });
-  return shop?.id ?? null;
+  return shop ? capShopIdOf(shop) : null;
 };
 
 /** The seller's own list, plus the rails and whether each one can be paid today. */
@@ -108,7 +110,7 @@ export const listPayoutDestinations = async (req: any, res: Response, next: any)
     const destinations = await Promise.all(
       live.map(async (row: any) => {
         const committed = row.identifierHash
-          ? await capsCommittedFor({ shopId, methodIdentifierHash: String(row.identifierHash) }, now)
+          ? await capsCommittedFor({ shopId, methodIdentifierHash: capMethodHashOf(row) }, now)
           : { sentTodayMinor: 0, sentThisMonthMinor: 0 };
         // The remainder, not the sum. The committed figure is this shop's own payouts to this
         // number today, and a screen that states its own ceiling needs the room that is left. The

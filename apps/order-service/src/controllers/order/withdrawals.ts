@@ -35,7 +35,7 @@ import {
 } from "../../utils/seller-ledger-write";
 import { readShopLedgerWithGaps } from "../../utils/seller-ledger-gap";
 import { commitWithdrawalRequest } from "../../utils/withdrawal-commit";
-import { capsCommittedFor } from "../../utils/withdrawal-caps";
+import { capsCommittedFor, capMethodHashOf, capShopIdOf, type CapShopId } from "../../utils/withdrawal-caps";
 import { decideWithdrawalById } from "../../utils/withdrawal-decide";
 import { withShopAndSellerNames } from "../../utils/withdrawal-queue-names";
 import { shopWalletFigures } from "../../utils/shop-wallet-figures";
@@ -306,12 +306,14 @@ export const decideWithdrawalRequest = (
   };
 };
 
-const shopIdFor = async (sellerId: string): Promise<string | null> => {
+// Minted here, from the row this read returns: the shop identity the caps are counted on comes out of
+// one query rather than out of a string a caller could have put a destination hash into.
+const shopIdFor = async (sellerId: string): Promise<CapShopId | null> => {
   const shop = await prisma.shops.findUnique({
     where: { sellerId },
     select: { id: true },
   });
-  return shop?.id ?? null;
+  return shop ? capShopIdOf(shop) : null;
 };
 
 // The caps arithmetic lives in ../../utils/withdrawal-caps, beside the page's ceiling: the
@@ -403,7 +405,7 @@ export const requestWithdrawal = async (req: any, res: Response, next: any) => {
     // money and does not narrow this one's room.
     const { sentTodayMinor, sentThisMonthMinor } = destinationRow
       ? await capsCommittedFor(
-          { shopId, methodIdentifierHash: String((destinationRow as any).identifierHash) },
+          { shopId, methodIdentifierHash: capMethodHashOf(destinationRow as any) },
           now,
         )
       : { sentTodayMinor: 0, sentThisMonthMinor: 0 };

@@ -99,18 +99,76 @@ export const SETTLED_CAP_STATUSES: readonly WithdrawalStatus[] = WITHDRAWAL_STAT
  * becomes paid moves from one arm to the other rather than counting twice.
  */
 /**
+ * The two identifiers a cap is counted on, branded so one cannot be read for the other.
+ *
+ * Both are strings at runtime, and naming the fields bought visibility rather than impossibility: the
+ * money lane measured the rest on `845e3829` by swapping them at the withdrawals call site -
+ * `{ shopId: hash, methodIdentifierHash: shopId }` - and the apps typecheck came back clean, no error
+ * in a changed file. What the swap costs is the sum: the destination hash goes into the shop slot,
+ * matches no row, the committed figure reads zero, and the cap refuses nothing while the screen
+ * offers the full ceiling.
+ *
+ * A brand rather than a case at each call site, because two cases pin two callers and the third
+ * caller is the one nobody has written yet. `unique symbol` rather than a string literal type, for
+ * the reason `order-refund-record.ts` gives: the symbol is not exported, so a caller cannot write the
+ * brand by hand and a value from anywhere else has to be cast to become one.
+ *
+ * What the pair does, and what it does not. It makes the natural swap a compile error: two values
+ * that are already minted, in the wrong slots - the shape a call site actually had. It does not stop a
+ * caller who mints a hash as a shop id on purpose, and this file will not claim it does. The hash mint
+ * is narrow because a destination row is what the hash comes from, and a string is not one. A shop id
+ * has no row of its own in the two call sites, so the shop mint takes a shop-shaped value instead:
+ * `{ id }`, which is what the query returns. That closes the reproduction the reviewer ran - a hash
+ * string has no `.id`, so `capShopIdOf(String(row.identifierHash))` does not compile - but a caller
+ * determined to lie can still write `capShopIdOf({ id: <hash> })`. The difference is that the lie is
+ * now an object claiming to be a shop row rather than a cast, and there is no honest caller that
+ * needs it.
+ */
+declare const capShopIdBrand: unique symbol;
+declare const capMethodHashBrand: unique symbol;
+
+/** The shop a cap is counted for. */
+export type CapShopId = string & { readonly [capShopIdBrand]: "a shop id" };
+
+/** The `identifierHash` of the destination a cap is counted for. */
+export type CapMethodIdentifierHash = string & { readonly [capMethodHashBrand]: "a destination's identifierHash" };
+
+/**
+ * A shop id, minted from the shop row it was read from - `{ id }`, which is what the query selects.
+ *
+ * Takes the row rather than a string so that a destination hash, which is a string, has no way in:
+ * the reproduction that made this cut necessary was `capShopIdOf(String(row.identifierHash))`, and
+ * that does not compile against this signature. A caller with a shop id and no row has to fetch the
+ * row, which is one read on a path that has already read it.
+ */
+export const capShopIdOf = (shop: { id: unknown }): CapShopId => String(shop.id) as CapShopId;
+
+/**
+ * The hash of the destination a payout goes to, read off the row that holds it.
+ *
+ * Takes the row rather than a string on purpose: the hash and the shop id are the two values this sum
+ * filters on, and a mint that accepted a bare string would let a caller brand a shop id as a hash and
+ * put the swap back inside a function call. The row is what both call sites already have, and the
+ * value is `String(...)` of its `identifierHash` exactly as they built it before.
+ */
+export const capMethodHashOf = (destination: { identifierHash?: unknown }): CapMethodIdentifierHash =>
+  String(destination.identifierHash) as CapMethodIdentifierHash;
+
+/**
  * What this shop has already sent to one recipient inside the window, which is the figure the cap
  * is refused on.
  *
  * The where is pinned by a case: the shop id sits in the shop slot and the destination hash in the
- * hash slot, and swapping the two inside the query reds it. The named fields buy visibility, not
- * impossibility - both are `string`, so a caller that swaps its own arguments still type-checks and
- * still passes. That is the remaining gap: the callers' arguments are unpinned, and closing it means
- * branding the two identifiers so a swap cannot compile, which touches every producer of them and
- * belongs in its own cut rather than in this one.
+ * hash slot, and swapping the two inside the query reds it. What a where cannot pin is its caller, so
+ * the two identifiers are branded above and reach this function only through the two mints. A caller
+ * that swaps two already-minted values is a compile error, at both of today's sites and at the third
+ * one nobody has written yet; the mints' own limit is stated there rather than here. Two
+ * `@ts-expect-error` cases in pending-request-figures hold both arms - the swap, and the deliberate
+ * mint of a hash as a shop id - so widening either field back to `string`, or widening the shop mint
+ * back to a string, reds the spec typecheck.
  */
 export const sumCountedTowardCaps = async (
-  input: { shopId: string; methodIdentifierHash: string },
+  input: { shopId: CapShopId; methodIdentifierHash: CapMethodIdentifierHash },
   since: Date,
   client: any = prisma,
 ): Promise<number> => {
@@ -135,7 +193,7 @@ export const sumCountedTowardCaps = async (
 
 /** The two sums the wallet caps are checked against, for one shop and one recipient. */
 export const capsCommittedFor = async (
-  input: { shopId: string; methodIdentifierHash: string },
+  input: { shopId: CapShopId; methodIdentifierHash: CapMethodIdentifierHash },
   now: Date = new Date(),
   client: any = prisma,
 ): Promise<{ sentTodayMinor: number; sentThisMonthMinor: number }> => ({

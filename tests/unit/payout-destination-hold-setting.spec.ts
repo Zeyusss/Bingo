@@ -43,6 +43,9 @@ jest.mock("../../apps/order-service/src/utils/payout-default-guard", () => ({
 }));
 jest.mock("../../apps/order-service/src/utils/withdrawal-caps", () => ({
   __esModule: true,
+  // The shop mint is not a figure this file is about, but the controller mints through it on its way
+  // to the sums, so the double has to answer it: without it the route throws before any case asserts.
+  capShopIdOf: (shop: any) => String(shop?.id),
   capsCommittedFor: jest.fn(async () => ({ sentTodayMinor: 0, sentThisMonthMinor: 0 })),
   remainingCapsOf: jest.fn(() => ({ remainingTodayMinor: null, remainingThisMonthMinor: null })),
 }));

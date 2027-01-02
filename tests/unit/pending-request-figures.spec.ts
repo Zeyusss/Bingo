@@ -17,9 +17,13 @@ jest.mock("@packages/libs/prisma", () => {
 
 import { WalletFiguresUnreadable } from "@packages/utils/seller-ledger";
 import { withdrawalWaitSplitOf } from "@packages/utils/seller-withdrawal";
-import { sumCountedTowardCaps } from "../../apps/order-service/src/utils/withdrawal-caps";
+import { capMethodHashOf, capShopIdOf, sumCountedTowardCaps } from "../../apps/order-service/src/utils/withdrawal-caps";
 
 const SHOP = "0123456789abcdef01234567";
+// The two identifiers are branded now, so a case states each one through the mint its producer uses:
+// the shop as the row the query returns, the hash as the destination row that holds it.
+const SHOP_ID = capShopIdOf({ id: SHOP });
+const HASH = capMethodHashOf({ identifierHash: "hash" });
 
 /**
  * A client whose rows the case decides, and which honours the shop the caller asks about - so a case
@@ -68,7 +72,7 @@ describe("withdrawalWaitSplitOf, the figure the wallet, the admin row and the pa
 describe("sumCountedTowardCaps, the rail's own counter", () => {
   it("refuses a row whose amount was not read", async () => {
     const client = clientOf([{ amountMinor: undefined }]);
-    const error = await sumCountedTowardCaps({ shopId: SHOP, methodIdentifierHash: "hash" }, new Date(), client as any).catch((thrown) => thrown);
+    const error = await sumCountedTowardCaps({ shopId: SHOP_ID, methodIdentifierHash: HASH }, new Date(), client as any).catch((thrown) => thrown);
 
     expect(error).toBeInstanceOf(WalletFiguresUnreadable);
     expect(error.detail).toContain("sumCountedTowardCaps");
@@ -76,19 +80,19 @@ describe("sumCountedTowardCaps, the rail's own counter", () => {
 
   it("still sums rows that state their amounts", async () => {
     const client = clientOf([{ amountMinor: 5000 }, { amountMinor: 2500 }]);
-    await expect(sumCountedTowardCaps({ shopId: SHOP, methodIdentifierHash: "hash" }, new Date(), client as any)).resolves.toBe(7500);
+    await expect(sumCountedTowardCaps({ shopId: SHOP_ID, methodIdentifierHash: HASH }, new Date(), client as any)).resolves.toBe(7500);
   });
 
   it("asks the database for the shop, not for whatever was in the first slot", async () => {
     // The reviewer swapped the two identifiers at both call sites - a seller id into the shop slot -
     // and 151 specs and 1,097 tests stayed green. It matters because `withdrawal_requests.shopId`
     // holds shop ids: a seller id matches no rows, the sum reads zero, and the cap is silently
-    // unbounded. Two things answer it, and neither makes the swap impossible: the named fields make
-    // a swap visible at the call site instead of reading as two identifiers in a row, and this case
-    // pins the where the sum hands the database. Both fields are strings, so a caller that swaps its
-    // own arguments still compiles and still passes - branding the identifiers is its own row.
+    // unbounded. Three things answer it now: the named fields make a swap visible at the call site
+    // instead of reading as two identifiers in a row, this case pins the where the sum hands the
+    // database, and the two fields are branded (`CapShopId`, `CapMethodIdentifierHash`) so a caller
+    // that swaps its own arguments does not compile - the case below holds that.
     const client = clientOf([{ amountMinor: 5000, shopId: SHOP }], SHOP);
-    await sumCountedTowardCaps({ shopId: SHOP, methodIdentifierHash: "hash" }, new Date(), client as any);
+    await sumCountedTowardCaps({ shopId: SHOP_ID, methodIdentifierHash: HASH }, new Date(), client as any);
     const where = (client.withdrawal_requests.findMany as jest.Mock).mock.calls[0][0].where;
     expect(where.shopId).toBe(SHOP);
     expect(where.methodIdentifierHash).toBe("hash");
@@ -109,9 +113,37 @@ describe("sumCountedTowardCaps, the rail's own counter", () => {
       ],
       SHOP,
     );
-    await expect(sumCountedTowardCaps({ shopId: SHOP, methodIdentifierHash: "hash" }, new Date(), client as any)).resolves.toBe(5000);
-    await expect(sumCountedTowardCaps({ shopId: other, methodIdentifierHash: "hash" }, new Date(), client as any)).resolves.toBe(7000);
+    await expect(sumCountedTowardCaps({ shopId: SHOP_ID, methodIdentifierHash: HASH }, new Date(), client as any)).resolves.toBe(5000);
+    await expect(sumCountedTowardCaps({ shopId: capShopIdOf({ id: other }), methodIdentifierHash: HASH }, new Date(), client as any)).resolves.toBe(7000);
     // And the query asked for the shop rather than filtering afterwards.
     expect((client.withdrawal_requests.findMany as jest.Mock).mock.calls[0][0].where.shopId).toBe(SHOP);
+  });
+
+  it("refuses, at the type, a call site that swaps the two identifiers", async () => {
+    // The guard is the brand, so this case is a `@ts-expect-error`: widen either field back to
+    // `string` and the directive goes unused, which reds the spec typecheck with TS2578. The runtime
+    // half is here so the cost is a case rather than a sentence - with the two swapped, the hash is
+    // what the query asks the database for in the shop slot, and a shop that is not a shop matches
+    // no row.
+    const client = clientOf([{ amountMinor: 5000, shopId: SHOP }], SHOP);
+    // @ts-expect-error the shop slot takes CapShopId and the hash slot CapMethodIdentifierHash
+    await sumCountedTowardCaps({ shopId: HASH, methodIdentifierHash: SHOP_ID }, new Date(), client as any);
+
+    const where = (client.withdrawal_requests.findMany as jest.Mock).mock.calls[0][0].where;
+    expect(where.shopId).toBe("hash");
+    expect(where.shopId).not.toBe(SHOP);
+  });
+
+  it("refuses, at the type, a hash minted as a shop id", () => {
+    // The reviewer's reproduction: a caller who deliberately brands a destination hash as a shop id.
+    // The shop mint takes a shop-shaped value - `{ id }`, what the query returns - so a hash string has
+    // no way in. This case does not run a sum: it exists for the directive, which goes unused the
+    // moment the shop mint widens back to a string, and that is a red spec typecheck rather than a
+    // review note. A caller can still write `capShopIdOf({ id: <hash> })`, and the brand does not
+    // claim otherwise: that is an object saying it is a shop row, not a string cast.
+    // @ts-expect-error a destination hash is a string, and the shop mint takes a shop-shaped value
+    const minted = () => capShopIdOf(String({ identifierHash: "hash" }.identifierHash));
+
+    expect(minted).toBeInstanceOf(Function);
   });
 });
