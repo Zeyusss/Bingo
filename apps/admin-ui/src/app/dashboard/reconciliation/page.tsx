@@ -18,6 +18,12 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { clampPage } from "@packages/utils/list-page";
+import {
+  readStateHasAnswer,
+  readStateIsWaiting,
+  readStateOf,
+  type ReadState,
+} from "@packages/utils/query-read-state";
 import { formatEgp } from "@packages/utils/currency";
 import { CHARGEBACK_AMOUNT_HINT, chargebackAmountOf } from "@/utils/chargeback-amount";
 import { chargebackPanelAmountSentence } from "@packages/utils/chargeback-close-copy";
@@ -412,6 +418,31 @@ const orderDate = (stamp: string) => {
   return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long" }).format(date);
 };
 
+/**
+ * What the footer says about how many requests are waiting - and, when the read has not answered,
+ * that it has not answered.
+ *
+ * The footer printed `{total} orders waiting` unconditionally, and `total` starts at zero, so a read
+ * that had not answered yet said two things about the same query: "Reading the queue..." in the table
+ * and "0 orders waiting" underneath it. On a paused read - a fetch that never resolves - that is the
+ * only thing the operator sees, and it says the queue is empty when nothing has answered.
+ *
+ * The predicate is the one the admin users page uses: `readStateHasAnswer` is true only for a read
+ * that settled, empty or not. A paused read gets a sentence that says the queue has not been read,
+ * and an answered empty queue still says zero - which is the half a guard that simply hides the
+ * footer would have broken.
+ */
+export const queueCountSentence = (state: ReadState, total: number, skipped: number): string => {
+  if (readStateHasAnswer(state)) {
+    return `${total} order${total === 1 ? "" : "s"} waiting${
+      skipped > 0 ? ` \u00b7 ${skipped} on this page skipped` : ""
+    }`;
+  }
+  return readStateIsWaiting(state)
+    ? "The queue has not been read yet, so there is no count to show. Nothing here says the queue is empty."
+    : "The queue could not be read, so there is no count to show. Nothing here says the queue is empty.";
+};
+
 const ReconciliationQueuePage = () => {
   // Clearing a stamp and closing a chargeback both move money, so the server refuses either
   // without a code entered in the last fifteen minutes. This is the same prompt the withdrawals
@@ -427,6 +458,9 @@ const ReconciliationQueuePage = () => {
   const [skipped, setSkipped] = useState(0);
   const [skippedIds, setSkippedIds] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  // Whether a read has ever answered. A queue that answered with no rows is a fact; a read that has
+  // not landed is not, and the two look identical in `rows`.
+  const [answered, setAnswered] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [clearing, setClearing] = useState("");
@@ -458,6 +492,7 @@ const ReconciliationQueuePage = () => {
         { requestOptions: { quiet: true } }
       );
       setRows(Array.isArray(res.data?.orders) ? res.data.orders : []);
+      setAnswered(true);
       setTotal(Number(res.data?.total ?? 0));
       // A route that does not answer the field prints nothing rather than a made-up zero, so the
       // count is read as absent unless it is a number.
@@ -767,14 +802,24 @@ const ReconciliationQueuePage = () => {
   // to render the empty sentence and nothing else, which left an operator on page one of several
   // with no way to reach the rows behind it - the rows are stamped, the page is short, and the
   // control that walks to the next one has to stay.
+  // The read, in the shared vocabulary. The page holds rows and a total rather than a react-query
+  // result, so the reading is built from the two flags it does hold - and data present wins, so a
+  // refetch does not blank a count that is already on screen.
+  const readState: ReadState = readStateOf(
+    {
+      data: answered ? rows : undefined,
+      isPending: loading,
+      isLoading: loading,
+      isError: Boolean(error),
+      fetchStatus: loading ? "fetching" : "idle",
+    },
+    (data) => Array.isArray(data) && data.length === 0,
+  );
+
   const queueFooter = (
     <div className="mt-4 flex items-center justify-between text-sm text-gray-600 max-[899px]:flex-col max-[899px]:items-start max-[899px]:gap-2">
-      <span>
-        {total} order{total === 1 ? "" : "s"} waiting
-        {skipped > 0 && (
-          <> &middot; {skipped} on this page skipped</>
-        )}
-      </span>
+      <span>{queueCountSentence(readState, total, skipped)}</span>
+      {readStateHasAnswer(readState) ? (
       <div className="flex flex-wrap items-center gap-2">
         <button
           onClick={() => setPage((p) => Math.max(1, p - 1))}
@@ -794,6 +839,7 @@ const ReconciliationQueuePage = () => {
           Next <ChevronRight size={16} />
         </button>
       </div>
+      ) : null}
     </div>
   );
 
