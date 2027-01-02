@@ -259,6 +259,50 @@ describe("the delivery card", () => {
     expect(screen.queryByText(/^8 governorates/)).toBeNull();
   });
 
+  it("marks the rates the deploy seeded, and counts them above the list", async () => {
+    // A fresh environment is priced from the deploy's defaults so it can sell on day one. Those figures
+    // are provisional, and a provisional price that goes live quietly is a buyer charged a number
+    // nobody chose - so the row says which ones they are.
+    await renderCard(
+      payload({
+        zones: [
+          // Exactly the seeded figure for greater-cairo.
+          zone({
+            key: "greater-cairo",
+            name: "Greater Cairo",
+            rate: { name: "Standard delivery", rateType: "flat", rateValue: 3500, perItemMinor: null, freeAboveMinor: null },
+          }),
+          // A figure somebody chose.
+          zone({
+            key: "delta",
+            name: "Delta",
+            position: 1,
+            rate: { name: "Standard delivery", rateType: "flat", rateValue: 6000, perItemMinor: null, freeAboveMinor: null },
+          }),
+        ],
+      }),
+    );
+
+    expect(screen.getAllByText(/seeded default/).length).toBe(1);
+    expect(
+      screen.getByText(/This is the figure the deploy seeded, not one anybody chose/),
+    ).toBeTruthy();
+    expect(screen.getByText(/1 of 2 zones/)).toBeTruthy();
+  });
+
+  it("marks nothing once every rate is one somebody chose", async () => {
+    await renderCard(
+      payload({
+        zones: [
+          zone({ key: "greater-cairo", name: "Greater Cairo", rate: { name: "Standard delivery", rateType: "flat", rateValue: 4000, perItemMinor: null, freeAboveMinor: null } }),
+        ],
+      }),
+    );
+
+    expect(screen.queryByText(/seeded default/)).toBeNull();
+    expect(screen.queryByText(/zones still charge the figure the deploy seeded/)).toBeNull();
+  });
+
   it("says nothing about missing pairs when the table has none", async () => {
     // A healthy table printed "The 0 pairs the carrier publishes no time for" above an empty list.
     await renderCard(payload({ missingPairs: [] }));
