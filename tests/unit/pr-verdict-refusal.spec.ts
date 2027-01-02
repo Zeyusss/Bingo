@@ -1770,3 +1770,68 @@ describe("a payload with no comment ids", () => {
     expect(result.stderr).toContain("a verdict line names a patch-id that is not the diff being merged");
   });
 });
+
+// The shape gh actually produces: `id` is a node id string, not a number. #3309 ordered by max id
+// when every comment had one, `Number("IC_kwDO...")` is NaN, and a max over NaN keeps the first
+// element - so the gate kept the OLDEST line of the three on #3304 and refused a pull whose newest
+// line was right. The fixtures passed because they used numbers. The order is now the arrival time.
+describe("a gh-shaped payload, whose ids are node id strings", () => {
+  const stalePid = "1".repeat(40);
+  const gh = (first: { id: string; at: string; pid: string }, second: { id: string; at: string; pid: string }) =>
+    JSON.stringify([
+      { id: first.id, createdAt: first.at, author: { login: "the lane" }, authorAssociation: "MEMBER", body: `Reviewed-by: the lane, patch-id ${first.pid}\n` },
+      { id: second.id, createdAt: second.at, author: { login: "the lane" }, authorAssociation: "MEMBER", body: `Reviewed-by: the lane, patch-id ${second.pid}\n` },
+    ]);
+
+  it("orders by the time the comment arrived, not by a node id string and not by position", () => {
+    const built = repo();
+    const file = path.join(built.dir, "comments-gh.json");
+    fs.writeFileSync(
+      file,
+      gh(
+        { id: "IC_kwDOPGWCHM8AAAAB7s6lEg", at: "2027-01-02T07:10:08Z", pid: stalePid },
+        { id: "IC_kwDOPGWCHM8AAAAB7tGUVw", at: "2027-01-02T07:22:07Z", pid: built.patchId },
+      ),
+    );
+
+    const result = runGate(built.dir, "nothing in the body\n", ["--require-signatures", "1", "--comments-file", file]);
+
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain("a verdict line names a patch-id that is not the diff being merged");
+  });
+
+  it("still takes the newer time when the array lists the newer comment first", () => {
+    // The property that separates a time order from a position order: gh does not promise which end
+    // of the array the newest comment is at, and a rule that reads position would pick the stale line.
+    const built = repo();
+    const file = path.join(built.dir, "comments-gh-reversed.json");
+    fs.writeFileSync(
+      file,
+      gh(
+        { id: "IC_kwDOPGWCHM8AAAAB7tGUVw", at: "2027-01-02T07:22:07Z", pid: built.patchId },
+        { id: "IC_kwDOPGWCHM8AAAAB7s6lEg", at: "2027-01-02T07:10:08Z", pid: stalePid },
+      ),
+    );
+
+    const result = runGate(built.dir, "nothing in the body\n", ["--require-signatures", "1", "--comments-file", file]);
+
+    expect(result.status).toBe(0);
+  });
+
+  it("still refuses a stale pid on the newest line by time", () => {
+    const built = repo();
+    const file = path.join(built.dir, "comments-gh-newest-stale.json");
+    fs.writeFileSync(
+      file,
+      gh(
+        { id: "IC_kwDOPGWCHM8AAAAB7s6lEg", at: "2027-01-02T07:10:08Z", pid: built.patchId },
+        { id: "IC_kwDOPGWCHM8AAAAB7tGUVw", at: "2027-01-02T07:22:07Z", pid: stalePid },
+      ),
+    );
+
+    const result = runGate(built.dir, "nothing in the body\n", ["--require-signatures", "1", "--comments-file", file]);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("a verdict line names a patch-id that is not the diff being merged");
+  });
+});

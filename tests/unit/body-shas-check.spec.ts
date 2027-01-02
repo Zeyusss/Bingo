@@ -631,6 +631,36 @@ describe("the wiring, driven the way the command line drives it", () => {
     expect(String(result.stderr)).not.toContain("VERDICT_HEAD_UNRESOLVED");
   });
 
+  it("orders a gh-shaped payload by arrival time, whose ids are node id strings rather than numbers", () => {
+    // The shape `gh pr view --json comments` really produces: `id` is `IC_kwDO...`, and `Number()` of
+    // that is NaN, so an id-ordered rule kept the first line it met - #3304's refusal, reproduced.
+    const built = repo();
+    const dead = "0".repeat(40);
+    fs.writeFileSync(path.join(built.dir, "body.txt"), `Provenance: head ${built.head}, tree ${built.tree}, patch-id ${built.patchId}, 1 file changed.\n`);
+    fs.writeFileSync(
+      path.join(built.dir, "gh-shaped.json"),
+      JSON.stringify([
+        {
+          id: "IC_kwDOPGWCHM8AAAAB7s6lEg",
+          createdAt: "2027-01-02T07:10:08Z",
+          author: { login: "the lane" },
+          authorAssociation: "MEMBER",
+          body: `Reviewed-by: the lane, head ${dead}\n`,
+        },
+        {
+          id: "IC_kwDOPGWCHM8AAAAB7tGUVw",
+          createdAt: "2027-01-02T07:22:07Z",
+          author: { login: "the lane" },
+          authorAssociation: "MEMBER",
+          body: `Reviewed-by: the lane, patch-id ${built.patchId}\n`,
+        },
+      ]),
+    );
+    const result = runScript(built.dir, "body.txt", "gh-shaped.json");
+    expect(result.status).toBe(0);
+    expect(String(result.stderr)).not.toContain("VERDICT_HEAD_UNRESOLVED");
+  });
+
   it("orders a payload that carries no comment ids by position, which is the shape the workflow feeds", () => {
     // `gh pr view --json comments --jq '[.comments[] | {author, authorAssociation, body}]'` carries no
     // id, so the id-ordered rule had nothing to order by and kept the first line it met: #3304's

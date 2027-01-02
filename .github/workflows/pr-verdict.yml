@@ -124,12 +124,13 @@ jobs:
           # The comments, read the same way and at the same time. An empty list is a real answer -
           # a pull with no comments - so only a failed read fails here; a file the gate cannot parse
           # is refused by the gate itself rather than read as "no comments".
-          # `id` is projected on purpose: the gate orders a reviewer's verdict lines by comment id,
-          # and a projection without it left the gate with no order at all - #3304's re-signed pull was
-          # refused on the superseded pid because the older line came first in the array. The gate
-          # falls back to array order when a payload carries no id, so this is the strong key and not
-          # the only one.
-          gh pr view "$PR_NUMBER" --json comments --jq '[.comments[] | {id: .id, author: .author, authorAssociation: .authorAssociation, body: .body}]' > /tmp/pr-comments.json
+          # `id` and `createdAt` are projected on purpose. The gate orders a reviewer's verdict lines
+          # by comment id when every id is a number, and gh gives `id` as a node id string
+          # (`IC_kwDO...`), so the ordering falls through to `createdAt` - the time the comment
+          # arrived, which is what the rule is about and which no edit changes. A projection carrying
+          # neither left the gate with no order at all: #3304's re-signed pull was refused on the
+          # superseded pid because the older line came first in the array.
+          gh pr view "$PR_NUMBER" --json comments --jq '[.comments[] | {id: .id, createdAt: .createdAt, author: .author, authorAssociation: .authorAssociation, body: .body}]' > /tmp/pr-comments.json
           if [ ! -s /tmp/pr-comments.json ]; then
             echo "the pull request comments came back empty as a file, so the gate would read no comments at all"
             exit 1

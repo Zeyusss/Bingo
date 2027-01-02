@@ -889,7 +889,10 @@ if (commentsFile) {
     );
     // Only a comment that carried a verdict line takes part in the ordering. A later prose comment
     // from the same reviewer must not make their last signature look superseded.
-    if (verdicts.length > before) commentOrigins.push({ id: comment.id, key: comment.key, who: comment.who });
+    // createdAt travels with the origin: the ordering falls back to it when the ids are node id
+    // strings, and an origin without it has nothing to order by - measured here, where dropping it
+    // made the reversed gh-shaped payload pick the last line in the array instead of the newest.
+    if (verdicts.length > before) commentOrigins.push({ id: comment.id, key: comment.key, who: comment.who, createdAt: comment.createdAt });
   }
 }
 

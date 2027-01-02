@@ -104,7 +104,14 @@ const acceptedComments = (raw) => {
     // authorAssociation, body}` and nothing else, and a rule that ordered by id silently kept every
     // line as current under it - #3302's own defect, one layer down, refusing #3304's re-signed pull
     // on the reviewer's superseded pid. The id is still the strong key; the position is the fallback.
-    accepted.push({ who, body: String((comment && comment.body) || ""), id, key: id === null ? `index:${accepted.length}` : String(id) });
+    const createdAt = (comment && (comment.createdAt ?? comment.created_at)) ?? null;
+    accepted.push({
+      who,
+      body: String((comment && comment.body) || ""),
+      id,
+      createdAt,
+      key: id === null ? `index:${accepted.length}` : String(id),
+    });
   }
   return { accepted, skipped };
 };
@@ -143,6 +150,21 @@ const reviewComments = (accepted) => accepted.filter((comment) => opensVerdictBl
  * posted a newer one. It holds keys, not ids, so a caller can ask the same question of a payload that
  * has no ids; `acceptedComments` gives every comment a key.
  */
+/**
+ * The numeric value of a comment id, or null when it is not one.
+ *
+ * `gh pr view --json comments` gives `id` as a node id string - `IC_kwDOPGWCHM8AAAAB7sYbpQ` - while the
+ * REST endpoint gives a number. `Number()` on a node id is NaN, and a max over NaN keeps the first
+ * element, so a rule that assumed a number picked the OLDEST line of the three on #3304 and refused a
+ * pull whose newest line was correct. That is why this returns null rather than a coercion: an id that
+ * is not a number is not an order, and the caller falls through to the time.
+ */
+const numericId = (id) => {
+  if (typeof id === "number") return Number.isFinite(id) ? id : null;
+  if (typeof id === "string" && /^\d+$/.test(id)) return Number(id);
+  return null;
+};
+
 const newestPerAuthor = (comments) => {
   const byAuthor = new Map();
   for (const comment of comments) {
@@ -152,11 +174,21 @@ const newestPerAuthor = (comments) => {
   }
   const newest = [];
   for (const list of byAuthor.values()) {
-    const everyId = list.every((comment) => comment.id !== null && comment.id !== undefined);
-    if (everyId) {
-      newest.push(list.reduce((best, comment) => (Number(comment.id) > Number(best.id) ? comment : best)).key);
+    const ids = list.map((comment) => numericId(comment.id));
+    const times = list.map((comment) => (comment.createdAt ? Date.parse(comment.createdAt) : NaN));
+    if (ids.every((id) => id !== null)) {
+      // The strong order: GitHub's numeric id, which no edit changes.
+      newest.push(list[ids.indexOf(Math.max(...ids))].key);
+    } else if (times.every((at) => Number.isFinite(at))) {
+      // The order the rule is actually about: when the comment arrived. `createdAt` is immutable -
+      // an edit moves `updatedAt`, not this - so a reviewer cannot make an old line look newer by
+      // editing it, and it does not depend on either API's id convention. A tie goes to the later
+      // position, which is the order the payload carries them in.
+      let best = 0;
+      for (let i = 1; i < list.length; i += 1) if (times[i] >= times[best]) best = i;
+      newest.push(list[best].key);
     } else {
-      // Array order: the last comment the payload carries for this author is the newest one it has.
+      // Nothing to order by: the last comment the payload carries for this author is the newest one.
       newest.push(list[list.length - 1].key);
     }
   }
