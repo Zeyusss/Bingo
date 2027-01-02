@@ -357,7 +357,15 @@ const checkBodyShas = (body, known, options = {}) => {
     problems.push({
       kind: "STALE_SHA",
       line: token.line,
-      message: `line ${token.line} names \`${token.token}\`, which is not the head, the base, the tree or the patch-id: ${token.text.trim().slice(0, 120)}`,
+      // The coordinates are printed, and the line is quoted as the line. The old sentence put the
+      // body's own words straight after "which is not the head, the base, the tree or the patch-id",
+      // so a provenance line reading back a base, a tree and a head looked like the check's own
+      // coordinates and read as a check contradicting itself: on #3308 the same line was refused
+      // three times while the message appeared to name the values it had just rejected.
+      message:
+        `line ${token.line} names \`${token.token}\`, which is not this pull's head, base, tree or patch-id. ` +
+        `Checked against head ${known.head}, base ${known.base ?? "(none given)"}, tree ${known.tree ?? "(none given)"}, patch-id ${known.patchId ?? "(none computed)"}. ` +
+        `The line says: ${token.text.trim().slice(0, 120)}`,
     });
   }
 

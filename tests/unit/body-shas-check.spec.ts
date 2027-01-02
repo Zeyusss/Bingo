@@ -557,6 +557,24 @@ describe("the wiring, driven the way the command line drives it", () => {
     expect(String(result.stderr)).toContain("deadbeefdeadbeefdeadbeefdeadbeefdeadbeef");
   });
 
+  it("names the coordinates it checked against, so a quoted line cannot read as its own", () => {
+    // Measured on #3308 (run 53267575436, attempt 1): a body line naming shas that were not the pull's
+    // was refused, and the message put that line's own words straight after "which is not the head,
+    // the base, the tree or the patch-id" - so a reader saw the check appear to name the values it had
+    // just rejected, and the lane went looking for a contradiction in the check instead of a stale
+    // body. The coordinates are printed now, and the line is quoted as the line.
+    const built = repo();
+    const stale = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+    fs.writeFileSync(path.join(built.dir, "body.txt"), `The earlier run is ${stale}.\n`);
+    fs.writeFileSync(path.join(built.dir, "comments.json"), JSON.stringify([]));
+    const result = runScript(built.dir, "body.txt", "comments.json");
+    expect(result.status).toBe(1);
+    const output = String(result.stdout) + String(result.stderr);
+    expect(output).toContain("which is not this pull's head, base, tree or patch-id");
+    expect(output).toContain(`Checked against head ${built.head}`);
+    expect(output).toContain("The line says: The earlier run is");
+  });
+
   it("excuses the head an indented signature names, so a body naming it is not refused", () => {
     // The other direction, and the one that needed the second half of the fix: `signedValues` was built
     // from `verdictFields`, so an indented signature excused nothing and a body naming the head it
