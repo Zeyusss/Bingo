@@ -135,6 +135,9 @@ describe("the switch", () => {
   });
 
   it("writes the mode the seller chose", async () => {
+    // The switch stays open on purpose: a feature that is switched off is a feature nobody can test,
+    // and this one is exercised against Stripe in test. What tells the seller first is the screen's
+    // own sentence, not a refusal here.
     const { res, body } = await call(updateShopShippingMode, { body: { mode: "own" } });
 
     expect(res.status).toHaveBeenCalledWith(200);

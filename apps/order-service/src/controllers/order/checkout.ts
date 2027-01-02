@@ -150,6 +150,8 @@ export const confirmCashOnDelivery = async (
         shop: {
           select: {
             sellerId: true,
+            // Read here to refuse cash on a shop that delivers with its own courier, below.
+            shippingMode: true,
             sellers: { select: { isBlocked: true, isDeleted: true } },
           },
         },
@@ -157,6 +159,15 @@ export const confirmCashOnDelivery = async (
     });
     if (orders.length === 0) {
       return sendApiError(res, 404, MONEY_REFUSALS.checkoutNoOrderToPlace);
+    }
+
+    // A shop on its own delivery table takes prepaid orders only. Bingo's money model is collecting
+    // the payment and paying the shop out of the wallet; when the shop's own courier takes the cash,
+    // Bingo never holds it and the commission becomes a debt nobody's money is against. Refused here,
+    // before the order is placed and before anything is written, with a sentence a buyer can act on -
+    // not a disabled button they would have to guess the reason for.
+    if (orders.some((order: any) => order.shop?.shippingMode === "own")) {
+      return sendApiError(res, 409, MONEY_REFUSALS.ownDeliveryNeedsPrepaid);
     }
 
     // The card path refuses a blocked or deleted seller when the payment

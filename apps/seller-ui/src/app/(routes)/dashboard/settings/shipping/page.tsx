@@ -264,8 +264,8 @@ const ShippingSettingsPage = () => {
         </div>
         <p className="mt-2 text-xs text-gray-600">
           {data.mode === "own"
-            ? "Your own zones price the addresses they cover. An address none of them covers is priced at Bingo's rate, so nothing ever goes unpriced - and you can be cheaper than Bingo without breaking a checkout."
-            : "Switch to your own to set your own zones and prices."}
+            ? "Your own zones price the addresses they cover. An address none of them covers is priced at Bingo's rate, so nothing ever goes unpriced - and you can be cheaper than Bingo without breaking a checkout. Orders are paid online, never in cash."
+            : "Switch to your own to set your own zones and prices. Your own delivery needs prepaid payment, so orders for your products cannot be paid in cash."}
         </p>
       </div>
 
