@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { useAdminStepUp, withStepUp } from "apps/admin-ui/src/utils/adminStepUp";
 import { readStateIsWaiting, readStateOf } from "@packages/utils/query-read-state";
+import { SHIPPING_ZONE_DEFAULT_RATES } from "@packages/utils/shipping-zones";
 import {
   placeCovers,
   placeKeyOf,
@@ -180,6 +181,29 @@ const shadowedSentence = (
     names.length <= 2 ? names.join(" and ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`;
   const holders = [...new Set(lost.map((place) => taken.get(placeKeyOf(place)) as string))];
   return `${listed} ${names.length === 1 ? "is" : "are"} already priced by ${holders.join(" and ")} above, so this zone never prices ${names.length === 1 ? "it" : "them"}.`;
+};
+
+/**
+ * Is this zone still charging the figure the deploy seeded?
+ *
+ * The deploy prices a fresh table from `SHIPPING_ZONE_DEFAULT_RATES` so the store can sell on day one.
+ * Those figures are provisional - they are Bingo's platform rates, seeded so nothing is empty - and a
+ * price that quietly goes live is a buyer charged a figure nobody chose. So the row says which rates are
+ * still the seeded ones, and the mark clears itself the moment somebody sets a different figure.
+ *
+ * Compared by value rather than stamped on the row: a stamp would need a column and a migration for a
+ * fact the figure itself already carries, and a rate that is still the seeded one IS the provisional
+ * state, whichever way it got there.
+ */
+const isSeededDefault = (zone: Zone): boolean => {
+  const seeded = SHIPPING_ZONE_DEFAULT_RATES[zone.key];
+  if (!seeded || !zone.rate) return false;
+  return (
+    zone.rate.rateType === seeded.rateType &&
+    zone.rate.rateValue === seeded.rateValue &&
+    (zone.rate.perItemMinor ?? null) === seeded.perItemMinor &&
+    (zone.rate.freeAboveMinor ?? null) === seeded.freeAboveMinor
+  );
 };
 
 /** Two names at most, so the sentence stays a sentence however long the list is. */
@@ -467,6 +491,11 @@ const ZoneRow: React.FC<{
                 fallback
               </span>
             )}
+            {isSeededDefault(zone) && (
+              <span className="ml-2 rounded bg-amber-900/40 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-amber-200">
+                seeded default
+              </span>
+            )}
           </div>
           <div className="text-xs text-gray-400">
             {coverageSentence(zone, governorates)} · {rateSentence(zone.rate)}
@@ -475,6 +504,12 @@ const ZoneRow: React.FC<{
           {/* A zone whose governorates are all taken by a zone above can never match one, and until
               this line existed nothing said so: the row looked like a working zone. */}
           {shadow && <p className="mt-1 text-xs text-amber-300">{shadow}</p>}
+          {isSeededDefault(zone) && (
+            <p className="mt-1 text-xs text-amber-300">
+              This is the figure the deploy seeded, not one anybody chose. It is what a buyer pays
+              until you set the real price here.
+            </p>
+          )}
         </div>
         <div className="flex items-center gap-1">
           <Button
@@ -793,6 +828,16 @@ export const ShippingZonesCard: React.FC = () => {
               ? seed.error.message
               : "The request did not answer."}{" "}
             Try again.
+          </p>
+        )}
+        {/* Counted above the list, because a provisional price is the kind of thing that has to be
+            visible without opening six rows - and because the number reaching zero is the evidence
+            somebody has reviewed them. */}
+        {data.zones.some((zone) => isSeededDefault(zone)) && (
+          <p className="mt-3 text-xs text-amber-300">
+            {data.zones.filter((zone) => isSeededDefault(zone)).length} of {data.zones.length} zones
+            still charge the figure the deploy seeded. Those prices are provisional until somebody
+            sets the real ones.
           </p>
         )}
         {data.zones.map((zone, index) => (

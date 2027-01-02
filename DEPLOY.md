@@ -529,17 +529,28 @@ of this section.
 It lands on an empty table, because this deploys onto a clean database: there is no price to carry
 across and no backfill to write.
 
-Then seed the rows:
+Then price the table, which is what makes the environment sellable:
 
-    POST /admin/api/shipping-zones/seed          # the dashboard's "Create the zone rows" button
+    npx ts-node -r tsconfig-paths/register scripts/seed-shipping-zones.ts --dry-run   # the plan
+    npx ts-node -r tsconfig-paths/register scripts/seed-shipping-zones.ts             # the writes
 
 It creates the six zones - the five geographic ones plus the Rest of Egypt fallback - each with its
-first method, and `ownerShopId: null` written explicitly on every row. Every rate is null on purpose:
-a figure invented by a seed would be charged to buyers as though an admin had chosen it.
+first method, `ownerShopId: null` written explicitly on every row, and prices each one from
+`SHIPPING_ZONE_DEFAULT_RATES` in `packages/utils/shipping-zones.ts`. Those are Bingo's own platform
+rates, which is what a buyer pays a shop with no table of its own, and `/dashboard/shipping` is where
+they change.
 
-Then set a rate on each zone's first method, from the card at `/dashboard/shipping`. Until that is
-done a checkout refuses every destination with `shipping_zone_unpriced` - the correct answer for a
-table nobody has priced - and the card leads with the count of zones still waiting, so the number
+Safe to run on every release, which is why it runs on every release. It reads and writes only the
+platform's rows - a shop's own table is never touched - it leaves a zone that already exists exactly
+as it was, it creates a method only where a zone has none, and it writes a rate only where that zone's
+rate is still null. A figure an admin set survives every later run, so an environment priced by hand
+is left as it was and a second run is a no-op.
+
+Running the button instead is not a substitute: it creates the same rows with every rate null, which
+leaves every checkout refusing until somebody prices all six zones.
+
+Either way, a checkout refuses a destination whose zone has no rate with `shipping_zone_unpriced`,
+and the card at `/dashboard/shipping` leads with the count of zones still waiting, so the number
 reaches zero as the last one is saved.
 
 ## 3. Build
