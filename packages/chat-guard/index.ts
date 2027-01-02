@@ -10,6 +10,8 @@
 // caller can alarm rather than lose the fact.
 import { arabicKey, contactText, francoKey, latinKey, baseForm } from "./normalise";
 import {
+  ADDRESSED_INSULTS,
+  ADDRESS_PREFIXES,
   ABUSE_ARABIC,
   ABUSE_ENGLISH,
   ABUSE_FRANCO,
@@ -63,10 +65,12 @@ const TLDS = new Set(
 );
 const URL_LIKE = /(?:https?:\/\/|www\.)[^\s]+|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b/giu;
 
-// A run of eight digits is a phone number in this market (an Egyptian mobile is 11 digits with the
-// leading 0, a landline 8 or 9), and a run of seven is one when it is written with a country code
-// or a leading 00. Shorter runs are prices, quantities and order numbers, which are ordinary chat.
-const PHONE_RUN = /(?:\+|00)?\d{8,}/u;
+// Ten digits, not eight. An Egyptian mobile is eleven with its leading 0 (010/011/012/015), so ten
+// catches every mobile and every +20 form, while a coupon code of eight digits is a real thing a
+// buyer pastes into chat and refusing one is a sale lost. The cost of the threshold is a landline
+// written without its area code, which passes: a landline in a chat is a weaker signal than a mobile,
+// and the two rules that follow still catch one written with a country code or a leading 00.
+const PHONE_RUN = /(?:\+|00)?\d{10,}/u;
 const SHORT_PHONE_WITH_CODE = /(?:\+20|0020|\+1|\+44|\+966|\+971)\d{7,}/u;
 
 let warnedHosts = false;
@@ -102,6 +106,14 @@ const linkOut = (text: string, allowed: string[]): string | null => {
   }
   return null;
 };
+
+// An insult in Egyptian Arabic is the word addressed at a person. The prefix is what makes it one,
+// so the four words that are ordinary on their own are refused only in this shape (see rules.ts).
+const addressedPattern = (): RegExp =>
+  new RegExp(
+    `(?:^|[^\\p{L}])(?:${ADDRESS_PREFIXES.join("|")})\\s+(?:${ADDRESSED_INSULTS.join("|")})(?:[^\\p{L}]|$)`,
+    "u",
+  );
 
 const abuseHit = (text: string): { word: string; span: string } | null => {
   // One haystack per key space, and each list is read in the space it was written in. Franco is not
@@ -140,6 +152,10 @@ const abuseHit = (text: string): { word: string; span: string } | null => {
     }
     return null;
   };
+
+  // Before the lists, and on the folded text: "انت لبوة" has to be refused while "اللبوة" is not.
+  const addressed = baseForm(text).match(addressedPattern());
+  if (addressed) return { word: addressed[0], span: addressed[0] };
 
   return (
     check(ABUSE_ARABIC, arabicKey, "arabic") ??

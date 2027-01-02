@@ -155,7 +155,13 @@ export const contactText = (input: string): string => {
   out = out.replace(/(?<=\d)[\s.\-_/\\()]+(?=\d)/gu, "");
   // The same for the words "dot" and "at" in an address. Both are bounded on their own, so an
   // ordinary word that contains them ("cat", "dotty") is not rewritten into an address.
+  // "dot" and "نقطة", "at" and "et": the second spelling of each is what people here actually type,
+  // and a filter that only knows the English words is a filter an address walks past.
   out = out.replace(/\s*\b(?:\[?dot\]?)\b\s*/gu, ".");
+  // Written in the folded form on purpose: baseForm has already turned ta marbuta into ha, so a
+  // pattern spelled نقطة would never match the text it was written for.
+  out = out.replace(/\s*نقطه\s*/gu, ".");
   out = out.replace(/\s*\b(?:\[?at\]?)\b\s*/gu, "@");
+  out = out.replace(/\s*\bet\b\s*/gu, "@");
   return out;
 };

@@ -7,6 +7,18 @@
 // record of the false positives that would otherwise be re-discovered as complaints.
 export const RULESET_VERSION = "chat-guard/v1";
 
+// What the list leaves out, and why. These were in the first bundle and were removed after reading it
+// against ordinary marketplace chat:
+//   زبالة / zebala  - "trash". A buyer arranging a return writes "هروح أرميها في الزبالة", and the
+//                     garbage truck is الزبالة too. Ordinary word, not an insult.
+//   وسخ            - "dirty". Used literally about clothes, dishes and the weather far more often
+//                     than as an insult, and when it is one it is mild.
+//   حقير            - "despicable", and also "paltry" in ordinary use ("مبلغ حقير"). Mild enough
+//                     that a report is unlikely, common enough that a refusal is.
+//   لبوة / labwa    - "lioness". A real animal and a nickname; the insult is the phrase, not the word.
+// The rule of thumb the list is now cut to: a word stays if a person would report it, and goes if a
+// person would use it without meaning harm. Over-blocking costs more trust than a missed insult.
+
 /** Words refused for abuse. Written in the script people type them in; matching folds both sides. */
 export const ABUSE_ARABIC: string[] = [
   "شرموط",
@@ -16,8 +28,6 @@ export const ABUSE_ARABIC: string[] = [
   "عرص",
   "خول",
   "خولات",
-  "لبوة",
-  "لبوه",
   "عاهرة",
   "عاهره",
   "كس",
@@ -27,11 +37,6 @@ export const ABUSE_ARABIC: string[] = [
   "خرا",
   "خرة",
   "خره",
-  "زبالة",
-  "زباله",
-  "حقير",
-  "حقيرة",
-  "وسخ",
   "ابن الكلب",
   "ابن الشرموطة",
 ];
@@ -45,15 +50,12 @@ export const ABUSE_FRANCO: string[] = [
   "3ars",
   "khawal",
   "khawala",
-  "labwa",
   "3ahira",
   "kos",
   "teez",
   "zeb",
   "zeby",
   "khara",
-  "zebala",
-  "ha2ir",
 ];
 
 /** English abuse. Matched on the Latin skeleton, so "sh1t" and "shiiit" are the same word. */
@@ -73,6 +75,28 @@ export const ABUSE_ENGLISH: string[] = [
   "slut",
   "retard",
   "retarded",
+];
+
+/**
+ * The four words above, refused only when they are addressed at a person.
+ *
+ * "انت لبوة" and "يا حقير" are what a person reports; "اللبوة في حديقة الحيوان", "المبلغ حقير" and
+ * "الهدوم وسخة" are what a person writes without meaning anything by them. The difference is the
+ * addressing word, so that is the unit of matching: the bare words stay allowed and every addressed
+ * form is refused. Spellings are the folded ones, because matching happens after baseForm.
+ */
+export const ADDRESS_PREFIXES: string[] = ["انت", "انتي", "انتم", "يا"];
+
+export const ADDRESSED_INSULTS: string[] = [
+  "لبوه", // لبوة
+  "حقير",
+  "حقيره", // حقيرة
+  "حقيرين", // حقيرين - the plural, which is how a group is addressed
+  "وسخ",
+  "وسخه", // وسخة
+  "وسخين", // وسخين
+  "زباله", // زبالة
+  "زبالين", // زبالين
 ];
 
 /**

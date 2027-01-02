@@ -113,6 +113,65 @@ describe("ordinary chat is allowed", () => {
     allow("بكام الكسبرة والزبادي؟");
   });
 
+  it("allows the words a buyer uses without meaning harm", () => {
+    // These were in the first bundle and were removed after reading it against ordinary chat: the
+    // list keeps a word if a person would report it, and drops one a person would use plainly.
+    allow("هروح أرمي الكرتونة في الزبالة");
+    allow("الزبالة جت النهاردة");
+    allow("هدومي وسخة من الشغل");
+    allow("المبلغ حقير بس مش مشكلة");
+    allow("اللبوة في حديقة الحيوان");
+  });
+
+  it("refuses the four ordinary words when they are addressed at a person", () => {
+    // The difference between a report and an ordinary sentence is the addressing word, so that is
+    // what the rule matches: bare "لبوة" is a lioness, "انت لبوة" is an insult.
+    block("انت لبوة", "abuse:word");
+    block("انتي حقيرة", "abuse:word");
+    block("يا وسخ", "abuse:word");
+    block("انتم زبالة", "abuse:word");
+    // The plural is how a group is addressed here, and the first version of this rule matched the
+    // singular spellings only - so the plural walked through while every singular form was refused.
+    block("انتم حقيرين", "abuse:word");
+    block("انتم وسخين", "abuse:word");
+    block("انتم زبالين", "abuse:word");
+    block("يا حقيرين", "abuse:word");
+    block("يا وسخين", "abuse:word");
+  });
+
+  it("allows an order code, a coupon and a question about a link", () => {
+    // The commerce words: a refused order code or coupon is a refused sale, and asking for a link
+    // is not sending one.
+    allow("الاوردر ORD-1080 وصل");
+    allow("الكوبون 12345678 شغال؟");
+    allow("كود الخصم ايه؟");
+    allow("ابعت اللينك بتاع المنتج");
+    allow("المقاس 42 متاح؟");
+  });
+
+  it("refuses the same phone number written with Arabic-Indic digits or a country code", () => {
+    block("٠١٠١٢٣٤٥٦٧٨", "contact:phone");
+    block("+201012345678", "contact:phone");
+    block("٠١٠ ١٢٣٤ ٥٦٧٨", "contact:phone");
+  });
+
+  it("refuses an address written with the spellings used here", () => {
+    block("ahmed et gmail dot com", "contact:email");
+    // The dot spelled as a word leaves a host, not a full address, so the link rule answers first:
+    // what matters is that it is refused on the contact layer rather than allowed through.
+    const spelled = screenMessage("ahmed نقطة com");
+    expect(spelled.allowed).toBe(false);
+    if (!spelled.allowed) expect(spelled.layer).toBe("contact");
+  });
+
+  it("refuses a ten-digit run, which is the cost of catching a mobile typed without its zero", () => {
+    // Pinned as a decision, not left as an accident: a ten-digit coupon is refused as a phone. The
+    // threshold is ten because a mobile typed without its leading zero is ten, and that evasion is
+    // worth more than a coupon that comes back in the composer with a reason.
+    block("1234567890", "contact:phone");
+    allow("الكوبون 12345678 شغال؟");
+  });
+
   it("allows a short number that is not a phone", () => {
     allow("الاوردر رقم 12345 لسه مجاش");
     allow("عندي 3 قطع");
