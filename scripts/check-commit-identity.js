@@ -170,6 +170,27 @@ function pushTarget() {
 // that landed since the branch's old tip - so judging everything in the range refuses history on
 // every rebase push, and nobody can amend a commit that is already landed. The landing push is the
 // exception and is judged whole: there the commits in the range are the ones landing.
+/**
+ * The step outputs this run publishes, so the next step reads the range from a value rather than
+ * from a sentence in a log.
+ *
+ * The step after this one used to `sed` the range out of this script's own log line, and this script
+ * has more than one honest way to end: "N commit(s) in <range> ok" and "nothing in this range is this
+ * run's to judge". The sed understood the first and not the second, so a run that measured a range
+ * and found nothing in it to judge made the next step print "the identity step reported no range, so
+ * this measured nothing" - a claim about a measurement it had not taken. Two step outputs are the
+ * interface now, and the log line stays a sentence for a person.
+ */
+function publishRange(range, judged) {
+  const out = process.env.GITHUB_OUTPUT;
+  if (!out) return;
+  try {
+    fs.appendFileSync(out, `range=${range}\njudged=${judged}\n`);
+  } catch (error) {
+    console.error(`check-commit-identity: could not write the step outputs to ${out}: ${error.message}`);
+  }
+}
+
 function isOnMaster(sha) {
   try {
     execFileSync("git", ["merge-base", "--is-ancestor", sha, "refs/remotes/origin/master"], {
@@ -686,6 +707,7 @@ if (!landing) {
   }
 }
 if (judged.length === 0) {
+  publishRange(range, 0);
   console.log(
     "check-commit-identity: nothing in this range is this run's to judge - every commit in it is already master's",
   );
@@ -856,5 +878,6 @@ if (failures.length > 0) {
   process.exit(1);
 }
 
+publishRange(range, judged.length);
 console.log(`check-commit-identity: ${judged.length} commit(s) in ${range} ok, counted against ${countedAgainst}`);
 process.exit(0);

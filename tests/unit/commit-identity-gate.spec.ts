@@ -237,6 +237,19 @@ describe("the identity gate in the pipeline", () => {
     expect(block).toContain("set -o pipefail");
   });
 
+  it("hands the range to the next step as a step output, not as a sentence in the log", () => {
+    // The step after this one used to sed the range out of this script's log, and this script has two
+    // honest success sentences - so a run that judged nothing made the next step claim it had measured
+    // nothing. The range and the count travel as outputs now, and the log line stays for a person.
+    const block = jobBlock(workflow, "identity");
+    expect(block).toMatch(/id: identity/);
+    const next = jobBlock(workflow, "identity").split("No commit message credits a tool")[1] ?? "";
+    expect(next).toContain("steps.identity.outputs.range");
+    expect(next).toContain("steps.identity.outputs.judged");
+    expect(next).not.toContain("sed -n");
+    expect(next).not.toContain("so this measured nothing");
+  });
+
   it("names the refusal on the run page when it fails", () => {
     // Not the proof: only a real run shows GitHub rendering an annotation, and that is the
     // branch run this change asks for. This is the pin that stops a later edit dropping the tee

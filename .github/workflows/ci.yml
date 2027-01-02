@@ -143,13 +143,10 @@ jobs:
       # The fields a runner cannot see - the pull-request title and body, comments, reviews and the
       # merged message - are the landing lane's call to this same script, one --field at a time.
       - name: No commit message credits a tool
-        run: |
-          range=$(sed -n 's/.*commit(s) in \([^ ]*\) ok.*/\1/p' /tmp/ci-logs/identity.log | tail -1)
-          if [ -z "$range" ]; then
-            echo "::error::the identity step reported no range, so this measured nothing"
-            exit 2
-          fi
-          node scripts/check-attribution-names.js --range "$range"
+        env:
+          IDENTITY_RANGE: ${{ steps.identity.outputs.range }}
+          IDENTITY_JUDGED: ${{ steps.identity.outputs.judged }}
+        run: node scripts/identity-range-step.mjs --range "$IDENTITY_RANGE" --judged "$IDENTITY_JUDGED"
 
       # The body is the one part of a pull request no gate read: a stale head, a patch-id from a
       # different base or a tree that never existed passed every check above, because they are claims
