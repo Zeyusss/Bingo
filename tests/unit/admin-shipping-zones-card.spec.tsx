@@ -322,6 +322,74 @@ describe("the delivery card", () => {
     expect(screen.queryByText(/Governorate 44519/)).toBeNull();
   });
 
+  it("reads an empty places list as covering nothing, even when the ids beside it are not empty", async () => {
+    // The row a half-finished migration leaves behind, and the one a later edit could silently
+    // reprice: places deliberately emptied while the carrier's ids stayed. Falling through to the
+    // ids because the list is empty would price every governorate they name, which is the quiet
+    // repricing this fix exists to prevent.
+    await renderCard(
+      payload({
+        zones: [zone({ key: "emptied", name: "Emptied", governorateIds: [1], locations: [] })],
+      }),
+    );
+
+    expect(screen.getByText(/^Covers no place · /)).toBeTruthy();
+    expect(screen.queryByText(/Governorate 1 · /)).toBeNull();
+  });
+
+  it("names the places the picker cannot tick, and keeps them through a save", async () => {
+    // The loss this guards: the editor seeds its boxes from the ids, a country zone has none, and the
+    // save sent an empty list - so renaming a zone emptied its coverage with no error and no sign
+    // until a checkout stopped pricing places.
+    await renderCard(
+      payload({
+        zones: [
+          zone({
+            key: "egypt",
+            name: "Egypt by country",
+            governorateIds: [],
+            locations: [{ kind: "country", code: "EG" }],
+          }),
+        ],
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit Egypt by country" }));
+
+    // Named rather than counted, and the grid says it is not what decides this zone's coverage.
+    expect(screen.getByText(/covers Egypt, which this screen has no tick for/)).toBeTruthy();
+    expect(screen.queryByText(/0 of 3 ticked/)).toBeNull();
+    const boxes = screen.getAllByRole("checkbox", { name: /^Cover / });
+    expect((boxes[0] as HTMLInputElement).disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText("Name for Egypt by country"), {
+      target: { value: "Egypt" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save zone" }));
+
+    await waitFor(() => expect(patchMock).toHaveBeenCalled());
+    const [url, body] = patchMock.mock.calls[patchMock.mock.calls.length - 1];
+    expect(url).toBe("/admin/api/shipping-zones/egypt");
+    expect(body).toMatchObject({ name: "Egypt", isFallback: false });
+    // Absent, not empty: an empty list is a zone that covers nothing, which is the loss itself.
+    expect(body).not.toHaveProperty("governorateIds");
+  });
+
+  it("still sends the ticked governorates for a zone the grid can express", async () => {
+    // The guard must not disarm ordinary editing: a zone whose places are all governorates is edited
+    // exactly as before, ids and all.
+    await renderCard(payload({ zones: [zone({ governorateIds: [1] })] }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit Greater Cairo" }));
+    expect(screen.queryByText(/has no tick for/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Save zone" }));
+
+    await waitFor(() => expect(patchMock).toHaveBeenCalled());
+    const [, body] = patchMock.mock.calls[patchMock.mock.calls.length - 1];
+    expect(body.governorateIds).toEqual([1]);
+  });
+
   it("filters the editor's governorates and lists the ticked ones first", async () => {
     const named = [
       { id: 1, name: "Cairo", nameAr: "القاهرة" },

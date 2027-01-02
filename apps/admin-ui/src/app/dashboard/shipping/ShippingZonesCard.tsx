@@ -312,6 +312,14 @@ const ZoneEditor: React.FC<{
   const [covered, setCovered] = useState<number[]>(zone.governorateIds);
   const [isFallback, setIsFallback] = useState(zone.isFallback);
   const [filter, setFilter] = useState("");
+  // The places this screen has no tick for. A zone authored with a country, a continent or a postcode
+  // holds places the governorate grid cannot express, and a save that sent the ticked ids would
+  // replace them with the ticked governorates - which is nothing, since none of them is ticked. So the
+  // editor names those places and leaves coverage alone: the request carries no `governorateIds` at
+  // all, and the route reads that as "coverage unchanged". Refusing to send beats guessing at a list
+  // that would silently empty a zone.
+  const unexpressible = zonePlaces(zone).filter((place) => place.kind !== "governorate");
+  const coverageLocked = unexpressible.length > 0;
   const toggle = (id: number) =>
     setCovered((current) =>
       current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id],
@@ -336,7 +344,9 @@ const ZoneEditor: React.FC<{
       withStepUp(stepUp.ensure, () =>
         axiosInstance.patch(`/admin/api/shipping-zones/${zone.key}`, {
           name: name.trim(),
-          governorateIds: covered,
+          // Omitted, not empty: the route leaves coverage alone when the field is absent, so a zone
+          // whose places this screen cannot tick keeps them through a rename or a fallback change.
+          ...(coverageLocked ? {} : { governorateIds: covered }),
           isFallback,
         }),
       ),
@@ -355,17 +365,29 @@ const ZoneEditor: React.FC<{
         The governorates this zone covers. A governorate in two zones is priced by whichever zone is
         higher in the list, so the ones this zone already has are shown first.
       </p>
+      {coverageLocked && (
+        <p className="mt-2 rounded border border-amber-700/50 bg-amber-900/20 p-2 text-xs text-amber-200">
+          This zone covers {unexpressible.map((place) => placeName(place, governorates)).join(", ")},
+          which this screen has no tick for. Saving here keeps that coverage and changes only the name
+          and the fallback flag.
+        </p>
+      )}
       <Input
         value={filter}
         onChange={(e) => setFilter(e.target.value)}
         placeholder="Filter by name"
         className="mt-2 w-64"
         aria-label={`Filter governorates for ${zone.name}`}
+        disabled={coverageLocked}
       />
-      <p className="mt-1 text-xs text-gray-400">
-        {covered.length} of {governorates.length} ticked
-        {needle === "" ? "" : ` - ${visible.length} shown`}
-      </p>
+      {/* The count is a fact about the grid, and the grid is not what decides this zone's coverage
+          while it holds places the grid cannot tick - so it says nothing rather than "0 of 27". */}
+      {!coverageLocked && (
+        <p className="mt-1 text-xs text-gray-400">
+          {covered.length} of {governorates.length} ticked
+          {needle === "" ? "" : ` - ${visible.length} shown`}
+        </p>
+      )}
       <div className="mt-1 grid grid-cols-2 gap-1 sm:grid-cols-3">
         {visible.map((governorate) => (
           <label key={governorate.id} className="flex items-center gap-2 text-xs text-gray-300">
@@ -374,6 +396,7 @@ const ZoneEditor: React.FC<{
               checked={covered.includes(governorate.id)}
               onChange={() => toggle(governorate.id)}
               aria-label={`Cover ${governorate.name}`}
+              disabled={coverageLocked}
             />
             {governorate.name}
           </label>
