@@ -30,7 +30,7 @@ import { createRequire } from "module";
 
 const require = createRequire(import.meta.url);
 const { checkBodyShas } = require("./lib/body-shas.js");
-const { acceptedComments, reviewComments, reviewFields } = require("./lib/review-comments.js");
+const { acceptedComments, reviewComments, reviewFields, newestPerAuthor } = require("./lib/review-comments.js");
 
 const args = process.argv.slice(2);
 const value = (name) => {
@@ -157,8 +157,14 @@ const { ok, problems, tokens, ranges } = checkBodyShas(bodyText, known, { resolv
 // are shape-checked like the body's. A comment from outside the write set was never read, and neither
 // is one that opens no verdict block - its shas are prose, which is what #3151's landing note is.
 const reviewing = reviewComments(comments.accepted);
+// Only the newest verdict line a reviewer wrote is compared against this clone. A cut re-parented for
+// a fast-forward cannot be re-signed at the old head, so the reviewer re-derives and posts a corrected
+// line - and the superseded one then named a commit that is gone, which refused the pull the gate
+// itself read OK (#3298 at 02e94a28). The order is comment id, and `newestPerAuthor` says why.
+const newest = newestPerAuthor(reviewing);
+const isCurrent = (comment) => comment.id === null || comment.id === undefined || newest.has(Number(comment.id));
 const commentProblems = reviewing.flatMap((comment) =>
-  checkBodyShas(comment.body, known, { resolves, pull, signedValues }).problems.map((problem) => ({
+  checkBodyShas(comment.body, known, { resolves, pull, signedValues, resolveHeads: isCurrent(comment) }).problems.map((problem) => ({
     ...problem,
     kind: `COMMENT_${problem.kind}`,
     message: `${comment.who}: ${problem.message}`,

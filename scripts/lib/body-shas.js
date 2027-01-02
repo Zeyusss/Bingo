@@ -289,7 +289,13 @@ const sameSha = (named, actual) =>
  * `resolves` is supplied by the caller because only the caller has git; the case drives this
  * function with its own predicate.
  */
-const verdictFieldProblems = (body, resolves) => {
+const verdictFieldProblems = (body, resolves, options = {}) => {
+  // `resolveHeads` is false for a line a reviewer has already superseded: the newest line per
+  // reviewer is the one compared against this clone, and a line that named a head the clone cannot
+  // hold is exactly what a re-parented cut leaves behind. The shape check below still runs on every
+  // line - a fragment in a superseded line is still a fragment - and the sha rules in the caller are
+  // untouched, so the superseded line's values still have to mean something.
+  const resolveHeads = options.resolveHeads !== false;
   const problems = [];
   for (const field of verdictFields(body)) {
     for (const [key, label] of [["head", "head"], ["tree", "tree"], ["patchId", "patch-id"]]) {
@@ -303,7 +309,7 @@ const verdictFieldProblems = (body, resolves) => {
         });
         continue;
       }
-      if (key === "head" && typeof resolves === "function" && !resolves(value, "commit")) {
+      if (key === "head" && resolveHeads && typeof resolves === "function" && !resolves(value, "commit")) {
         problems.push({
           kind: "VERDICT_HEAD_UNRESOLVED",
           line: field.line,
@@ -365,7 +371,7 @@ const checkBodyShas = (body, known, options = {}) => {
     });
   }
 
-  problems.push(...verdictFieldProblems(body, options.resolves));
+  problems.push(...verdictFieldProblems(body, options.resolves, { resolveHeads: options.resolveHeads !== false }));
 
   return { problems, ok: problems.length === 0, tokens: shaTokens(body, options.pull), ranges };
 };

@@ -110,9 +110,39 @@ const acceptedComments = (raw) => {
  */
 const reviewComments = (accepted) => accepted.filter((comment) => opensVerdictBlock(comment.body));
 
+/**
+ * The newest verdict comment from each author, by comment id.
+ *
+ * A cut that is re-parented for a fast-forward cannot be re-signed at the old head - the commit is
+ * gone - so the reviewer re-derives the change and posts a corrected line, which is the move the
+ * gate exists to allow. Reading the superseded line as a claim then refuses the pull on a head
+ * nobody is signing any more: #3298 at 02e94a28, where the corrected line 8299851905 is pid-only
+ * and the older 8299760891 still names 32c4d3e6, so the identity check refused a pull the gate
+ * itself reads OK.
+ *
+ * Newest is by comment id and by nothing in the text. The id is the one order GitHub gives that a
+ * reviewer cannot change by editing, and text order would let a quoted line - a line reading back a
+ * superseded signature, which is how a reviewer explains the correction - look newer than the line
+ * that superseded it. A comment with no id cannot be ordered, so it is not in this set and keeps its
+ * check: the safe direction, because the other one silently exempts a line from the rule.
+ *
+ * The set is per author, so a stale line from one lane is still a finding when a different lane has
+ * posted a newer one.
+ */
+const newestPerAuthor = (comments) => {
+  const newest = new Map();
+  for (const comment of comments) {
+    if (comment.id === null || comment.id === undefined) continue;
+    const at = newest.get(comment.who);
+    if (at === undefined || Number(comment.id) > at) newest.set(comment.who, Number(comment.id));
+  }
+  return new Set(newest.values());
+};
+
 module.exports = {
   WRITE_SET,
   associationOf,
+  newestPerAuthor,
   commentList,
   acceptedComments,
   reviewComments,

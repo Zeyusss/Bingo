@@ -1571,3 +1571,159 @@ describe("a verdict line carrying a head and a patch-id", () => {
     expect(result.stdout).toContain("pr verdict: OK");
   });
 });
+
+// The pid half of the same rule, and the half that actually blocked three pulls on 2 January: #3300
+// by a line at a superseded pid, #3298 by a line at a dead head, and #3297 by comment 8299025719 at
+// pid 374ed668 while both its current lines sit at 867c223d - three written deletion requests in one
+// night for one defect. A superseded line now loses the pid comparison as well as the head
+// resolution; the newest line per reviewer still fails on either.
+describe("a superseded verdict line and the patch-id", () => {
+  const stalePid = "1".repeat(40);
+
+  const comments = (built: { patchId: string }, first: { id: number; pid: string }, second: { id: number; pid: string }) =>
+    JSON.stringify([
+      { id: first.id, author: { login: "the lane" }, authorAssociation: "MEMBER", body: `Reviewed-by: the lane, patch-id ${first.pid}\n` },
+      { id: second.id, author: { login: "the lane" }, authorAssociation: "MEMBER", body: `Reviewed-by: the lane, patch-id ${second.pid}\n` },
+    ]);
+
+  it("reads the newest line's patch-id, so a superseded pid does not refuse a corrected signature", () => {
+    const built = repo();
+    const file = path.join(built.dir, "comments.json");
+    fs.writeFileSync(file, comments(built, { id: 8299025719, pid: stalePid }, { id: 8299100001, pid: built.patchId }));
+
+    const result = runGate(built.dir, "nothing in the body\n", ["--require-signatures", "1", "--comments-file", file]);
+
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain("a verdict line names a patch-id that is not the diff being merged");
+  });
+
+  it("takes the newest by id when the array lists it first, so arrival order cannot decide the pid either", () => {
+    const built = repo();
+    const file = path.join(built.dir, "comments-newest-first.json");
+    fs.writeFileSync(file, comments(built, { id: 8299100001, pid: built.patchId }, { id: 8299025719, pid: stalePid }));
+
+    const result = runGate(built.dir, "nothing in the body\n", ["--require-signatures", "1", "--comments-file", file]);
+
+    expect(result.status).toBe(0);
+  });
+
+  it("still refuses a stale patch-id on the newest line", () => {
+    const built = repo();
+    const file = path.join(built.dir, "comments-newest-stale.json");
+    fs.writeFileSync(file, comments(built, { id: 8299025719, pid: built.patchId }, { id: 8299100001, pid: stalePid }));
+
+    const result = runGate(built.dir, "nothing in the body\n", ["--require-signatures", "1", "--comments-file", file]);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("a verdict line names a patch-id that is not the diff being merged");
+    expect(result.stderr).toContain(stalePid);
+  });
+});
+
+// #3298 was blocked by a line at a head the force-push had removed, while the reviewer's current line
+// sat on the live head. The head stop is `unresolvedHeads`, but a line carrying head and base also
+// reaches `compared`, which answers "one of the two diffs could not be read" - a finding about
+// content for a range it never read. Both have to leave a superseded line alone.
+describe("a superseded verdict line and a dead head", () => {
+  const deadHead = "2".repeat(40);
+
+  it("does not refuse a range whose head this checkout does not have when a newer line names the live head", () => {
+    const built = repo();
+    const file = path.join(built.dir, "comments-dead-head.json");
+    fs.writeFileSync(
+      file,
+      JSON.stringify([
+        {
+          id: 8299025719,
+          author: { login: "the lane" },
+          authorAssociation: "MEMBER",
+          body: `Reviewed-by: the lane, head ${deadHead}, base ${built.base}\n`,
+        },
+        {
+          id: 8299100001,
+          author: { login: "the lane" },
+          authorAssociation: "MEMBER",
+          body: `Reviewed-by: the lane, head ${built.head}, base ${built.base}\n`,
+        },
+      ])
+    );
+
+    const result = runGate(built.dir, "nothing in the body\n", ["--require-signatures", "1", "--comments-file", file]);
+
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain("a head this checkout does not have");
+    expect(result.stderr).not.toContain("could not be read");
+  });
+
+  // The stop is only reached on a run that is already failing, because a line that matches the merged
+  // diff exits the gate OK before it. So the property that can be pinned here is the one that cost the
+  // lane: a superseded line's unreadable head must not be what the run reports, when the reviewer has
+  // already replaced that line. Without the supersession rule the run says "a head this checkout does
+  // not have" and sends the lane to fetch a commit it does not need.
+  it("does not report a superseded line's missing head as the reason a run failed", () => {
+    const built = repo();
+    const file = path.join(built.dir, "comments-dead-head-unmatched.json");
+    fs.writeFileSync(
+      file,
+      JSON.stringify([
+        {
+          id: 8299025719,
+          author: { login: "the lane" },
+          authorAssociation: "MEMBER",
+          body: `Reviewed-by: the lane, head ${deadHead}, base ${built.base}\n`,
+        },
+        {
+          id: 8299100001,
+          author: { login: "the lane" },
+          authorAssociation: "MEMBER",
+          body: `Reviewed-by: the lane, tree ${"3".repeat(40)}\n`,
+        },
+      ])
+    );
+
+    const result = runGate(built.dir, "nothing in the body\n", ["--require-signatures", "1", "--comments-file", file]);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("names neither the head nor its tree");
+    expect(result.stderr).not.toContain("a head this checkout does not have");
+  });
+});
+
+// The arm nothing pinned: the content comparison. The pid arm skips a line with no patch-id and the
+// head stop only asks whether the head exists, so a line that names a range and nothing else is
+// answered by exactly one rule - "is this range the diff being merged". Measured by the non-money
+// lane: disabling that comparison for every line, superseded or not, left 129 of 129 green.
+describe("a verdict line naming a different change", () => {
+  it("refuses a range whose content is not the diff being merged", () => {
+    const built = repo();
+    // A second change in the same clone: one commit on another branch, so the line's range is
+    // readable - a different change, not an unreadable one.
+    git(built.dir, ["checkout", "-q", "-b", "another-change"]);
+    fs.writeFileSync(path.join(built.dir, "g.txt"), "another\n");
+    // `g.txt` alone: `git add .` would carry commits.txt into that commit and the checkout back
+    // would delete it, which is a fixture that fails for a reason unrelated to the rule.
+    git(built.dir, ["add", "g.txt"]);
+    git(built.dir, ["commit", "-qm", "another change"]);
+    const otherHead = git(built.dir, ["rev-parse", "HEAD"]);
+    git(built.dir, ["checkout", "-q", "-"]);
+
+    const file = path.join(built.dir, "comments-other-change.json");
+    fs.writeFileSync(
+      file,
+      JSON.stringify([
+        {
+          id: 8299100001,
+          author: { login: "the lane" },
+          authorAssociation: "MEMBER",
+          body: `Reviewed-by: the lane, head ${otherHead}, base ${built.base}\n`,
+        },
+      ])
+    );
+
+    const result = runGate(built.dir, "nothing in the body\n", ["--require-signatures", "1", "--comments-file", file]);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("the diff being merged is not the diff this verdict names");
+    expect(result.stderr).toContain(otherHead);
+  });
+});

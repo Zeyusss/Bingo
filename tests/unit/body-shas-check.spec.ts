@@ -610,6 +610,84 @@ describe("the wiring, driven the way the command line drives it", () => {
     expect(withPull.status).toBe(0);
   });
 
+  // A reviewer whose cut is re-parented for a fast-forward cannot re-sign at the old head - the commit
+  // is gone - so they re-derive the change and post a corrected line. Reading the superseded line as a
+  // claim refused the pull the gate itself reads OK: #3298 at 02e94a28, corrected line 8299851905
+  // pid-only, older line 8299760891 still naming 32c4d3e6. The check now compares the newest verdict
+  // line per reviewer, by comment id.
+  it("reads only a reviewer's newest line, so a superseded head does not refuse a corrected signature", () => {
+    const built = repo();
+    const dead = "0".repeat(40);
+    fs.writeFileSync(path.join(built.dir, "body.txt"), `Provenance: head ${built.head}, tree ${built.tree}, patch-id ${built.patchId}, 1 file changed.\n`);
+    fs.writeFileSync(
+      path.join(built.dir, "two-lines.json"),
+      JSON.stringify([
+        { id: 8299760891, author: { login: "the lane" }, authorAssociation: "MEMBER", body: `Reviewed-by: the lane, head ${dead}\n` },
+        { id: 8299851905, author: { login: "the lane" }, authorAssociation: "MEMBER", body: `Reviewed-by: the lane, patch-id ${built.patchId}\n` },
+      ]),
+    );
+    const result = runScript(built.dir, "body.txt", "two-lines.json");
+    expect(result.status).toBe(0);
+    expect(String(result.stderr)).not.toContain("VERDICT_HEAD_UNRESOLVED");
+  });
+
+  it("takes the newest by id even when the array lists it first, so arrival order cannot decide it", () => {
+    // The property the whole change rests on, and the one nothing held: every other fixture lists the
+    // older comment first, so "the last one in the array wins" passed all of them. The order the API
+    // returns comments in is not the property being relied on - the id is - and this case is the pair
+    // to the one above: same two comments, reversed, and the pid-only line still wins.
+    const built = repo();
+    const dead = "0".repeat(40);
+    fs.writeFileSync(path.join(built.dir, "body.txt"), `Provenance: head ${built.head}, tree ${built.tree}, patch-id ${built.patchId}, 1 file changed.\n`);
+    fs.writeFileSync(
+      path.join(built.dir, "newest-first.json"),
+      JSON.stringify([
+        { id: 8299851905, author: { login: "the lane" }, authorAssociation: "MEMBER", body: `Reviewed-by: the lane, patch-id ${built.patchId}\n` },
+        { id: 8299760891, author: { login: "the lane" }, authorAssociation: "MEMBER", body: `Reviewed-by: the lane, head ${dead}\n` },
+      ]),
+    );
+    const result = runScript(built.dir, "body.txt", "newest-first.json");
+    expect(result.status).toBe(0);
+    expect(String(result.stderr)).not.toContain("VERDICT_HEAD_UNRESOLVED");
+  });
+
+  it("still refuses when the newest line names a head this clone cannot resolve", () => {
+    // The other direction, and the reason the change cannot quietly disable the check: a stale head on
+    // the line the reviewer is standing behind now is exactly what the rule is for.
+    const built = repo();
+    const dead = "0".repeat(40);
+    fs.writeFileSync(path.join(built.dir, "body.txt"), `Provenance: head ${built.head}, tree ${built.tree}, patch-id ${built.patchId}, 1 file changed.\n`);
+    fs.writeFileSync(
+      path.join(built.dir, "newest-dead.json"),
+      JSON.stringify([
+        { id: 8299760891, author: { login: "the lane" }, authorAssociation: "MEMBER", body: `Reviewed-by: the lane, patch-id ${built.patchId}\n` },
+        { id: 8299851905, author: { login: "the lane" }, authorAssociation: "MEMBER", body: `Reviewed-by: the lane, head ${dead}\n` },
+      ]),
+    );
+    const result = runScript(built.dir, "body.txt", "newest-dead.json");
+    expect(result.status).toBe(1);
+    expect(String(result.stderr)).toContain("COMMENT_VERDICT_HEAD_UNRESOLVED");
+    expect(String(result.stderr)).toContain(dead);
+  });
+
+  it("is per reviewer, so another lane's newer line does not excuse a stale one", () => {
+    // The boundary of the rule. "Newest line" is newest per reviewer, not newest on the pull: a lane
+    // that signed a head the clone cannot hold is a finding however recently someone else signed.
+    const built = repo();
+    const dead = "0".repeat(40);
+    fs.writeFileSync(path.join(built.dir, "body.txt"), `Provenance: head ${built.head}, tree ${built.tree}, patch-id ${built.patchId}, 1 file changed.\n`);
+    fs.writeFileSync(
+      path.join(built.dir, "two-lanes.json"),
+      JSON.stringify([
+        { id: 8299760891, author: { login: "lane one" }, authorAssociation: "MEMBER", body: `Reviewed-by: lane one, head ${dead}\n` },
+        { id: 8299851905, author: { login: "lane two" }, authorAssociation: "MEMBER", body: `Reviewed-by: lane two, patch-id ${built.patchId}\n` },
+      ]),
+    );
+    const result = runScript(built.dir, "body.txt", "two-lanes.json");
+    expect(result.status).toBe(1);
+    expect(String(result.stderr)).toContain("COMMENT_VERDICT_HEAD_UNRESOLVED");
+  });
+
   it("does not open a block for a signature indented four columns, which is a quotation", () => {
     // The other side of the boundary the rule is about. Two columns is a signature and four is a
     // quotation, and a boundary with only one side tested is not a boundary: delete

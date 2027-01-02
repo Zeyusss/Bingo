@@ -242,7 +242,7 @@
 // Usage: node scripts/pr-verdict-gate.mjs --body-file b.txt --head <sha> --commits-file c.txt [--head-tree <sha>] [--base <sha>] [--comments-file comments.json]
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
-import { acceptedComments } from "./lib/review-comments.js";
+import { acceptedComments, newestPerAuthor } from "./lib/review-comments.js";
 import { REVIEW_LINE, indentColumns } from "./lib/body-shas.js";
 
 const args = process.argv.slice(2);
@@ -781,7 +781,7 @@ let mentions = 0;
 const unclosedFences = [];
 // One source at a time: the body, then each accepted comment. A fence opened in one source must not
 // swallow the next, which is why this is a function called per text rather than one concatenation.
-const readReviewLines = (text, source = "the body") => {
+const readReviewLines = (text, source = "the body", origin = null) => {
   let inFence = false;
     for (const line of text.split("\n")) {
     // A fenced block is a quotation, not a verdict. An example copied into a body must not
@@ -843,10 +843,14 @@ const readReviewLines = (text, source = "the body") => {
       continue;
     }
     if (parsed.kind === "refusal") refusals.push(parsed);
-    else verdicts.push({ ...parsed, source });
+    else verdicts.push({ ...parsed, source, origin });
   }
   if (inFence) unclosedFences.push(source);
 };
+// Which comment each verdict line came from, so the two comparisons below can read only the newest
+// line a reviewer has written. The body has no id and no order against the comments, so its own lines
+// are read as they always were.
+const commentOrigins = [];
 readReviewLines(body);
 
 // The comments, when the caller hands them over. No file is the body-only reading this gate did
@@ -876,12 +880,30 @@ if (commentsFile) {
   }
   commentsRead = comments.accepted.length;
   commentsSkipped = comments.skipped;
-  for (const comment of comments.accepted)
+  for (const comment of comments.accepted) {
+    const before = verdicts.length;
     readReviewLines(
       comment.body,
-      comment.id === null || comment.id === undefined ? `a comment by ${comment.who}` : `comment ${comment.id} by ${comment.who}`
+      comment.id === null || comment.id === undefined ? `a comment by ${comment.who}` : `comment ${comment.id} by ${comment.who}`,
+      { id: comment.id, who: comment.who }
     );
+    // Only a comment that carried a verdict line takes part in the ordering. A later prose comment
+    // from the same reviewer must not make their last signature look superseded.
+    if (verdicts.length > before) commentOrigins.push({ id: comment.id, who: comment.who });
+  }
 }
+
+// A superseded line keeps its shape, its shas and every other rule; it loses the two comparisons that
+// are about which cut the reviewer is standing behind now - whether its head resolves, and whether its
+// patch-id is the diff being merged. Newest is by comment id and per reviewer (`newestPerAuthor`, which
+// says why), and the newest line still fails on either: a dead head or a stale pid on the line a
+// reviewer is standing behind is exactly what those rules exist to catch.
+const currentCommentIds = newestPerAuthor(commentOrigins);
+const isCurrentLine = (review) =>
+  !review.origin ||
+  review.origin.id === null ||
+  review.origin.id === undefined ||
+  currentCommentIds.has(Number(review.origin.id));
 
 if (rangeOnly.length > 0) {
   fail(
@@ -1489,7 +1511,7 @@ if (selfSigned.length > 0) {
 // A line whose only identifying field is a patch-id still names no diff, and is admitted on the id
 // alone - that shape is why the id is a field at all. It needs no base to be reconstructed from: the
 // gate computes the id for the diff being merged and compares the two.
-const idLines = verdicts.filter((review) => Boolean(fieldOf(review, "patch-id")));
+const idLines = verdicts.filter((review) => Boolean(fieldOf(review, "patch-id")) && isCurrentLine(review));
 // A line that carries an id and nothing else has no other coordinate to be read on, so an id this run
 // cannot compute leaves it uncheckable and it stops. A line that also names a head, a tree or a range
 // is still read on those, and the comparison below simply cannot add to it.
@@ -1700,6 +1722,7 @@ if (stale.length > 0 && !landingBase) {
 // clears it. The absence is read with `cat-file -e`, the way the base's is, so a shallow clone and a
 // deleted head are one finding - and it is a finding about this checkout, not about the cut.
 const unresolvedHeads = verdicts.flatMap((review) => {
+  if (!isCurrentLine(review)) return [];
   const range = signedRangeOf(review);
   if (!range || !isFullSha(range.head) || !isFullSha(range.base)) return [];
   // A line naming the head being merged is admitted by that name, and a run whose own head is absent
@@ -1725,7 +1748,13 @@ if (unresolvedHeads.length > 0) {
 // "none of these shas matched": it names the file, or the code the changed lines sit beside. A reader
 // told only that their line names nothing goes looking for a missing field when the real answer is
 // that the change moved.
+// A superseded line is left out here too, and this is the arm that cost #3298: the reviewer's line at
+// the removed head reached `sameChange`, which answers "one of the two diffs could not be read", and
+// the run failed with a finding about content for a range it never read - while the line the reviewer
+// stands behind was the live head. A readable superseded range is left out for the same reason: the
+// sentence "review the head and write a new line" asks for what the reviewer has already done.
 const compared = verdicts
+  .filter(isCurrentLine)
   .map((review) => ({ review, range: signedRangeOf(review) }))
   .filter((entry) => entry.range && landingBase)
   .map((entry) => ({ ...entry, outcome: sameChange(entry.range.base, entry.range.head, landingBase, head) }))
