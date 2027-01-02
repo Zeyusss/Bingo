@@ -1,5 +1,6 @@
 "use client";
 import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
 import { toast } from "react-hot-toast";
@@ -345,6 +346,25 @@ const SettingsPage: React.FC = () => {
           </div>
 
           <div className="p-6">
+            {/* Delivery rates: the seller's own delivery table. It lives here because this is the
+                page the sidebar's Settings item reaches - a card on /settings was a feature nobody
+                following the sidebar could arrive at. */}
+            <div className="mb-8">
+              <h2 className="text-lg font-medium text-gray-900 mb-4">Delivery</h2>
+              <Link
+                href="/dashboard/settings/shipping"
+                className="flex items-center justify-between bg-gray-50 rounded-lg p-4 hover:bg-gray-100"
+              >
+                <span>
+                  <span className="block text-sm font-medium text-gray-900">Delivery rates</span>
+                  <span className="block text-sm text-gray-600">
+                    Price delivery with Bingo&apos;s rates, or set your own zones and prices
+                  </span>
+                </span>
+                <span className="text-sm text-blue-600">Open</span>
+              </Link>
+            </div>
+
             {/* General Settings Section */}
             <div className="mb-8">
               <h2 className="text-lg font-medium text-gray-900 mb-4">

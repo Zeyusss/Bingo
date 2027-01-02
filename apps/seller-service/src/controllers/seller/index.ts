@@ -38,3 +38,12 @@ export { markAllSellerNotificationsAsRead } from "./notifications";
 export { deleteSellerNotification } from "./notifications";
 export { bulkDeleteReadNotifications } from "./notifications";
 export { sellerNotifications } from "./notifications";
+export {
+  getShopShipping,
+  updateShopShippingMode,
+  createShopShippingZone,
+  updateShopShippingZone,
+  deleteShopShippingZone,
+  moveShopShippingZone,
+  updateShopShippingZoneRate,
+} from "./shipping";

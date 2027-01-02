@@ -40,6 +40,13 @@ import {
   markAllSellerNotificationsAsRead,
   deleteSellerNotification,
   bulkDeleteReadNotifications,
+  getShopShipping,
+  updateShopShippingMode,
+  createShopShippingZone,
+  updateShopShippingZone,
+  deleteShopShippingZone,
+  moveShopShippingZone,
+  updateShopShippingZoneRate,
 } from "../controllers/seller";
 import isAuthenticated from "@packages/middleware/isAuthenticated";
 import isAuthenticatedFresh from "@packages/middleware/isAuthenticatedFresh";
@@ -76,6 +83,21 @@ router.post("/upload-image", isAuthenticated, isSeller, sellerCsrf, rateLimit(se
 router.put("/update-image", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.image_update", "shop"), rateLimit(sellerWriteOptions()), updateProfilePictures);
 router.put("/edit-profile", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("seller.profile_update", "seller"), rateLimit(sellerWriteOptions()), editSellerProfile);
 router.put("/update-shop-slug", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.slug_update", "shop"), rateLimit(sellerWriteOptions()), updateShopSlug);
+
+// The shop's own delivery table, and the switch between it and the platform's.
+//
+// The read is a seller read, not a public one: a shop's rates are its own until an order is priced.
+// The writes carry the same fresh session, CSRF, audit row and limiter as every other shop setting -
+// what a shop charges for delivery is money a buyer pays, so it is the same class of write as the
+// store link or the payout destination. Every one of them is scoped to the seller's own shop inside
+// the controller; the path carries no shop id, so there is nothing to guess.
+router.get("/shipping", isAuthenticated, isSeller, rateLimit(sellerAccountReadOptions()), getShopShipping);
+router.patch("/shipping/mode", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.shipping_mode", "shop"), rateLimit(sellerWriteOptions()), updateShopShippingMode);
+router.post("/shipping/zones", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.shipping_zone_created", "shop"), rateLimit(sellerWriteOptions()), createShopShippingZone);
+router.patch("/shipping/zones/:key", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.shipping_zone_updated", "shop"), rateLimit(sellerWriteOptions()), updateShopShippingZone);
+router.delete("/shipping/zones/:key", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.shipping_zone_deleted", "shop"), rateLimit(sellerWriteOptions()), deleteShopShippingZone);
+router.patch("/shipping/zones/:key/position", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.shipping_zone_moved", "shop"), rateLimit(sellerWriteOptions()), moveShopShippingZone);
+router.patch("/shipping/zones/:key/rate", isAuthenticatedFresh, isSeller, sellerCsrf, auditRoute("shop.shipping_zone_rate", "shop"), rateLimit(sellerWriteOptions()), updateShopShippingZoneRate);
 // The four public shop reads are the only routes on this mount that no session
 // guard protects, and they are where the two CodeQL alerts sit
 // (js/missing-rate-limiting on GET /get-seller/:id and GET /get-reviews/:id) plus

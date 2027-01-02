@@ -68,3 +68,73 @@ export const loadShippingTables = async (): Promise<ShippingTables> => {
     ),
   };
 };
+
+/**
+ * The delivery tables of the shops in a cart that price their own, by shop id.
+ *
+ * A shop's rows live in the same collections as the platform's, marked with the shop's id in
+ * `ownerShopId`. Only shops whose `shippingMode` is "own" are read: a shop that has rows but is back
+ * on the platform's table must not have them priced from, or switching back would change nothing.
+ *
+ * A shop with no row of its own for the destination is NOT answered here - the caller keeps the
+ * platform's price for it, which is what stops a seller leaving an address they do not cover
+ * unpriced. What this answers is "what does this shop charge, when it charges at all".
+ */
+export const loadShopShippingTables = async (
+  shopIds: string[],
+): Promise<Map<string, ShippingZoneRow[]>> => {
+  const tables = new Map<string, ShippingZoneRow[]>();
+  if (shopIds.length === 0) return tables;
+  const shops = await prisma.shops.findMany({
+    where: { id: { in: shopIds }, shippingMode: "own" },
+    select: { id: true },
+  });
+  if (shops.length === 0) return tables;
+  const ownerIds = shops.map((shop) => shop.id);
+  const zones = await prisma.shipping_zones.findMany({
+    where: { ownerShopId: { in: ownerIds } },
+    select: {
+      key: true,
+      name: true,
+      governorateIds: true,
+      locations: true,
+      position: true,
+      isFallback: true,
+      defaultParcelsDays: true,
+      ownerShopId: true,
+    },
+  });
+  if (zones.length === 0) return tables;
+  const methods = await prisma.shipping_zone_methods.findMany({
+    where: { zoneKey: { in: zones.map((zone) => zone.key) } },
+    select: {
+      zoneKey: true,
+      name: true,
+      position: true,
+      rateType: true,
+      rateValue: true,
+      perItemMinor: true,
+      freeAboveMinor: true,
+    },
+  });
+  const methodsByZone = new Map<string, ShippingMethodRow[]>();
+  for (const method of methods) {
+    const bucket = methodsByZone.get(method.zoneKey);
+    if (bucket) bucket.push(method as ShippingMethodRow);
+    else methodsByZone.set(method.zoneKey, [method as ShippingMethodRow]);
+  }
+  for (const zone of zones) {
+    const { ownerShopId, ...row } = zone as typeof zone & { ownerShopId: string | null };
+    if (!ownerShopId) continue;
+    const bucket = tables.get(ownerShopId) ?? [];
+    bucket.push({
+      ...row,
+      // A shop's rows are written with `locations` and never with the carrier's ids, so this is the
+      // field that prices them; the cast is the column's JSON type, not a claim about its contents.
+      locations: (row.locations as ShippingZoneRow["locations"]) ?? null,
+      methods: methodsByZone.get(zone.key) ?? [],
+    } as ShippingZoneRow);
+    tables.set(ownerShopId, bucket);
+  }
+  return tables;
+};

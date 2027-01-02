@@ -2685,6 +2685,246 @@ describe("delivery, priced before anything is charged", () => {
   });
 });
 
+describe("a shop that prices its own delivery", () => {
+  // The platform's table is the default, not the ceiling: a shop whose shippingMode is "own" charges
+  // its own zones, and the platform's price stays the fallback for every address its own table does
+  // not cover - which is what stops a seller leaving part of the country unpriced.
+  const ownShop = (id: string, mode: string) => ({ id, sellerId: `seller-${id}`, shippingMode: mode, sellers: { stripeId: `acct_${id}` } });
+
+  const mockTables = (platform: any[], own: Record<string, any[]>) => {
+    db.shipping_zones.findMany.mockImplementation(async (args: any) => {
+      const where = args?.where ?? {};
+      if (where.ownerShopId === null) return platform;
+      const ids: string[] = where.ownerShopId?.in ?? [];
+      return ids.flatMap((id) => own[id] ?? []);
+    });
+    db.shipping_zone_methods.findMany.mockImplementation(async (args: any) => {
+      const everyMethod = [...platform, ...Object.values(own).flat()].flatMap(
+        (zone: any) => zone.methods ?? [],
+      );
+      // The platform's read asks for every method; a shop's read names the keys it wants.
+      const keys: string[] | undefined = args?.where?.zoneKey?.in;
+      return keys ? everyMethod.filter((method: any) => keys.includes(method.zoneKey)) : everyMethod;
+    });
+    db.shops.findMany.mockImplementation(async (args: any) =>
+      args?.where?.shippingMode === "own"
+        ? [ownShop("shop-a", "own")]
+        : [ownShop("shop-a", "own"), ownShop("shop-b", "platform")],
+    );
+  };
+
+  it("charges the shop's own rate for its own parcel, and the platform's for the other shop's", async () => {
+    const platformZone = {
+      key: "greater-cairo",
+      name: "Greater Cairo",
+      governorateIds: [1],
+      position: 0,
+      isFallback: false,
+      defaultParcelsDays: null,
+      methods: [{ zoneKey: "greater-cairo", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 4500, perItemMinor: null, freeAboveMinor: null }],
+    };
+    const ownZone = {
+      key: "shop-a-cairo",
+      ownerShopId: "shop-a",
+      name: "My Cairo rate",
+      governorateIds: [1],
+      position: 0,
+      isFallback: false,
+      defaultParcelsDays: null,
+      methods: [{ zoneKey: "shop-a-cairo", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 9000, perItemMinor: null, freeAboveMinor: null }],
+    };
+    mockTables([platformZone], { "shop-a": [ownZone] });
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    const rows = db.orders.create.mock.calls.map((c: any[]) => c[0].data);
+    // The own table prices shop-a's parcel and the platform's prices shop-b's, and each row says
+    // which zone its fee came from.
+    expect(rows.map((row: any) => row.shippingFeeMinor)).toEqual([9000, 4500]);
+    expect(rows.map((row: any) => row.shippingZoneKey)).toEqual(["shop-a-cairo", "greater-cairo"]);
+    const storedSession = JSON.parse(mockedRedis.setex.mock.calls[0][2]);
+    expect(storedSession.shippingTotalMinor).toBe(13500);
+  });
+
+  it("falls back to the platform's price for an address the shop's own table does not cover", async () => {
+    const platformZone = {
+      key: "greater-cairo",
+      name: "Greater Cairo",
+      governorateIds: [1],
+      position: 0,
+      isFallback: false,
+      defaultParcelsDays: null,
+      methods: [{ zoneKey: "greater-cairo", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 4500, perItemMinor: null, freeAboveMinor: null }],
+    };
+    // The shop's own table prices Aswan only; the buyer's address is Cairo.
+    const ownZone = {
+      key: "shop-a-upper",
+      ownerShopId: "shop-a",
+      name: "My Upper Egypt rate",
+      governorateIds: [22],
+      position: 0,
+      isFallback: false,
+      defaultParcelsDays: null,
+      methods: [{ zoneKey: "shop-a-upper", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 7000, perItemMinor: null, freeAboveMinor: null }],
+    };
+    mockTables([platformZone], { "shop-a": [ownZone] });
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    const rows = db.orders.create.mock.calls.map((c: any[]) => c[0].data);
+    // Neither parcel is left unpriced: the shop that cannot price Cairo is charged the platform's
+    // price, and the row says so.
+    expect(rows.map((row: any) => row.shippingFeeMinor)).toEqual([4500, 4500]);
+    expect(rows.map((row: any) => row.shippingZoneKey)).toEqual(["greater-cairo", "greater-cairo"]);
+  });
+
+  it("refuses the cart when a shop's own zone covers the address and nobody has set its rate", async () => {
+    // A seller who leaves a zone unpriced is saying they do not ship there. Charging the platform's
+    // rate for it would override that decision on their own rates, so the cart refuses instead - and
+    // the sentence names the shop's settings, not the platform dashboard.
+    const platformZone = {
+      key: "greater-cairo",
+      name: "Greater Cairo",
+      governorateIds: [1],
+      position: 0,
+      isFallback: false,
+      defaultParcelsDays: null,
+      methods: [{ zoneKey: "greater-cairo", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 4500, perItemMinor: null, freeAboveMinor: null }],
+    };
+    const unpricedOwnZone = {
+      key: "shop-a-cairo",
+      ownerShopId: "shop-a",
+      name: "My Cairo rate",
+      governorateIds: [1],
+      position: 0,
+      isFallback: false,
+      defaultParcelsDays: null,
+      methods: [{ zoneKey: "shop-a-cairo", name: "Standard delivery", position: 0, rateType: "flat", rateValue: null, perItemMinor: null, freeAboveMinor: null }],
+    };
+    mockTables([platformZone], { "shop-a": [unpricedOwnZone] });
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(422);
+    const body = res.json.mock.calls[0][0];
+    expect(body.code).toBe("shipping_zone_unpriced");
+    expect(body.message).toMatch(/this shop's own delivery rates/);
+    expect(db.orders.create).not.toHaveBeenCalled();
+  });
+
+  it("prices at the platform's rate when the shop's mode is platform, even though it still has rows", async () => {
+    // The mode is what decides, not the presence of rows: switching back has to take effect at the
+    // next checkout, so a shop on `platform` must not be priced from rows it kept. The other shop is
+    // on its own table in the same cart, which is what makes the two answers visible side by side.
+    const platformZone = {
+      key: "greater-cairo",
+      name: "Greater Cairo",
+      governorateIds: [1],
+      position: 0,
+      isFallback: false,
+      defaultParcelsDays: null,
+      methods: [{ zoneKey: "greater-cairo", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 4500, perItemMinor: null, freeAboveMinor: null }],
+    };
+    const keptOwnZone = {
+      key: "shop-a-cairo",
+      ownerShopId: "shop-a",
+      name: "My Cairo rate",
+      governorateIds: [1],
+      position: 0,
+      isFallback: false,
+      defaultParcelsDays: null,
+      methods: [{ zoneKey: "shop-a-cairo", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 9000, perItemMinor: null, freeAboveMinor: null }],
+    };
+    const liveOwnZone = {
+      key: "shop-b-cairo",
+      ownerShopId: "shop-b",
+      name: "My Cairo rate",
+      governorateIds: [1],
+      position: 0,
+      isFallback: false,
+      defaultParcelsDays: null,
+      methods: [{ zoneKey: "shop-b-cairo", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 7000, perItemMinor: null, freeAboveMinor: null }],
+    };
+    db.shipping_zones.findMany.mockImplementation(async (args: any) => {
+      const where = args?.where ?? {};
+      if (where.ownerShopId === null) return [platformZone];
+      return (where.ownerShopId?.in ?? []).flatMap((id: string) =>
+        id === "shop-a" ? [keptOwnZone] : id === "shop-b" ? [liveOwnZone] : [],
+      );
+    });
+    db.shipping_zone_methods.findMany.mockImplementation(async (args: any) => {
+      const every = [platformZone, keptOwnZone, liveOwnZone].flatMap((entry: any) => entry.methods);
+      const keys: string[] | undefined = args?.where?.zoneKey?.in;
+      return keys ? every.filter((method: any) => keys.includes(method.zoneKey)) : every;
+    });
+    // The mock honours the where clause, so a read that stopped asking for `shippingMode: "own"`
+    // would hand back shop-a as well and price its parcel from the rows it kept.
+    const shops = [ownShop("shop-a", "platform"), ownShop("shop-b", "own")];
+    db.shops.findMany.mockImplementation(async (args: any) =>
+      args?.where?.shippingMode === "own" ? shops.filter((shop) => shop.shippingMode === "own") : shops,
+    );
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(201);
+    const rows = db.orders.create.mock.calls.map((c: any[]) => c[0].data);
+    // shop-a is on the platform's table, so its kept rows price nothing; shop-b is on its own, so its
+    // rate is the one charged.
+    expect(rows.map((row: any) => row.shippingFeeMinor)).toEqual([4500, 7000]);
+    expect(rows.map((row: any) => row.shippingZoneKey)).toEqual(["greater-cairo", "shop-b-cairo"]);
+  });
+
+  it("refuses the cart when one parcel cannot be priced, even though the other shop can", async () => {
+    // The platform cannot place this address, and only one shop's own table can. One cart places both
+    // orders, so the checkout refuses with the destination's own sentence and writes nothing.
+    db.address.findFirst.mockResolvedValue({
+      id: "0123456789abcdef01234567",
+      name: "Z",
+      street: "1",
+      city: "Nowhereville",
+    });
+    db.shipping_zones.findMany.mockImplementation(async (args: any) => {
+      if ((args?.where ?? {}).ownerShopId === null) return [];
+      const ids: string[] = args?.where?.ownerShopId?.in ?? [];
+      return ids.flatMap((id) =>
+        id === "shop-a"
+          ? [{
+              key: "shop-a-rest",
+              ownerShopId: "shop-a",
+              name: "My rest of Egypt",
+              governorateIds: [],
+              position: 0,
+              isFallback: true,
+              defaultParcelsDays: null,
+              methods: [{ zoneKey: "shop-a-rest", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 7000, perItemMinor: null, freeAboveMinor: null }],
+            }]
+          : [],
+      );
+    });
+    db.shipping_zone_methods.findMany.mockImplementation(async (args: any) =>
+      (args?.where?.zoneKey?.in ?? []).includes("shop-a-rest")
+        ? [{ zoneKey: "shop-a-rest", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 7000, perItemMinor: null, freeAboveMinor: null }]
+        : [],
+    );
+    db.shops.findMany.mockImplementation(async (args: any) =>
+      args?.where?.shippingMode === "own"
+        ? [{ id: "shop-a", sellerId: "seller-a", shippingMode: "own", sellers: { stripeId: "acct_a" } }]
+        : [
+            { id: "shop-a", sellerId: "seller-a", shippingMode: "own", sellers: { stripeId: "acct_a" } },
+            { id: "shop-b", sellerId: "seller-b", shippingMode: "platform", sellers: { stripeId: "acct_b" } },
+          ],
+    );
+
+    const { res } = await call();
+
+    expect(res.status).toHaveBeenCalledWith(422);
+    expect(res.json.mock.calls[0][0].code).toBe("shipping_destination_unknown");
+    expect(db.orders.create).not.toHaveBeenCalled();
+  });
+});
+
 describe("an admin's own figure for the pair", () => {
   it("reaches the order from checkout, not only from the pure function", async () => {
     // Both override specs drive `deliveryPromiseFor` directly, so an override that never reaches the

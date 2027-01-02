@@ -359,6 +359,9 @@
   "apps/seller-service/src/utils/dashboardData.ts": [
     "tests/unit/seller-dashboard-prices-the-fold-only-mark.spec.ts"
   ],
+  "apps/seller-ui/next.config.js": [
+    "tests/unit/seller-shipping-page.spec.tsx"
+  ],
   "apps/seller-ui/src/app/(routes)/dashboard/all-products/page.tsx": [
     "tests/unit/seller-quiet-request.spec.ts",
     "tests/unit/seller-status-filter.spec.ts"
@@ -378,6 +381,12 @@
   "apps/seller-ui/src/app/(routes)/dashboard/orders/page.tsx": [
     "tests/unit/seller-order-band-answers-the-pointer.spec.tsx",
     "tests/unit/seller-orders-row-affordances.spec.tsx"
+  ],
+  "apps/seller-ui/src/app/(routes)/dashboard/settings/page.tsx": [
+    "tests/unit/seller-shipping-page.spec.tsx"
+  ],
+  "apps/seller-ui/src/app/(routes)/dashboard/settings/shipping/page.tsx": [
+    "tests/unit/seller-shipping-page.spec.tsx"
   ],
   "apps/seller-ui/src/app/(routes)/dashboard/withdrawals/page.tsx": [
     "tests/unit/destination-hold-one-composer.spec.ts",
@@ -405,7 +414,8 @@
     "tests/unit/seller-breakdown-visits-label.spec.ts"
   ],
   "apps/seller-ui/src/shared/components/sidebar/sidebar.tsx": [
-    "tests/unit/seller-load-reads-stay-quiet.spec.ts"
+    "tests/unit/seller-load-reads-stay-quiet.spec.ts",
+    "tests/unit/seller-shipping-page.spec.tsx"
   ],
   "apps/seller-ui/src/styles/root.css": [
     "tests/unit/seller-withdrawals-payout-field-width.spec.ts"

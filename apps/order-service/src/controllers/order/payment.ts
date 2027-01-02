@@ -39,8 +39,10 @@ import { isWriteConflict } from "@packages/utils/write-conflict";
 import { pricedShippingFeeMinorFor, shippingPriceFor, type ShippingPrice } from "@packages/utils/shipping-price";
 import { deliveryPromiseFor } from "@packages/utils/shipping-promise";
 import { governorateFromAddress } from "@packages/utils/governorate-from-address";
-import { loadShippingTables } from "../../utils/shipping-tables";
-import { planShopOrders } from "../../utils/shop-order-split";
+import { loadShippingTables, loadShopShippingTables } from "../../utils/shipping-tables";
+import { placesFromAddress } from "@packages/utils/shipping-places";
+import { fallbackZoneOf, zoneOfPlaces } from "@packages/utils/shipping-zones";
+import { planShopOrders, type ShopOrderPlan } from "../../utils/shop-order-split";
 
 /**
  * Did Stripe itself say the object does not exist?
@@ -985,6 +987,10 @@ export const createPaymentIntent = async (
 const sendDestinationUnpriced = (
   res: any,
   price: Extract<ShippingPrice, { ok: false }>,
+  // Whose table refused. The buyer's next step is different in each case - a platform zone is an
+  // administrator's setting, a shop's own zone is the shop's - so the sentence names the right one
+  // rather than sending somebody to a dashboard that cannot fix it.
+  source: "platform" | "shop" = "platform",
 ) => {
   if (price.reason === "destination_unknown") {
     return res.status(422).json({
@@ -998,6 +1004,16 @@ const sendDestinationUnpriced = (
   }
   const where = price.governorateEn ? ` to ${price.governorateEn}` : "";
   const zone = price.zoneName ? `the ${price.zoneName} zone` : "that zone";
+  if (source === "shop") {
+    return res.status(422).json({
+      status: "error",
+      code: "shipping_zone_unpriced",
+      message:
+        `Delivery${where} is not priced yet on this shop's own delivery rates, so this order cannot ` +
+        `be placed. Nothing was charged and nothing was reserved. The shop sets the price for ${zone} ` +
+        `in its delivery settings; once it is set, this checkout will go through.`,
+    });
+  }
   return res.status(422).json({
     status: "error",
     code: "shipping_zone_unpriced",
@@ -1393,14 +1409,12 @@ export const createPaymentSession = async (
     // names no governorate we serve is the buyer's field to fix and is deliberately not counted, or
     // the count would be fed by unreadable addresses and never reach zero.
     const shippingTables = await loadShippingTables();
+    const shippingAddress = shippingAddressSnapshot ?? {};
     const destination = shippingPriceFor({
-      address: shippingAddressSnapshot ?? {},
+      address: shippingAddress,
       zones: shippingTables.zones,
       overrides: shippingTables.overrides,
     });
-    if (!destination.ok) {
-      return sendDestinationUnpriced(res, destination);
-    }
     // One delivery per shop's order, because two shops are two parcels - and the parcels need not
     // cost the same. A rate can be a share of what a shop sells (after the coupon) and a figure per
     // unit it ships, so each order's fee is computed from its own goods and its own units, and the
@@ -1409,18 +1423,62 @@ export const createPaymentSession = async (
     // The cart is split into orders here, once, and the rows below are written from the same split.
     // The coupon's share per shop decides what each order's goods are worth, so a second copy of that
     // arithmetic is how a session and the orders it creates come to disagree by a piaster.
-    const shopOrders = planShopOrders({ cart: resolvedCart, coupon: validatedCoupon }).map(
-      (plan) => ({
+    // A shop that prices its own delivery gets a second answer for its own parcel, and that answer is
+    // the one charged when it has one: the platform's table is the default, not the ceiling. The
+    // platform's price stays the fallback for every shop, which is what stops a seller leaving an
+    // address their own table does not cover unpriced - checkout still has to be able to price every
+    // address in the country.
+    const ownTables = await loadShopShippingTables(uniqueShopIds);
+    const shopOrders: Array<
+      ShopOrderPlan & { price: Extract<ShippingPrice, { ok: true }>; shippingFeeMinor: number }
+    > = [];
+    for (const plan of planShopOrders({ cart: resolvedCart, coupon: validatedCoupon })) {
+      const ownZones = ownTables.get(plan.shopId);
+      // A shop's own table answers in three ways and they are not the same answer:
+      //  - it prices the parcel: that is the price;
+      //  - a zone of the shop covers the address and nobody has set that zone's rate: REFUSED. A
+      //    seller who leaves a zone unpriced is saying they do not ship there, so charging the
+      //    platform's rate for it would override their decision on their own rates;
+      //  - no zone of the shop covers the address: the platform's price, which is the fallback this
+      //    mode exists beside and what keeps a seller from leaving a place with no answer at all.
+      //
+      // Which of the last two it is cannot be read off the refusal: `shippingPriceFor` answers
+      // `zone_unpriced` both when a zone matched with no rate AND when nothing matched at all and the
+      // table has no fallback, and those two are opposite decisions here. So the question is asked of
+      // the shop's own table directly - is there a zone of the shop that answers this address, or a
+      // fallback that answers everything - and only a table with an answer gets to refuse.
+      const own =
+        ownZones &&
+        (zoneOfPlaces(ownZones, placesFromAddress(shippingAddress).places) !== null ||
+          fallbackZoneOf(ownZones) !== null)
+          ? shippingPriceFor({
+              address: shippingAddress,
+              zones: ownZones,
+              overrides: shippingTables.overrides,
+              goodsMinor: plan.goodsAfterCouponMinor,
+              itemCount: plan.itemCount,
+            })
+          : null;
+      const price = own ?? destination;
+      // One cart places every order in it, so a single parcel nothing can price refuses the cart -
+      // with the sentence and the code the destination has always answered with. Nothing is written
+      // or charged before this line, which is why the refusal still lands before a card is touched.
+      if (!price.ok) {
+        // Which table refused decides whose setting the buyer is told about.
+        return sendDestinationUnpriced(res, price, own ? "shop" : "platform");
+      }
+      shopOrders.push({
         ...plan,
+        price,
         // The fee this order is charged, computed once: the session total is the sum of these and
         // each row below writes its own, so the buyer is charged exactly what the intent asks for.
         shippingFeeMinor: pricedShippingFeeMinorFor(
-          destination,
+          price,
           plan.goodsAfterCouponMinor,
           plan.itemCount,
         ),
-      }),
-    );
+      });
+    }
     const shippingTotalMinor = shopOrders.reduce((sum, order) => sum + order.shippingFeeMinor, 0);
 
     // What the buyer pays: goods less the coupon, plus delivery. The order rows keep their goods
@@ -1634,12 +1692,17 @@ export const createPaymentSession = async (
               // Both ends are named only when both are known: a fallback zone priced a destination
               // that named no governorate we serve, and a pair nobody can name is not looked up.
               from: shopFrom,
-              to: destination.governorateId ?? null,
-              zoneDefaultDays: destination.zoneDefaultDays,
+              // The governorate and the fallback days come from the price that priced THIS parcel -
+              // the shop's own table or the platform's - because a promise is a property of the zone
+              // the fee came from, not of a destination priced by somebody else's.
+              to: shopOrder.price.governorateId ?? null,
+              zoneDefaultDays: shopOrder.price.zoneDefaultDays,
               overrideDays:
-                shopFrom === null || destination.governorateId === undefined
+                shopFrom === null || shopOrder.price.governorateId === undefined
                   ? null
-                  : (shippingTables.overrides[`${shopFrom}->${destination.governorateId}`] ?? null),
+                  : (shippingTables.overrides[
+                      `${shopFrom}->${shopOrder.price.governorateId}`
+                    ] ?? null),
             });
 
             let placed: any;
@@ -1678,7 +1741,7 @@ export const createPaymentSession = async (
                 // Null on an order placed before delivery was priced - which reads as "not priced",
                 // never as free.
                 shippingFeeMinor: shopOrder.shippingFeeMinor,
-                shippingZoneKey: destination.zoneKey,
+                shippingZoneKey: shopOrder.price.zoneKey,
                 promisedDeliveryDays: shopPromise.days,
                 promisedDeliveryService: shopPromise.service,
                 promisedDeliverySource: shopPromise.source,
