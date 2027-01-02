@@ -16,6 +16,9 @@ jest.mock("@packages/libs/prisma", () => ({
         findMany: jest.fn().mockResolvedValue([]), findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(async (args: any) => args?.data ?? {}) },
     $transaction: jest.fn(),
     orders: { findFirst: jest.fn(), findUnique: jest.fn(), updateMany: jest.fn() },
+    // The shipping guard now reads the order's disputes as well as its refund column, so a double
+    // without this member throws and every case here reads 500. No dispute by default.
+    chargeback_disputes: { findFirst: jest.fn(async () => null) },
     shops: { findUnique: jest.fn() },
     notifications: { create: jest.fn() },
   },
@@ -60,6 +63,9 @@ beforeEach(() => {
     db.orders.findUnique = jest.fn().mockResolvedValue({ stateVersion: 1 });
   }
   next = jest.fn();
+  // No dispute unless a case says otherwise: `clearAllMocks` clears calls, not implementations, so a
+  // case that installs a dispute row would otherwise leak into every case after it.
+  db.chargeback_disputes.findFirst.mockResolvedValue(null);
   db.shops.findUnique.mockResolvedValue({ id: "shop-1" });
   db.orders.findFirst.mockResolvedValue(codOrder);
   db.orders.updateMany.mockResolvedValue({ count: 1 });
@@ -95,6 +101,31 @@ describe("updateDeliveryStatus", () => {
     await updateDeliveryStatus(makeReq("Packed") as any, res as any, next);
     expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/refunded|not been paid/) }));
     expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses to ship while the order's dispute is undecided, with nothing on the refund column", async () => {
+    // The window the row is about: the dispute decision has committed to `chargeback_disputes` and the
+    // order's own write has not landed, so `refundStatus` is null - and a guard reading the column alone
+    // lets the parcel go over money the bank is taking back.
+    db.orders.findFirst.mockResolvedValue({ ...codOrder, status: "Paid", paymentMethod: "Credit Card", deliveryStatus: "Ordered", refundStatus: null });
+    db.chargeback_disputes.findFirst.mockResolvedValue({ id: "dispute-1" });
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq("Packed") as any, res as any, next);
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/under a payment dispute/) }));
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    // The predicate itself, not only the boolean: a won dispute is excluded by construction, so the
+    // case that would pass on `{ not: "open" }` or on a bare orderId read reds here.
+    expect(db.chargeback_disputes.findFirst.mock.calls[0][0].where).toEqual({ orderId: oid, state: { not: "won" } });
+  });
+
+  it("does not ask the dispute table when the refund column already refuses", async () => {
+    // The ordinary step costs no extra query: the dispute read is the second fact, asked only when the
+    // first one did not already answer.
+    db.orders.findFirst.mockResolvedValue({ ...codOrder, status: "Paid", paymentMethod: "Credit Card", deliveryStatus: "Ordered", refundStatus: "refunded" });
+    const res = makeRes();
+    await updateDeliveryStatus(makeReq("Packed") as any, res as any, next);
+    expect(next).toHaveBeenCalled();
+    expect(db.chargeback_disputes.findFirst).not.toHaveBeenCalled();
   });
 
   it("lets a paid card order ship", async () => {

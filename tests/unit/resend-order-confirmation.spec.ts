@@ -3,7 +3,11 @@
 // buyer who already has the mail.
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
-  default: { orders: { findUnique: jest.fn(), updateMany: jest.fn() } },
+  default: {
+    orders: { findUnique: jest.fn(), updateMany: jest.fn() },
+    // The two guards read the order's disputes as well as its refund column now.
+    chargeback_disputes: { findFirst: jest.fn(async () => null) },
+  },
 }));
 jest.mock("../../apps/order-service/src/controllers/order/shared", () => ({
   logger: { info: jest.fn(), warning: jest.fn(), error: jest.fn(), debug: jest.fn() },
@@ -49,6 +53,8 @@ beforeEach(() => {
   jest.clearAllMocks();
   db.orders.findUnique.mockResolvedValue(resendableOrder());
   db.orders.updateMany.mockResolvedValue({ count: 1 });
+  // No dispute unless a case installs one: `clearAllMocks` clears calls, not implementations.
+  db.chargeback_disputes.findFirst.mockResolvedValue(null);
 });
 
 describe("resending an order's confirmation", () => {
@@ -82,6 +88,22 @@ describe("resending an order's confirmation", () => {
     // read through another method, so the refusal would be proven by nothing.
     expect(db.orders.findUnique).toHaveBeenCalledTimes(1);
     expect(db.orders.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("refuses an order whose dispute is undecided, with nothing on the refund column", async () => {
+    // The window the shipping guard closes, on the mail door: the dispute decision has committed to
+    // `chargeback_disputes` and the order's column has not been written, so the column alone would
+    // answer "queued" for a mail the sweep will never send.
+    db.chargeback_disputes.findFirst.mockResolvedValue({ id: "dispute-1" });
+    const { res } = await run();
+
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(String(res.json.mock.calls[0][0].message)).toMatch(/payment dispute/);
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.chargeback_disputes.findFirst.mock.calls[0][0].where).toEqual({
+      orderId: "6b13f28e8447711147fe1907",
+      state: { not: "won" },
+    });
   });
 
   it("refuses an order with a refund on it, which the sweep will never mail", async () => {

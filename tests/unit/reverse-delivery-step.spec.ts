@@ -113,6 +113,8 @@ if (set?.orderId !== undefined && typeof set.orderId?.$oid !== "string") {
         return args?.data ?? {};
       }),
     },
+    // The reversal's money gate now reads the order's disputes as well as its refund column.
+    chargeback_disputes: { findFirst: jest.fn(async () => null) },
     orders: {
       findUnique: jest.fn(async () => (row ? { ...row } : null)),
       findFirst: jest.fn(async (args: any) => (row && matches(args?.where, row) ? { ...row } : null)),
@@ -446,6 +448,29 @@ describe("reversing a delivery step", () => {
     await reverse();
     expect(row.deliveryStatus).toBe("Out for Delivery");
     await reverse();
+    expect(row.deliveryStatus).toBe("Shipped");
+  });
+});
+
+describe("the reversal's money gate reads the dispute as well as the refund column", () => {
+  const disputes = () => (require("@packages/libs/prisma").default as any).chargeback_disputes.findFirst;
+
+  it("refuses to walk a step back while the order's dispute is undecided", async () => {
+    // Same window as the shipping guard: the dispute decision is committed and the order's own write
+    // has not landed, so `refundStatus` is null over money the bank is taking back.
+    disputes().mockResolvedValue({ id: "dispute-1" });
+    const { next } = await reverse();
+    expect(next).toHaveBeenCalledWith(
+      expect.objectContaining({ message: expect.stringMatching(/under a payment dispute/) }),
+    );
+    expect(disputes().mock.calls[0][0].where).toEqual({ orderId: oid, state: { not: "won" } });
+  });
+
+  it("walks the step back when the dispute was won", async () => {
+    // A won dispute hands the money back to the shop, so it is not a reason to refuse the reversal.
+    disputes().mockResolvedValue(null);
+    const { next } = await reverse();
+    expect(next).not.toHaveBeenCalled();
     expect(row.deliveryStatus).toBe("Shipped");
   });
 });

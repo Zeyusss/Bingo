@@ -3,6 +3,7 @@ import prisma from "@packages/libs/prisma";
 import { logger } from "./shared";
 import { pathParam } from "@packages/middleware/params";
 import { NO_CONFIRMATION_STATUSES, resendableWhere } from "../../utils/order-notify-filters";
+import { orderHasLiveDispute } from "../../utils/live-dispute";
 
 // The confirmation sweep gives up after five failed attempts and marks the
 // order notifyAbandonedAt. Before this, the only trace was a log line and an
@@ -48,9 +49,12 @@ export const resendOrderConfirmation = async (
     // The sweep's due read leaves out an order with a refund on it, so queueing
     // one here would answer "queued" for a mail that is never sent. A refund
     // pending counts: the sweep will not mail it either.
-    if (order.refundStatus != null) {
+    // The dispute half is read for the same reason the shipping guard reads it: a decision that has
+    // committed to the dispute row while the order's column has not been written yet is money on its
+    // way back, and a confirmation mail over it is a mail nobody can unsend.
+    if (order.refundStatus != null || (await orderHasLiveDispute(prisma, orderId))) {
       return res.status(409).json({
-        message: "This order was refunded or is being refunded, so there is no confirmation to send.",
+        message: "This order was refunded, is being refunded, or is under a payment dispute, so there is no confirmation to send.",
       });
     }
     if (NO_CONFIRMATION_STATUSES.includes(order.status)) {
@@ -95,9 +99,9 @@ export const resendOrderConfirmation = async (
           message: "The buyer has already been sent this order's confirmation.",
         });
       }
-      if (fresh?.refundStatus != null) {
+      if (fresh?.refundStatus != null || (await orderHasLiveDispute(prisma, orderId))) {
         return res.status(409).json({
-          message: "This order was refunded or is being refunded, so there is no confirmation to send.",
+          message: "This order was refunded, is being refunded, or is under a payment dispute, so there is no confirmation to send.",
         });
       }
       if (fresh?.notifyLeaseUntil && fresh.notifyLeaseUntil > new Date()) {

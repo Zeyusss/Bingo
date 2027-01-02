@@ -30,6 +30,7 @@ import {
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { appendCloseRefundUnverifiedIn, hasProviderRefundRefusal, refundUnverifiedTransition } from "../../utils/order-refund-record";
 import { refundableFrom } from "../../utils/settle-pending-refund";
+import { orderHasLiveDispute } from "../../utils/live-dispute";
 import { closeReleasesStock, noteProviderRefundOwnedElsewhere, providerCloseNeedsNoRefundRecord, rowCarriesSomeoneElsesRecord, rowTheClaimMet } from "../../utils/provider-refund-owned-elsewhere";
 import { standingDecisionRefusal } from "../../utils/order-cancel-decision";
 import {
@@ -6182,13 +6183,19 @@ export const updateDeliveryStatus = async (
     // that says "COD" is still a cash order.
     const isCod = isCashOnDeliveryOrder(existingOrder.paymentMethod);
     const refundHolds = existingOrder.refundStatus != null;
+    // The dispute half of the sentence below, finally read. The column alone is blind in the window
+    // between a dispute decision committing and the order's own write landing, and that window is a
+    // parcel going out of the door. Asked only when the column does not already refuse, so the
+    // ordinary step costs no extra query.
+    const disputeHolds = refundHolds ? false : await orderHasLiveDispute(prisma, existingOrder.id);
+    const moneyHolds = refundHolds || disputeHolds;
     if (
       deliveryStatus !== "Ordered" &&
-      (refundHolds || (!isCod && headStatus !== "Paid"))
+      (moneyHolds || (!isCod && headStatus !== "Paid"))
     ) {
       return next(
         new ValidationError(
-          refundHolds
+          moneyHolds
             ? "This order is being refunded or is under a payment dispute, so it cannot be shipped."
             : "This order has not been paid yet, or its payment was refunded. It cannot be shipped until payment is confirmed.",
         ),
@@ -6482,10 +6489,16 @@ export const reverseDeliveryStep = async (
     // Money attached to the delivery refuses the reversal, and the two reasons are said
     // separately because the person acting has two different jobs to do about them.
     const refundedMinor = Math.max(0, Math.round(Number(order.refundedMinor ?? 0)));
-    if (order.refundStatus != null || refundedMinor > 0) {
+    // The same second fact the shipping guard reads, for the same reason: a dispute decision that has
+    // committed while the order's own write has not leaves the column null over money the bank is
+    // taking back.
+    const disputeHolds = await orderHasLiveDispute(prisma, orderId);
+    if (order.refundStatus != null || refundedMinor > 0 || disputeHolds) {
       return next(
         new ValidationError(
-          "This order has a refund on it, so its delivery cannot be walked back. Clear or settle the refund first."
+          disputeHolds
+            ? "This order is under a payment dispute, so its delivery cannot be walked back. Clear the dispute first."
+            : "This order has a refund on it, so its delivery cannot be walked back. Clear or settle the refund first."
         )
       );
     }
