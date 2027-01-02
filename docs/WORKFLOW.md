@@ -171,7 +171,12 @@ rather than read off it:
   admitted when the diff it names is the one being merged: same files, then the changed lines of each
   file in order.
 - `patch-id <id>` is admitted when it is the id this gate computes from the merge base, compared whole
-  and never by prefix.
+  and never by prefix - a truncated id is simply a different id, not a short one. **It also needs the
+  run to have been given `--base`**, because that is what the id is computed from: a gate run without
+  one stops the line with "a verdict line carries a patch-id and nothing else, and this run has nothing
+  to compute it from". The verdict workflow passes it (its `--base` argument), so CI admits the shape; a lane
+  running the gate by hand must pass it too, or it will refuse a line CI would have accepted and read
+  the refusal as a rule about the form.
 - Two refusals those rules add, and a reader who has written either has written a line nothing will
   count: a verdict line carrying `for:` ("a verdict line carries `for:`, which is a field of a
   refusal"), and a head beside a tree that head does not have ("a verdict line names the head and a
