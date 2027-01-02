@@ -21,7 +21,7 @@ import { AuthError, NotFoundError, ValidationError } from "@packages/error-handl
 import { SHIPPING_GOVERNORATES } from "@packages/utils/shipping-promise";
 import { zoneLocations, type ShippingPlace } from "@packages/utils/shipping-places";
 import {
-  PERCENT_BASIS_POINTS,
+  SHIPPING_PERCENT_REFUSAL,
   isShippingRateType,
   orderedZones,
   type ShippingRateType,
@@ -495,21 +495,19 @@ export const updateShopShippingZoneRate = async (req: any, res: Response, next: 
     if ("refusal" in perItem) throw new ValidationError(`Per item: ${perItem.refusal}`);
     const freeAbove = readMinor(body.freeAboveMinor);
     if ("refusal" in freeAbove) throw new ValidationError(`Free above: ${freeAbove.refusal}`);
-    if (
-      (rateType ?? "flat") === "percent" &&
-      value.value !== null &&
-      value.value > PERCENT_BASIS_POINTS
-    ) {
-      throw new ValidationError("A percentage rate cannot be more than 100% of the order's goods.");
-    }
 
     const methods = await prisma.shipping_zone_methods.findMany({ where: { zoneKey: key } });
     const current =
       methods.length === 0
         ? null
         : [...methods].sort((a, b) => Number(a.position ?? 0) - Number(b.position ?? 0))[0];
+    const nextType = rateType ?? (current?.rateType as ShippingRateType | undefined) ?? "flat";
+    // The same refusal the admin's own screen gets, in the same words: a shipping price is a figure,
+    // and a share of the order is the one shape that charges more to ship something light and
+    // expensive. An existing percent row keeps pricing; this is what its owner meets at the next edit.
+    if (nextType === "percent") throw new ValidationError(SHIPPING_PERCENT_REFUSAL);
     const data = {
-      rateType: rateType ?? (current?.rateType as ShippingRateType | undefined) ?? "flat",
+      rateType: nextType,
       rateValue: value.value,
       perItemMinor: perItem.value,
       freeAboveMinor: freeAbove.value,

@@ -262,9 +262,22 @@ const RateEditor: React.FC<{ zone: Zone; onSaved: () => void }> = ({ zone, onSav
           onChange={(e) => setType(e.target.value === "percent" ? "percent" : "flat")}
         >
           <option value="flat">Flat amount</option>
-          <option value="percent">Percentage of order</option>
+          {/* Offered only while the row still holds it, so the screen shows the rate the zone actually
+              has rather than silently reading a percent row as flat. Choosing it is refused by the
+              route with the sentence that says why, so the option is a way to see what is stored and
+              a way out, not a way in. */}
+          {type === "percent" ? (
+            <option value="percent">Percentage of order (not available - set a flat amount)</option>
+          ) : null}
         </select>
       </label>
+      {type === "percent" ? (
+        <p className="w-full text-xs text-amber-700">
+          This zone charges a share of the order. That option is closed: a percentage makes a light,
+          expensive item cost more to ship than a heavy, cheap one. Set a flat amount to keep the zone
+          priced.
+        </p>
+      ) : null}
       <Input
         value={value}
         onChange={(e) => setValue(e.target.value)}

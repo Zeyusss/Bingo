@@ -557,9 +557,20 @@ const RateEditor: React.FC<{
           className="ml-1 rounded border border-gray-300 px-2 py-1 text-xs"
         >
           <option value="flat">Flat amount</option>
-          <option value="percent">Percentage of order</option>
+          {/* Shown only when this zone already carries one, so the box tells the truth about what is
+              stored; saving it is refused, and the sentence under the select says what to do instead. */}
+          {type === "percent" ? (
+            <option value="percent">Percentage of order (not available - set a flat amount)</option>
+          ) : null}
         </select>
       </label>
+      {type === "percent" ? (
+        <p className="w-full text-xs text-amber-700">
+          This zone charges a share of the order. That option is closed: a percentage makes a light,
+          expensive item cost more to ship than a heavy, cheap one. Set a flat amount to keep the zone
+          priced.
+        </p>
+      ) : null}
       {/* The unit is written inside every box, not only in the sentence above it: a box holding 50.00
           and nothing else could be piastres, pounds or a percentage, and the figure a seller types is
           the one thing this screen must not leave ambiguous. */}
