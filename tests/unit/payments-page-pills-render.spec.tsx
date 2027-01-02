@@ -79,6 +79,22 @@ const baseSummary = {
   releaseDelayDays: 2,
 };
 
+// Property: the release sentence names what the date actually depends on - the date the seller
+// declared when they shipped, or the buyer's confirmation - and says plainly that an order with no
+// declared date has none, rather than printing a platform wait.
+// Drives: restoring a "days after the sale" clause reds the first arm; dropping the "no release date
+// yet" clause reds the second, because a seller reading it would think the date was just missing.
+it("names the declared date as what the release depends on, and says when there is none yet", async () => {
+  await mount({ ...baseSummary, releaseDelayDays: 2 });
+
+  const clause = await screen.findByText(/the date the seller declared when they shipped/);
+  expect(clause.textContent).toMatch(/or from the buyer's confirmation/);
+  expect(clause.textContent).toMatch(/no release date yet/);
+  // The sale clock is gone, so no figure may be counted from it.
+  expect(clause.textContent).not.toMatch(/days after the sale/);
+  expect(clause.textContent).not.toMatch(/with no wait after the sale/);
+});
+
 // Property: the at-risk pill is on screen only when there is an amount at risk, and it names the
 // thing that put it there - a chargeback - rather than a vague "at risk".
 // Drives: draw the pill unconditionally reds the zero arm; drop "(open chargeback)" from the

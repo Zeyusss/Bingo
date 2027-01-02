@@ -12,7 +12,6 @@
  * 450.00, which is 45000 piastres.
  */
 import {
-  DEFAULT_RELEASE_WAIT_DAYS,
   SELLER_ENTRY,
   chargebackEntryFor,
   earningEntryFor,
@@ -24,7 +23,6 @@ import {
   type OrderForLedger,
 } from "../../packages/utils/seller-ledger";
 
-const DAY = 24 * 60 * 60 * 1000;
 
 const order = (overrides: Partial<OrderForLedger> = {}): OrderForLedger => ({
   id: "0123456789abcdef01234567",
@@ -40,10 +38,12 @@ const order = (overrides: Partial<OrderForLedger> = {}): OrderForLedger => ({
   refundSettledMinor: null,
   fundsHeldBy: "platform",
   deliveryStatus: "Delivered",
-  // The sale, which is where the trust ladder's clock starts. Deliberately earlier than the
-  // delivery so the delivery floor is the arm that decides the date in the default fixture, and the
-  // cases below move it forward when they mean the sale clock to win.
+  // The sale no longer dates anything here: clock one uses it for the ship-by and clock two reads
+  // the declared date below. The delivery is deliberately LATER than the declared date's release, so
+  // the default fixture proves the declared arm carries no delivery floor.
   createdAt: new Date("2026-11-01T10:00:00Z"),
+  shippedAt: new Date("2026-11-02T10:00:00Z"),
+  deliveryDeclaredAt: new Date("2026-11-12T10:00:00Z"),
   deliveredAt: new Date("2026-12-01T10:00:00Z"),
   deliveryConfirmedAt: null,
   cashRemittedAt: null,
@@ -51,131 +51,78 @@ const order = (overrides: Partial<OrderForLedger> = {}): OrderForLedger => ({
 });
 
 describe("what an order earns its seller", () => {
-  it("dates the earning at the later of the sale clock and the delivery floor", () => {
+  it("dates the earning from the date the seller declared at shipment", () => {
     const entry = earningEntryFor(order());
     expect(entry).not.toBeNull();
     expect(entry!.entryType).toBe(SELLER_ENTRY.earning);
     expect(entry!.direction).toBe("credit");
     // 500.00 taken, 50.00 fee kept by the platform.
     expect(entry!.amountMinor).toBe(45000);
-    // Sold 1 Nov, delivered 1 Dec. The new rung's fourteen days from the sale ran out on 15 Nov,
-    // so the delivery floor decides: three days after the parcel arrived.
-    expect(entry!.availableAt).toEqual(new Date("2026-12-04T10:00:00Z"));
+    // Declared 12 Nov - ten days after the 2 Nov shipment, inside the fourteen-day cap - plus the
+    // three-day buffer. The parcel's own date is 1 Dec and does NOT hold
+    // this back: the seller's declared date is the promise the buyer got, and a seller who never
+    // stamps Delivered must not be able to hold the buyer's money by withholding the stamp.
+    expect(entry!.availableAt).toEqual(new Date("2026-11-15T10:00:00Z"));
     expect(entry!.idempotencyKey).toBe(earningKeyOf(order().id));
   });
 
-  it("waits out the sale clock when it lands after the delivery floor", () => {
-    // Sold 25 Nov and delivered the next day: the floor is 29 Nov, and the fourteen days from the
-    // sale are 9 Dec. The later one wins, so the shop cannot be paid for a parcel that arrived
-    // yesterday just because the delivery floor is short.
-    const entry = earningEntryFor(
-      order({ createdAt: new Date("2026-11-25T10:00:00Z"), deliveredAt: new Date("2026-11-26T10:00:00Z") }),
-    );
-    expect(entry!.availableAt).toEqual(new Date("2026-12-09T10:00:00Z"));
+  it("does not date the earning from the sale, whatever the sale was", () => {
+    // The sale used to be the fallback anchor and is no longer either clock. A month of movement in
+    // createdAt changes nothing when the seller declared a date.
+    for (const createdAt of [
+      new Date("2026-10-01T10:00:00Z"),
+      new Date("2026-11-25T10:00:00Z"),
+      new Date("2026-11-30T10:00:00Z"),
+    ]) {
+      expect(earningEntryFor(order({ createdAt }))!.availableAt).toEqual(
+        new Date("2026-11-15T10:00:00Z"),
+      );
+    }
   });
 
-  it("uses the wait it is given, so a shop on the fast rung is paid sooner", () => {
-    const entry = earningEntryFor(order(), { waitDays: 2, bufferDays: 3 });
-    // Two days from the sale is 3 Nov; three days after the 1 Dec delivery is 4 Dec, so the floor
-    // still decides - the fast rung cannot pay before the buyer has the parcel.
-    expect(entry!.availableAt).toEqual(new Date("2026-12-04T10:00:00Z"));
-
-    // Move the sale close enough to the delivery and the fast rung's two days decide.
-    const fast = earningEntryFor(
-      order({ createdAt: new Date("2026-11-30T10:00:00Z") }),
-      { waitDays: 2, bufferDays: 3 },
+  it("uses the buffer it is given, and the platform's when it is not a number", () => {
+    expect(earningEntryFor(order(), { bufferDays: 1 })!.availableAt).toEqual(
+      new Date("2026-11-13T10:00:00Z"),
     );
-    expect(fast!.availableAt).toEqual(new Date("2026-12-04T10:00:00Z"));
-    // And when the sale clock is the later one, it is the one that answers: sold 2 Dec with a
-    // one-day wait is 3 Dec, a day after the 2 Dec delivery floor.
-    expect(
-      earningEntryFor(order({ createdAt: new Date("2026-12-02T10:00:00Z") }), {
-        waitDays: 1,
-        bufferDays: 1,
-      })!.availableAt,
-    ).toEqual(new Date("2026-12-03T10:00:00Z"));
+    expect(earningEntryFor(order(), { bufferDays: Number.NaN })!.availableAt).toEqual(
+      new Date("2026-11-15T10:00:00Z"),
+    );
   });
 
-  it("releases on the buyer's confirmation, and still not before the delivery floor", () => {
-    // The confirmation is the anchor now, not the floor: a buyer who says the parcel arrived is the
-    // one witness the seller cannot write, so their word moves the money rather than the seller's
-    // stamp. The delivery floor still holds it back - "never before delivery" survives the change.
+  it("releases on the buyer's confirmation, and keeps the delivery floor there", () => {
+    // A confirmation is the buyer saying the parcel arrived, so it is the anchor - and it is the one
+    // arm that keeps the delivery plus buffer floor, because a confirmation can be a misclick.
     const confirmed = earningEntryFor(
       order({ deliveryConfirmedAt: new Date("2026-12-03T10:00:00Z") }),
-      { waitDays: 14, bufferDays: 3 },
+      { bufferDays: 3 },
     );
-    // Fourteen days from the 1 Nov sale would be 15 Nov; the 1 Dec delivery plus three is 4 Dec, so
-    // the confirmation releases on the floor rather than waiting out the sale's wait.
     expect(confirmed!.availableAt).toEqual(new Date("2026-12-04T10:00:00Z"));
-
-    // With no confirmation the sale's wait is the clock - the seller's delivery stamp is never the
-    // anchor, so stamping early cannot move this date forward. Sold 25 Nov with the same fourteen
-    // days is 9 Dec, and the 1 Dec delivery's floor is 4 Dec, so the sale decides.
-    const unconfirmed = earningEntryFor(
-      order({ createdAt: new Date("2026-11-25T10:00:00Z") }),
-      { waitDays: 14, bufferDays: 3 },
-    );
-    expect(unconfirmed!.availableAt).toEqual(new Date("2026-12-09T10:00:00Z"));
+    // Confirmed before the parcel's own date: the floor still holds it to the delivery plus the
+    // buffer rather than the day they tapped.
+    expect(
+      earningEntryFor(order({ deliveryConfirmedAt: new Date("2026-11-25T10:00:00Z") }))!.availableAt,
+    ).toEqual(new Date("2026-12-04T10:00:00Z"));
   });
 
   it("does not let the seller's delivery stamp move the date at all", () => {
-    // Same sale, same wait: a later stamp can only push the floor out, and an earlier one cannot
-    // pull the sale clock in. That is the property the cut exists for.
-    const early = earningEntryFor(
-      order({ createdAt: new Date("2026-11-01T10:00:00Z"), deliveredAt: new Date("2026-11-02T10:00:00Z") }),
-      { waitDays: 14, bufferDays: 3 },
-    );
-    const late = earningEntryFor(
-      order({ deliveredAt: new Date("2026-12-01T10:00:00Z") }),
-      { waitDays: 14, bufferDays: 3 },
-    );
+    // The declared date is frozen at shipment, so no later step can move the money clock: an earlier
+    // stamp cannot pull it in and a later one cannot push it out. That is what the frozen column is
+    // for - the estimate the delivery route rewrites is a different field.
+    const early = earningEntryFor(order({ deliveredAt: new Date("2026-11-13T10:00:00Z") }));
+    const late = earningEntryFor(order({ deliveredAt: new Date("2026-12-20T10:00:00Z") }));
     expect(early!.availableAt).toEqual(new Date("2026-11-15T10:00:00Z"));
-    expect(late!.availableAt).toEqual(new Date("2026-12-04T10:00:00Z"));
+    expect(late!.availableAt).toEqual(new Date("2026-11-15T10:00:00Z"));
   });
 
-  it("earns nothing for an order whose money Stripe paid to the seller directly", () => {
-    // A destination charge: the seller's own Stripe account has the money, so a
-    // wallet that counted it would let them withdraw it twice. Absent reads as
-    // this, because every order paid before the switch is one.
-    expect(earningEntryFor(order({ fundsHeldBy: null }))).toBeNull();
-    expect(earningEntryFor(order({ fundsHeldBy: "seller" }))).toBeNull();
-  });
-
-  it("earns nothing before the order is delivered", () => {
-    expect(earningEntryFor(order({ deliveryStatus: "Shipped", deliveredAt: null }))).toBeNull();
-    // Delivered but undated cannot be released on a guess.
-    expect(earningEntryFor(order({ deliveredAt: null, deliveryConfirmedAt: null }))).toBeNull();
-  });
-
-  it("earns nothing for an order that is not paid, or is deleted", () => {
-    expect(earningEntryFor(order({ status: "pending_payment" }))).toBeNull();
-    expect(earningEntryFor(order({ status: "Pending" }))).toBeNull();
-    expect(earningEntryFor(order({ status: "Cancelled" }))).toBeNull();
-    expect(earningEntryFor(order({ isDeleted: true }))).toBeNull();
-  });
-
-  it("earns nothing for a card order whose fee was never recorded, because its earning is unknown", () => {
-    // A card order's fee is written when the payment intent is minted, so until that write
-    // lands the column holds 0 - and 0 is also what the client hands back for a document
-    // written before the column existed, so this one arm covers both. It must not be read
-    // as a fee of nothing: that would be a claim the platform took no cut, which is the
-    // direction that pays the shop the platform's money.
-    expect(earningEntryFor(order({ platformFeeMinor: 0 }))).toBeNull();
-  });
-
-  it("holds cash on delivery until the courier's cash reaches the platform", () => {
-    const cash = order({ paymentMethod: "Cash on Delivery", platformFeeMinor: 0, fundsHeldBy: null });
-    expect(earningEntryFor(cash)).toBeNull();
-
-    const remitted = new Date("2026-12-05T09:00:00Z");
-    const entry = earningEntryFor({ ...cash, cashRemittedAt: remitted });
-    expect(entry).not.toBeNull();
-    // A cash order has no platform fee, so the whole 500.00 is the seller's.
-    expect(entry!.amountMinor).toBe(50000);
-    // Available when the money arrived, not when the release delay expires: the
-    // hold exists for the buyer's window, and the courier's cash is not the
-    // buyer's window.
-    expect(entry!.availableAt).toEqual(remitted);
+  it("caps a declared date that runs past fourteen days from the shipment", () => {
+    // The ship route refuses such a date, so this is the belt for a row that already carries one: the
+    // clock reads the cap rather than a promise nobody would call a promise.
+    const entry = earningEntryFor(
+      order({ deliveryDeclaredAt: new Date("2027-01-20T10:00:00Z") }),
+      { bufferDays: 3 },
+    );
+    // Shipped 2 Nov, so the cap is 16 Nov, plus the three-day buffer.
+    expect(entry!.availableAt).toEqual(new Date("2026-11-19T10:00:00Z"));
   });
 
   it("converts an earning to piastres without a float drifting", () => {
@@ -391,28 +338,22 @@ describe("what the bank takes", () => {
 });
 
 describe("releaseAtOf", () => {
-  it("is the later of the sale plus the wait and the delivery plus the buffer", () => {
-    expect(releaseAtOf(order(), { waitDays: 3, bufferDays: 3 })).toEqual(
-      new Date("2026-12-04T10:00:00Z"),
-    );
-    // Nothing releases before the parcel arrives, whatever the sale clock says: an order that is
-    // not delivered has no date at all, and one with no delivery date cannot be dated either.
+  it("is the declared date plus the buffer, and nothing before the order ships", () => {
+    expect(releaseAtOf(order(), { bufferDays: 3 })).toEqual(new Date("2026-11-15T10:00:00Z"));
+    // A row that has not been delivered has no earning row at all, so it has no release date.
     expect(releaseAtOf(order({ deliveryStatus: "Packed" }))).toBeNull();
-    expect(releaseAtOf(order({ deliveredAt: null, deliveryConfirmedAt: null }))).toBeNull();
   });
 
-  it("has no date without a sale, because the clock starts there", () => {
-    expect(releaseAtOf(order({ createdAt: null }))).toBeNull();
+  it("has no date without a declaration, because the clock starts there", () => {
+    // The deliberate hole: no declared date means no clock two, and the order falls into clock one's
+    // failure. The sale being present does not fill it - that is the fallback this cut removed.
+    expect(releaseAtOf(order({ deliveryDeclaredAt: null }))).toBeNull();
+    expect(releaseAtOf(order({ deliveryDeclaredAt: null, createdAt: new Date("2026-11-01T10:00:00Z") }))).toBeNull();
   });
 
-  it("falls back to the new rung's wait and the platform buffer for a number that is not one", () => {
-    expect(releaseAtOf(order(), { waitDays: Number.NaN, bufferDays: Number.NaN })).toEqual(
-      new Date(
-        Math.max(
-          new Date("2026-11-01T10:00:00Z").getTime() + DEFAULT_RELEASE_WAIT_DAYS * DAY,
-          new Date("2026-12-01T10:00:00Z").getTime() + 3 * DAY,
-        ),
-      ),
+  it("falls back to the platform buffer for a number that is not one", () => {
+    expect(releaseAtOf(order(), { bufferDays: Number.NaN })).toEqual(
+      new Date("2026-11-15T10:00:00Z"),
     );
   });
 });

@@ -294,44 +294,73 @@ const toDate = (value: Date | string | null | undefined): Date | null => {
   return Number.isNaN(date.getTime()) ? null : date;
 };
 
+/** How far past the shipment a seller may declare delivery and still have the money wait on it. */
+export const TRUST_DECLARED_DATE_CAP_DAYS = 14;
+
 /**
- * When an order's money can be withdrawn: the anchor, floored by the delivery.
+ * When an order's money can be withdrawn, from the date the seller declared at shipment.
  *
- * The anchor is the buyer's confirmation when there is one, and the sale plus the wait otherwise.
- * The seller's delivery date is never the anchor - it is the party the money moves to, and a clock
- * it can start on its own word is a clock it can run early. It stays a FLOOR, though: nothing
- * releases before the order has been delivered plus the buffer, so "never before delivery" survives
- * the change and a seller can only ever delay their own money, never accelerate it.
+ * Two clocks. Clock one runs from the sale and belongs to the seller: ship within the window or
+ * the buyer can cancel and be refunded. Clock two runs from the date the seller declares when they
+ * ship, and belongs to the buyer: the money moves that many days after the declared date, so a
+ * seller who declares a date has given the buyer a deadline to object to.
  *
- * The sale, not a payment date, because the platform does not record the moment a card payment
- * completed: `createdAt` is on every row, the seller cannot write it, and for a card order the
- * payment lands seconds or minutes later, so the difference is noise. Cash on delivery does not
- * reach here at all - its earning is dated by the remittance (`cashRemittedAt`), which is when the
- * money actually reached the platform and which an admin writes.
+ * The sale is no longer the fallback anchor. It used to be, and the change is deliberate: a clock
+ * that starts on the sale runs whether or not the seller ever promised the buyer anything, so the
+ * buyer's money moved on a date nobody told them. Where no date was declared the order does not
+ * auto-confirm at all - it has no clock two - and it falls into clock one's failure instead. That
+ * is a hole and it stays one: the ship route requires a declaration, so a row without one is an
+ * exception path that reaches a person, never a date this function invents.
  *
- * Null when the order is not delivered, or when either date is missing - an undated order cannot be
- * released, and guessing "now" would release money on the strength of a status somebody typed. The
- * caller decides what an undelivered order means; this answers the date.
+ * The buyer's confirmation is the strongest anchor there is - they said the parcel arrived - so it
+ * is the one arm that keeps the delivered-plus-buffer floor. It does not need the floor: nothing
+ * can release before a buyer has confirmed receipt. The floor is kept because a confirmation can
+ * be a misclick, and the buffer is the window to undo it.
+ *
+ * The declared date is capped at fourteen days from shipment, enforced again here for a row that
+ * already carries a longer one (the ship route refuses the longer date outright, so a seller's
+ * screen cannot save a promise the money clock will not honour). Without the cap a seller could
+ * declare a date two months out and keep the buyer's money for two months on a promise nobody
+ * would call a promise.
+ *
+ * Null when there is no anchor: no confirmation and no declared date, or a declared date that is
+ * not a date. Guessing "now" would release money on the strength of a status somebody typed, and
+ * guessing the sale would restore the clock this replaced. The caller decides what a null means;
+ * this answers the date.
  */
 export const releaseAtFor = (input: {
-  soldAt: Date | string | null | undefined;
   deliveredAt: Date | string | null | undefined;
   /** The buyer's own confirmation, when they made one. The anchor when present. */
   confirmedAt?: Date | string | null | undefined;
-  waitDays: number;
+  /** The date the seller declared at shipment, frozen into deliveryDeclaredAt. Clock two. */
+  declaredAt?: Date | string | null | undefined;
+  /** When the order shipped: the start of clock two's cap. */
+  shippedAt?: Date | string | null | undefined;
   bufferDays: number;
 }): Date | null => {
-  const sold = toDate(input.soldAt);
-  const delivered = toDate(input.deliveredAt);
   const confirmed = toDate(input.confirmedAt);
-  if (!sold || !delivered) return null;
-  const wait = Number.isFinite(input.waitDays) ? Math.max(0, input.waitDays) : TRUST_NEW_SELLER_WAIT_DAYS;
-  const buffer = Number.isFinite(input.bufferDays)
-    ? Math.max(0, input.bufferDays)
-    : TRUST_RELEASE_BUFFER_DAYS;
-  // The anchor, then the floor. A confirmation is the buyer agreeing the parcel arrived, so it
-  // releases as soon as the buffer allows rather than waiting out the sale's days; with no
-  // confirmation the sale's wait is the clock, and the delivery's buffer still holds it back.
-  const anchor = confirmed ? confirmed.getTime() : sold.getTime() + wait * DAY_MS;
-  return new Date(Math.max(anchor, delivered.getTime() + buffer * DAY_MS));
+  const delivered = toDate(input.deliveredAt);
+  const declared = toDate(input.declaredAt);
+  const shipped = toDate(input.shippedAt);
+  // A buffer that is not a number takes the platform's, and a negative one is held at zero: this is
+  // the one function that decides when money moves, so a negative buffer must not move it earlier.
+  const buffer = Math.max(
+    0,
+    Number.isFinite(input.bufferDays) ? input.bufferDays : TRUST_RELEASE_BUFFER_DAYS,
+  );
+
+  if (confirmed) {
+    // The confirmation keeps the delivery-plus-buffer floor, and a confirmation with no delivery date
+    // is an inconsistent row rather than a dated one: the delivery step writes both timestamps
+    // together and the reversal clears both together, so a row carrying one without the other is a
+    // data fault. It answers null and reaches a person through the repair pass - releasing at the
+    // moment of the tap, with no window to undo a misclick, is the failure the floor exists against.
+    if (!delivered) return null;
+    return new Date(Math.max(confirmed.getTime(), delivered.getTime() + buffer * DAY_MS));
+  }
+  if (!declared) return null;
+  const capped = shipped
+    ? Math.min(declared.getTime(), shipped.getTime() + TRUST_DECLARED_DATE_CAP_DAYS * DAY_MS)
+    : declared.getTime();
+  return new Date(capped + buffer * DAY_MS);
 };

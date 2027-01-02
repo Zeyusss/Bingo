@@ -152,8 +152,37 @@ it("floors the delivery-date field on the shop's day, not UTC's", async () => {
     const field = container.querySelector('input[type="date"]') as HTMLInputElement | null;
     expect(field).not.toBeNull();
     expect(field!.getAttribute("min")).toBe("2026-12-06");
-    expect(field!.getAttribute("max")).toBe("2027-02-04");
+    expect(field!.getAttribute("max")).toBe("2026-12-20");
   } finally {
     jest.useRealTimers();
   }
+});
+
+// The date is not only an expectation: it starts the clock the seller's money is released on. A
+// seller who is not told that is spending a control they did not know they had, so the label says
+// what the field is for and the line under it says what the date does.
+it("asks for the date as the day the buyer should expect the parcel, and no longer as optional", async () => {
+  sellerGetMock.mockResolvedValue({ data: { order: order({ deliveryStatus: "Packed" }) } });
+
+  render(<SellerOrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Promised delivery/)).toBeTruthy());
+  expect(screen.getByText(/The date the buyer should expect the parcel/)).toBeTruthy();
+  // "optional" was the label while the route accepted a ship with no date. It returns 400 now.
+  expect(screen.queryByText(/Estimated delivery \(optional\)/)).toBeNull();
+});
+
+it("tells the seller the date starts the release clock, in both directions", async () => {
+  sellerGetMock.mockResolvedValue({ data: { order: order({ deliveryStatus: "Packed" }) } });
+
+  render(<SellerOrderPage />);
+
+  await waitFor(() => expect(screen.getByText(/Promised delivery/)).toBeTruthy());
+  const helper = screen.getByTestId("ship-date-helper").textContent ?? "";
+  // The fact first: what the field is.
+  expect(helper).toMatch(/the buyer is told to expect the parcel/);
+  // Then both consequences, because each one is a different way the seller is spending the date.
+  expect(helper).toMatch(/when their money is released to you/);
+  expect(helper).toMatch(/cannot\s+be walked back once it fires/);
+  expect(helper).toMatch(/gives the buyer longer to raise a problem/);
 });

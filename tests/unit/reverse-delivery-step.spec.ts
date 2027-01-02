@@ -257,9 +257,12 @@ beforeEach(() => {
     total: 200,
     platformFeeMinor: 2000,
     refundedMinor: 0,
-    // The sale, which the release clock starts at. Nineteen days before the clock this suite sets,
-    // so the rung's wait has already run out by the delivery and the delivery floor is the arm that
-    // decides the date - which is what this file is about.
+    // Clock two: the date the seller declared at shipment, frozen there, plus the platform buffer.
+    // This file is about the delivery step moving the clock, and the clock reads this rather than
+    // the delivery or the sale, so the declared date is what the reversal has to be judged against.
+    shippedAt: new Date(Date.now() - DAY_MS),
+    deliveryDeclaredAt: new Date(Date.now() + 5 * DAY_MS),
+    // The sale, which clock one runs from. It no longer dates the release.
     createdAt: new Date("2026-12-01T09:00:00Z"),
     stateVersion: 1,
   };
@@ -352,10 +355,14 @@ describe("reversing a delivery step", () => {
     expect(secondDelivery.getTime()).toBe(firstDelivery.getTime() + 2 * 60 * 60 * 1000);
     const secondRelease = releaseAtOf(row as any);
     expect(secondRelease).toBeInstanceOf(Date);
-    expect(secondRelease!.getTime()).not.toBe(firstRelease!.getTime());
-    // The delivery floor, counted from the second delivery and not from the first: the sale clock
-    // ran out days ago, so the three days after the parcel arrived are what decide the date.
-    expect(secondRelease!.getTime() - secondDelivery.getTime()).toBe(3 * DAY_MS);
+    // The clock does NOT re-arm from the second delivery, and that is the change this file now
+    // records: clock two runs from the date the seller declared at shipment, which is frozen there,
+    // so a delivery step - forward or back - cannot move the buyer's money. The sale no longer dates
+    // it either. The two answers are the same instant because they read the same declared date.
+    expect(secondRelease!.getTime()).toBe(firstRelease!.getTime());
+    expect(secondRelease!.getTime()).toBe(
+      new Date(row.deliveryDeclaredAt).getTime() + 3 * DAY_MS,
+    );
     jest.useRealTimers();
   });
 

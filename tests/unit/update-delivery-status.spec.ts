@@ -421,25 +421,36 @@ describe("updateDeliveryStatus when an order ships", () => {
     seller: { id: "seller-1" },
   });
 
-  it("promises seven days from the shipment when the seller names no date", async () => {
+  it("refuses to ship without the date the buyer should expect the parcel", async () => {
+    // It used to promise seven days on the seller's behalf and show that date to the buyer as
+    // "Estimated delivery", which the column's contract forbids: a platform constant must never read
+    // as the seller's promise. That date also dated the seller's release, so the platform promised on
+    // the seller's behalf and then moved the buyer's money on a promise nobody made. There is no
+    // fallback now - the seller names the date.
     db.orders.findFirst.mockResolvedValue(packedPaid);
-    const before = Date.now();
     const res = makeRes();
 
     await updateDeliveryStatus(ship() as any, res as any, next);
 
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    const refused = next.mock.calls[0][0];
+    expect(refused.message).toMatch(/date the buyer should expect the parcel/);
+  });
+
+  it("freezes the declared date and the shipment in the same claim as the estimate", async () => {
+    db.orders.findFirst.mockResolvedValue(packedPaid);
+    const res = makeRes();
+    const named = new Date(Date.now() + 5 * DAY).toISOString().slice(0, 10);
+
+    await updateDeliveryStatus(ship({ estimatedDeliveryAt: named }) as any, res as any, next);
+
     expect(res.status).toHaveBeenCalledWith(200);
     const data = db.orders.updateMany.mock.calls[0][0].data;
-    // The column's contract (schema.prisma:568-573): platform_default | seller |
-    // admin_override. "default" is none of the three, and the first reader would
-    // have classified every defaulted order as neither.
-    expect(data.estimatedDeliverySource).toBe("platform_default");
-    const promised = new Date(data.estimatedDeliveryAt).getTime();
-    // The middle of the day seven days out, so the date reads the same in every
-    // zone rather than sliding to the day before west of UTC.
-    expect(new Date(data.estimatedDeliveryAt).toISOString()).toMatch(/T12:00:00\.000Z$/);
-    expect(promised).toBeGreaterThan(before + 6 * DAY);
-    expect(promised).toBeLessThan(Date.now() + 8 * DAY);
+    // The estimate is what the buyer reads and later steps may rewrite. The declaration is frozen
+    // here because the release clock counts from it, and the shipment starts its fourteen-day cap.
+    expect(new Date(data.deliveryDeclaredAt).toISOString()).toBe(data.estimatedDeliveryAt.toISOString());
+    expect(data.shippedAt).toBeInstanceOf(Date);
+    expect(data.estimatedDeliverySource).toBe("seller");
   });
 
   it("keeps the date the seller named and records that it was theirs", async () => {
@@ -541,10 +552,24 @@ describe("updateDeliveryStatus when an order ships", () => {
     );
   });
 
-  it("accepts a date inside the ceiling", async () => {
+  it("refuses a date the money clock will not wait on, even inside the case ceiling", async () => {
+    // Thirty days is inside the sixty the not-received window allows and outside the fourteen the
+    // release clock is capped at. Refused on the screen that sets it, so a seller cannot save a
+    // promise the clock would silently shorten.
     db.orders.findFirst.mockResolvedValue(packedPaid);
     const res = makeRes();
-    const inside = new Date(Date.now() + 30 * DAY).toISOString().slice(0, 10);
+    const tooLate = new Date(Date.now() + 30 * DAY).toISOString().slice(0, 10);
+
+    await updateDeliveryStatus(ship({ estimatedDeliveryAt: tooLate }) as any, res as any, next);
+
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(next.mock.calls[0][0].message).toMatch(/14 days/);
+  });
+
+  it("accepts a date inside the release cap", async () => {
+    db.orders.findFirst.mockResolvedValue(packedPaid);
+    const res = makeRes();
+    const inside = new Date(Date.now() + 10 * DAY).toISOString().slice(0, 10);
 
     await updateDeliveryStatus(ship({ estimatedDeliveryAt: inside }) as any, res as any, next);
 

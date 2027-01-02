@@ -36,7 +36,6 @@ export const CASE_UNLOCK_HOURS = 48;
 // the same deadline the gate enforces, and a copy of the number in the UI could drift.
 
 /** When a seller ships without naming a date, the promise is this far out. */
-export const DEFAULT_ESTIMATED_DELIVERY_DAYS = 7;
 
 /**
  * The furthest out a seller's own date may be.
