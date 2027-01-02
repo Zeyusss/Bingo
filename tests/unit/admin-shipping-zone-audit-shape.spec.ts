@@ -115,6 +115,9 @@ describe("the shipping zone audit", () => {
 
     expect(audit.problems).toEqual([]);
     expect(audit.unzonedGovernorates.length).toBe(SHIPPING_GOVERNORATES.length - 1);
+    // The uncovered governorates travel as rows, not as one sentence each: the screen writes the
+    // sentence and prints the count, so a table nobody has touched does not read as twenty-seven lines.
+    expect(audit.problems.some((problem: string) => problem.includes("is in no zone"))).toBe(false);
   });
 
   it("reports two fallback zones in `problems`, because one address would have two answers", async () => {

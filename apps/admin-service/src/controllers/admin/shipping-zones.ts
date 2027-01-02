@@ -11,6 +11,7 @@ import {
   SHIPPING_ZONE_SEED,
   isShippingRateType,
   orderedZones,
+  shippingZoneFaults,
   shippingZoneProblems,
   type ShippingRateType,
 } from "@packages/utils/shipping-zones";
@@ -112,9 +113,13 @@ export const getShippingZoneAudit = async (
       };
     });
 
-    const problems = shippingZoneProblems(zones);
-    const zoned = new Set(zones.flatMap((zone) => zone.governorateIds ?? []));
-    const unzoned = SHIPPING_GOVERNORATES.filter((g) => !zoned.has(g.id)).map((g) => ({
+    // The faults split the way the screen reads them: a structural fault is one sentence, and a
+    // governorate no zone covers is a count and a list. Sending the coverage gap as twenty-seven
+    // sentences is what made an untouched table read as a wall of amber, so the payload carries the
+    // rows and the screen writes the sentence.
+    const faults = shippingZoneFaults(zones);
+    const problems = faults.structural;
+    const unzoned = faults.uncovered.map((g) => ({
       id: g.id,
       name: g.en,
       nameAr: g.ar,

@@ -12,7 +12,7 @@
 // with neither a zone nor a fallback to price it. Overlap is deliberately NOT a fault any more: zones
 // are tried in order and the first one covering the address wins, which is how a narrow exception
 // ("Cairo") sits above a wide rule ("Egypt").
-import { SHIPPING_GOVERNORATES } from "./shipping-promise";
+import { SHIPPING_GOVERNORATES, type ShippingGovernorate } from "./shipping-promise";
 
 /** How a rate is read: a number of piastres, or a share of the order's goods. */
 export type ShippingRateType = "flat" | "percent";
@@ -188,27 +188,63 @@ export const fallbackZoneOf = <T extends { isFallback?: boolean | null; position
  * charge it unless a fallback exists. Overlap is not listed - the order resolves it, and reporting it
  * would tell an admin their narrow-zone-above-wide-zone table is broken when it is the point.
  */
-export const shippingZoneProblems = (
+export type ShippingZoneFaults = {
+  /**
+   * Faults that are not about coverage: two zones both marked as the fallback, so one address has two
+   * answers. These are sentences because they are one fact each.
+   */
+  structural: string[];
+  /** Every governorate no zone covers, in the carrier's own order, as rows rather than prose. */
+  uncovered: ShippingGovernorate[];
+};
+
+/**
+ * What is wrong with a zone table, split into the faults that are sentences and the coverage gap that
+ * is a list.
+ *
+ * The split exists because the two read differently. A structural fault is one thing a person fixes
+ * and reads as a sentence; a governorate no zone covers is a count and a list, and printing one
+ * sentence per governorate turns a table nobody has touched yet into twenty-seven lines of amber that
+ * say the same thing. The screen prints the count, names a couple, and puts the rest behind a
+ * disclosure - so it needs the rows, not the prose.
+ */
+export const shippingZoneFaults = (
   zones: Array<{ name: string; governorateIds: number[]; isFallback?: boolean | null }>,
-): string[] => {
-  const problems: string[] = [];
+): ShippingZoneFaults => {
+  const structural: string[] = [];
   const fallbacks = zones.filter((zone) => zone.isFallback === true);
   if (fallbacks.length > 1) {
-    problems.push(
+    structural.push(
       `${fallbacks.length} zones are each marked as the fallback (${fallbacks
         .map((zone) => zone.name)
         .join(", ")}), so an address no zone covers has no single answer`,
     );
   }
-  if (fallbacks.length === 0) {
-    const covered = new Set(zones.flatMap((zone) => zone.governorateIds ?? []));
-    for (const governorate of SHIPPING_GOVERNORATES) {
-      if (!covered.has(governorate.id)) {
-        problems.push(
-          `governorate ${governorate.id} (${governorate.en}) is in no zone, so a checkout cannot price an order to it`,
-        );
-      }
-    }
-  }
-  return problems;
+  const covered = new Set(zones.flatMap((zone) => zone.governorateIds ?? []));
+  return {
+    structural,
+    uncovered: SHIPPING_GOVERNORATES.filter((governorate) => !covered.has(governorate.id)),
+  };
+};
+
+/**
+ * The faults as prose, for the places that print a list rather than render a screen - the seed's own
+ * self-check, which reports what it found in the words a person can read in a response.
+ *
+ * Uncovered governorates are named here only when there is no fallback zone: with one, a governorate
+ * no zone covers is still priced, so it is not a fault. The screen reads `shippingZoneFaults` instead
+ * and says the count either way.
+ */
+export const shippingZoneProblems = (
+  zones: Array<{ name: string; governorateIds: number[]; isFallback?: boolean | null }>,
+): string[] => {
+  const faults = shippingZoneFaults(zones);
+  const uncovered = zones.some((zone) => zone.isFallback === true) ? [] : faults.uncovered;
+  return [
+    ...faults.structural,
+    ...uncovered.map(
+      (governorate) =>
+        `governorate ${governorate.id} (${governorate.en}) is in no zone, so a checkout cannot price an order to it`,
+    ),
+  ];
 };

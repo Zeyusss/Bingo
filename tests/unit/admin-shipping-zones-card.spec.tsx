@@ -189,6 +189,51 @@ describe("the delivery card", () => {
     );
   });
 
+  it("says a governorate count once instead of a line per governorate", async () => {
+    // An untouched table leaves every governorate uncovered, and the guard's own words are one
+    // sentence each. Printed as they come that is twenty-seven amber lines saying the same thing, which
+    // is a wall rather than a fact a person acts on: the count is the fact, two names are the example,
+    // and the rest belong behind the disclosure.
+    const many = Array.from({ length: 27 }, (_, index) => governorate(index + 1));
+    await renderCard(
+      payload({ unpricedZoneCount: 0, zones: [zone()], unzonedGovernorates: many }),
+    );
+
+    expect(screen.getByText("27 governorates in no zone")).toBeTruthy();
+    expect(screen.getByText(/For example Governorate 1, Governorate 2 and 25 more/)).toBeTruthy();
+    expect(screen.getByText("Show all 27")).toBeTruthy();
+    // The lines the guard would have printed are not on the screen as prose.
+    expect(screen.queryByText(/is in no zone, so a checkout cannot price/)).toBeNull();
+  });
+
+  it("names the governorates a pair's promise is about, not their ids", async () => {
+    await renderCard(
+      payload({
+        missingPairs: [{ from: 11, to: 27 }],
+        governorates: [
+          { id: 11, name: "Matrouh", nameAr: "مطروح" },
+          { id: 27, name: "South Sinai", nameAr: "جنوب سيناء" },
+        ],
+      }),
+    );
+
+    expect(screen.getByText(/Matrouh to South Sinai: 5 days \(the seed\)/)).toBeTruthy();
+    expect(screen.queryByText(/11 to 27/)).toBeNull();
+  });
+
+  it("says so when a pair names a governorate this build has no name for", async () => {
+    await renderCard(
+      payload({
+        missingPairs: [{ from: 11, to: 99 }],
+        governorates: [{ id: 11, name: "Matrouh", nameAr: "مطروح" }],
+      }),
+    );
+
+    expect(
+      screen.getByText(/Matrouh to a governorate this build has no name for: 5 days/),
+    ).toBeTruthy();
+  });
+
   it("says the table has no rows rather than that every zone has a rate", async () => {
     await renderCard(
       payload({

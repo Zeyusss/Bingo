@@ -23,8 +23,8 @@
       "file": "apps/admin-service/src/controllers/admin/shipping-zones.ts",
       "field": "ownerShopId",
       "kind": "null",
-      "fnHash": "cac68656a85250a2",
-      "reason": "The field is present by construction because every write sets it. The push lands on an empty table, and the seed is the step after it: it creates the six zones, each with `ownerShopId: null` written explicitly, and every later create writes the column too - a shop's rows carry the shop's id. So no row can carry an absent column, and a bare null selects the platform's table rather than filtering for an absence. The paired isSet arm the guard asks for has nothing to select here: absence cannot occur. If a row ever did lack the column, it would be a row no create in this tree wrote, and the filter would be the least of what was wrong with it. What a reviewer should re-read is the create route and the seed, not this clause."
+      "fnHash": "549273f45fec5a6f",
+      "reason": "The field is present by construction because every write sets it. The push lands on an empty table, and the seed is the step after it: it creates the six zones, each with `ownerShopId: null` written explicitly, and every later create writes the column too - a shop's rows carry the shop's id. So no row can carry an absent column, and a bare null selects the platform's table rather than filtering for an absence. The paired isSet arm the guard asks for has nothing to select here: absence cannot occur. If a row ever did lack the column, it would be a row no create in this tree wrote, and the filter would be the least of what was wrong with it. What a reviewer should re-read is the create route and the seed, not this clause. Re-read on 2027-01-02, when the audit stopped printing one sentence per uncovered governorate and began reading the coverage gap as rows (`shippingZoneFaults`): that is a change to the enclosing function's body, not to this clause - the platform-only list read still carries the same bare null - so the key moved and is refreshed rather than the entry retired."
     },
     {
       "file": "apps/admin-service/src/controllers/admin/shipping-zones.ts",

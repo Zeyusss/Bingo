@@ -58,6 +58,24 @@ type Audit = {
 
 const asEgp = (minor: number) => `${(Math.round(minor) / 100).toFixed(2)} EGP`;
 
+/**
+ * A governorate's name, or a sentence when this build has none.
+ *
+ * The pair rows used to print the carrier's ids, so a person could not tell which two places a
+ * promise was being changed for. A name that is genuinely missing says so rather than falling back to
+ * the number, because a number is the thing that read as meaningless.
+ */
+const governorateName = (governorates: Governorate[], id: number): string =>
+  governorates.find((governorate) => governorate.id === id)?.name ??
+  "a governorate this build has no name for";
+
+/** Two names at most, so the sentence stays a sentence however long the list is. */
+const exampleGovernorates = (governorates: Governorate[]): string => {
+  const names = governorates.slice(0, 2).map((governorate) => governorate.name);
+  if (governorates.length <= 2) return names.join(" and ");
+  return `${names.join(", ")} and ${governorates.length - 2} more`;
+};
+
 /** What a rate reads as, in the units an admin typed it in. */
 const rateSentence = (rate: Rate | null): string => {
   if (!rate || typeof rate.rateValue !== "number") return "No rate set - orders to this zone are refused";
@@ -450,10 +468,13 @@ const AddZoneForm: React.FC<{ governorates: Governorate[]; onCreated: () => void
 const OverrideRow: React.FC<{
   from: number;
   to: number;
+  /** The two governorates by name: the pair is a place a person knows, not two ids. */
+  fromName: string;
+  toName: string;
   override?: { days: number };
   seeded: number;
   onSaved: () => void;
-}> = ({ from, to, override, seeded, onSaved }) => {
+}> = ({ from, to, fromName, toName, override, seeded, onSaved }) => {
   const stepUp = useAdminStepUp();
   const [draft, setDraft] = useState(override ? String(override.days) : "");
   const [reason, setReason] = useState("");
@@ -477,7 +498,7 @@ const OverrideRow: React.FC<{
   return (
     <li className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-800 py-2">
       <div className="text-xs text-gray-300">
-        {from} to {to}:{" "}
+        {fromName} to {toName}:{" "}
         {override ? `${override.days} days (set here)` : `${seeded} days (the seed)`}
       </div>
       <div className="flex items-center gap-2">
@@ -486,14 +507,14 @@ const OverrideRow: React.FC<{
           onChange={(e) => setDraft(e.target.value)}
           placeholder="days"
           className="w-20"
-          aria-label={`Days from ${from} to ${to}`}
+          aria-label={`Days from ${fromName} to ${toName}`}
         />
         <Input
           value={reason}
           onChange={(e) => setReason(e.target.value)}
           placeholder="why"
           className="w-40"
-          aria-label={`Why the promise from ${from} to ${to} changes`}
+          aria-label={`Why the promise from ${fromName} to ${toName} changes`}
         />
         <Button onClick={() => save.mutate(draft)} disabled={save.isPending || !saveable}>
           {save.isPending ? "Saving" : removing ? "Clear" : "Save"}
@@ -622,21 +643,38 @@ export const ShippingZonesCard: React.FC = () => {
         <AddZoneForm governorates={data.governorates} onCreated={refresh} />
       </div>
 
-      {data.unzonedGovernorates.length > 0 && (
+      {/* One sentence and a count, not a line per governorate. On an untouched table this list is
+          all 27 of them, and twenty-seven amber lines saying the same thing is a wall rather than a
+          fact - the number is what a person acts on, and the names are there for whoever wants to
+          check one. The empty state above already says every checkout is refused, so this block
+          waits until there is a table to put a governorate into. */}
+      {data.zoneCount > 0 && data.unzonedGovernorates.length > 0 && (
         <div className="mt-4">
-          <h3 className="text-sm font-medium text-white">Governorates no zone covers</h3>
+          <h3 className="text-sm font-medium text-white">
+            {data.unzonedGovernorates.length} governorate
+            {data.unzonedGovernorates.length === 1 ? "" : "s"} in no zone
+          </h3>
           <p className="text-xs text-gray-400">
             {data.hasFallback
-              ? "A checkout to any of these is priced by the fallback zone. Put it in a zone to price it on its own."
-              : "A checkout to any of these cannot be priced at all. Put it in a zone."}
+              ? `A checkout to ${data.unzonedGovernorates.length === 1 ? "it is" : "them is"} priced by the fallback zone. Put ${data.unzonedGovernorates.length === 1 ? "it" : "them"} in a zone to price ${data.unzonedGovernorates.length === 1 ? "it" : "them"} on its own.`
+              : `A checkout to ${data.unzonedGovernorates.length === 1 ? "it" : "them"} cannot be priced at all, so the order is refused. Put ${data.unzonedGovernorates.length === 1 ? "it" : "them"} in a zone, or mark one zone as the fallback.`}{" "}
+            For example {exampleGovernorates(data.unzonedGovernorates)}.
           </p>
-          <div className="mt-1 flex flex-wrap gap-2">
-            {data.unzonedGovernorates.map((governorate) => (
-              <span key={governorate.id} className="rounded bg-gray-800 px-2 py-1 text-xs text-gray-200">
-                {governorate.name}
-              </span>
-            ))}
-          </div>
+          <details className="mt-1">
+            <summary className="cursor-pointer text-xs text-gray-400">
+              Show all {data.unzonedGovernorates.length}
+            </summary>
+            <div className="mt-1 flex flex-wrap gap-2">
+              {data.unzonedGovernorates.map((governorate) => (
+                <span
+                  key={governorate.id}
+                  className="rounded bg-gray-800 px-2 py-1 text-xs text-gray-200"
+                >
+                  {governorate.name}
+                </span>
+              ))}
+            </div>
+          </details>
         </div>
       )}
 
@@ -654,6 +692,8 @@ export const ShippingZonesCard: React.FC = () => {
               key={`${pair.from}->${pair.to}`}
               from={pair.from}
               to={pair.to}
+              fromName={governorateName(data.governorates, pair.from)}
+              toName={governorateName(data.governorates, pair.to)}
               override={data.overrides.find((o) => o.from === pair.from && o.to === pair.to)}
               seeded={data.seededDefaultParcelsDays}
               onSaved={refresh}
