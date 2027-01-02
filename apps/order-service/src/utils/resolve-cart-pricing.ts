@@ -411,7 +411,10 @@ export async function revalidateSessionTotal(
     const raw = Number((session as any).shippingTotalMinor ?? 0);
     return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 0;
   })();
-  // Piasters into pounds, the same single division the session applied when it stored the total.
+  // Piasters into pounds, the same division the session applied when it stored the total - and the
+  // second place that divides it, not the only one: `payment.ts` divides `shippingTotalMinor` when it
+  // writes the session this compares against. Two divisions of one figure agree only while both are
+  // this expression, so a change to either is a change to the comparison.
   const freshTotal = sessionTotalFromSubtotal(subtotal, coupon) + shippingTotalMinor / 100;
   if (Math.abs(freshTotal - Number(session.totalAmount)) > 0.01) {
     throw new PriceChangedError();

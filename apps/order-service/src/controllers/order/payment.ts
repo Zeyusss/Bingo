@@ -283,10 +283,14 @@ const sendCheckoutNotHeld = async (
 // The order the payment actually completed. Asked for by status, not picked as
 // "newest": every order of a checkout is created in the same transaction, so
 // two of them can share a createdAt - a tie this codebase has already been
-// bitten by (orders.ts:243-246) - and "newest" then has no tiebreak at all. A
+// bitten by - and "newest" then has no tiebreak at all. A
 // buyer with two orders in flight was sent to whichever row the database
 // happened to return, which can be a sibling that is still pending rather than
 // the one the money went to.
+//
+// The fact is pinned rather than cited: `tests/unit/create-payment-intent.spec.ts` drives it in
+// "opens the order the payment completed, not the newest sibling", which is the sentence this
+// comment used to borrow from a line number in another file.
 //
 // The ordering is here for the case where more than one row is Paid: a
 // split-shop checkout marks every one of its orders Paid from the same intent,
@@ -1494,7 +1498,11 @@ export const createPaymentSession = async (
     // written here, once, next to the total it is part of.
     const goodsTotal = sessionTotalFromSubtotal(subtotal, validatedCoupon);
     // `shippingTotalMinor` is piasters and the session total is pounds, so the delivery figure is
-    // divided once, here, and nowhere else: the order column keeps the piasters it was priced in.
+    // divided here: the order column keeps the piasters it was priced in. This is not the only
+    // division in the tree, and saying so was wrong - `resolve-cart-pricing.ts` divides the same
+    // column again to rebuild this total and compare it against the session on the cart re-price
+    // check that runs before every checkout. The two agree because both are this one figure over
+    // 100, not because there is one of them; a change here has to be made there too.
     const totalAmount = goodsTotal + shippingTotalMinor / 100;
 
     const sessionData: CheckoutSession = {
@@ -1543,8 +1551,11 @@ export const createPaymentSession = async (
     // A duplicate key used to be retried here as a matter of course. That was true while stock
     // was the only unique row in this transaction, and it stopped being true when the order
     // number joined it: a duplicate on that index means the counter and the orders disagree,
-    // which no number of attempts clears. It is now recognised where the row is written
-    // (createOrderRow, above) and arrives here as OrderNumberFaultError.
+    // which no number of attempts clears. It is recognised where the row is written: the loop above
+    // creates each order with `tx.orders.create` and reads the duplicate in the catch beside it,
+    // `if (isOrderNumberDuplicateKey(error)) throw new OrderNumberFaultError(error);`, so it arrives
+    // here as OrderNumberFaultError. (This said "createOrderRow", a function that is not in the
+    // tree.)
     //
     // The blanket P2002 arm is gone rather than narrowed. An unidentified duplicate is not
     // evidence of contention - the stock race names itself (stock-reservation.ts throws

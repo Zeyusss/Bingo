@@ -344,7 +344,8 @@ export const refundRecord = (refunded: boolean, total?: number | null) => ({
 /**
  * The states this write refuses to overwrite: money back, the bank's decision about the same money,
  * and a case that has already recorded the amount it is about to pay - the three the refund recorder
- * also refuses to price again (recordRefundFigures, orders.ts).
+ * also refuses to price again (`recordRefundOnOrder`, orders.ts, whose early return names the same
+ * three).
  *
  * A new literal array, not something read from the recorder. It is written beside the reason for
  * each state so a reader can check it against the recorder by eye; do not read this as "derived
@@ -372,9 +373,13 @@ export const REFUND_SETTLED_ELSEWHERE = ["refunded", "disputed", "manual_pending
  * recorder would write, so the obligation lands there too: skipping it would leave the window open
  * on exactly the rows a person is being asked to pay, which is the state the cancel door is most
  * expensive on. Claiming such a row is safe rather than destructive because the provider is asked
- * before any send on it - the send carries an idempotency key stable across a redelivery
- * (processRefund.ts, `order-refund-${order.id}`), and the sweep selects `pending` and `unverified`
- * rows and records the provider's own answer instead of sending again. So claiming turns the row
+ * before any send on it - the send carries `refundPromiseKey(order.id, order.paymentIntentId, amount,
+ * 0)` (processRefund.ts), which is stable across a redelivery of one promise and deliberately not the
+ * order alone: a key naming only the order made the provider answer a second promise with the first
+ * refund, so the caller read success carrying the old refund's id and the new amount never left.
+ * This paragraph used to quote `order-refund-${order.id}`, which is that shape - the one
+ * `packages/utils/refund-promise-key.ts` was written to replace. And the sweep selects `pending` and
+ * `unverified` rows and records the provider's own answer instead of sending again. So claiming turns the row
  * into `pending` and the next sweep asks the provider; skipping it would leave the row as it was
  * and the next sweep would ask the provider. Neither loses money, which is why the choice here is
  * about which row state is more useful, not about whether the money is safe.
@@ -1057,10 +1062,11 @@ export const reservationDelta = (input: {
    * column already counts.
    *
    * Absent is a population rather than an edge, and it means nothing to price against - not
-   * nothing known. A row whose refund completed clears the base with the cap in the same write
-   * (orders.ts:5293, on `refundOutcome === "refunded"`, and the completions at :2534, :6317 and
-   * :6482), so the next reservation on that row has no base; the cap writers write base and cap
-   * together (orders.ts:2655, :5077, :7404, and the rest of the tree does the same), so a
+   * nothing known. A row whose refund completed clears the base in the same write that settles the
+   * cap - `orders.ts` sets `refundSettledBaseMinor: refundOutcome === "refunded" ? null : ...`
+   * beside the figures it settles - so the next reservation on that row has no base; the cap writers
+   * write base and cap together (`refundOwedMinor` with `refundOwedSource: "cap"` beside
+   * `refundSettledBaseMinor`, at seven sites in `orders.ts` and the same shape elsewhere), so a
    * reservation that follows a cap always has one. On those rows the whole amount is added,
    * because absorbing money on a row that cannot say which side it arrived on would
    * under-record what the buyer is owed.
@@ -1137,12 +1143,16 @@ export const committedRefundDelta = (input: {
 /**
  * `refundedMinor` has exactly one writer shape, and this is it.
  *
- * The column is a running total, and three callers add to it: a case decision, a
- * case's manual clear, and the webhook. Reading it, computing a sum and assigning
- * that sum back loses whatever another caller wrote in between, and the cap then
- * rises by that amount so the money can be paid a second time. On a card refund
- * the gap is a network round trip to Stripe, which is a long time to hold a stale
- * number.
+ * The column is a running total, and every caller that adds to it goes through this function or the
+ * increment beside it: `withRefundedMinor` performs the write and is called from the admin's manual
+ * clear on a case (`cases.ts`) and from the reinstatement path (`case-refund-reinstated.ts`), and
+ * `case-decision.ts` calls `recordRefundedMinor` directly at its two decision arms. The card webhook
+ * is not one of them, and this paragraph used to say it was: it writes the column from
+ * `charge.amount_refunded` on its own path, through refund-allocation into `recordRefundOnOrder`,
+ * which is what this file's header says at the top. Reading it, computing a sum and assigning that
+ * sum back loses whatever another caller wrote in between, and the cap then rises by that amount so
+ * the money can be paid a second time. On a card refund the gap is a network round trip to Stripe,
+ * which is a long time to hold a stale number.
  *
  * So: read inside the caller's transaction, check the cap against what was read,
  * and add with an increment guarded on the value that was read. A guard that
@@ -1693,8 +1703,10 @@ export const raiseRefundedMinorToTotal = async (input: {
    * The movement this raise records carries what moved ON THE ORDER, which the room left caps; a
    * failure names the refund's own figure, and the two differ exactly when the refund was larger
    * than the room. Carried so the release can match the failure's number instead of the capped one.
-   * Optional, because two of the three callers hold the refund's ids without its amount, and a
-   * figure invented there would be worse than an entry that says it does not know.
+   * Optional, because the callers are not one shape: four functions raise here, three of them pass
+   * the refund's ids, and only one of those three knows the refund's own figure - the other two hold
+   * the ids without its amount, and the fourth passes neither. A figure invented in any of those
+   * cases would be worse than an entry that says it does not know.
    */
   refundMinor?: number | null;
   /**

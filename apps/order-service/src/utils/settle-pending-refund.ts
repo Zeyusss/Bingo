@@ -48,12 +48,19 @@ const REFUND_RETRY_BACKOFF_MS = [0, 30 * 60 * 1000, 2 * 60 * 60 * 1000, 6 * 60 *
  * these lists. What it would do then is flip a row the provider already paid to `manual` - a hand
  * payout recorded as owed on money that has gone back.
  *
- * The four writes in this file that move a row to `manual` all pin the figure now: the day-old
- * hand-over (`:944`), the unread provider's mark (`:1177`), the arm for an order owed a refund it
- * was never priced for (`:1256`), and the nothing-to-refund arm (`:1515`). The middle two did not
- * until the pin was added for the reason above - they were the two whose only guard this list was.
- * The numbers are where the arms sit at this writing; they move when this file moves, and the arms
- * are named so a reader whose line does not match can still find them.
+ * Five writes in this file move a row to `manual`, and four of them pin the figure as well: the
+ * day-old hand-over, the unread provider's mark, the arm for an order owed a refund it was never
+ * priced for, and the nothing-to-refund arm. The middle two did not pin until the pin was added for
+ * the reason above - they were the two whose only guard this list was.
+ *
+ * The fifth is the provider-refusal arm inside the retry catch, the one that records
+ * `refundProviderRefusedAt` and `refundRefusalKind: "refused_send"`. It pins the status and no
+ * figure: its write matches `{ id, refundStatus: "pending" }` and nothing else. That is enough here,
+ * and the reason belongs in this paragraph because the guard is not the one the other four carry -
+ * the arm can only fire on a row still `pending`, so the settled row a figure pin exists to refuse
+ * cannot match it at all. This paragraph said "the four writes ... all pin the figure", which was
+ * false in both halves: there are five, and the one where the figure pin is missing is the arm a
+ * person's hand refund is recorded by.
  *
  * What keeps the hazard latent rather than live is the population, not these writes: both feeders
  * select `pending`, `unverified`, or a cap with no status at all (`pendingRefundSweepWhere` in
@@ -68,7 +75,8 @@ export const refundableFrom = (...statuses: string[]) => ({
 // The seller's side of a refund this job settles, in the same commit as the status.
 //
 // A delivered order refunded through the delivery-dispute route is left Cancelled with
-// refundStatus "pending" (orders.ts:3129), so that route's own sync did not run: it only
+// refundStatus "pending" (`resolveDeliveryDispute` in `orders.ts` writes that status on its own
+// arm), so that route's own sync did not run: it only
 // fires when the refund settled at the moment the operator decided. The order then says
 // "refunded", the refund reservation hold stops, and the reversal is what replaces it.
 //
@@ -149,8 +157,9 @@ const recordSettledRefund = async (
    * writer that raises it between the load and this write has its figure replaced while the event
    * appended below claims `total - the stale read` - an overstatement, and nothing would red. It is
    * the same hazard, and the same clause, as the marker pin below: `raiseRefundedMinorToTotal`
-   * increments the column (`order-refund-record.ts:1495`, called from `orders.ts:2950` and `:8336`),
-   * so a raise landing in this window is an increment this absolute write would erase.
+   * increments the column (`order-refund-record.ts`, called from `createOrder`,
+   * `resolveDeliveryDispute`, `settleManualOrderRefund` and `cancelOrder` in `orders.ts`), so a raise
+   * landing in this window is an increment this absolute write would erase.
    *
    * Absent means the caller has no figure to pin - the write then behaves as it did, which is what
    * a caller that did not load the row needs; every caller here loads it.
@@ -313,8 +322,9 @@ const recordSettledRefund = async (
           // for the reason the status clause is: `sameNumberAsRead` answers an absent column with
           // its own `{ OR: [...] }`, and a second top-level OR key is replaced by the first rather
           // than merged. A raise that lands in the window is an increment on this column
-          // (`order-refund-record.ts:1495`), and an absolute write that did not pin it would replace
-          // the raised figure instead of refusing. Only when the caller has a figure to pin.
+          // (`raiseRefundedMinorToTotal` in `order-refund-record.ts`), and an absolute write that did
+          // not pin it would replace the raised figure instead of refusing. Only when the caller has
+          // a figure to pin.
           ...(refundedMinorAsRead === undefined ? [] : [sameNumberAsRead("refundedMinor", refundedMinorAsRead)]),
         ],
         // The marker as this transaction read it. The movement this write appends names the figure
@@ -775,10 +785,11 @@ export const settlePendingRefund = async (
     }
   };
 
-  // A manual refund is invisible otherwise: the sweep only scans "pending", so
-  // an order that lands in "manual" sits in the queue with nobody told. Both
-  // branches that put an order there call this, because the buyer's message
-  // says the team has been told and that has to be true of every branch.
+  // A manual refund is invisible otherwise: the sweep selects `pending`, `unverified` and the
+  // owed-and-unread row - a cap with no status - so an order that lands in `manual` sits in the
+  // queue with nobody told. This said the sweep "only scans pending", which was the first of those
+  // three and not the set. Every arm that puts an order there calls this, because the buyer's
+  // message says the team has been told and that has to be true of every arm.
   const notifyAdminRefundNeedsManual = async (message: string, title: string) =>
     notifyAdminRefundNeedsManualNotification({
       db,
@@ -900,9 +911,9 @@ export const settlePendingRefund = async (
       // answers owed 30000 and base 0 answers covered 30000. 0 states what is true of this
       // write: the money arrived after any decision on the row, and the cap this clears goes
       // in the same data, so nothing is left for a baseline to be a baseline of. A base and
-      // a live cap never coexist: every writer that sets a cap sets the base beside it
-      // (order-cancel.ts:190, this file:368 and :547, orders.ts:2367), and every other
-      // clear sets both to null.
+      // a live cap never coexist: every writer that sets a cap sets the base beside it (`cancelOrder`
+      // in `order-cancel.ts`, `settlePendingRefund` in this file, and the refund recorder in
+      // `orders.ts`), and every other clear sets both to null.
       // The marker is NOT built here. Its figure is the order's remainder, and a remainder priced
       // from the row this function was handed is priced from a read taken before the transaction
       // that writes it - while that write's marker clause is pinned to the read taken inside it.
@@ -1296,8 +1307,9 @@ export const settlePendingRefund = async (
   // an outage that is not an outage, and said as a person's job on the first look
   // instead of after a day of retries that cannot work.
   if (answer === 'provider-unreadable-permanent') {
-    // The same answer the cancel door gives, in the pass it gets it (orders.ts:9540-9595, whose own
-    // comment names the pending treatment as the defect): the unreadable answer IS the fact, so the status, the
+    // The same answer the cancel door gives, in the pass it gets it (`cancelOrder` in `orders.ts`):
+    // its own comment on the unreadable answer says the buyer must not be told the money will be sent
+    // back, because it may already have gone. The unreadable answer IS the fact, so the status, the
     // stamp and the note are written where the queue reads them rather than left as a status no listed
     // route shows. The cap is not written here and that is deliberate: the door prices one from the
     // cancel's own arithmetic, and this pass has no new figure to add, so the row keeps whatever cap it
@@ -1594,9 +1606,9 @@ export const settlePendingRefund = async (
         // answers owed 30000 and base 0 answers covered 30000. 0 is what is true of this write for
         // the rows that reach it: the money arrived in this write, after any decision on the row,
         // and a row that arrives with a base already set had it written by the same writer that set
-        // the cap it is measured from (order-cancel.ts:190 and :312, this file:368 and :547,
-        // orders.ts:2367) - and the cap this write clears goes in the same data, so nothing is left
-        // for a baseline to be a baseline of. A base and a live cap never coexist: every writer that
+        // the cap it is measured from (`cancelOrder` in `order-cancel.ts`, `settlePendingRefund` in
+        // this file, and the refund recorder in `orders.ts`) - and the cap this write clears goes in
+        // the same data, so nothing is left for a baseline to be a baseline of. A base and a live cap never coexist: every writer that
         // sets a cap sets the base beside it, and every other clear sets both to null.
       }, order.paymentIntentId ?? null, result.refundId ? [result.refundId] : [], { amountMovedMinor: owedMinor, at: new Date(now) }, order.refundedMinor, {
         // The marker is NOT built here, and its form is the delta: what this pass moved is the
