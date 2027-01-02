@@ -415,17 +415,41 @@ describe("the shop's rate", () => {
     expect(body.unpriced).toBe(false);
   });
 
-  it("refuses a percentage larger than the whole order", async () => {
+  it("refuses a percentage rate, in the words that explain why", async () => {
+    // The seller is the person who meets this one, so the sentence has to teach them: a share of the
+    // order charges more to ship a light, expensive thing than a heavy, cheap one, and the percentage
+    // they were thinking of belongs on the cash-on-delivery fee. "Invalid rate type" would teach them
+    // nothing and they would try it again.
     db.shipping_zones.findFirst.mockResolvedValue({ key: `shop-${SHOP_ID}-cairo`, ownerShopId: SHOP_ID });
+    db.shipping_zone_methods.findMany.mockResolvedValue([
+      { id: "method-1", zoneKey: `shop-${SHOP_ID}-cairo`, name: "Standard delivery", position: 0, rateType: "flat", rateValue: 4500, perItemMinor: null, freeAboveMinor: null },
+    ]);
 
     const { next } = await call(updateShopShippingZoneRate, {
       params: { key: `shop-${SHOP_ID}-cairo` },
-      body: { rateType: "percent", rateValue: 10001 },
+      body: { rateType: "percent", rateValue: 500 },
     });
 
+    const refusal = String((next.mock.calls[0] ?? [])[0]?.message ?? "");
+    expect(refusal).toMatch(/light, expensive item cost more to ship than a heavy, cheap one/);
+    expect(refusal).toMatch(/cash-on-delivery fee/);
     expect(db.shipping_zone_methods.update).not.toHaveBeenCalled();
     expect(db.shipping_zone_methods.create).not.toHaveBeenCalled();
-    expect(next.mock.calls[0][0]).toBeTruthy();
+  });
+
+  it("refuses an edit to a rate that is already percent, so its owner learns the option is gone", async () => {
+    db.shipping_zones.findFirst.mockResolvedValue({ key: `shop-${SHOP_ID}-cairo`, ownerShopId: SHOP_ID });
+    db.shipping_zone_methods.findMany.mockResolvedValue([
+      { id: "method-1", zoneKey: `shop-${SHOP_ID}-cairo`, name: "Standard delivery", position: 0, rateType: "percent", rateValue: 500, perItemMinor: null, freeAboveMinor: null },
+    ]);
+
+    const { next } = await call(updateShopShippingZoneRate, {
+      params: { key: `shop-${SHOP_ID}-cairo` },
+      body: { rateValue: 600 },
+    });
+
+    expect(String((next.mock.calls[0] ?? [])[0]?.message ?? "")).toMatch(/cash-on-delivery fee/);
+    expect(db.shipping_zone_methods.update).not.toHaveBeenCalled();
   });
 
   it("refuses to price another shop's zone", async () => {

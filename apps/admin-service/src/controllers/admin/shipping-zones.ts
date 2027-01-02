@@ -12,7 +12,7 @@ import {
 } from "@packages/utils/shipping-places";
 import { auditAdminAction } from "../../utils/admin-audit";
 import {
-  PERCENT_BASIS_POINTS,
+  SHIPPING_PERCENT_REFUSAL,
   SHIPPING_ZONE_SEED,
   isShippingRateType,
   orderedZones,
@@ -290,14 +290,6 @@ export const updateShippingZoneRate = async (
     if ("refusal" in freeAbove) {
       return res.status(400).json({ success: false, message: `Free above: ${freeAbove.refusal}` });
     }
-    // A percentage is stored in basis points, so the ceiling is the whole order - 100%. A figure
-    // above it is a delivery fee larger than the goods, which no screen should be able to save.
-    if ((rateType ?? "flat") === "percent" && value.value !== null && value.value > PERCENT_BASIS_POINTS) {
-      return res.status(400).json({
-        success: false,
-        message: "A percentage rate cannot be more than 100% of the order's goods.",
-      });
-    }
 
     const zone = await prisma.shipping_zones.findFirst({ where: { key, ownerShopId: null } });
     if (!zone) {
@@ -309,6 +301,12 @@ export const updateShippingZoneRate = async (
         ? null
         : [...existing].sort((a, b) => Number(a.position ?? 0) - Number(b.position ?? 0))[0];
     const nextType = rateType ?? (current?.rateType as ShippingRateType | undefined) ?? "flat";
+    // A shipping price is built from figures, not chosen as a share of the order. The percentage arm
+    // is closed here rather than in the pricing: a row that is already percent keeps pricing exactly
+    // as it did, and this refusal is what tells its owner at the next edit that the option is gone.
+    if (nextType === "percent") {
+      return res.status(400).json({ success: false, message: SHIPPING_PERCENT_REFUSAL });
+    }
     const data = {
       rateType: nextType,
       rateValue: value.value,

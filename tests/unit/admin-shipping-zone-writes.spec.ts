@@ -97,25 +97,53 @@ describe("setting a zone's rate", () => {
 
     await call(updateShippingZoneRate, {
       params: { key: "delta" },
-      body: { rateType: "percent", rateValue: 500 },
+      body: { rateType: "flat", rateValue: 4500 },
       user: { id: "admin-1" },
     });
 
     expect(db.shipping_zone_methods.create).toHaveBeenCalledWith({
-      data: { zoneKey: "delta", name: "Standard delivery", position: 0, rateType: "percent", rateValue: 500, perItemMinor: null, freeAboveMinor: null },
+      data: { zoneKey: "delta", name: "Standard delivery", position: 0, rateType: "flat", rateValue: 4500, perItemMinor: null, freeAboveMinor: null },
     });
   });
 
-  it("refuses a percentage larger than the whole order", async () => {
-    const { res } = await call(updateShippingZoneRate, {
+  it("refuses a percentage rate, and says why rather than calling it invalid", async () => {
+    // The percentage arm is closed: a share of the order makes a light, expensive item cost more to
+    // ship than a heavy, cheap one, which is not what a courier charges. The sentence has to teach the
+    // person reading it - the admin here, the seller on the same refusal in the seller service - so
+    // this asserts the reason and where the percentage would belong, not only the status.
+    db.shipping_zones.findFirst.mockResolvedValue({ id: "zone-1", key: "delta", name: "Delta", governorateIds: [], isFallback: false });
+    db.shipping_zone_methods.findMany.mockResolvedValue([]);
+    const { res, body } = await call(updateShippingZoneRate, {
       params: { key: "delta" },
-      body: { rateType: "percent", rateValue: 10001 },
+      body: { rateType: "percent", rateValue: 500 },
       user: { id: "admin-1" },
     });
 
     expect(res.status).toHaveBeenCalledWith(400);
     expect(db.shipping_zone_methods.update).not.toHaveBeenCalled();
     expect(db.shipping_zone_methods.create).not.toHaveBeenCalled();
+    expect(String(body.message)).toMatch(/light, expensive item cost more to ship than a heavy, cheap one/);
+    expect(String(body.message)).toMatch(/cash-on-delivery fee/);
+  });
+
+  it("keeps pricing a row that is already percent, and refuses it at the next edit", async () => {
+    // The grandfather, in one case: the row the shop already has keeps its rate (the pricing function
+    // is untouched, which shipping-price.spec.ts pins), and the first write that touches it is
+    // refused - that refusal is how its owner learns the option is gone.
+    db.shipping_zones.findFirst.mockResolvedValue({ id: "zone-1", key: "delta", name: "Delta", governorateIds: [], isFallback: false });
+    db.shipping_zone_methods.findMany.mockResolvedValue([
+      { id: "method-1", zoneKey: "delta", name: "Standard delivery", position: 0, rateType: "percent", rateValue: 500, perItemMinor: null, freeAboveMinor: null },
+    ]);
+
+    const { res, body } = await call(updateShippingZoneRate, {
+      params: { key: "delta" },
+      body: { rateValue: 600 },
+      user: { id: "admin-1" },
+    });
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(String(body.message)).toMatch(/cash-on-delivery fee/);
+    expect(db.shipping_zone_methods.update).not.toHaveBeenCalled();
   });
 
   it("accepts a blank figure as a withdrawal of the rate, which is not the same as free", async () => {

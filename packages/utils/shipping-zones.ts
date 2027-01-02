@@ -42,6 +42,22 @@ export const isShippingRateType = (value: unknown): value is ShippingRateType =>
  */
 export const PERCENT_BASIS_POINTS = 10_000;
 
+/**
+ * Why a shipping rate cannot be a share of the order, in one sentence both write paths print.
+ *
+ * A percentage of the goods makes a light, expensive thing cost more to ship than a heavy, cheap one,
+ * which is the opposite of what a courier charges and the reason this option is closed rather than
+ * merely discouraged. The percentage a seller was thinking of belongs on the cash-on-delivery fee,
+ * where the money is collected at the door and the fee is a share of it; there is no such fee yet, so
+ * this says where it would go rather than pointing at nothing.
+ *
+ * Existing percent rows keep pricing exactly as they did - the pricing function is untouched - and a
+ * row that is already percent is refused at its next edit, which is what tells its owner the option
+ * is gone.
+ */
+export const SHIPPING_PERCENT_REFUSAL =
+  "A delivery price is a figure, not a share of the order: a percentage makes a light, expensive item cost more to ship than a heavy, cheap one, which is not how a courier charges. Set a flat price, with a per-item figure if the parcel carries several. A percentage belongs on the cash-on-delivery fee, and there is no such fee yet.";
+
 export type ShippingMethodSeed = {
   name: string;
   /** Which method checkout charges: the lowest position in the zone. */
