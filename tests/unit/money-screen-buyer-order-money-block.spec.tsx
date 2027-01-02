@@ -21,6 +21,35 @@
 // WHAT THIS CANNOT SEE: layout, spacing, truncation, colour, focus order, whether the order route
 // authorises anyone, and anything about the server's real payload. No pixels. It is a copy-and-figure
 // instrument, and the block still needs a browser pass before anyone claims it looks right.
+//
+// FIXTURE REACHABILITY, and the rule this file learned the hard way: an arm is only worth having if a
+// writer produces the literal it sets. A map whose arms rest on literals nothing writes measures the
+// fixtures, not the system - and it looks like coverage, which is worse than a gap. Two states in this
+// file are not written to the order column at all, and each is carried where its writer puts it:
+//
+//   manual_settled  the three writes are `order_cases.update` (case-decision.ts:1013,1204,1478);
+//                   `refund-status-list.ts` says in its own words that nothing writes it to the
+//                   orders collection. Carried on the case, which is the path `refundStatusInForce`
+//                   exists for, so the order's own column is empty on that arm.
+//   failed          no write of `refundStatus: "failed"` exists in apps/ or packages/. The reachable
+//                   form is the payload flag `refundFailed` (orders.ts:5767,7507), derived from a
+//                   case's `"failed"` (case-decision.ts:2669) or from `providerRefusalOf`
+//                   (refund-refusal.ts:70-81, stamped in settle-pending-refund.ts).
+//
+// Every other arm and its writer:
+//   refunded        seller-ledger-write.ts:1449, product-line-totals.ts:224, settle-pending-refund.ts:407,
+//                   orders.ts:3075
+//   pending         order-refund-record.ts:508, order-cancel.ts:462, refund-obligations.ts:313,
+//                   orders.ts:8366,8454
+//   unverified      order-refund-record.ts:156
+//   manual          case-decision.ts:2744
+//   manual_pending  case-decision.ts:1554,1577, case-refund-reinstated.ts:513,579, cases.ts:2708
+//   disputed        chargeback-order-writes.ts:264,320
+//   plain-paid      the payment path sets `status: "Paid"`
+//   cash-paid       payment-method.ts:18 (`CASH_ON_DELIVERY`, `CHANNELS.COD`)
+//
+// The case below - "rests every arm on a literal a writer produces" - is that rule as a check rather
+// than a comment: reverting `failed` to an order-column literal, or `manual_settled` to one, reds it.
 import React from "react";
 import { waitFor } from "@testing-library/react";
 
@@ -91,12 +120,15 @@ const orderRow = (
   ...extra,
 });
 
-const open = async (order: Record<string, unknown>) => {
+const open = async (order: Record<string, unknown>, caseBody?: Record<string, unknown>) => {
   serve([
     { path: "/order/api/get-order-details/", body: { order } },
-    // The case read answers 404 on the rows that ask: most orders have no case, and the page's own
-    // arm for that is silence rather than a sentence.
-    { path: "/order/api/cases/", status: 404, body: {} },
+    // A row whose refund state lives on the case serves one - that is the reachable home of
+    // `manual_settled`, which no writer puts on an order. Every other row answers 404, because most
+    // orders have no case and the page's own arm for that is silence rather than a sentence.
+    caseBody
+      ? { path: "/order/api/cases/", body: caseBody }
+      : { path: "/order/api/cases/", status: 404, body: {} },
   ]);
   mountMoneyScreen(React.createElement(OrderPage));
   // The page renders a spinner until the order read answers, so the cost line is the first thing
@@ -123,12 +155,12 @@ const MATRIX: Record<(typeof REFUND_STATES)[number], Record<string, unknown>> = 
   unverified: orderRow({ refundStatus: "unverified", refundedMinor: TOTAL_MINOR }),
   manual: orderRow({ refundStatus: "manual", refundedMinor: TOTAL_MINOR }),
   manual_pending: orderRow({ refundStatus: "manual_pending", refundedMinor: TOTAL_MINOR }),
-  manual_settled: orderRow({
-    refundStatus: "manual_settled",
-    refundedMinor: TOTAL_MINOR,
-    refundSettledMinor: TOTAL_MINOR,
-  }),
-  failed: orderRow({ refundStatus: "failed", refundedMinor: TOTAL_MINOR }),
+  // The case carries this state; the order's column is empty on the arm. No writer sets
+  // `manual_settled` on an order - all three writes are `order_cases.update` - so a fixture that put
+  // it there would be a payload no server sends.
+  manual_settled: orderRow({ refundedMinor: TOTAL_MINOR, refundSettledMinor: TOTAL_MINOR }),
+  // The derived payload flag, not the column: nothing writes `refundStatus: "failed"` to an order.
+  failed: orderRow({ refundFailed: true, refundedMinor: TOTAL_MINOR }),
   disputed: orderRow({ refundStatus: "disputed", refundedMinor: TOTAL_MINOR }),
 };
 
@@ -137,9 +169,14 @@ it("has a fixture for every refund state the product exports", () => {
   expectMatrixCovers(REFUND_STATES, MATRIX);
 });
 
+/** The states no writer puts on the order column, and the home the writer does put them in. */
+const CARRIED_ELSEWHERE: Partial<Record<(typeof REFUND_STATES)[number], Record<string, unknown>>> = {
+  manual_settled: { case: { refundStatus: "manual_settled" } },
+};
+
 describe.each([...REFUND_STATES])("%s", (state) => {
   it("prints the money block, and no server token", async () => {
-    await open(MATRIX[state]);
+    await open(MATRIX[state], CARRIED_ELSEWHERE[state]);
 
     // FIGURE: the cost line's number is the fixture's total, through the formatter the page uses.
     FIGURE(TOTAL_MINOR, (minor) => formatEgp(minor / 100));
@@ -226,6 +263,97 @@ describe("a refund the provider refused", () => {
     const shown = text();
     expect(shown).toMatch(/refused/i);
     expect(shown).not.toContain(HAND_REFUND_OWED_SENTENCE);
+    ABSENCE();
+  });
+});
+
+/* ------------------------------------------------------------------------------------------- *
+ * The rule: an arm is only worth having if a writer produces the literal it sets.
+ *
+ * The lost map had thirteen arms and one of them - `refundStatus: "failed"` on the order column -
+ * rested on a value nothing writes, so it measured a state the system cannot reach and looked like
+ * coverage. This case is that lesson as a check rather than a comment.
+ * ------------------------------------------------------------------------------------------- */
+
+/** The states a writer sets on the ORDER column, each with the write that does it. */
+const ORDER_COLUMN_WRITERS: Record<string, string> = {
+  refunded: "seller-ledger-write.ts:1449, product-line-totals.ts:224, settle-pending-refund.ts:407, orders.ts:3075",
+  pending: "order-refund-record.ts:508, order-cancel.ts:462, refund-obligations.ts:313, orders.ts:8366,8454",
+  unverified: "order-refund-record.ts:156",
+  manual: "case-decision.ts:2744",
+  manual_pending: "case-decision.ts:1554,1577, case-refund-reinstated.ts:513,579, cases.ts:2708",
+  disputed: "chargeback-order-writes.ts:264,320",
+};
+
+it("rests every arm on a literal a writer produces", () => {
+  const carried = new Set(Object.keys(CARRIED_ELSEWHERE));
+
+  for (const [state, row] of Object.entries(MATRIX)) {
+    const onTheColumn = (row as { refundStatus?: unknown }).refundStatus;
+    if (onTheColumn === undefined) {
+      // A row that carries no state of its own has to say where the state lives instead - on the
+      // case, or in the payload's derived flag. A fixture that simply dropped the state would pass
+      // every other case here by rendering the silent arm, which is the failure this file exists for.
+      const elsewhere = carried.has(state) || (row as { refundFailed?: unknown }).refundFailed === true;
+      expect({ state, carriedElsewhere: elsewhere }).toEqual({ state, carriedElsewhere: true });
+      continue;
+    }
+    expect({ state, writerOnTheOrderColumn: state in ORDER_COLUMN_WRITERS }).toEqual({
+      state,
+      writerOnTheOrderColumn: true,
+    });
+  }
+});
+
+it("never puts a case-only or derived state on the order column", () => {
+  // `manual_settled` is written by three `order_cases.update` calls and by nothing on an order;
+  // `failed` is a payload flag derived from a case or a provider refusal. Both are reachable, and
+  // neither is reachable HERE - which is the difference between a fixture and a wish.
+  for (const state of ["manual_settled", "failed"]) {
+    expect({ state, onTheOrderColumn: (MATRIX as Record<string, { refundStatus?: unknown }>)[state].refundStatus }).toEqual({
+      state,
+      onTheOrderColumn: undefined,
+    });
+  }
+});
+
+/* ------------------------------------------------------------------------------------------- *
+ * The arms that carry no refund at all, and the zero figure.
+ *
+ * These are the states a buyer meets most often, and the map this file replaces had them; losing
+ * them would leave the common case to the browser.
+ * ------------------------------------------------------------------------------------------- */
+
+describe("the arms with no refund in them", () => {
+  it("prints the cost line and no refund sentence on a paid card order", async () => {
+    await open(orderRow());
+
+    FIGURE(TOTAL_MINOR, (minor) => formatEgp(minor / 100));
+    // The two sentences a row with no refund must never print: one promises a sweep, the other a debt.
+    expect(text()).not.toContain(REFUND_PENDING_SENTENCE);
+    expect(text()).not.toContain(HAND_REFUND_OWED_SENTENCE);
+    ABSENCE();
+  });
+
+  it("prints the cost line and no refund sentence on a cash order, because nothing went through the platform", async () => {
+    await open(orderRow({ paymentMethod: "cod", status: "Pending" }));
+
+    FIGURE(TOTAL_MINOR, (minor) => formatEgp(minor / 100));
+    expect(text()).not.toContain(REFUND_PENDING_SENTENCE);
+    ABSENCE();
+  });
+
+  it("says a refund is recorded but unconfirmed when the state carries no figure", async () => {
+    // `product-line-totals.ts:224` writes `refundStatus: "refunded"` and writes no figure with it, so
+    // this is a row a writer produces: the column says the money is back and nothing on the row says
+    // how much came back. The block answers with the unconfirmed sentence rather than the word
+    // "Refunded", because a record that cannot price the money has not shown it moved - and a page
+    // that printed "Refunded" here would tell a buyer their money is back on the strength of a column
+    // the block's own docblock says is a commitment, not a receipt.
+    await open(orderRow({ refundStatus: "refunded", refundedMinor: 0, refundSettledMinor: 0 }));
+
+    PRESENCE("cannot confirm it has reached");
+    expect(text()).not.toContain("Refunded");
     ABSENCE();
   });
 });
