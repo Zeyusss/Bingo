@@ -275,6 +275,53 @@ describe("the delivery card", () => {
     expect(screen.queryByText(/0 governorates/)).toBeNull();
   });
 
+  it("reads a zone authored with a country place, and its shadow, from the places it holds", async () => {
+    // The row measured against a live table: a zone covering Egypt by country, written with no
+    // governorate ids at all. Read by ids alone it said "Covers no governorate", and the governorate
+    // zone beneath it was told nothing above had already priced it.
+    await renderCard(
+      payload({
+        zones: [
+          zone({
+            key: "egypt",
+            name: "Egypt by country",
+            governorateIds: [],
+            locations: [{ kind: "country", code: "EG" }],
+          }),
+          zone({ key: "greater-cairo", name: "Greater Cairo", position: 1, governorateIds: [1] }),
+        ],
+      }),
+    );
+
+    expect(screen.getByText(/^Egypt · /)).toBeTruthy();
+    expect(screen.queryByText(/Covers no place/)).toBeNull();
+    expect(
+      screen.getByText(
+        /Governorate 1 is already priced by Egypt by country above, so this zone never prices it\./,
+      ),
+    ).toBeTruthy();
+  });
+
+  it("names a postcode as a postcode, not as a governorate", async () => {
+    // A postcode's code is not a governorate id, so the row has to say what the zone actually covers
+    // rather than print the code where a governorate's name goes.
+    await renderCard(
+      payload({
+        zones: [
+          zone({
+            key: "maadi-postcodes",
+            name: "Maadi postcodes",
+            governorateIds: [],
+            locations: [{ kind: "postcode", code: "44519" }],
+          }),
+        ],
+      }),
+    );
+
+    expect(screen.getByText(/^postcode 44519 · /)).toBeTruthy();
+    expect(screen.queryByText(/Governorate 44519/)).toBeNull();
+  });
+
   it("filters the editor's governorates and lists the ticked ones first", async () => {
     const named = [
       { id: 1, name: "Cairo", nameAr: "القاهرة" },

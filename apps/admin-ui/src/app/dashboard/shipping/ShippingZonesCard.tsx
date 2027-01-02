@@ -4,6 +4,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import axiosInstance from "apps/admin-ui/src/utils/axiosInstance";
 import { useAdminStepUp, withStepUp } from "apps/admin-ui/src/utils/adminStepUp";
 import { readStateIsWaiting, readStateOf } from "@packages/utils/query-read-state";
+import {
+  placeCovers,
+  placeKeyOf,
+  type ShippingPlace,
+} from "@packages/utils/shipping-places";
 import { Button, Input } from "packages/ui";
 
 // Delivery, read and priced here.
@@ -34,6 +39,12 @@ type Zone = {
   key: string;
   name: string;
   governorateIds: number[];
+  /**
+   * What the zone covers, as places. The admin service sends this beside the ids on every row, and it
+   * is the field a zone authored with a country, a continent or a postcode is written with - the ids
+   * are then empty, and a card that read only them said such a zone covered nothing.
+   */
+  locations?: ShippingPlace[] | null;
   position: number;
   isFallback: boolean;
   methodCount: number;
@@ -77,12 +88,52 @@ const governorateName = (governorates: Governorate[], id: number): string =>
  * names and a remainder is what fits on the line; the rest are in the editor, which is where a
  * change would be made anyway.
  */
+/**
+ * The places a zone covers, as this card reads them.
+ *
+ * The list the zone holds when it holds one - an EMPTY list included, because a zone with an empty
+ * list covers nothing on purpose and reading the ids instead would price it for everything they name.
+ * The carrier's ids are the fallback for a row written before zones carried places, which is the only
+ * case they still answer.
+ */
+const zonePlaces = (zone: Zone): ShippingPlace[] => {
+  if (Array.isArray(zone.locations)) return zone.locations;
+  return zone.governorateIds.map((id) => ({ kind: "governorate" as const, code: String(id) }));
+};
+
+/**
+ * A place's name, in words that are true about its kind.
+ *
+ * A zone can cover a governorate, a country, a continent or a postcode, and only the first of those
+ * has a governorate's name. Printing a postcode as though it were a governorate, or a country as a
+ * bare code, would be a row that reads as though the zone covered something it does not.
+ */
+const placeName = (place: ShippingPlace, governorates: Governorate[]): string => {
+  switch (place.kind) {
+    case "governorate": {
+      const id = Number(place.code);
+      return Number.isInteger(id) ? governorateName(governorates, id) : `governorate ${place.code}`;
+    }
+    case "country":
+      return place.code === "EG" ? "Egypt" : `country ${place.code.toUpperCase()}`;
+    case "continent":
+      return place.code === "AF" ? "Africa" : `continent ${place.code.toUpperCase()}`;
+    case "postcode":
+      // A trailing star is a prefix and the only pattern there is, so it reads as what it matches
+      // rather than as a code with a character in it.
+      return place.code.endsWith("*")
+        ? `postcodes starting ${place.code.slice(0, -1)}`
+        : `postcode ${place.code}`;
+  }
+};
+
 const coverageSentence = (zone: Zone, governorates: Governorate[]): string => {
   // The fallback has no places of its own by design, so "0 governorates" is the wrong sentence for
   // it: it is the arm that prices whatever nothing above covers.
   if (zone.isFallback) return "Prices every governorate no zone above covers";
-  if (zone.governorateIds.length === 0) return "Covers no governorate";
-  const names = zone.governorateIds.map((id) => governorateName(governorates, id));
+  const places = zonePlaces(zone);
+  if (places.length === 0) return "Covers no place";
+  const names = places.map((place) => placeName(place, governorates));
   if (names.length <= 6) return names.join(", ");
   return `${names.slice(0, 6).join(", ")} +${names.length - 6} more`;
 };
@@ -106,18 +157,28 @@ const shadowedSentence = (
   // earliest holder and never overwrites it: with three zones stacked on one governorate, the second
   // and third both lose it to the first, and a last-write-wins map named the zone directly above -
   // which prices nothing either.
-  const taken = new Map<number, string>();
+  const places = zonePlaces(zone);
+  // Keyed by place rather than by governorate id, and matched with the relation checkout prices by:
+  // a zone above that covers Egypt covers every governorate below it, and a zone above that covers a
+  // governorate covers nothing this zone holds unless this zone holds that governorate. Comparing ids
+  // said the opposite - a country zone above shadowed nothing, and a governorate zone under it looked
+  // like a zone that still prices.
+  const taken = new Map<string, string>();
   for (const above of zones.slice(0, index)) {
-    for (const id of above.governorateIds) {
-      if (!taken.has(id)) taken.set(id, above.name);
+    for (const held of zonePlaces(above)) {
+      for (const named of places) {
+        if (placeCovers(held, named) && !taken.has(placeKeyOf(named))) {
+          taken.set(placeKeyOf(named), above.name);
+        }
+      }
     }
   }
-  const lost = zone.governorateIds.filter((id) => taken.has(id));
+  const lost = places.filter((place) => taken.has(placeKeyOf(place)));
   if (lost.length === 0) return null;
-  const names = lost.map((id) => governorateName(governorates, id));
+  const names = lost.map((place) => placeName(place, governorates));
   const listed =
     names.length <= 2 ? names.join(" and ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`;
-  const holders = [...new Set(lost.map((id) => taken.get(id) as string))];
+  const holders = [...new Set(lost.map((place) => taken.get(placeKeyOf(place)) as string))];
   return `${listed} ${names.length === 1 ? "is" : "are"} already priced by ${holders.join(" and ")} above, so this zone never prices ${names.length === 1 ? "it" : "them"}.`;
 };
 
