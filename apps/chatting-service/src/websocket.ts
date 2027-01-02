@@ -6,6 +6,8 @@ import { sessionsWereRevoked } from "@packages/libs/auth/session-revocation";
 import { isSessionAlive } from "./socket-session";
 import { stampCaseForSellerMessage } from "./seller-message-case";
 import { randomUUID } from "crypto";
+import { screenMessage } from "@packages/chat-guard";
+import { writeModerationBlock } from "./moderation-blocks";
 import { startHeartbeat } from "./heartbeat";
 import redisClient from "@packages/libs/redis";
 import { onBusReconcile, publishLive, registerDeliver, startLiveBus, stopLiveBus } from "./live-bus";
@@ -315,6 +317,11 @@ export async function createWebSocketServer(server: HttpServer) {
 
     let messageCount = 0;
     const RATE_LIMIT = 30;
+    // A message the guard refuses does not spend the send budget: a person who tries to paste a
+    // phone number and then sends a normal message should not be throttled for the attempt. Probing
+    // is not free either, so blocked attempts get their own, tighter counter.
+    let blockedCount = 0;
+    const BLOCKED_LIMIT = 10;
     // Row 386: a badge clear has its own budget. It used to spend the send
     // slot, so scrolling a long thread could exhaust the 30-a-minute allowance
     // and the next real message was refused as "sending too fast" - a reader
@@ -530,6 +537,54 @@ export async function createWebSocketServer(server: HttpServer) {
         const shape = checkMessageShape(data);
         if (shape) {
           rejectMessage(shape.code, shape.message, rejected);
+          return;
+        }
+
+        // The filter runs here, after the shape check and before any lookup, counter or write: a
+        // message that will be refused never reaches the database, so nothing has to be deleted,
+        // retracted or hidden afterwards. The layer order inside the guard puts contact details and
+        // links before abuse, so the reason the sender reads names the most specific thing wrong.
+        const verdict = screenMessage((data as IncomingMessage).messageBody);
+        // A guard that threw allowed this message. The sender is not told - the message went
+        // through - but the fact has to reach a person, because a guard that is failing open on
+        // every message is a filter that is not running, and nothing else in the product would
+        // notice. `reportOnce` is this file's own once-per-user-per-conversation alarm.
+        if (verdict.allowed && verdict.degraded) {
+          reportOnce(
+            "guard-degraded",
+            rawUserId,
+            data.conversationId,
+            `chat guard failed and allowed a message from ${rawUserId} in conversation ${data.conversationId}; the filter is not running on this process.`,
+          );
+        }
+        if (!verdict.allowed) {
+          blockedCount++;
+          if (blockedCount > BLOCKED_LIMIT) {
+            rejectMessage(
+              "rate_limited",
+              "Too many messages were refused. Wait a moment and try again.",
+              rejected,
+            );
+            return;
+          }
+          // Recorded before the sender hears about it, so a refused message always has a row an
+          // admin can read. The writer swallows its own failure: the refusal stands either way.
+          await writeModerationBlock({
+            conversationId: data.conversationId,
+            senderId: rawUserId,
+            senderType: decoded.role,
+            clientMessageId: (data as IncomingMessage).clientMessageId ?? null,
+            rawContent: (data as IncomingMessage).messageBody,
+            verdict,
+          });
+          rejectMessage(
+            "message_blocked",
+            verdict.reason,
+            {
+              conversationId: data.conversationId,
+              clientMessageId: (data as IncomingMessage).clientMessageId,
+            },
+          );
           return;
         }
 

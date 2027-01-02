@@ -32,6 +32,7 @@
 // crash. Those begin at zero, so a spiral interrupted by a deploy carries on and is
 // only bounded again after three more trips. Making the count outlive the process
 // is the next step if that window matters; it is not this patch.
+import { screenMessage } from "@packages/chat-guard";
 import {kafka, kafkaEnabled} from "@packages/libs/kafka";
 import {createHash} from "crypto";
 import prisma from "@packages/libs/prisma";
@@ -376,7 +377,18 @@ const noteDrop = async (input: {
 // content, this is a redelivery and it is skipped exactly as before; when it
 // holds different content, this is a second message, and the content-suffixed
 // key stores it. A replay of that suffixed key is answered by the index too.
-const storeMessage = async (msg: BufferedMessage): Promise<boolean> => {
+const storeMessage = async (msg: BufferedMessage): Promise<"stored" | "duplicate" | "refused"> => {
+    // The second wall. The socket refuses a blocked message before it becomes a row, but this
+    // consumer is also fed from the bus by anything else that publishes chat.new_message, and the
+    // guarantee the collection needs is about every writer rather than about one code path. A
+    // refused message is not stored: there is nothing to hide, delete or filter out later.
+    const verdict = screenMessage(String(msg.content ?? ""));
+    if (!verdict.allowed) {
+      console.warn(
+        `chat guard: refused a message from the bus for ${verdict.ruleId} (${verdict.rulesetVersion}) in conversation ${msg.conversationId}`,
+      );
+      return "refused";
+    }
     const insert = (clientMessageId: string) =>
         prisma.message.create({
             data: {
@@ -396,18 +408,18 @@ const storeMessage = async (msg: BufferedMessage): Promise<boolean> => {
     if (clientId) {
         try {
             await insert(clientId);
-            return true;
+            return "stored";
         } catch (error) {
             // A real write failure (database down) must still redeliver, so only
             // a duplicate is swallowed.
             if (!isDuplicateKey(error)) throw error;
-            return false;
+            return "duplicate";
         }
     }
 
     try {
         await insert(legacyKey(msg));
-        return true;
+        return "stored";
     } catch (error) {
         if (!isDuplicateKey(error)) throw error;
         // The legacy key is taken. Read the row it holds: the same content is the
@@ -421,15 +433,15 @@ const storeMessage = async (msg: BufferedMessage): Promise<boolean> => {
                 },
             },
         });
-        if (existing?.content === msg.content) return false;
+        if (existing?.content === msg.content) return "duplicate";
     }
 
     try {
         await insert(contentKey(msg));
-        return true;
+        return "stored";
     } catch (error) {
         if (!isDuplicateKey(error)) throw error;
-        return false;
+        return "duplicate";
     }
 };
 
@@ -513,9 +525,9 @@ export async function startConsumer(){
                     // Dropping on a connection failure loses every message in the
                     // batch, and a failover or a rolling deploy makes that
                     // routine rather than rare.
-                    let storedHere: boolean;
+                    let outcome: "stored" | "duplicate" | "refused";
                     try {
-                        storedHere = await storeMessage(msg);
+                        outcome = await storeMessage(msg);
                     } catch (error) {
                         if (classifyStoreError(error) === "connection") throw error;
                         console.error(
@@ -535,10 +547,17 @@ export async function startConsumer(){
                         resolveOffset(offset);
                         continue;
                     }
+                    // A message the guard refused was never stored and is not a duplicate: it has
+                    // no row to find, and saying "already stored" would send the next reader looking
+                    // for one. The guard logged the rule when it refused.
+                    if (outcome === "refused") {
+                        resolveOffset(offset);
+                        continue;
+                    }
                     // The store answered, stored or already stored: whatever failed
                     // before was that message and the count starts again.
                     noteStoredMessage(topic, partition);
-                    if (!storedHere) {
+                    if (outcome === "duplicate") {
                         console.log(`chat-message.consumer: message already stored in ${msg.conversationId}, skipping`);
                     }
 
@@ -552,7 +571,7 @@ export async function startConsumer(){
                     // instance still on the old build is this consumer's to
                     // stamp. The offset is already resolved, and the stamp never
                     // throws - a case it could not name is not a lost message.
-                    if (storedHere && msg.senderType === "seller") {
+                    if (outcome === "stored" && msg.senderType === "seller") {
                         await stampCaseForSellerMessage(prisma, {
                             conversationId: msg.conversationId,
                             sellerId: msg.senderId,
@@ -566,7 +585,7 @@ export async function startConsumer(){
                     // old code counted it again here, which resurrected a badge
                     // for a message the reader had already seen. So the count
                     // happens only for a row this consumer stored itself.
-                    if (!storedHere) continue;
+                    if (outcome !== "stored") continue;
 
                     // Unseen counters are best effort after the insert: a
                     // failed increment must not force a redelivery of written

@@ -47,6 +47,7 @@ import {
   getVerificationHistory,
   getReportedReviews,
   getAdminChats,
+  getModerationBlocks,
   getAdminChatMessages,
   getAuditLogs,
   getHiddenReviews,
@@ -125,6 +126,35 @@ router.get("/get-all-products", isAuthenticated, isAdmin, getAllProducts);
 // hides it (out of the list and the rating, still on record) or deletes it.
 router.get("/reviews/reported", isAuthenticated, isAdmin, getReportedReviews);
 router.get("/chats", isAuthenticated, isAdmin, getAdminChats);
+
+// What the chat guard refused. Read-only, and the only reader of the collection: no chat path reads
+// it, so a blocked message cannot appear in a conversation.
+//
+// Sixty a minute per admin account, the same shape and the same budget as the chat reads below: an
+// operator paging through refusals is the normal caller and a loop is what this bounds. A named
+// limiter rather than a baseline entry, because the baseline's basis is an edge limiter and an
+// authenticated admin read reaches the database behind nothing else.
+const adminModerationBlocksReadRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  store: new RedisRateLimitStore("admin-moderation-blocks-read"),
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req: any) =>
+    `user-${req.user?.id ?? ipKeyGenerator(String(req.ip ?? ""), 56)}`,
+  message: {
+    success: false,
+    message: "Too many moderation reads. Please wait a minute and try again.",
+    retryAfter: 60,
+  },
+});
+router.get(
+  "/moderation/blocks",
+  isAuthenticated,
+  isAdmin,
+  adminModerationBlocksReadRateLimiter,
+  getModerationBlocks,
+);
 // A read that writes: opening a conversation records an admin audit row, so it
 // carries its own origin check - the backstop passes GET by design. See
 // packages/middleware/require-browser-origin.ts.

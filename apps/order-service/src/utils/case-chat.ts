@@ -20,6 +20,7 @@
 // (help-request-answer.ts), which both inboxes already draw as the platform's sentence
 // rather than as a person's bubble. Nothing here writes a notification: that is the notice
 // path's job, and it is a separate fact.
+import { ChatBlockedError, screenMessage } from "@packages/chat-guard";
 import { incrementUnseenCount, unseenMessageKey } from "@packages/libs/redis/message.redis";
 import { publishChatLive } from "@packages/libs/redis/chat-live-bus";
 import { findOrCreatePairConversation } from "@packages/utils/pair-conversation";
@@ -95,8 +96,17 @@ export const helpRequestLabel = (input: {
 export const writeBuyerAsk = async (
   client: any,
   input: { conversationId: string; buyerId: string; content: string; now: Date },
-): Promise<{ id: string }> =>
-  client.message.create({
+): Promise<{ id: string }> => {
+  // The same guard the socket runs, at the third door. This path writes a message row from an order
+  // flow and never touches the socket, so without this a phone number pasted into a help request
+  // would be stored as a message like any other.
+  //
+  // The system lines below are exempt on purpose: they are the platform speaking, and a sentence
+  // about an order number is not a person trying to leave the platform.
+  const verdict = screenMessage(String(input.content ?? ""));
+  if (!verdict.allowed) throw new ChatBlockedError(verdict);
+
+  return client.message.create({
     data: {
       conversationId: input.conversationId,
       senderId: String(input.buyerId),
@@ -106,6 +116,7 @@ export const writeBuyerAsk = async (
       createdAt: input.now,
     },
   });
+};
 
 /** One system line. */
 export const writeSystemLine = async (

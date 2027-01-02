@@ -1,0 +1,22 @@
+{
+  // A project of its own, not a solution file.
+  //
+  // The changed-path type-check maps a changed path to the project that owns it, and a path with no
+  // project is a refusal rather than a clean answer: the first cut of this package shipped three
+  // sources and no tsconfig, so the step refused with "no project covers 3 changed path(s)" and the
+  // app type-checks behind it never ran - a check that looked green because it never started.
+  //
+  // A solution file (files: [], include: [], references) would satisfy the lookup and compile
+  // nothing, which is the same failure in a different costume. This one names the sources.
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "composite": false,
+    "emitDeclarationOnly": false
+  },
+  "include": ["./**/*.ts"],
+  "exclude": ["./**/*.spec.ts"]
+}

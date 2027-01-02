@@ -449,7 +449,7 @@ const ALLOW = [
       "prisma.participant.updateMany({ where: { sellerId: person.id }, data: { lastSeenAt: new Date() }, })",
     reason:
       "Presence stamp on the seller's participant rows. A miss means there are none.",
-    fnHash: "103d39fa2ca0c9f5",
+    fnHash: "039d40ee29b86722",
     claimHash: "03ebba3bd4c20dc8",
   },
   {
@@ -460,7 +460,7 @@ const ALLOW = [
       "prisma.participant.updateMany({ where: { userId: person.id }, data: { lastSeenAt: new Date() }, })",
     reason:
       "Presence stamp on the user's participant rows. A miss means there are none.",
-    fnHash: "103d39fa2ca0c9f5",
+    fnHash: "039d40ee29b86722",
     claimHash: "1765c4c3b83117d8",
   },
   {
@@ -471,7 +471,7 @@ const ALLOW = [
       "prisma.participant.updateMany({ where: { sellerId: rawUserId }, data: { lastSeenAt: new Date() }, })",
     reason:
       "Presence stamp when the seller goes offline. A miss means there are no participant rows for them.",
-    fnHash: "103d39fa2ca0c9f5",
+    fnHash: "039d40ee29b86722",
     claimHash: "e381cd95a0c3229c",
   },
   {
@@ -482,7 +482,7 @@ const ALLOW = [
       "prisma.participant.updateMany({ where: { userId: rawUserId }, data: { lastSeenAt: new Date() }, })",
     reason:
       "Presence stamp when the user goes offline. A miss means there are no participant rows for them.",
-    fnHash: "103d39fa2ca0c9f5",
+    fnHash: "039d40ee29b86722",
     claimHash: "95741164c4c87010",
   },
   {

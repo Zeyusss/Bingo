@@ -1,13 +1,13 @@
 // The columns below, checked for rows that are not an ObjectId - the ones where a typed read misses
 // a row and answers cleanly while doing it.
 //
-// Seventeen of the schema's 165 `@db.ObjectId` columns, chosen rather than derived. The failure the
+// Seventeen of the schema's 166 `@db.ObjectId` columns, chosen rather than derived. The failure the
 // set is for: a read filters on the column, so a value of the wrong type makes that read match
 // nothing and answer as if the row were absent - a refusal that reads empty instead of refusing, a
 // duplicate check that admits the duplicate, a list that comes back short.
 //
 // This is a chosen set and not a complete one. A column with that same failure may not be in the
-// table, and this file does not claim the other 148 are safe - only that these seventeen are checked.
+// table, and this file does not claim the other 149 are safe - only that these seventeen are checked.
 //
 // scripts/report-objectid-filters.mjs is the map of those others: it lists every @db.ObjectId column
 // a `where:` filters on that this table does not carry, 61 of them at this table's seventeen, and it is a

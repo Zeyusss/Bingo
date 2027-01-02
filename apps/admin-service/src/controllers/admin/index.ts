@@ -76,3 +76,4 @@ export { hideReview } from "./reviews";
 export { deleteReviewAsAdmin } from "./reviews";
 
 export { getAdminChats, getAdminChatMessages } from "./chats";
+export { getModerationBlocks } from "./moderation-blocks";

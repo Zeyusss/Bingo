@@ -110,6 +110,23 @@ describe("the ask the buyer writes", () => {
     expect(db.help_requests.create).not.toHaveBeenCalled();
   });
 
+  it("refuses a note that carries a phone number, with the chat screen's own sentence", async () => {
+    // The buyer typed contact details into the help request. The chat guard's copy is the same map
+    // the socket answers with, so the two surfaces cannot say different things about one refusal,
+    // and the refusal happens before the request is created rather than after it.
+    const { res, body } = await call(createHelpRequest, {
+      orderId: "order-1",
+      type: "damaged",
+      message: "الشاشة مكسورة كلمني على 01012345678",
+    });
+
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(body.message).toBe(
+      "Phone numbers can't be sent in chat. Keep the sale on Bingo so you're covered.",
+    );
+    expect(db.help_requests.create).not.toHaveBeenCalled();
+  });
+
   it("accepts a line that says what happened and where", async () => {
     const { res } = await call(createHelpRequest, {
       orderId: "order-1",

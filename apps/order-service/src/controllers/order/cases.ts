@@ -78,6 +78,7 @@ import { decideCase, setFundsFrozen, settleManualRefund } from "../../utils/case
 import { orderReferenceOf } from "@packages/utils/order-number";
 import { orderOpenForACaseArms } from "../../utils/case-order-filters";
 import { escalateCaseToAdmin, refusalFollowUp } from "../../utils/case-escalation";
+import { screenMessage } from "@packages/chat-guard";
 import { pickCaseOwner } from "../../utils/case-owner";
 import { orderTotalMinor, refundRecord, refundStatusPromotion, refundedMinorRefusal, releaseRefundedMinor, sameNumberAsRead, settledMarkerFor, withRefundedMinor } from "../../utils/order-refund-record";
 import { refundCloseWrite } from "../../utils/refund-close-write";
@@ -151,6 +152,13 @@ export const createHelpRequest = async (req: Request, res: Response, next: NextF
     // @packages/utils/case-note so the form's counter, this refusal and the case-open
     // route's own refusal cannot drift apart.
     if (text.length < CASE_NOTE_MIN_CHARS) return sendApiError(res, 400, CASE_NOTE_TOO_SHORT);
+
+    // The chat guard, at the door a buyer actually walks through. The copy is the guard's own, the
+    // same map the socket answers with, so the chat screen and this form can never say different
+    // things about the same refusal. Refused here, before the request is created, so the buyer is
+    // told what to remove instead of meeting an unexplained failure further down the page.
+    const screening = screenMessage(text);
+    if (!screening.allowed) return sendApiError(res, 400, screening.reason);
 
     const order = await ownedOrder(String(orderId), String(userId));
     if (!order) return sendApiError(res, 404, "Order not found.");

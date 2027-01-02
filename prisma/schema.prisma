@@ -1473,6 +1473,38 @@ model chat_dead_letter {
   @@index([expiresAt])
 }
 
+// What the chat guard refused, and why.
+//
+// A separate collection rather than a message row with a blocked status: every read builds its own
+// where clause and filters deleted rows by hand, so a new status is a change at each call site and
+// one forgotten filter would put a refused message in somebody's inbox. A separate collection
+// cannot leak into a conversation at all.
+//
+// The raw text is kept, not a hash: reviewing a false positive needs the sentence that was refused,
+// and the normalised form beside it is what the rule actually matched. Retention is 90 days, longer
+// than the dead-letter table's 30, because moderation evidence outlives a delivery failure.
+model chat_moderation_blocks {
+  id                String   @id @default(auto()) @map("_id") @db.ObjectId
+  conversationId    String?
+  senderId          String?
+  senderType        String?
+  clientMessageId   String?
+  rawContent        String
+  // What the matcher read after folding, when the layer was one that folds.
+  normalisedContent String?
+  // contact | payload | abuse
+  layer             String
+  ruleId            String
+  rulesetVersion    String
+  matchedSpan       String?
+  createdAt         DateTime @default(now())
+  expiresAt         DateTime
+
+  @@index([expiresAt])
+  @@index([createdAt])
+  @@index([layer])
+}
+
 model message {
   id             String   @id @default(auto()) @map("_id") @db.ObjectId
   conversationId String   @db.ObjectId
