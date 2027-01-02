@@ -18,7 +18,6 @@ import { formatDay } from "@packages/utils/date";
 import { isCashOnDelivery } from "@packages/utils/payment-method";
 import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 import { refundedReading, refundOwedReading } from "@packages/utils/order-status";
-import { DEFAULT_RELEASE_WAIT_DAYS } from "@packages/utils/seller-ledger";
 import { SELLER_WALLET_QUERY_KEY, fetchSellerWallet } from "apps/seller-ui/src/shared/utils/seller-wallet";
 import {
   chargebackRevenueEffectLine,
@@ -103,26 +102,15 @@ const SellerPayments = () => {
 
   const payments = data?.payments || []
   const pagination = data?.pagination || { total: 0, page: 1, limit: 10, totalPages: 1, hasNext: false, hasPrev: false }
-  // The shop's own release delay, from the server, with the platform default only for a response
-  // that carries no figure at all. The sentence under the pills names it: a shop given a longer
-  // hold reads its own term rather than the default.
-  // A number, not something that converts to one: `Number(null)` is 0 and finite, so a response
-  // carrying null would take the zero arm below and promise a shop on a longer hold that its money
-  // is released straight away. The wallet figure fifteen lines down is guarded the same way.
-  const sentDelay = data?.summary?.releaseDelayDays;
-  const releaseDelayDays =
-    typeof sentDelay === "number" && Number.isFinite(sentDelay) ? sentDelay : DEFAULT_RELEASE_WAIT_DAYS;
-  // The wait is counted from the SALE, and the delivery puts a floor under it: an order released on
-  // the sale clock alone could pay a seller for a parcel that never arrived. The clause says both,
-  // so "released 2 days later" cannot be read as two days after this list row's delivery.
-  // The buyer's confirmation is the anchor and the sale's wait is the fallback, so the clause names
-  // both before it names the floor - the order it happens in.
+  // There is no platform wait to name here any more. The release date is the date the seller declared
+  // when they shipped, plus the buffer, or the buyer's confirmation - and an order whose delivery date
+  // was never declared has no release date at all, which is the design's deliberate hole rather than a
+  // date somebody forgot to fill in. A number in this sentence would promise a date the ledger will not
+  // honour, which is the same defect as a control whose stated limit is larger than the server's: the
+  // seller blames the network rather than the date. So the clause names what it depends on and says
+  // plainly when there is nothing to name yet.
   const releaseClause =
-    releaseDelayDays === 0
-      ? "as soon as the buyer confirms receipt, or with no wait after the sale, and never before the delivery plus its buffer"
-      : releaseDelayDays === 1
-        ? "as soon as the buyer confirms receipt, or a day after the sale, and never before the delivery plus its buffer"
-        : `as soon as the buyer confirms receipt, or ${releaseDelayDays} days after the sale, and never before the delivery plus its buffer`;
+    "from the date the seller declared when they shipped, plus the buffer, or from the buyer's confirmation, and never before the delivery plus its buffer - an order whose delivery date was not declared has no release date yet";
   // The floor's own number, when the response carries it: "its buffer" is the fallback for a
   // response that names no figure, which is a statement about the read rather than about the shop.
   const sentBuffer = data?.summary?.releaseBufferDays;

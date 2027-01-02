@@ -147,14 +147,14 @@ import {
   DELIVERY_DISPUTE_UNSET_COLUMNS,
   canReportDeliveryProblem,
 } from "@packages/utils/delivery-dispute";
+import { TRUST_DECLARED_DATE_CAP_DAYS } from "@packages/utils/trust-ladder";
 import { escapeRegex } from "@packages/libs/validation/escape-regex";
 import {
   caseHoldsTheMoney,
   noCaseHoldsTheMoney,
-  DEFAULT_ESTIMATED_DELIVERY_DAYS,
-  middayUtc,
   promiseDateAtMidday,
   promiseDateRefusal,
+  utcDayStart,
 } from "../../utils/case-rules";
 import {
   appendRefundSettledIn,
@@ -6249,29 +6249,51 @@ export const updateDeliveryStatus = async (
     let promisedAt: Date | null = null;
     let promisedSource: string | null = null;
     if (isShipped) {
+      // A date is REQUIRED here, and it used to be optional. With no date from the seller the route
+      // wrote the platform's own seven days and showed it to the buyer as "Estimated delivery",
+      // which the column's contract forbids: a platform constant must never read as the seller's
+      // promise. It was worse than a mislabel - that manufactured date also dated the seller's
+      // release, so the platform promised on the seller's behalf and then moved the buyer's money
+      // on a promise nobody made. So the seller names the date, and there is no fallback to name it
+      // for them.
       const hasInput =
         promisedAtInput !== undefined && promisedAtInput !== null && promisedAtInput !== "";
-      const given = hasInput ? promiseDateAtMidday(promisedAtInput) : null;
-      if (hasInput && !given) {
+      if (!hasInput) {
+        return next(
+          new ValidationError("Choose the date the buyer should expect the parcel before shipping."),
+        );
+      }
+      const given = promiseDateAtMidday(promisedAtInput);
+      if (!given) {
         return next(new ValidationError("The estimated delivery date is not a date we can read."));
       }
       // Refused here, where the promise is made: the date is also the day a
       // not-received case unlocks, so a date years out is a lock on the buyer's
       // case rather than a promise about the parcel. Compared by day, so picking
       // today is not "already passed" just because it is evening.
-      if (given) {
-        const refusal = promiseDateRefusal({ given, shippedAt });
-        if (refusal) return next(new ValidationError(refusal));
+      const refusal = promiseDateRefusal({ given, shippedAt });
+      if (refusal) return next(new ValidationError(refusal));
+      // And a second, tighter refusal: the release clock is capped at fourteen days from the
+      // shipment, so a date beyond it is a promise the buyer's money will not honour. Refusing it
+      // on the screen that sets it is what keeps the seller from saving a promise the clock will
+      // silently shorten - the clamp in `releaseAtFor` is the belt for a row that already carries
+      // one, not the rule. This also tightens the not-received window for a new order: a promise
+      // can no longer be sixty days out, so the case can unlock sooner than it used to.
+      const moneyLimit = new Date(shippedAt.getTime() + TRUST_DECLARED_DATE_CAP_DAYS * 24 * 60 * 60 * 1000);
+      if (utcDayStart(given) > utcDayStart(moneyLimit)) {
+        return next(
+          new ValidationError(
+            `An estimated delivery date more than ${TRUST_DECLARED_DATE_CAP_DAYS} days from shipment is not one the buyer's money can wait on. Choose a date within ${TRUST_DECLARED_DATE_CAP_DAYS} days.`,
+          ),
+        );
       }
-      promisedAt =
-        given ??
-        middayUtc(new Date(shippedAt.getTime() + DEFAULT_ESTIMATED_DELIVERY_DAYS * 24 * 60 * 60 * 1000));
+      promisedAt = given;
       // The column's own contract (schema.prisma:568-573): a platform constant
       // must never read to a buyer as the seller's promise. A date an admin
       // supplied is neither: the admin screen moves any shop's order, so
       // recording their date as the seller's would attribute a promise the
       // seller never made to them.
-      promisedSource = given ? (asAdmin ? "admin_override" : "seller") : "platform_default";
+      promisedSource = asAdmin ? "admin_override" : "seller";
     }
 
     // Delivery no longer marks a cash-on-delivery order paid: the buyer
@@ -6317,8 +6339,17 @@ export const updateDeliveryStatus = async (
         // Written with the step, in the same claim, so a ship that lands is a
         // ship the buyer can see a date for. estimatedDeliverySource says whether
         // the seller made the promise or we made it for them.
+        // The estimate is what the buyer reads and later steps may rewrite; the declared date and
+        // the shipment are frozen here, in the same claim, because they are what the release clock
+        // counts from. Writing them apart would let a landed ship have a buyer-facing date and no
+        // money clock, which is the state the repair pass exists to find.
         ...(isShipped
-          ? { estimatedDeliveryAt: promisedAt, estimatedDeliverySource: promisedSource }
+          ? {
+              estimatedDeliveryAt: promisedAt,
+              estimatedDeliverySource: promisedSource,
+              deliveryDeclaredAt: promisedAt,
+              shippedAt,
+            }
           : {}),
         updatedAt: new Date(),
       },

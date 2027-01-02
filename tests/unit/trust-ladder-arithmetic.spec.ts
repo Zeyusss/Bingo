@@ -117,60 +117,124 @@ describe("which rung a seller has earned", () => {
 });
 
 describe("when the money can actually be withdrawn", () => {
-  const sold = new Date("2026-11-01T10:00:00Z");
   const delivered = new Date("2026-12-01T10:00:00Z");
 
-  it("is the later of the sale plus the wait and the delivery plus the buffer", () => {
-    // The sale clock runs out first, so the delivery floor decides.
-    expect(
-      releaseAtFor({ soldAt: sold, deliveredAt: delivered, waitDays: 14, bufferDays: 3 }),
-    ).toEqual(new Date(delivered.getTime() + 3 * DAY));
+  it("does not run from the sale, whatever the sale was", () => {
+    // The sale used to be the fallback anchor and is no longer either clock: a clock that started on
+    // the sale ran whether or not the seller had promised the buyer a date. Moving the sale a month
+    // changes nothing when a date was declared.
+    const declared = new Date("2026-11-05T10:00:00Z");
+    // The sale is not an input any more, so the property is shown the only way it can be: the answer
+    // is the declared date plus the buffer even though the parcel's own date is far later, and a
+    // deliveredAt that moves a month changes nothing either.
+    for (const parcelDate of [delivered, new Date("2026-12-20T10:00:00Z")]) {
+      expect(
+        releaseAtFor({ deliveredAt: parcelDate, bufferDays: 3, declaredAt: declared }),
+      ).toEqual(new Date(declared.getTime() + 3 * DAY));
+    }
+  });
 
-    // The sale clock runs out last, so the wait decides.
+  it("keeps the delivery floor only on the buyer's confirmation", () => {
+    // A confirmation is the buyer agreeing the parcel arrived, so the delivery plus the buffer floors
+    // it - a misclick has a window to be undone.
     expect(
       releaseAtFor({
-        soldAt: new Date("2026-11-30T10:00:00Z"),
         deliveredAt: delivered,
-        waitDays: 14,
+        confirmedAt: new Date("2026-11-20T10:00:00Z"),
         bufferDays: 3,
       }),
-    ).toEqual(new Date("2026-12-14T10:00:00Z"));
-  });
-
-  it("never releases before the delivery, whatever the wait is", () => {
-    // The condition that is not Etsy's: no wait, no buffer, and the answer is still the delivery.
-    for (const waitDays of [0, 1, 2, 14]) {
-      for (const bufferDays of [0, 3]) {
-        const at = releaseAtFor({ soldAt: sold, deliveredAt: delivered, waitDays, bufferDays })!;
-        expect(at.getTime()).toBeGreaterThanOrEqual(delivered.getTime());
-      }
-    }
-    // A zero buffer releases at the delivery itself, which is the earliest any combination reaches.
-    expect(releaseAtFor({ soldAt: sold, deliveredAt: delivered, waitDays: 0, bufferDays: 0 })).toEqual(
-      delivered,
-    );
-  });
-
-  it("has no date without a sale, a delivery, or either one", () => {
-    // The clock starts at the sale, so a row without one cannot be dated - and a row that is not
-    // delivered has not earned the question yet. Guessing "now" would release money on a status
-    // somebody typed.
-    expect(releaseAtFor({ soldAt: null, deliveredAt: delivered, waitDays: 14, bufferDays: 3 })).toBeNull();
-    expect(releaseAtFor({ soldAt: sold, deliveredAt: null, waitDays: 14, bufferDays: 3 })).toBeNull();
-    expect(releaseAtFor({ soldAt: "not a date", deliveredAt: delivered, waitDays: 14, bufferDays: 3 })).toBeNull();
-  });
-
-  it("treats a wait or buffer that is not a number as the shipped value", () => {
+    ).toEqual(new Date(delivered.getTime() + 3 * DAY));
+    // The declared arm carries no floor: the seller's date is the promise, and a seller who never
+    // stamps Delivered must not hold the buyer's money by withholding the stamp.
     expect(
-      releaseAtFor({ soldAt: sold, deliveredAt: delivered, waitDays: Number.NaN, bufferDays: Number.NaN }),
-    ).toEqual(
-      new Date(
-        Math.max(
-          sold.getTime() + TRUST_NEW_SELLER_WAIT_DAYS * DAY,
-          delivered.getTime() + TRUST_RELEASE_BUFFER_DAYS * DAY,
-        ),
-      ),
-    );
+      releaseAtFor({
+        deliveredAt: null,
+        declaredAt: new Date("2026-11-05T10:00:00Z"),
+        bufferDays: 3,
+      }),
+    ).toEqual(new Date("2026-11-08T10:00:00Z"));
+  });
+
+  it("has no date without a confirmation or a declared date", () => {
+    // A row with neither has no clock two, and guessing "now" would release money on the strength of
+    // a status somebody typed. A date that is not a date is not a declaration.
+    expect(releaseAtFor({ deliveredAt: delivered, bufferDays: 3 })).toBeNull();
+    expect(
+      releaseAtFor({ deliveredAt: delivered, bufferDays: 3, declaredAt: "not a date" }),
+    ).toBeNull();
+  });
+
+  it("releases nothing when the seller declared no delivery date", () => {
+    // Clock two runs from the date the seller declares at ship time, and where no date was declared the
+    // order does not auto-confirm at all: it falls into clock one's failure. That is a deliberate hole,
+    // and this is the case that keeps it one - a sale and a delivery are on the row and there is still
+    // no release, where the sale-plus-wait clock this replaced would have named a date.
+    expect(
+      releaseAtFor({ deliveredAt: delivered, bufferDays: 3, declaredAt: null }),
+    ).toBeNull();
+  });
+
+  it("runs clock two from the declared date plus the buyer's window", () => {
+    const declared = new Date("2026-11-05T10:00:00Z");
+    expect(
+      releaseAtFor({
+        deliveredAt: delivered,
+        bufferDays: 3,
+        declaredAt: declared,
+      }),
+    ).toEqual(new Date(declared.getTime() + 3 * DAY));
+  });
+
+  it("caps a declared date that runs past fourteen days from shipment", () => {
+    // The seller cannot declare a date beyond the cap and have the money wait on it: the clock reads the
+    // cap instead. The ship route refuses such a date outright, so this is the belt for a row that
+    // already carries one.
+    const shipped = new Date("2026-11-02T10:00:00Z");
+    expect(
+      releaseAtFor({
+        deliveredAt: delivered,
+        bufferDays: 3,
+        shippedAt: shipped,
+        declaredAt: new Date("2026-12-20T10:00:00Z"),
+      }),
+    ).toEqual(new Date(shipped.getTime() + (14 + 3) * DAY));
+  });
+
+  it("holds a negative buffer at zero rather than moving the money earlier", () => {
+    // This function decides when money moves, so a negative buffer must not be a way to release
+    // before the date the seller declared.
+    expect(
+      releaseAtFor({
+        deliveredAt: delivered,
+        shippedAt: new Date("2026-11-02T10:00:00Z"),
+        declaredAt: new Date("2026-11-12T10:00:00Z"),
+        bufferDays: -5,
+      }),
+    ).toEqual(new Date("2026-11-12T10:00:00Z"));
+  });
+
+  it("answers nothing for a confirmation with no delivery date", () => {
+    // The confirmation keeps the delivery-plus-buffer floor. A row with one timestamp and not the
+    // other is a data fault - the step writes both together and the reversal clears both together -
+    // so it answers null and reaches a person, rather than releasing at the moment of the tap with
+    // no window to undo a misclick.
+    expect(
+      releaseAtFor({
+        deliveredAt: null,
+        confirmedAt: new Date("2026-11-20T10:00:00Z"),
+        bufferDays: 3,
+      }),
+    ).toBeNull();
+  });
+
+  it("treats a buffer that is not a number as the shipped value", () => {
+    expect(
+      releaseAtFor({
+        deliveredAt: delivered,
+        declaredAt: new Date("2026-11-05T10:00:00Z"),
+        bufferDays: Number.NaN,
+      }),
+    ).toEqual(new Date(new Date("2026-11-05T10:00:00Z").getTime() + TRUST_RELEASE_BUFFER_DAYS * DAY));
   });
 });
 

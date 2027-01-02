@@ -841,6 +841,11 @@ model orders {
   // each checkout-session read, capped, and the abandonment cron reads it.
   checkoutExpiresAt       DateTime?
   deliveredAt             DateTime?
+  /// When the seller marked the order Shipped. Clock one - ship within the window or the
+  /// buyer can cancel - ends here, and it is the start of clock two's cap, so the moment has
+  /// to be recorded rather than inferred from an event row. Null on every row shipped before
+  /// the column existed, and on every row that has not shipped.
+  shippedAt               DateTime?
   deliveryConfirmedAt     DateTime?
   deliveryConfirmReminderSentAt DateTime?
   /// Set when the sweep tried to send the day-5 "did your order arrive?" reminder, whether
@@ -1281,6 +1286,13 @@ model orders {
   // promise: platform_default | seller | admin_override.
   estimatedDeliveryAt     DateTime?
   estimatedDeliverySource String?
+  /// The date the seller declared when they shipped, frozen at the moment of the Shipped step.
+  /// estimatedDeliveryAt stays the buyer-facing estimate and the delivery route rewrites it on
+  /// any later step, so reading it as clock two's anchor would let a seller move the buyer's
+  /// auto-confirm - and their own release - after the promise was made. This column is written
+  /// once, on the Shipped step, and never again. Null means no date was declared, and then
+  /// there is no clock two at all: the order falls into clock one's failure.
+  deliveryDeclaredAt      DateTime?
   // Set while an open case holds the order's money: the refund and cancel paths
   // refuse a frozen order except through the case decision, and the refund
   // reconciliation job skips it.

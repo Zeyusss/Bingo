@@ -681,20 +681,36 @@ const Page = () => {
               )}
               {deliveryProgress.kind === "step" &&
                 DELIVERY_STEPS[deliveryProgress.index + 1] === "Shipped" && (
-                  <label className="flex items-center gap-2 text-sm text-gray-700 font-[Work Sans]">
-                    Estimated delivery (optional)
-                    <input
-                      type="date"
-                      value={estimatedDelivery}
-                      onChange={(e) => setEstimatedDelivery(e.target.value)}
-                      disabled={updating}
-                      min={civilDayIn(MARKETPLACE_TIME_ZONE)}
-                      // The server refuses anything past 60 days as well: this only
-                      // saves the seller the round trip.
-                      max={civilDayIn(MARKETPLACE_TIME_ZONE, new Date(Date.now() + 60 * 24 * 60 * 60 * 1000))}
-                      className="border border-gray-300 bg-white text-gray-800 px-3 py-2 rounded-full focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
-                    />
-                  </label>
+                  <div className="flex flex-col gap-1 text-sm text-gray-700 font-[Work Sans]">
+                    <label className="flex items-center gap-2">
+                      The date the buyer should expect the parcel
+                      <input
+                        type="date"
+                        value={estimatedDelivery}
+                        onChange={(e) => setEstimatedDelivery(e.target.value)}
+                        disabled={updating}
+                        min={civilDayIn(MARKETPLACE_TIME_ZONE)}
+                        // The server refuses anything past fourteen days: this only saves the
+                        // seller the round trip. Fourteen is the release cap, not the case
+                        // window - a date the money will not wait on is refused where it is set.
+                        max={civilDayIn(MARKETPLACE_TIME_ZONE, new Date(Date.now() + 14 * 24 * 60 * 60 * 1000))}
+                        className="border border-gray-300 bg-white text-gray-800 px-3 py-2 rounded-full focus:outline-none focus:ring-2 focus:ring-orange-500 focus:border-orange-500"
+                      />
+                    </label>
+                    {/* The date is required, and it does more than set an expectation: it starts
+                        the clock the seller's money is released on. A seller who is not told that
+                        is spending a control they did not know they had - an earlier date pays
+                        them sooner and makes the delivery irreversible once it fires, a later one
+                        gives the buyer longer to raise a problem. The fact first, the consequences
+                        second, because a line that opens with a warning has not yet said what the
+                        field is for. */}
+                    <span data-testid="ship-date-helper" className="text-xs text-gray-600">
+                      This is the date the buyer is told to expect the parcel. It is also when
+                      their money is released to you: an earlier date pays you sooner and cannot
+                      be walked back once it fires, a later one gives the buyer longer to raise a
+                      problem.
+                    </span>
+                  </div>
                 )}
               {updating && (
                 <Loader2 className="animate-spin w-4 h-4 text-orange-500 ml-2" />
@@ -709,10 +725,11 @@ const Page = () => {
                 <span className="font-semibold">
                   {formatDay(order.estimatedDeliveryAt)}
                 </span>
-                {/* The seller did not always choose this date: when they leave
-                    the field empty the platform promises seven days, and an
-                    admin can override it. Saying so is the difference between a
-                    promise the seller made and one they are being held to.
+                {/* The seller did not always choose this date: a row shipped
+                    before the step required a declaration carries the platform's
+                    old seven-day default, and an admin can override it. Saying so
+                    is the difference between a promise the seller made and one
+                    they are being held to.
                     Every arm is named. The bare line is the seller's own promise
                     and nothing else, because a null source is not a seller's
                     promise: the server normalises any unrecognised stored value

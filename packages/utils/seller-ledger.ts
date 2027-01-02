@@ -25,11 +25,7 @@
 // What an order is worth is not decided here. `orderMoneyOf` already answers that
 // - net revenue after refunds, less the fee the order recorded - and this file
 // converts that answer to piastres so a float cannot round a wallet.
-import {
-  TRUST_NEW_SELLER_WAIT_DAYS,
-  TRUST_RELEASE_BUFFER_DAYS,
-  releaseAtFor,
-} from "./trust-ladder";
+import { TRUST_RELEASE_BUFFER_DAYS, releaseAtFor } from "./trust-ladder";
 import { orderMoneyOf } from "./order-money";
 import { orderTotalMinorOf } from "./order-total-minor";
 import { isCashOnDelivery } from "./payment-method";
@@ -42,7 +38,6 @@ import { isCashOnDelivery } from "./payment-method";
  * The value lives in `trust-ladder.ts` with the rest of the ladder; this name stays because callers
  * that cannot reach the ladder still have to answer a number.
  */
-export const DEFAULT_RELEASE_WAIT_DAYS = TRUST_NEW_SELLER_WAIT_DAYS;
 
 /** The account column every seller row carries. */
 export const SELLER_LEDGER_ACCOUNT = "seller";
@@ -137,6 +132,16 @@ export type OrderForLedger = {
   deliveryStatus?: string | null;
   deliveredAt?: Date | string | null;
   deliveryConfirmedAt?: Date | string | null;
+  /** When the seller marked the order Shipped: the start of clock two's fourteen-day cap. */
+  shippedAt?: Date | string | null;
+  /**
+   * The date the seller declared at shipment, frozen on the Shipped step. Clock two's anchor.
+   *
+   * Read instead of estimatedDeliveryAt, which the delivery route rewrites on any later step: a
+   * seller who could move that column after shipping would be moving the buyer's auto-confirm and
+   * their own release with it. Null means no date was declared, and then there is no clock two.
+   */
+  deliveryDeclaredAt?: Date | string | null;
   cashRemittedAt?: Date | string | null;
 };
 
@@ -202,33 +207,37 @@ export const sellerEarningMinorOf = (order: OrderForLedger): number | null => {
 };
 
 /**
- * When a delivered order's money can be withdrawn: the LATER of the sale plus the seller's wait,
- * and the delivery plus the buffer.
+ * When a delivered order's money can be withdrawn: from the date the seller declared at shipment,
+ * or from the buyer's confirmation when they made one.
  *
- * The clock starts at the sale, which is Zeyad's decision of 1 January - and it does not release
- * anything before the order is delivered. Etsy can pay a seller before the buyer receives because it
- * funds buyer protection itself; this platform cannot, and a seller paid for a parcel that never
- * arrived is the failure it cannot absorb. So the sale clock sets the wait and the delivery sets a
- * floor: whichever is later wins. `releaseAtFor` in `trust-ladder.ts` is that arithmetic, and this
- * is the order-shaped reader of it.
+ * Two clocks, and the sale is no longer either of them. Clock one runs from the sale and belongs to
+ * the seller - ship within the window or the buyer can cancel and be refunded. Clock two runs from
+ * the date the seller declares when they ship and belongs to the buyer: the money moves that many
+ * days after the declared date. A clock that started on the sale ran whether or not the seller ever
+ * promised the buyer a date, which moved the buyer's money on a date nobody told them, so the sale
+ * stopped being the fallback anchor. Where no date was declared there is no clock two and this
+ * returns null: the order falls into clock one's failure and reaches a person through the repair
+ * pass, which is the hole the design keeps on purpose.
  *
- * The anchor is the buyer's confirmation when there is one, because a confirmation is the buyer
- * agreeing the delivery happened, and the sale plus the wait otherwise - never the seller's own
- * delivery stamp, which the party being paid writes. The delivery date still sets a floor, so no
- * money moves before the parcel has arrived. A row that is not delivered, or that carries no
- * delivery date, cannot be dated: guessing "now" would release money on the strength of a status
- * somebody typed.
+ * The buyer's confirmation is the anchor when there is one, and it is the only arm that keeps the
+ * delivery-plus-buffer floor: a confirmation can be a misclick, and the buffer is the window to
+ * undo it. The declared arm needs no floor - the date the seller declared is the promise, and the
+ * cap in `releaseAtFor` is what stops a promise being long enough to be no promise at all.
+ *
+ * `releaseAtFor` in `trust-ladder.ts` is that arithmetic, and this is the order-shaped reader of it.
+ * A row that has not been delivered cannot be dated by this: guessing "now" would release money on
+ * the strength of a status somebody typed.
  */
 export const releaseAtOf = (
   order: OrderForLedger,
-  options: { waitDays?: number; bufferDays?: number } = {},
+  options: { bufferDays?: number } = {},
 ): Date | null => {
   if (order.deliveryStatus !== "Delivered") return null;
   return releaseAtFor({
-    soldAt: order.createdAt,
     deliveredAt: order.deliveredAt,
     confirmedAt: order.deliveryConfirmedAt,
-    waitDays: options.waitDays ?? DEFAULT_RELEASE_WAIT_DAYS,
+    declaredAt: order.deliveryDeclaredAt,
+    shippedAt: order.shippedAt,
     bufferDays: options.bufferDays ?? TRUST_RELEASE_BUFFER_DAYS,
   });
 };
@@ -276,7 +285,7 @@ export const earningKeyOf = (orderId: string): string => `order:${orderId}:earni
  */
 export const earningEntryFor = (
   order: OrderForLedger,
-  options: { waitDays?: number; bufferDays?: number } = {},
+  options: { bufferDays?: number } = {},
 ): PlannedEntry | null => {
   if (order.status !== "Paid") return null;
   if (order.isDeleted === true) return null;
@@ -297,10 +306,7 @@ export const earningEntryFor = (
     // The two fields named, not the bag handed on: the guard that reads this tree refuses a function
     // that takes an options object and passes it whole, because nothing then says which fields it
     // uses. This function reads exactly these two, and the call site is what says so.
-    availableAt = releaseAtOf(order, {
-      waitDays: options.waitDays,
-      bufferDays: options.bufferDays,
-    });
+    availableAt = releaseAtOf(order, { bufferDays: options.bufferDays });
     if (!availableAt) return null;
   }
 

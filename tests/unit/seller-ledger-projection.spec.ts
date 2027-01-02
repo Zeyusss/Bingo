@@ -47,8 +47,11 @@ const waivedOrder = (): Record<string, unknown> => ({
   refundUnattributedAt: null,
   fundsHeldBy: "platform",
   deliveryStatus: "Delivered",
-  // The sale: the release clock starts here, so a row without it has no release date at all.
-  createdAt: new Date("2026-11-20T10:00:00Z"),
+  // Clock two: the declared date frozen at shipment. A projection without it dates nothing, which
+  // is the failure the fee-marker case below caught when the column was added.
+  shippedAt: new Date("2026-11-02T10:00:00Z"),
+  deliveryDeclaredAt: new Date("2026-11-12T10:00:00Z"),
+  createdAt: new Date("2026-11-01T10:00:00Z"),
   deliveredAt: new Date("2026-12-01T10:00:00Z"),
   deliveryConfirmedAt: null,
   cashRemittedAt: null,

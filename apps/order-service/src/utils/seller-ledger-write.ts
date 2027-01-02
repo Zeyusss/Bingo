@@ -167,11 +167,16 @@ export const ORDER_LEDGER_SELECT = {
   deliveryStatus: true,
   deliveredAt: true,
   deliveryConfirmedAt: true,
+  // Clock two's anchor, frozen at shipment, and the shipment that starts its fourteen-day cap. A
+  // projection that omitted either would make every earning undateable: releaseAtOf answers null
+  // without a declaration, and an entry with no date is no entry at all, so the seller's wallet
+  // would read empty for every order the ledger ever planned.
+  shippedAt: true,
+  deliveryDeclaredAt: true,
   cashRemittedAt: true,
-  // The SALE the trust ladder's clock starts at: the order's own creation, since there is no
-  // separate paid-at column and the gap between placing and paying is minutes on every rail. The
-  // release date cannot be computed without it, so a projection that omitted it would date every
-  // earning from the delivery alone - the rule this replaces.
+  // The SALE, which clock one runs from: the order's own creation, since there is no separate
+  // paid-at column and the gap between placing and paying is minutes on every rail. It no longer
+  // dates the release - clock two does - but the ship-by deadline is measured from it.
   createdAt: true,
 } as const;
 
@@ -862,13 +867,13 @@ export const syncSellerLedgerForOrder = async (
       select: { id: true, availableAt: true },
     });
     if (!already) {
-      // The wait is decided once, here, and written onto the row: an order released under the new
-      // rung keeps that date whatever the seller's record or the admin's thresholds do afterwards.
-      // That is what makes a seller crossing the threshold unable to restate a release that already
-      // happened, and it is the same property the schema comment on `releaseDelayDays` describes.
+      // The release date is decided once, here, and written onto the row: it is the date the seller
+      // declared at shipment plus the buffer, both fixed by the time this runs, so a later change to
+      // the shop's record or the admin's thresholds cannot restate a release that already happened.
+      // That is the same property the schema comment on `releaseDelayDays` describes.
       const terms = await releaseTermsForShop(shopId, client);
       const planned =
-        earningEntryFor(order, { waitDays: terms.days, bufferDays: terms.thresholds.releaseBufferDays }) ?? earning;
+        earningEntryFor(order, { bufferDays: terms.thresholds.releaseBufferDays }) ?? earning;
       if ((await writePlanned(shopId, order.id, planned, client)) === "written") {
         written.push(planned.idempotencyKey);
       }
@@ -879,7 +884,7 @@ export const syncSellerLedgerForOrder = async (
       // nothing. That is the finding on this cut's first hand - five surfaces said the tap releases
       // the shop's money and the ledger never heard about it.
       //
-      // The wait is read for the same reason it is read on the insert arm, and the plan is the one
+      // The buffer is read for the same reason it is read on the insert arm, and the plan is the one
       // that arm would have written. What differs is the direction the write is allowed to take:
       //   - only earlier. A plan later than the stored date is not applied, because a later date is
       //     the platform holding money a rule has already released;
@@ -889,7 +894,7 @@ export const syncSellerLedgerForOrder = async (
       // write; the local test only avoids sending a command that cannot match.
       const terms = await releaseTermsForShop(shopId, client);
       const replanned =
-        earningEntryFor(order, { waitDays: terms.days, bufferDays: terms.thresholds.releaseBufferDays }) ?? earning;
+        earningEntryFor(order, { bufferDays: terms.thresholds.releaseBufferDays }) ?? earning;
       const stored = (already as { availableAt?: Date | null }).availableAt ?? null;
       const wanted = replanned.availableAt ? new Date(replanned.availableAt) : null;
       if (wanted && stored && wanted.getTime() < stored.getTime() && stored.getTime() > Date.now()) {
