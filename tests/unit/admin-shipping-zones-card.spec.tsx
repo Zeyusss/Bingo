@@ -234,6 +234,122 @@ describe("the delivery card", () => {
     ).toBeTruthy();
   });
 
+  it("names the places a zone covers on the row, rather than only counting them", async () => {
+    const named = [
+      { id: 1, name: "Cairo", nameAr: "القاهرة" },
+      { id: 2, name: "Giza", nameAr: "الجيزة" },
+      { id: 3, name: "Qalyubia", nameAr: "القليوبية" },
+      { id: 4, name: "Alexandria", nameAr: "الإسكندرية" },
+      { id: 5, name: "Beheira", nameAr: "البحيرة" },
+      { id: 6, name: "Kafr El-Sheikh", nameAr: "كفر الشيخ" },
+      { id: 7, name: "Gharbia", nameAr: "الغربية" },
+      { id: 8, name: "Menoufia", nameAr: "المنوفية" },
+    ];
+    await renderCard(
+      payload({
+        governorates: named,
+        zones: [zone({ governorateIds: named.map((entry) => entry.id) })],
+      }),
+    );
+
+    // Six names, then the remainder: "8 governorates" answered how many and never which.
+    expect(
+      screen.getByText(/Cairo, Giza, Qalyubia, Alexandria, Beheira, Kafr El-Sheikh \+2 more/),
+    ).toBeTruthy();
+    expect(screen.queryByText(/^8 governorates/)).toBeNull();
+  });
+
+  it("words the fallback row as the arm that prices what nothing above covers", async () => {
+    await renderCard(
+      payload({
+        hasFallback: true,
+        zones: [
+          zone(),
+          zone({ key: "rest-of-egypt", name: "Rest of Egypt", position: 1, isFallback: true, governorateIds: [] }),
+        ],
+      }),
+    );
+
+    // "0 governorates" reads as a broken row; the fallback's emptiness is the design.
+    expect(screen.getByText(/Prices every governorate no zone above covers/)).toBeTruthy();
+    expect(screen.queryByText(/0 governorates/)).toBeNull();
+  });
+
+  it("filters the editor's governorates and lists the ticked ones first", async () => {
+    const named = [
+      { id: 1, name: "Cairo", nameAr: "القاهرة" },
+      { id: 2, name: "Giza", nameAr: "الجيزة" },
+      { id: 3, name: "Aswan", nameAr: "أسوان" },
+    ];
+    await renderCard(
+      payload({
+        governorates: named,
+        zones: [zone({ governorateIds: [3] })],
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit Greater Cairo" }));
+
+    // The zone's own governorate is third in the carrier's order and first in the grid.
+    const boxes = screen.getAllByRole("checkbox", { name: /^Cover / });
+    expect((boxes[0] as HTMLInputElement).getAttribute("aria-label")).toBe("Cover Aswan");
+
+    // Typing narrows the list by name, and the Arabic name matches too.
+    fireEvent.change(screen.getByLabelText("Filter governorates for Greater Cairo"), {
+      target: { value: "asw" },
+    });
+    expect(screen.getAllByRole("checkbox", { name: /^Cover / })).toHaveLength(1);
+    expect(screen.getByRole("checkbox", { name: "Cover Aswan" })).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Filter governorates for Greater Cairo"), {
+      target: { value: "أسوان" },
+    });
+    expect(screen.getAllByRole("checkbox", { name: /^Cover / })).toHaveLength(1);
+  });
+
+  it("says when a zone above already prices one of its governorates, so the lower one never can", async () => {
+    await renderCard(
+      payload({
+        governorates: [
+          { id: 1, name: "Cairo", nameAr: "القاهرة" },
+          { id: 2, name: "Giza", nameAr: "الجيزة" },
+        ],
+        zones: [
+          zone({ key: "greater-cairo", name: "Greater Cairo", governorateIds: [1] }),
+          zone({ key: "cairo-centre", name: "Cairo centre", position: 1, governorateIds: [1, 2] }),
+        ],
+      }),
+    );
+
+    // Ordering invites the mistake: the lower row looks like a working zone and never matches.
+    expect(
+      screen.getByText(/Cairo is already priced by Greater Cairo above, so this zone never prices it\./),
+    ).toBeTruthy();
+  });
+
+  it("names the zone that actually prices a governorate, not the one directly above", async () => {
+    // Three zones on one governorate: the first prices it, the other two never can. A map written
+    // last-wins names the zone directly above the row, which prices nothing either - so the row would
+    // send a person to the wrong row to fix it. The fixture is three deep on purpose: with one zone
+    // above, first-wins and last-wins are the same answer and the case cannot see the difference.
+    await renderCard(
+      payload({
+        governorates: [{ id: 1, name: "Cairo", nameAr: "القاهرة" }],
+        zones: [
+          zone({ key: "alpha", name: "Alpha", governorateIds: [1] }),
+          zone({ key: "beta", name: "Beta", position: 1, governorateIds: [1] }),
+          zone({ key: "gamma", name: "Gamma", position: 2, governorateIds: [1] }),
+        ],
+      }),
+    );
+
+    // Both losing rows name Alpha, because Alpha is what the matching uses.
+    expect(
+      screen.getAllByText(/Cairo is already priced by Alpha above, so this zone never prices it\./),
+    ).toHaveLength(2);
+    expect(screen.queryByText(/priced by Beta above/)).toBeNull();
+  });
+
   it("says the table has no rows rather than that every zone has a rate", async () => {
     await renderCard(
       payload({

@@ -69,6 +69,58 @@ const governorateName = (governorates: Governorate[], id: number): string =>
   governorates.find((governorate) => governorate.id === id)?.name ??
   "a governorate this build has no name for";
 
+/**
+ * The places a zone covers, as names rather than a count.
+ *
+ * A count tells a person how many and not which, and the names were only reachable by opening the
+ * editor - so the row said "8 governorates" and the answer to "which eight" was a click away. Six
+ * names and a remainder is what fits on the line; the rest are in the editor, which is where a
+ * change would be made anyway.
+ */
+const coverageSentence = (zone: Zone, governorates: Governorate[]): string => {
+  // The fallback has no places of its own by design, so "0 governorates" is the wrong sentence for
+  // it: it is the arm that prices whatever nothing above covers.
+  if (zone.isFallback) return "Prices every governorate no zone above covers";
+  if (zone.governorateIds.length === 0) return "Covers no governorate";
+  const names = zone.governorateIds.map((id) => governorateName(governorates, id));
+  if (names.length <= 6) return names.join(", ");
+  return `${names.slice(0, 6).join(", ")} +${names.length - 6} more`;
+};
+
+/**
+ * The governorates this zone covers that a zone above it also covers, or null.
+ *
+ * The order is the rule: the first zone covering an address prices it, so a governorate listed in two
+ * zones is priced by the higher one and the lower zone can never match it. That is silent by default -
+ * the lower row looks exactly like a working one - so the row says which governorates it has lost and
+ * to whom. Computed from the rows already loaded, so it costs no request.
+ */
+const shadowedSentence = (
+  zone: Zone,
+  zones: Zone[],
+  governorates: Governorate[],
+): string | null => {
+  const index = zones.findIndex((entry) => entry.key === zone.key);
+  if (index <= 0 || zone.isFallback) return null;
+  // The FIRST zone above that covers a governorate is the one that prices it, so the map keeps the
+  // earliest holder and never overwrites it: with three zones stacked on one governorate, the second
+  // and third both lose it to the first, and a last-write-wins map named the zone directly above -
+  // which prices nothing either.
+  const taken = new Map<number, string>();
+  for (const above of zones.slice(0, index)) {
+    for (const id of above.governorateIds) {
+      if (!taken.has(id)) taken.set(id, above.name);
+    }
+  }
+  const lost = zone.governorateIds.filter((id) => taken.has(id));
+  if (lost.length === 0) return null;
+  const names = lost.map((id) => governorateName(governorates, id));
+  const listed =
+    names.length <= 2 ? names.join(" and ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`;
+  const holders = [...new Set(lost.map((id) => taken.get(id) as string))];
+  return `${listed} ${names.length === 1 ? "is" : "are"} already priced by ${holders.join(" and ")} above, so this zone never prices ${names.length === 1 ? "it" : "them"}.`;
+};
+
 /** Two names at most, so the sentence stays a sentence however long the list is. */
 const exampleGovernorates = (governorates: Governorate[]): string => {
   const names = governorates.slice(0, 2).map((governorate) => governorate.name);
@@ -198,10 +250,26 @@ const ZoneEditor: React.FC<{
   const [name, setName] = useState(zone.name);
   const [covered, setCovered] = useState<number[]>(zone.governorateIds);
   const [isFallback, setIsFallback] = useState(zone.isFallback);
+  const [filter, setFilter] = useState("");
   const toggle = (id: number) =>
     setCovered((current) =>
       current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id],
     );
+  // A zone's own governorates are scattered among nineteen unticked ones in a grid of 27, so the
+  // ticked ones come first and a filter narrows the rest by name, in either language. Nothing here
+  // selects anything: an empty list still means the zone prices nothing.
+  const needle = filter.trim().toLowerCase();
+  const matching =
+    needle === ""
+      ? governorates
+      : governorates.filter(
+          (governorate) =>
+            governorate.name.toLowerCase().includes(needle) ||
+            governorate.nameAr.includes(needle),
+        );
+  const visible = [...matching].sort(
+    (a, b) => Number(covered.includes(b.id)) - Number(covered.includes(a.id)),
+  );
   const save = useMutation({
     mutationFn: async () =>
       withStepUp(stepUp.ensure, () =>
@@ -224,10 +292,21 @@ const ZoneEditor: React.FC<{
       />
       <p className="mt-2 text-xs text-gray-400">
         The governorates this zone covers. A governorate in two zones is priced by whichever zone is
-        higher in the list.
+        higher in the list, so the ones this zone already has are shown first.
+      </p>
+      <Input
+        value={filter}
+        onChange={(e) => setFilter(e.target.value)}
+        placeholder="Filter by name"
+        className="mt-2 w-64"
+        aria-label={`Filter governorates for ${zone.name}`}
+      />
+      <p className="mt-1 text-xs text-gray-400">
+        {covered.length} of {governorates.length} ticked
+        {needle === "" ? "" : ` - ${visible.length} shown`}
       </p>
       <div className="mt-1 grid grid-cols-2 gap-1 sm:grid-cols-3">
-        {governorates.map((governorate) => (
+        {visible.map((governorate) => (
           <label key={governorate.id} className="flex items-center gap-2 text-xs text-gray-300">
             <input
               type="checkbox"
@@ -269,14 +348,17 @@ const ZoneEditor: React.FC<{
 
 const ZoneRow: React.FC<{
   zone: Zone;
+  /** The whole list, in order, because a shadowed governorate is one a zone above already covers. */
+  zones: Zone[];
   governorates: Governorate[];
   first: boolean;
   last: boolean;
   onChanged: () => void;
-}> = ({ zone, governorates, first, last, onChanged }) => {
+}> = ({ zone, zones, governorates, first, last, onChanged }) => {
   const stepUp = useAdminStepUp();
   const [editing, setEditing] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const shadow = shadowedSentence(zone, zones, governorates);
   const move = useMutation({
     mutationFn: async (direction: "up" | "down") =>
       withStepUp(stepUp.ensure, () =>
@@ -303,10 +385,12 @@ const ZoneRow: React.FC<{
             )}
           </div>
           <div className="text-xs text-gray-400">
-            {zone.governorateIds.length} governorate{zone.governorateIds.length === 1 ? "" : "s"} ·{" "}
-            {rateSentence(zone.rate)}
+            {coverageSentence(zone, governorates)} · {rateSentence(zone.rate)}
             {zone.methodCount > 1 && ` · ${zone.methodCount} methods, the first is charged`}
           </div>
+          {/* A zone whose governorates are all taken by a zone above can never match one, and until
+              this line existed nothing said so: the row looked like a working zone. */}
+          {shadow && <p className="mt-1 text-xs text-amber-300">{shadow}</p>}
         </div>
         <div className="flex items-center gap-1">
           <Button
@@ -631,6 +715,7 @@ export const ShippingZonesCard: React.FC = () => {
           <ZoneRow
             key={zone.key}
             zone={zone}
+            zones={data.zones}
             governorates={data.governorates}
             first={index === 0}
             last={index === data.zones.length - 1}
