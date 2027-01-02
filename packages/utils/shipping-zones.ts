@@ -188,6 +188,82 @@ export const SHIPPING_ZONE_SEED: ShippingZoneSeed[] = SEED_ROWS.map((zone) => ({
   locations: locationsFromGovernorateIds(zone.governorateIds),
 }));
 
+/**
+ * What a fresh environment's platform table charges, by zone key.
+ *
+ * The seed above creates the rows with every rate null on purpose - "a figure invented in a fixture
+ * would be charged to buyers as though an administrator had chosen it" - and that is right for a test
+ * fixture. It is wrong for a deploy: an environment with six unpriced rows refuses every checkout with
+ * "not priced yet", which a buyer reads as broken rather than as unconfigured. So the figures live
+ * here, once, typed as the same `ShippingMethodSeed` the seed writes, and the deploy script prices the
+ * table from them.
+ *
+ * These are a starting set at Bingo's own platform rates - what a buyer pays a shop that has no table
+ * of its own - and they are provisional: the delivery screen is where they change, and the card there
+ * marks every zone still charging the seeded figure. A figure here is a price a buyer can be charged
+ * on day one, so a wrong one is a wrong charge rather than a cosmetic default.
+ *
+ * One figure per zone, on purpose. No zone carries a per-item charge or a free-above waiver, because
+ * either is a second decision - how much a unit adds, and where delivery stops costing anything - and
+ * the seed is not the place to make it. A uniform shape also means the whole set can be replaced a
+ * zone at a time without any zone quietly charging two things at once.
+ *
+ * `frontier-and-coast` is a share of the order's goods rather than a figure, which is why this is the
+ * method type and not a number: a constant that could only hold piastres would silently price that
+ * zone as 2.50 EGP instead of 2.50%.
+ */
+export const SHIPPING_ZONE_DEFAULT_RATES: Record<string, ShippingMethodSeed> = {
+  "greater-cairo": {
+    name: "Standard delivery",
+    position: 0,
+    rateType: "flat",
+    rateValue: 3500,
+    perItemMinor: null,
+    freeAboveMinor: null,
+  },
+  delta: {
+    name: "Standard delivery",
+    position: 0,
+    rateType: "flat",
+    rateValue: 4500,
+    perItemMinor: null,
+    freeAboveMinor: null,
+  },
+  "canal-and-sinai": {
+    name: "Standard delivery",
+    position: 0,
+    rateType: "flat",
+    rateValue: 5500,
+    perItemMinor: null,
+    freeAboveMinor: null,
+  },
+  "upper-egypt": {
+    name: "Standard delivery",
+    position: 0,
+    rateType: "flat",
+    rateValue: 6000,
+    perItemMinor: null,
+    freeAboveMinor: null,
+  },
+  "frontier-and-coast": {
+    name: "Standard delivery",
+    position: 0,
+    rateType: "percent",
+    // Basis points: 250 is 2.50% of the order's goods.
+    rateValue: 250,
+    perItemMinor: null,
+    freeAboveMinor: null,
+  },
+  "rest-of-egypt": {
+    name: "Standard delivery",
+    position: 0,
+    rateType: "flat",
+    rateValue: 7500,
+    perItemMinor: null,
+    freeAboveMinor: null,
+  },
+};
+
 /** The zones in the order they are tried: lowest position first, key breaking a tie. */
 export const orderedZones = <T extends { position?: number | null; key: string }>(zones: T[]): T[] =>
   [...zones].sort((a, b) => {
