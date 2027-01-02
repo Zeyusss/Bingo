@@ -32,6 +32,7 @@ import { isCashOnDelivery } from "@packages/utils/payment-method";
 // The same minimum the route refuses under, so the counter here and the refusal there are one rule.
 import { CASE_NOTE_MIN_CHARS } from "@packages/utils/case-note";
 import { closedCaseSentence, decidedCaseSentence } from "@packages/utils/case-closed-sentence";
+import { REOPEN_REQUEST_WINDOW_DAYS } from "@packages/utils/case-reopen-request";
 import { CASE_NOTE_ACCEPTING_STATUSES } from "@packages/utils/case-status";
 // The zone the buyer lives in, named once for the whole app rather than here.
 import { MARKETPLACE_TIME_ZONE } from "@packages/utils/day-window";
@@ -191,6 +192,12 @@ const page = () => {
   // from the case document, which does not carry it. `undefined` is a read that did not answer, and it
   // is not the same as "nobody paid".
   const [handPayoutRecorded, setHandPayoutRecorded] = useState<boolean | undefined>(undefined);
+  // The buyer's one request to look at a decided case again: the read's own view of it, what they
+  // are writing, and whether that write is in flight. The rules are the route's - this screen draws
+  // the form only when the read says the door is open, so it cannot offer one the route refuses.
+  const [reopenRequest, setReopenRequest] = useState<any>(null);
+  const [reopenNote, setReopenNote] = useState("");
+  const [reopenSending, setReopenSending] = useState(false);
   // The order's own refund state, so this screen and the order page cannot read
   // the same money two ways.
   const [order, setOrder] = useState<any>(null);
@@ -279,6 +286,7 @@ const page = () => {
               setOrderCase(caseRes.data?.case ?? null);
               setCaseEvents(Array.isArray(caseRes.data?.events) ? caseRes.data.events : []);
               setHandPayoutRecorded(caseHandPayoutAnswer(caseRes.data));
+              setReopenRequest(caseRes.data?.reopenRequest ?? null);
             }
           } catch (error: any) {
             if (cancelled) return;
@@ -439,6 +447,26 @@ const page = () => {
     }
   };
 
+  // The one ask. The route owns the window, the one-per-case rule and the evidence requirement, so a
+  // refusal here is the route's sentence rather than a second copy of the rule on this screen.
+  const askForReopen = async () => {
+    const text = reopenNote.trim();
+    if (!text || reopenSending) return;
+    try {
+      setReopenSending(true);
+      await axiosInstance.post(`/order/api/cases/${orderId}/reopen-request`, { note: text });
+      setReopenNote("");
+      toast.success("Sent to an admin.");
+      setReloadKey((key) => key + 1);
+    } catch (error: any) {
+      if (!(error as any)?.__timeoutToastShown) {
+        toast.error(error?.response?.data?.message || "That request could not be sent. Try again.");
+      }
+    } finally {
+      setReopenSending(false);
+    }
+  };
+
   const openCase = async () => {
     if (photoMissing) {
       toast.error(
@@ -533,6 +561,46 @@ const page = () => {
           ) : null}
           {orderCase.decidedAt ? (
             <p className="mt-2 text-xs text-gray-500">Decided on {dateWords(orderCase.decidedAt)}.</p>
+          ) : null}
+          {orderCase.decidedAt && reopenRequest ? (
+            <div className="mt-4 border-t border-gray-100 pt-3">
+              {reopenRequest.request ? (
+                // The answer, in the route's own sentence: accepted, still waiting, or refused with
+                // the admin's reason. A buyer who asked a question is owed the answer they were given.
+                <p className="text-sm text-gray-800">{reopenRequest.request.answer}</p>
+              ) : reopenRequest.canRequest ? (
+                <>
+                  <p className="text-sm text-gray-800">
+                    Something changed since this decision? You can ask for the case to be looked at again
+                    once, within {REOPEN_REQUEST_WINDOW_DAYS} days of the decision, and an admin decides
+                    whether it reopens.
+                  </p>
+                  <label htmlFor="reopen-note" className="mt-3 block text-sm font-medium text-gray-800">
+                    What is new?
+                  </label>
+                  <textarea
+                    id="reopen-note"
+                    value={reopenNote}
+                    onChange={(event) => setReopenNote(event.target.value)}
+                    rows={3}
+                    className="mt-1 w-full rounded-md border border-gray-300 p-2 text-sm"
+                    placeholder="What changed, or what you found out since the decision"
+                  />
+                  <button
+                    type="button"
+                    onClick={askForReopen}
+                    disabled={!reopenNote.trim() || reopenSending}
+                    className="mt-2 rounded-md bg-blue-600 px-3 py-2 text-sm font-medium text-white disabled:opacity-50"
+                  >
+                    {reopenSending ? "Sending..." : "Ask for another look"}
+                  </button>
+                </>
+              ) : reopenRequest.refusalSentence ? (
+                // Why the door is shut, in the rule's words: the window, or the one ask already
+                // used. Not drawn as an error - the buyer did nothing wrong.
+                <p className="text-sm text-gray-600">{reopenRequest.refusalSentence}</p>
+              ) : null}
+            </div>
           ) : null}
           {/* The decision is a fact; whether the money moved is another, and the
               line is the same one the order page prints for the same status. */}

@@ -50,6 +50,8 @@ export {
   requestSellerAnswer,
   decide,
   reopenCase,
+  refuseCaseReopenRequest,
+  requestCaseReopen,
   reassignCase,
   settleRefund,
   declarePayoutNotRecorded,

@@ -391,6 +391,18 @@ const caseWrite = (row: Pick<CaseRow, "id">, action: string, body: any = {}, opt
       : axiosInstance.post(`/order/api/cases/${row.id}/${action}`, body, options),
   );
 
+/**
+ * One builder for a case action's refusal.
+ *
+ * `caseRefusalCopy` is called here and nowhere else in this file, which is a rule a spec holds: two
+ * call sites look like coverage of two and can build a sentence for an action that cannot raise it,
+ * which is copy nobody reads. The reopen's refusal and the answer to the buyer's reopen request are
+ * the same action to a reader - both are about a case that is decided - so they share the builder
+ * and the code it turns into a token.
+ */
+const caseFailureText = (error: any, fallback: string) =>
+  caseRefusalCopy(error?.response?.data?.message || fallback, error?.response?.data?.code, "reopen");
+
 export default function CaseRefundPanel({
   orderId,
   orderRef,
@@ -610,6 +622,11 @@ export default function CaseRefundPanel({
   const [reopen, setReopen] = useState<ReopenState>(null);
   const [reopening, setReopening] = useState(false);
   const [reopenNote, setReopenNote] = useState<string | null>(null);
+  // The buyer's one request to look at this decided case again, and what the operator is writing to
+  // refuse it. The reopen control above is the accept: agreeing with the buyer is the reopen this
+  // case already offers, and that route marks the request accepted in its own transaction.
+  const [reopenRequest, setReopenRequest] = useState<any>(null);
+  const [reopenRefusal, setReopenRefusal] = useState("");
   // Set when the re-read after a payout fails. The payout landed, so the note below is
   // certainly true, but the reopen block above it is the answer the server gave before
   // the write - and a screen that does not know the state must not state it.
@@ -637,6 +654,7 @@ export default function CaseRefundPanel({
           setPhotos(Array.isArray(res?.data?.photos) ? res.data.photos : []);
           setBlocked(res?.data?.handPayoutBlocked ?? null);
           setReopen(res?.data?.reopen ?? null);
+          setReopenRequest(res?.data?.reopenRequest ?? null);
           setSettledMinor(readMinor(res?.data?.refundSettledMinor));
           setCommittedMinor(readMinor(res?.data?.orderRefundedMinor));
           setBaseMinor(readMinor(res?.data?.refundSettledBaseMinor));
@@ -1104,6 +1122,31 @@ export default function CaseRefundPanel({
     }
   };
 
+  // The other answer to the buyer's request. The route is the only thing that writes it, and it
+  // answers the admin's own sentence when the request was already answered by somebody else.
+  const refuseReopenRequest = async () => {
+    const reason = reopenRefusal.trim();
+    if (!reason || posting) return;
+    setPosting(true);
+    clearFailure();
+    try {
+      // Through the panel's one exit point, so the step-up wrapper and the request shape are the
+      // ones every other case action uses.
+      await caseWrite(row, "reopen-request/refuse", { reason });
+      setReopenRefusal("");
+      const fresh = await axiosInstance.get(`/order/api/cases/${orderId}`);
+      setReopenRequest(fresh?.data?.reopenRequest ?? null);
+      setEvents(Array.isArray(fresh?.data?.events) ? fresh.data.events : []);
+    } catch (error: any) {
+      raiseFailure(
+        "reopen",
+        caseFailureText(error, "The request was not refused. Nothing was changed; reload the page and try again.")
+      );
+    } finally {
+      setPosting(false);
+    }
+  };
+
   // Commit 2. Reopen goes on the decided case, not into a second flow. After it the
   // panel re-reads the case and says what it did, including whether the order now
   // carries a reconciliation stamp, because a control that changes something and then
@@ -1132,12 +1175,7 @@ export default function CaseRefundPanel({
     } catch (err: any) {
       raiseFailure(
         "reopen",
-        caseRefusalCopy(
-          err?.response?.data?.message ||
-            "The case was not reopened. Nothing was changed; reload the page and try again.",
-          err?.response?.data?.code,
-          "reopen"
-        )
+        caseFailureText(err, "The case was not reopened. Nothing was changed; reload the page and try again.")
       );
     } finally {
       setPosting(false);
@@ -2144,6 +2182,51 @@ export default function CaseRefundPanel({
         ) : row.decidedAt && reopen && (
           <div className="mt-2 mb-5 border-t border-divider-on-dark pt-5">
             <h3 className="text-sm font-semibold text-gray-200 mb-2">This case is decided</h3>
+            {reopenRequest?.request ? (
+              <div className="mb-3 rounded-lg border border-gray-700 bg-gray-800/40 p-3">
+                <p className="text-xs font-semibold text-gray-300">
+                  {reopenRequest.request.status === "requested"
+                    ? "The buyer asked for this case to be looked at again"
+                    : reopenRequest.request.status === "accepted"
+                      ? "The buyer asked, and the case was reopened"
+                      : "The buyer asked, and the request was refused"}
+                </p>
+                <p className="mt-1 text-sm text-gray-200 whitespace-pre-line">{reopenRequest.request.note}</p>
+                <p className="mt-1 text-xs text-gray-400">
+                  Asked on {new Date(reopenRequest.request.requestedAt).toLocaleDateString()}
+                  {reopenRequest.request.photoCount ? ` - ${reopenRequest.request.photoCount} photo(s)` : ""}
+                  {reopenRequest.request.windowEndsAt
+                    ? ` - the window closed on ${new Date(reopenRequest.request.windowEndsAt).toLocaleDateString()}`
+                    : ""}
+                </p>
+                {reopenRequest.request.refusalReason ? (
+                  <p className="mt-1 text-xs text-gray-400">Refused: {reopenRequest.request.refusalReason}</p>
+                ) : null}
+                {reopenRequest.request.status === "requested" ? (
+                  <div className="mt-3">
+                    {/* Agreeing is the reopen above; this is the other answer, and it carries a
+                        reason because the buyer reads it back on their own case page. */}
+                    <label htmlFor="reopen-refusal" className="block text-xs text-gray-300 mb-1">
+                      Why not reopen it? The buyer reads this.
+                    </label>
+                    <input
+                      id="reopen-refusal"
+                      value={reopenRefusal}
+                      onChange={(event) => setReopenRefusal(event.target.value)}
+                      className="w-full rounded-md border border-gray-600 bg-gray-900 px-3 py-2 text-sm text-gray-100"
+                    />
+                    <button
+                      type="button"
+                      onClick={refuseReopenRequest}
+                      disabled={!reopenRefusal.trim() || posting}
+                      className="mt-2 px-3 py-2 rounded-md border border-gray-600 text-gray-200 hover:bg-gray-700 disabled:opacity-60"
+                    >
+                      Refuse the request
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
             {reopen && !reopen.available ? (
               // The route's own sentence and nothing else: it already says the case cannot be
               // reopened, so a prefix here printed the same refusal twice in one line - and on the

@@ -97,6 +97,13 @@ import { readShopLedgerWithGaps } from "../../utils/seller-ledger-gap";
 import { findLedgerRowsWithoutCreatedAt, isConversionFailure } from "../../utils/seller-ledger-malformed";
 import { isWriteConflict } from "@packages/utils/write-conflict";
 import { pendingRequestRowsFor } from "../../utils/withdrawal-request-rows";
+import {
+  reopenRequestNoteRefusalOf,
+  reopenRequestRefusalOf,
+  reopenRequestRefusalSentence,
+  reopenRequestView,
+  reopenWindowOf,
+} from "@packages/utils/case-reopen-request";
 
 // One sentence for one fact: the reopen's transaction lost its rows to another writer and nothing
 // was written. Two arms reach it - a transaction abort that the server refused, and the status pin
@@ -1564,6 +1571,33 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
     const shown = withoutCloseReason(
       isSeller ? (({ refundReference, ...rest }: any) => rest)(orderCase) : orderCase,
     );
+    // The buyer's one request to look at this case again, and the admin's answer to it.
+    //
+    // Read for the two readers who act on it: the buyer writes it and reads the answer, the admin
+    // decides it. The seller's copy stays without it - a request between the buyer and the platform
+    // is not the shop's to read, and the seller's copy already leaves the buyer's own words out.
+    //
+    // The delivery date comes from the order because the window is measured from the later of the
+    // decision and the delivery the case was decided against; a read that fails leaves it out, which
+    // measures the window from the decision alone - the shorter window, and the one that refuses
+    // rather than invites.
+    let reopenRequest: ReturnType<typeof reopenRequestView> | null = null;
+    if (isBuyer || isAdmin) {
+      const [requestRow, orderDelivery] = await Promise.all([
+        prisma.case_reopen_requests.findFirst({
+          where: { caseId: orderCase.id },
+          orderBy: { requestedAt: "desc" },
+        }),
+        prisma.orders
+          .findUnique({ where: { id: orderCase.orderId }, select: { estimatedDeliveryAt: true } })
+          .catch(() => null),
+      ]);
+      reopenRequest = reopenRequestView({
+        request: requestRow ?? null,
+        decidedAt: orderCase.decidedAt,
+        deliveryDueAt: orderDelivery?.estimatedDeliveryAt ?? null,
+      });
+    }
     // The admin's panel is the screen that records a hand payout, so it is the one
     // that has to know a chargeback stands in the way. Without this it reads "pay
     // the buyer, then record it here" and the record is refused after the money has
@@ -1814,6 +1848,7 @@ export const getCase = async (req: Request, res: Response, next: NextFunction) =
       ...(handPayoutMemo === null ? {} : { handPayoutMemo }),
       orderStamp,
       reopen,
+      reopenRequest,
       role: isAdmin ? "admin" : isBuyer ? "buyer" : "seller",
     });
   } catch (error: any) {
@@ -2249,6 +2284,150 @@ export const reopenRefusalMessage = (refusal: ReopenRefusal): string => {
 };
 
 /** An admin reopens a decided or closed case on new facts. */
+/**
+ * The buyer asks for a decided case to be looked at again.
+ *
+ * One ask per case, seven days, evidence required, and the admin decides - the rules live in
+ * packages/utils/case-reopen-request.ts and this handler only carries them to the database. It is
+ * deliberately not a reopen: nothing here writes the case's status, clears a decision or moves money.
+ * The admin's own reopen route is still the only thing that reopens a case, and it marks this row
+ * accepted when it does.
+ *
+ * The row is written inside a transaction that re-reads the case's request first, because "one ask"
+ * has to be true under two clicks in the same second as well as under two clicks a day apart: the
+ * read above the transaction and the write inside it are two instants, and the second one is the one
+ * that decides. There is no unique index on caseId behind it yet, so this re-read is the whole of the
+ * rule under a race - the schema says so too, and the index is the deploy step the row still owes.
+ */
+export const requestCaseReopen = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const userId = String((req as any).user?.id ?? "");
+    if (!userId) return sendApiError(res, 403, "Sign in to ask about this case.");
+    const orderId = String(req.params.orderId);
+    if (!/^[0-9a-f]{24}$/i.test(orderId)) return sendApiError(res, 400, "That is not an order id.");
+    const caseId = await findOrderCaseId(orderId);
+    if (!caseId) return sendApiError(res, 404, "No case is open for this order.");
+    const orderCase = await prisma.order_cases.findFirst({
+      where: { id: caseId },
+      orderBy: { openedAt: "desc" },
+    });
+    if (!orderCase) return sendApiError(res, 404, "No case is open for this order.");
+    // The buyer's own case only. A seller or another buyer asking is refused before the rules run,
+    // because the window and the one-ask rule are not questions about somebody else's case.
+    if (String(orderCase.userId) !== userId) return sendApiError(res, 403, "This case is not on your account.");
+
+    const now = new Date();
+    const note = String(req.body?.note ?? "").trim().slice(0, 2000);
+    const photos = Array.isArray(req.body?.photos) ? req.body.photos.slice(0, 6) : undefined;
+    const order = await prisma.orders.findUnique({
+      where: { id: orderCase.orderId },
+      select: { estimatedDeliveryAt: true },
+    });
+    const deliveryDueAt = order?.estimatedDeliveryAt ?? null;
+    const window = reopenWindowOf({ decidedAt: orderCase.decidedAt, deliveryDueAt });
+    const existing = await prisma.case_reopen_requests.findFirst({ where: { caseId: orderCase.id } });
+    const refusal =
+      reopenRequestRefusalOf({ decidedAt: orderCase.decidedAt, deliveryDueAt, existing, now }) ??
+      reopenRequestNoteRefusalOf(note);
+    if (refusal) {
+      return sendApiError(res, 409, reopenRequestRefusalSentence(refusal, window?.endsAt ?? null));
+    }
+    if (!window) return sendApiError(res, 409, "This case has no decision to look at again yet.");
+
+    const written = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const claimed = await tx.case_reopen_requests.findFirst({ where: { caseId: orderCase.id } });
+      if (claimed) return null;
+      const row = await tx.case_reopen_requests.create({
+        data: {
+          caseId: orderCase.id,
+          orderId: orderCase.orderId,
+          userId,
+          shopId: orderCase.shopId,
+          requestedAt: now,
+          note,
+          ...(photos && photos.length ? { photos } : {}),
+          status: "requested",
+          windowEndsAt: window.endsAt,
+        },
+      });
+      // On the case's own record, in the same transaction: the admin's case read is what a person
+      // works from, and a request that exists only in its own collection is a request nobody sees.
+      await tx.case_events.create({
+        data: {
+          caseId: orderCase.id,
+          at: now,
+          actorType: "buyer",
+          actorId: userId,
+          kind: "reopen_requested",
+          fromStatus: orderCase.status,
+          toStatus: orderCase.status,
+          note: `the buyer asked for this case to be looked at again: ${note}`.slice(0, 1200),
+        },
+      });
+      return row;
+    });
+    if (!written) {
+      return sendApiError(res, 409, reopenRequestRefusalSentence("ALREADY_REQUESTED", window.endsAt));
+    }
+    return res.status(201).json({
+      success: true,
+      request: {
+        status: written.status,
+        requestedAt: new Date(written.requestedAt).toISOString(),
+        windowEndsAt: new Date(written.windowEndsAt).toISOString(),
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * The admin answers a buyer's request with a refusal.
+ *
+ * Accepting is the reopen route's own act - an admin who agrees presses the reopen the case already
+ * offers, and that route marks the request accepted in its transaction - so this handler exists for
+ * the other answer, which had nowhere to go. A refusal writes the admin's words back to the buyer,
+ * because "your request was refused" with no reason is the dead end this surface exists to remove.
+ */
+export const refuseCaseReopenRequest = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const adminId = String((req as any).user?.id ?? "");
+    const reason = String(req.body?.reason ?? "").trim().slice(0, 1000);
+    if (!reason) return sendApiError(res, 400, "Say why, so the buyer reads an answer rather than a door closing.");
+    const request = await prisma.case_reopen_requests.findFirst({
+      where: { caseId: String(req.params.id) },
+      orderBy: { requestedAt: "desc" },
+    });
+    if (!request) return sendApiError(res, 404, "No reopen request is waiting on this case.");
+    const now = new Date();
+    const refused = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const claimed = await tx.case_reopen_requests.updateMany({
+        where: { id: request.id, status: "requested" },
+        data: { status: "refused", decidedAt: now, decidedBy: adminId, refusalReason: reason },
+      });
+      // The count is the claim: two admins answering at once must not both write, and a second
+      // refusal over the first is a different answer to the same question.
+      if (claimed.count !== 1) return false;
+      await tx.case_events.create({
+        data: {
+          caseId: request.caseId,
+          at: now,
+          actorType: "admin",
+          actorId: adminId,
+          kind: "reopen_refused",
+          note: `the admin did not reopen this case: ${reason}`.slice(0, 1200),
+        },
+      });
+      return true;
+    });
+    if (!refused) return sendApiError(res, 409, "That request was already answered.");
+    return res.status(200).json({ success: true, status: "refused" });
+  } catch (error) {
+    return next(error);
+  }
+};
+
 export const reopenCase = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const adminId = String((req as any).user?.id);
@@ -2488,6 +2667,14 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
           );
         }
       }
+      // The buyer's request, when this reopen is the answer to one. The count is read rather than
+      // dropped: it is what decides whether the event below says the admin answered a request or
+      // reopened a case nobody asked about, and the buyer's own screen reads the row this writes.
+      const answeredRequest = await tx.case_reopen_requests.updateMany({
+        where: { caseId: orderCase.id, status: "requested" },
+        data: { status: "accepted", decidedAt: now, decidedBy: adminId },
+      });
+      const adminNote = req.body?.note ? String(req.body.note).slice(0, 1000) : null;
       await tx.case_events.create({
         data: {
           caseId: orderCase.id,
@@ -2497,7 +2684,9 @@ export const reopenCase = async (req: Request, res: Response, next: NextFunction
           kind: "reopened",
           fromStatus: orderCase.status,
           toStatus: "open",
-          note: req.body?.note ? String(req.body.note).slice(0, 1000) : null,
+          note: answeredRequest.count === 1
+            ? `${adminNote ?? "reopened"}; this was the buyer's request to look at the case again`
+            : adminNote,
         },
       });
       // The mark goes in with the reopen, the way the open path takes it. A reopen

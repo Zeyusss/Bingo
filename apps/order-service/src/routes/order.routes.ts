@@ -58,6 +58,8 @@ import {
   requestSellerAnswer,
   decide,
   reopenCase,
+  refuseCaseReopenRequest,
+  requestCaseReopen,
   reassignCase,
   settleRefund,
   declarePayoutNotRecorded,
@@ -332,6 +334,9 @@ router.get("/cases/unreadable", isAuthenticated, isAdmin, caseAdminRateLimiter, 
 // status change and no money field. It refuses on a closed case, because a note nobody reads
 // is worse than a refusal that says where the buyer stands.
 router.post("/cases/:orderId/note", isAuthenticated, hasUserAccount, userCsrf, caseBuyerRateLimiter, addBuyerCaseNote);
+// The buyer's one request to look at a decided case again. Buyer-only, and rate limited with the
+// rest of the case doors: the rule that answers whether the door is open is the handler's.
+router.post("/cases/:orderId/reopen-request", isAuthenticated, hasUserAccount, userCsrf, caseBuyerRateLimiter, requestCaseReopen);
 router.get("/cases/:orderId", isAuthenticated, caseReadRateLimiter, getCase);
 router.get("/cases", isAuthenticated, isAdmin, caseAdminRateLimiter, listCases);
 // The only exit from that list: a repair the module verifies before it records. There is no
@@ -376,6 +381,9 @@ router.post("/cases/:id/admin-request", isAuthenticatedFresh, isAdmin, adminCsrf
 // question and repairing a row do not move money and are left to the session alone.
 router.post("/cases/:id/decision", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, requireRecentAdminMfa, decide);
 router.post("/cases/:id/reopen", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, requireRecentAdminMfa, reopenCase);
+// The other answer to the buyer's request. Not behind MFA and not a money door: it writes the admin's
+// reason and the buyer reads it, and it can only answer a request that is still waiting.
+router.post("/cases/:id/reopen-request/refuse", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, refuseCaseReopenRequest);
 // Handing a case to another admin. Ownership is accountability: it changes who
 // follows the case and nothing about its money.
 router.post("/cases/:id/reassign", isAuthenticatedFresh, isAdmin, adminCsrf, caseAdminRateLimiter, reassignCase);

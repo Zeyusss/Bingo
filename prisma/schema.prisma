@@ -1761,6 +1761,47 @@ model help_requests {
 // An opened case. The audit fields live here and on case_events: outcome, amount,
 // reason code, which admin decided, when it opened, when it was decided, and
 // every transition with a timestamp.
+// The buyer's one request to look at a decided case again, and the admin's answer to it.
+//
+// One row per case at most: the rule is one ask, so the route refuses a second rather than counting
+// them, and a refused row is spent. The row is the record of what the buyer said was new and of what
+// the admin did with it - the reopen itself is order_cases' own path, and accepting a request is that
+// path marking this row accepted in the same transaction.
+//
+// The one-row rule is held by the route, not by the database: there is no unique index on `caseId`,
+// so two writes racing inside the same second are stopped by the re-read inside the route's
+// transaction rather than by a constraint. A partial unique index on `caseId` - every row carries
+// one, so unlike order_cases.helpRequestId a plain unique index would do - is the deploy step this
+// row still owes, and until it exists the comment here should not claim one.
+model case_reopen_requests {
+  id            String   @id @default(auto()) @map("_id") @db.ObjectId
+  caseId        String   @db.ObjectId
+  orderId       String   @db.ObjectId
+  userId        String   @db.ObjectId
+  shopId        String   @db.ObjectId
+  requestedAt   DateTime @default(now())
+  // What the buyer says is new. Required by the route: a request with nothing in it asks an admin to
+  // look at the same facts again.
+  note          String
+  // The buyer's photos, [{ fileId, path }], in the shape order_cases.photos uses and read through
+  // the same signed URLs. Optional here even where the case type required one at open: the buyer is
+  // asking a person to look, not filing the original complaint.
+  photos        Json?
+  // requested | accepted | refused
+  status        String   @default("requested")
+  // The last moment this request could be made, snapshotted when it was written. The window is
+  // computed from the case and the order at the moment of the ask, and a later change to either
+  // must not move a deadline the buyer was already told.
+  windowEndsAt  DateTime
+  decidedAt     DateTime?
+  decidedBy     String?  @db.ObjectId
+  // The admin's own words when the answer is no, which the buyer reads back.
+  refusalReason String?
+
+  @@index([caseId])
+  @@index([status])
+}
+
 model order_cases {
   id                String    @id @default(auto()) @map("_id") @db.ObjectId
   orderId           String    @db.ObjectId
