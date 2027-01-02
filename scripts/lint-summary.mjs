@@ -45,6 +45,24 @@ const print = (title, map) => {
 print("Warnings by rule", counts[1]);
 print("Errors by rule", counts[2]);
 
+// Every error, by file and line, because a rule count is not an answer to "is this mine". The
+// report json holds the path and nothing printed it: a lane reading a lint red from the job log could
+// see one no-irregular-whitespace and had to scan the tree to find out whether its own cut was the
+// one, and on #3304 that cost two lanes a round. Warnings stay as counts - there are many, they are
+// advisory, and the per-rule totals are what makes drift visible - but an error is a place to go.
+const errorSites = [];
+for (const f of report) {
+  for (const m of f.messages) {
+    if (m.severity !== 2) continue;
+    const where = `${f.filePath.replace(`${process.cwd()}/`, "")}:${m.line ?? 0}:${m.column ?? 0}`;
+    errorSites.push(`${where}  ${m.ruleId ?? "(parse error or directive)"}  ${m.message ?? ""}`.trimEnd());
+  }
+}
+if (errorSites.length > 0) {
+  console.log(`\nErrors, by file and line: ${errorSites.length}`);
+  for (const site of errorSites) console.log(`  ${site}`);
+}
+
 // The files with the most problems, to find where a jump comes from.
 const perFile = report
   .map((f) => [f.filePath.replace(process.cwd() + "/", ""), f.messages.length])

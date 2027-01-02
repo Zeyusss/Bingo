@@ -18,7 +18,10 @@ const ROOT = path.join(__dirname, "../..");
 const SCRIPT = path.join(ROOT, "scripts/lint-summary.mjs");
 
 /** A report of `count` files, with the messages given to the first ones. */
-const report = (count: number, messages: { severity: number; ruleId: string | null }[] = []) =>
+const report = (
+  count: number,
+  messages: { severity: number; ruleId: string | null; line?: number; column?: number; message?: string }[] = [],
+) =>
   Array.from({ length: count }, (_, index) => ({
     filePath: `/repo/apps/app/src/file-${index}.ts`,
     messages: index < messages.length ? [messages[index]] : [],
@@ -92,4 +95,27 @@ describe("the lint summary is the step's verdict", () => {
     expect(result.stdout).toContain("Files with the most problems:");
     expect(result.stdout).toContain("file-3.ts");
   });
+  it("names the file and line of every error, because a rule count does not say whose file it is", () => {
+    // The row this case exists for: the summary printed "Errors by rule: 1 / 1 no-irregular-whitespace"
+    // over 2836 files and never the path, which lives only in the report json the step does not print.
+    // A lane reading that red from the job log alone had to scan the tree to find out whether its own
+    // cut was the one.
+    const result = run(
+      report(1200, [
+        { severity: 2, ruleId: "no-irregular-whitespace", line: 41, column: 7, message: "Irregular whitespace not allowed." },
+        { severity: 2, ruleId: "no-debugger", line: 3, column: 1, message: "Unexpected 'debugger' statement." },
+      ]),
+    );
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("Errors, by file and line: 2");
+    expect(result.stdout).toContain("apps/app/src/file-0.ts:41:7  no-irregular-whitespace  Irregular whitespace not allowed.");
+    expect(result.stdout).toContain("apps/app/src/file-1.ts:3:1  no-debugger");
+  });
+
+  it("does not print an error list when there is no error", () => {
+    const result = run(report(1200, [{ severity: 1, ruleId: "no-console" }]));
+    expect(result.status).toBe(0);
+    expect(result.stdout).not.toContain("Errors, by file and line");
+  });
+
 });
