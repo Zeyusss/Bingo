@@ -32,6 +32,27 @@ const yaml = require("js-yaml");
 // would put a permanent "no-run" line under every head.
 const PULL_TRIGGERS = ["pull_request", "pull_request_target"];
 
+// The activity types that fire on a head's own lifecycle. A run of one of these is what a head owes.
+// A workflow that listens only for `edited` - a body edit, which happens to a pull and not to a head -
+// is not owed to any head, and listing it would put the same permanent "no-run" line under every one
+// that the rule above exists to avoid. Read from the document rather than kept as a list of files, so
+// a workflow added tomorrow is judged by its trigger like every other.
+const HEAD_TYPES = ["opened", "synchronize", "reopened"];
+
+const owedByPull = (document) => {
+  const on = document?.on ?? document?.true;
+  if (typeof on === "string") return PULL_TRIGGERS.includes(on);
+  if (Array.isArray(on)) return on.map(String).some((trigger) => PULL_TRIGGERS.includes(trigger));
+  if (!on || typeof on !== "object") return false;
+  return PULL_TRIGGERS.some((trigger) => {
+    if (!(trigger in on)) return false;
+    const types = on[trigger] && typeof on[trigger] === "object" ? on[trigger].types : null;
+    // No `types` means the default three, which are the lifecycle ones.
+    if (!Array.isArray(types) || types.length === 0) return true;
+    return types.map(String).some((type) => HEAD_TYPES.includes(type));
+  });
+};
+
 const triggersOf = (document) => {
   const on = document?.on ?? document?.true;
   if (typeof on === "string") return [on];
@@ -69,8 +90,7 @@ const workflowsForPull = (dir) => {
         // script exists to remove.
         return [{ file: entry, name: entry, unreadable: String(error?.message ?? error) }];
       }
-      const triggers = triggersOf(document);
-      if (!triggers.some((trigger) => PULL_TRIGGERS.includes(trigger))) return [];
+      if (!owedByPull(document)) return [];
       return [
         {
           file: entry,
