@@ -61,7 +61,7 @@ it("refuses on screen when the order's total cannot be read, and says why", asyn
   await waitFor(() => expect(panel.textContent).toContain("total cannot be read"));
   // The echo under the field must not promise a figure it will refuse, and the cap sentence must not
   // claim the figure is over a total nobody can read.
-  expect(panel.textContent).not.toContain("This figure is what will be recorded");
+  expect(panel.textContent).not.toContain("This is what the bank took");
   expect(panel.textContent).not.toContain("more than the order charged");
 });
 

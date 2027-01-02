@@ -19,6 +19,9 @@ jest.mock("@packages/libs/redis", () => ({
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+    // The buyer's detail now reads the dispute row for the figure the bank took, which its page prints.
+    // No dispute on these fixtures, so the double answers "none" and the payload carries null.
+    chargeback_disputes: { findFirst: jest.fn(async () => null) },
     order_events: { findMany: jest.fn(async () => []) },
     // The shop-scope read: orders keyed two ways. Nothing string-keyed in these fixtures.
     orders: { findUnique: jest.fn(), findMany: jest.fn(), count: jest.fn(), aggregateRaw: jest.fn(async () => []) },
@@ -313,6 +316,11 @@ const BUYER_REFUND_KEYS = ["refundSettledMinor", "refundedMinor", "refundUnattri
 // so it is the buyer's field and not a staff one. It is sent rather than derived because on a
 // row with no log it is the only record of the collection.
 const BUYER_RECEIPT_KEYS = ["deliveryConfirmedAt"];
+// What the bank took, read from the dispute row for the buyer's page and for no other audience: the
+// shop's loss is the smaller of this figure and the shop's earning, so the loss itself stays off the
+// buyer's payload while this figure - the fact the buyer's page states - is on it. Its own constant so
+// the two pins that subtract by name can say which side of that line it is on.
+const BUYER_CHARGEBACK_KEYS = ["chargebackBankMinor"];
 const HEADLINE_KEY = ["orderHeadline"];
 const BUYER_SUPPORT_KEY = ["orderSupport"];
 // The date the shop is paid, for the confirm sentence that used to say "on our usual schedule" on a
@@ -512,7 +520,7 @@ describe("the order a buyer gets", () => {
     const order = await runDetail("user");
 
     expect(Object.keys(order).sort()).toEqual(
-      [...BUYER_KEYS, ...BUYER_REFUND_KEYS, ...BUYER_RECEIPT_KEYS, ...HEADLINE_KEY, ...BUYER_SUPPORT_KEY, ...BUYER_PAYMENT_DATE_KEY].sort(),
+      [...BUYER_KEYS, ...BUYER_REFUND_KEYS, ...BUYER_RECEIPT_KEYS, ...BUYER_CHARGEBACK_KEYS, ...HEADLINE_KEY, ...BUYER_SUPPORT_KEY, ...BUYER_PAYMENT_DATE_KEY].sort(),
     );
   });
 

@@ -13,6 +13,9 @@ jest.mock("@packages/libs/redis", () => ({ __esModule: true, default: { get: jes
 jest.mock("@packages/libs/prisma", () => ({
   __esModule: true,
   default: {
+    // The buyer's detail now reads the dispute row for the figure the bank took, which its page prints.
+    // No dispute on these fixtures, so the double answers "none" and the payload carries null.
+    chargeback_disputes: { findFirst: jest.fn(async () => null) },
     orders: { findUnique: jest.fn(), findFirst: jest.fn() },
     order_cases: { findFirst: jest.fn().mockResolvedValue(null), aggregateRaw: jest.fn().mockResolvedValue([]) },
     order_events: { findMany: jest.fn().mockResolvedValue([]), findFirst: jest.fn().mockResolvedValue(null) },

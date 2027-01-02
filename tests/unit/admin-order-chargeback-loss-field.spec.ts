@@ -26,6 +26,9 @@ jest.mock("@packages/libs/prisma", () => ({
     // The detail's case reads are the both-types aggregation now; this page never asserts on
     // them, so the double answers the ordinary "no case on this order".
     order_cases: { findFirst: jest.fn(), aggregateRaw: jest.fn(async () => []) },
+    // The detail now reads the dispute row for the figure the bank took, which the buyer's page
+    // prints. No dispute on these fixtures, so the double answers "none" and the payload carries null.
+    chargeback_disputes: { findFirst: jest.fn(async () => null) },
     users: { findUnique: jest.fn() },
     shops: { findUnique: jest.fn() },
   },
@@ -133,12 +136,52 @@ describe("the admin detail carries the bank's loss record", () => {
   });
 });
 
+// The buyer-only payload shape, pinned in both directions.
+//
+// "Absent rather than null for the other audiences" was a runtime rule with no case behind it: dropping
+// the field from the buyer's payload red no case, and carrying it for the admin and the seller red no
+// case either. This one case fails on both mistakes - the buyer's page has no figure to print, or the
+// admin's and the seller's payloads grow a field their pages do not read and the admin's own pin says
+// stays on the reconciliation queue.
+describe("what the bank took is on the buyer's payload and only there", () => {
+  const withDispute = () =>
+    db.chargeback_disputes.findFirst.mockResolvedValue({ lostMinor: 38000, providerAmountMinor: 39000 });
+
+  it("carries the dispute's recorded figure on the buyer's payload", async () => {
+    withDispute();
+    const { res } = await run("user");
+    expect(res.json.mock.calls[0][0].order.chargebackBankMinor).toBe(38000);
+  });
+
+  it("does not carry it on the admin's or the seller's", async () => {
+    withDispute();
+    const admin = await run("admin");
+    expect(admin.res.json.mock.calls[0][0].order).not.toHaveProperty("chargebackBankMinor");
+    const seller = await run("seller");
+    expect(seller.res.json.mock.calls[0][0].order).not.toHaveProperty("chargebackBankMinor");
+  });
+
+  it("asks the dispute collection only for the buyer, so the other loads do not pay for it", async () => {
+    withDispute();
+    await run("admin");
+    expect(db.chargeback_disputes.findFirst).not.toHaveBeenCalled();
+    await run("seller");
+    expect(db.chargeback_disputes.findFirst).not.toHaveBeenCalled();
+    await run("user");
+    expect(db.chargeback_disputes.findFirst).toHaveBeenCalled();
+  });
+});
+
 describe("the other audiences are unchanged", () => {
-  it("leaves the buyer's payload without it, though the buyer's query now reads it", async () => {
+  it("leaves the buyer's payload without the shop's loss figure, though the buyer's query reads it", async () => {
     // The buyer's read grew the loss column when the refund sweep's guards became the
     // buyer's business: the row has to know a loss stopped the sweep. The payload did not
-    // grow with it - the bank's loss and its figure stay off the buyer's page, which reads
-    // the token the guard produces instead.
+    // grow with it - the SHOP'S LOSS FIGURE stays off the buyer's page, and this sentence used to
+    // say "the bank's loss", which is a different fact wearing the same phrase: what the bank took
+    // is a figure the buyer's page does print (chargebackBankMinor, from the dispute row), and a
+    // test name that forbade it was forbidding the wrong column. The shop's loss is the smaller of
+    // that figure and what the shop earned on the sale, so printing it to the buyer would state the
+    // shop's margin. This case is the pin: it reds the day a payload starts carrying it.
     const { res } = await run("user");
     expect(selectOf().chargebackLostAt).toBe(true);
     expect(res.json.mock.calls[0][0].order).not.toHaveProperty("chargebackLostAt");

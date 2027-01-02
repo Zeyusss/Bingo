@@ -128,7 +128,11 @@ import {
   chargebackLossRecordedWhere,
   handPayoutBlockedByDispute,
 } from "@packages/utils/reconciliation-chargeback";
-import { chargebackCloseFiguresOf, chargebackClosedOrderNote } from "@packages/utils/chargeback-close-copy";
+import {
+  chargebackBankMinorOf,
+  chargebackCloseFiguresOf,
+  chargebackClosedOrderNote,
+} from "@packages/utils/chargeback-close-copy";
 import { pathParam } from "@packages/middleware/params";
 import {
   HAND_PAYOUT_REFERENCE_REQUIRED,
@@ -5842,6 +5846,34 @@ export const getOrderDetails = async (
         })
       : { action: "none", ...EMPTY_BUYER_SUPPORT };
 
+    // What the bank took on this order's chargeback, from the dispute row.
+    //
+    // The order carries the SHOP'S LOSS (`chargebackLostMinor`) and not this figure, so the buyer's
+    // page cannot state what the bank took without a read of its own - and a page that printed the
+    // shop's loss as though it were the bank's would be the same defect the reconciliation panel had,
+    // in the opposite direction. A person's recorded figure wins over the provider's own amount,
+    // because the close is the record of what was decided; the provider's amount is what the dispute
+    // object said, and it is the only figure there is when no person has recorded one.
+    //
+    // Null when there is no dispute row or when neither figure was recorded. Null is not zero: a
+    // provider event that carried no amount leaves the column absent, and "the bank took 0.00" is a
+    // claim about the buyer's money that nothing here holds.
+    //
+    // The buyer's audience only. The admin's detail deliberately does not carry the bank's figure - the
+    // reason and the amount stay on the reconciliation queue, which is where the loss is recorded - and
+    // the seller's card reads the loss from the columns it already has. A read nobody's page prints is a
+    // query on every detail load and a field that invites a screen to start depending on it.
+    const chargebackBankMinor =
+      audience === "buyer"
+        ? chargebackBankMinorOf(
+            await prisma.chargeback_disputes.findFirst({
+              where: { orderId },
+              orderBy: { openedAt: "desc" },
+              select: { lostMinor: true, providerAmountMinor: true },
+            }),
+          )
+        : null;
+
     // Built from the audience's fields rather than spread from the row: the
     // query above is wider than the response on purpose, and a spread would put
     // the shop id, the buyer's user id and the snapshot back on the page.
@@ -5849,6 +5881,9 @@ export const getOrderDetails = async (
       success: true,
       order: {
         ...orderResponse(order, orderDetailLineView(audience)),
+        // What the bank took, for the buyer's page. Absent for the other audiences rather than null on
+        // them: a field that is always there but always null is a field a screen will one day read.
+        ...(audience === "buyer" ? { chargebackBankMinor } : {}),
         items,
         // What state this order is in, derived from its own history. `state` is
         // null for an order with no rows in the log yet, which is a different

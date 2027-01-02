@@ -15,6 +15,7 @@
 // total cannot be read, not the sentence that says the figure exceeds it. The second case is the
 // ordinary path, kept here so that a fix which sends every figure to the refusal reds this file
 // instead of passing it.
+import { chargebackPanelAmountSentence } from "@packages/utils/chargeback-close-copy";
 import { render, screen, cleanup, waitFor, fireEvent } from "@testing-library/react";
 
 jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
@@ -92,13 +93,14 @@ it("sends an absent total to the 'cannot be read' refusal, not to a cap of zero"
 
 it("still compares a real total against its own figure", async () => {
   // The ordinary path, on the same harness: a row with a total prices the figure against that
-  // total, and a figure under it is echoed as what will be recorded.
+  // total, and a figure under it is echoed as what the bank took, with the record named as the
+  // shop's loss rather than as the typed figure.
   respondWith([row({ total: 487 })]);
   await openPanel();
 
   typeFigure("486.9");
   await waitFor(() =>
-    expect(screen.getByText(/This figure is what will be recorded: 486\.90 EGP\./)).toBeTruthy(),
+    expect(screen.getByText(chargebackPanelAmountSentence("486.90"))).toBeTruthy(),
   );
 
   fireEvent.change(screen.getByLabelText("Amount the bank took (EGP)"), { target: { value: "9000" } });

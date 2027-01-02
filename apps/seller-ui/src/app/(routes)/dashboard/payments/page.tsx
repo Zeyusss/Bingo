@@ -20,6 +20,10 @@ import { shortOrderId } from "apps/seller-ui/src/shared/utils/short-order-id";
 import { refundedReading, refundOwedReading } from "@packages/utils/order-status";
 import { DEFAULT_RELEASE_WAIT_DAYS } from "@packages/utils/seller-ledger";
 import { SELLER_WALLET_QUERY_KEY, fetchSellerWallet } from "apps/seller-ui/src/shared/utils/seller-wallet";
+import {
+  chargebackRevenueEffectLine,
+  chargebackWalletTakenLine,
+} from "@packages/utils/chargeback-close-copy";
 
 const PAYMENT_SORT_OPTIONS = [
   { value: "createdAt", label: "Date Created" },
@@ -203,6 +207,16 @@ const SellerPayments = () => {
   const walletHeld = wallet.data?.heldMinor;
   const heldMinor =
     typeof walletHeld === "number" && Number.isFinite(walletHeld) ? walletHeld : undefined;
+  // What chargebacks have actually taken out of this wallet, from the ledger's own total - the figure
+  // the "Chargeback losses" pill on this page is NOT. That one is a revenue effect summed over the
+  // orders the filter matched; this one is money that left the wallet, and until this line existed the
+  // seller had no way to tell the two apart on one screen. A number or nothing, never a zero the
+  // payload did not send.
+  const walletChargedBack = wallet.data?.chargedBackMinor;
+  const chargedBackMinor =
+    typeof walletChargedBack === "number" && Number.isFinite(walletChargedBack)
+      ? walletChargedBack
+      : undefined;
   // The earnings badge above is a true sum, and it counts money a case has frozen: that money was
   // earned, it is just not the seller's to withdraw while the case is open. The row this fixes is a
   // seller reading "Your earnings" with a held order inside it and no word anywhere on the page
@@ -213,28 +227,31 @@ const SellerPayments = () => {
   // on a failed wallet read would read as "nothing is held", which is the same false statement the
   // available badge refuses to make. Zero is the only state that prints nothing, and it prints
   // nothing because it is the only state where there is nothing to say.
+  // The wallet's own three words, in one place. The balance badge, the hold line and the chargeback
+  // line all describe the same read, so a failed wallet read cannot read as "reading" on one pill and
+  // "could not be read" on the badge beside it - which is what the chargeback pill did when it took its
+  // word from the payments summary's read state instead of the wallet's.
+  const walletFigureWord =
+    walletState === "reading"
+      ? "reading your wallet"
+      : walletState === "paused"
+        ? "not read yet"
+        : "could not be read just now";
+
   const heldText =
     heldMinor !== undefined
       ? heldMinor > 0
         ? `Held by a case: ${formatEgp(heldMinor / 100)}${walletIsStale ? " as of the last read" : ""} - counted in your earnings above, released when the case closes`
         : null
-      : walletState === "reading"
-        ? "Held by a case: reading your wallet"
-        : walletState === "paused"
-          ? "Held by a case: not read yet"
-          : "Held by a case: could not be read just now";
+      : `Held by a case: ${walletFigureWord}`;
 
   const availableText =
     availableMinor !== undefined
       ? `Available to withdraw: ${formatEgp(availableMinor / 100)}${walletIsStale ? " as of the last read" : ""}`
-      : walletState === "reading"
-        ? "Available to withdraw: reading your wallet"
-        : walletState === "paused"
-          ? "Available to withdraw: not read yet"
-          : // A settled payload with no figure in it is a payload this page cannot read the balance
-            // from, which is the same sentence as a failed read for this one figure - and not the
-            // same as zero, which is what the page printed before row 1846's rule reached it.
-            "Available to withdraw: could not be read just now";
+      : // The last word covers a settled payload with no figure in it as well as a failed read: a
+        // payload this page cannot read the balance from is the same sentence for this one figure,
+        // and not the same as zero, which is what the page printed before row 1846's rule reached it.
+        `Available to withdraw: ${walletFigureWord}`;
 
   const columns = useMemo(
     () => [
@@ -506,7 +523,26 @@ const SellerPayments = () => {
           {((summary?.lossesTotal || 0) > 0) && (
             <div className="bg-white shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-gray-200 shadow-sm">
               <span className="text-sm text-gray-700 font-[Work Sans]">
-                Chargeback losses: {formatEgp(summary?.lossesTotal ?? 0)}
+                {chargebackRevenueEffectLine(summary?.lossesTotal ?? 0)}
+              </span>
+            </div>
+          )}
+          {/* And beside it, the figure the seller actually needs: what chargebacks have taken out of
+              the wallet, from the wallet's own total rather than from a sum over the orders this page
+              matched. Two different facts wore one name here - this page's pill said "Chargeback
+              losses" over a revenue effect while the wallet stated a larger figure it had really
+              debited - so the two now print side by side, each named for what it is. Printed when
+              there is something to say, and when the wallet could not be read, so silence never
+              reads as "nothing was taken". */}
+          {(typeof chargedBackMinor === "number" ? chargedBackMinor > 0 : walletState !== "settled") && (
+            <div
+              data-testid="chargeback-wallet-pill"
+              className="bg-white shrink-0 whitespace-nowrap px-4 py-2 rounded-full border border-gray-200 shadow-sm"
+            >
+              <span className="text-sm text-gray-700 font-[Work Sans]">
+                {typeof chargedBackMinor === "number"
+                  ? chargebackWalletTakenLine(chargedBackMinor)
+                  : `Taken from your wallet by chargebacks: ${walletFigureWord}`}
               </span>
             </div>
           )}

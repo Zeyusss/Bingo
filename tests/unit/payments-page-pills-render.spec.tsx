@@ -28,6 +28,10 @@ jest.mock("next/navigation", () => ({
 jest.mock("react-hot-toast", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 
 import { formatEgp } from "@packages/utils/currency";
+import {
+  chargebackRevenueEffectLine,
+  chargebackWalletTakenLine,
+} from "@packages/utils/chargeback-close-copy";
 import SellerPayments from "../../apps/seller-ui/src/app/(routes)/dashboard/payments/page";
 
 const payment = {
@@ -174,4 +178,49 @@ it("says what the left-out figure is the value of, rather than leaving it to be 
   expect(pill.textContent).toMatch(/\d.* of order value across 2 orders left out: no recorded fee/);
   // And what it is not: a statement about what the seller earned or is owed.
   expect(pill.textContent).not.toMatch(/you (earned|are owed)|your share|you did not get/i);
+});
+
+// Property: the two chargeback figures on this page are two facts with two names - what chargebacks
+// took out of the wallet, from the wallet payload, and the revenue effect summed over the orders the
+// filter matched. They sat under one name ("Chargeback losses") with the wallet's own figure absent,
+// so a seller read 306.00 beside a wallet stating 3,860.38 and had no way to tell which was theirs.
+// Drives: label the pill as the wallet's figure reds the first case; print nothing for a wallet that
+// could not be read reds the second, because silence reads as "nothing was taken".
+const mountWithWallet = async (
+  summary: Record<string, unknown> | undefined,
+  wallet: Record<string, unknown> | null,
+) => {
+  get.mockImplementation(async (url: string) => {
+    if (String(url).includes("/seller/wallet")) {
+      if (wallet === null) throw Object.assign(new Error("wallet read failed"), { response: { status: 500 } });
+      return { data: { wallet } };
+    }
+    return payload(summary);
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    React.createElement(QueryClientProvider, { client }, React.createElement(SellerPayments)),
+  );
+  await waitFor(() => expect(get).toHaveBeenCalled());
+};
+
+it("names the wallet's chargeback figure beside the revenue effect, one name each", async () => {
+  await mountWithWallet({ ...baseSummary, lossesTotal: 306 }, { availableMinor: 280000, heldMinor: 0, chargedBackMinor: 386038 });
+
+  expect(await screen.findByText(chargebackRevenueEffectLine(306))).toBeTruthy();
+  expect(await screen.findByText(chargebackWalletTakenLine(386038))).toBeTruthy();
+});
+
+it("prints the wallet's chargeback figure as a state when the wallet could not be read", async () => {
+  await mountWithWallet({ ...baseSummary, lossesTotal: 306 }, null);
+
+  const pill = await screen.findByTestId("chargeback-wallet-pill");
+  // The word itself, not the absence of a zero. The defect this replaces: the pill took its fallback
+  // word from the payments summary's read state, so with the summary settled and the wallet failed it
+  // read "reading" while the balance badge beside it said the wallet could not be read. Asserting only
+  // that the text is not a zero left that green. This pins the wallet's own word, and a refactor that
+  // swaps the source reds it.
+  expect(pill.textContent).toBe("Taken from your wallet by chargebacks: could not be read just now");
+  // And the badge on the same page says the same thing about the same read.
+  expect(screen.getByText("Available to withdraw: could not be read just now")).toBeTruthy();
 });

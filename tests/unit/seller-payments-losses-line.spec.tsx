@@ -21,6 +21,7 @@ jest.mock("next/navigation", () => ({
 }));
 
 import React from "react";
+import { chargebackRevenueEffectLine } from "@packages/utils/chargeback-close-copy";
 import { render, waitFor, cleanup } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import axiosInstance from "apps/seller-ui/src/utils/axiosInstance";
@@ -90,7 +91,9 @@ describe("a chargeback loss is its own line, not part of the refunds", () => {
       expect(text).toContain("Refunds: 150.00 EGP");
     });
     const text = document.body.textContent || "";
-    expect(text).toContain("Chargeback losses: 50.00 EGP");
+    // Named for what it is: a revenue effect over the orders the filter matched, not money taken
+    // out of the wallet (that figure has its own pill, from the wallet payload).
+    expect(text).toContain(chargebackRevenueEffectLine(50));
     // The refunds line does not carry the loss, and the loss line is not a second refunds line.
     expect(text).not.toContain("Refunds: 200.00 EGP");
   });
@@ -103,6 +106,6 @@ describe("a chargeback loss is its own line, not part of the refunds", () => {
     await waitFor(() => {
       expect(document.body.textContent || "").toContain("Refunds: 150.00 EGP");
     });
-    expect(document.body.textContent || "").not.toContain("Chargeback losses:");
+    expect(document.body.textContent || "").not.toContain("Chargeback losses on these orders");
   });
 });

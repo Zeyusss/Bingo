@@ -20,6 +20,7 @@ import Link from "next/link";
 import { clampPage } from "@packages/utils/list-page";
 import { formatEgp } from "@packages/utils/currency";
 import { CHARGEBACK_AMOUNT_HINT, chargebackAmountOf } from "@/utils/chargeback-amount";
+import { chargebackPanelAmountSentence } from "@packages/utils/chargeback-close-copy";
 import { REFUND_DECIDED_STATES, refundStillOwedMinor } from "@packages/utils/order-status";
 import { refundReducibleByOperator } from "@packages/utils/reconciliation-chargeback";
 import { isRefundState } from "@packages/utils/refund-in-flight";
@@ -558,6 +559,13 @@ const ReconciliationQueuePage = () => {
 
   // What the echo says, and what is announced once the typing settles. Both read the same
   // parse and the same cap check the submit uses, so neither can describe a different outcome.
+  //
+  // What it says about the figure changed: it used to promise "this figure is what will be recorded"
+  // over the number the operator typed, and the row records the SHOP'S LOSS - the smaller of the bank's
+  // figure and what the shop earned on the order. On the order this was found on that was 380.00 typed
+  // and 28.31 recorded, on the one action this panel says cannot be undone. The sentence now names the
+  // typed figure as the bank's and says what the press writes, through the copy module the order's own
+  // note and the queue's sentence already come from.
   const amountSentence = (() => {
     if (!chargeback) return "";
     const parsed = chargebackAmountOf(chargeback.amount);
@@ -570,7 +578,7 @@ const ReconciliationQueuePage = () => {
       // will be recorded.
       return overCapSentence(money(chargeback.row.total));
     }
-    return `This figure is what will be recorded: ${parsed.recorded} EGP.`;
+    return chargebackPanelAmountSentence(parsed.recorded);
   })();
   // What the queue still owes on this row, by the arithmetic the route prices the reduction against:
   // the cap less what has gone back, and zero on a refunded or disputed row. A screen comparing the

@@ -14,6 +14,7 @@
 // amount typed, the order reference and the shop, and no request has been sent at that
 // point. With the two prompts put back it fails - there is no dialog to read the three
 // facts off, and the row's button opens a prompt instead.
+import { chargebackPanelAmountSentence } from "@packages/utils/chargeback-close-copy";
 import { render, screen, cleanup, waitFor, fireEvent, act } from "@testing-library/react";
 
 jest.mock("apps/admin-ui/src/utils/axiosInstance", () => ({
@@ -153,7 +154,7 @@ it("echoes the figure it will record, and sends exactly that many minor units", 
   fireEvent.change(screen.getByLabelText("Amount the bank took (EGP)"), { target: { value: "486.9" } });
   fireEvent.change(screen.getByLabelText(/Why is this order being closed/), { target: { value: "bank decided" } });
   await waitFor(() =>
-    expect(screen.getByText(/This figure is what will be recorded: 486\.90 EGP\./)).toBeTruthy(),
+    expect(screen.getByText(/This is what the bank took: 486\.90 EGP\./)).toBeTruthy(),
   );
 
   fireEvent.click(screen.getByRole("button", { name: "Record the loss" }));
@@ -196,7 +197,7 @@ it("clears a refusal when the figure changes, so the red sentence and the echo n
 
   fireEvent.change(amount, { target: { value: "487" } });
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(screen.getByText(/This figure is what will be recorded: 487\.00 EGP\./)).toBeTruthy();
+  expect(screen.getByText(/This is what the bank took: 487\.00 EGP\./)).toBeTruthy();
 });
 
 it("keeps the described-by target present at every figure, so a description is never promised and absent", async () => {
@@ -212,7 +213,7 @@ it("keeps the described-by target present at every figure, so a description is n
   expect(screen.getByText(/Nothing recorded yet/)).toBeTruthy();
 
   fireEvent.change(amount, { target: { value: "487" } });
-  expect(screen.getByText(/This figure is what will be recorded: 487\.00 EGP\./)).toBeTruthy();
+  expect(screen.getByText(/This is what the bank took: 487\.00 EGP\./)).toBeTruthy();
 
   fireEvent.change(amount, { target: { value: "" } });
   expect(document.getElementById("chargeback-amount-recorded")).toBeTruthy();
@@ -243,7 +244,7 @@ it("announces the settled figure, not every prefix of it", async () => {
     act(() => {
       jest.advanceTimersByTime(600);
     });
-    expect(live.textContent).toBe("This figure is what will be recorded: 487.00 EGP.");
+    expect(live.textContent).toBe(chargebackPanelAmountSentence("487.00"));
   } finally {
     jest.useRealTimers();
   }

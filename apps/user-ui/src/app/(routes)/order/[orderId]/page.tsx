@@ -43,6 +43,7 @@ import { moneyStatementForStatus, orderStatusLabel } from "@packages/utils/order
 import { isTerminalHeadline, orderAxisOf, orderStatusView } from "@packages/utils/order-state";
 import { PAYMENT_LINE, cashOwedLineFor, paymentLineKeyOf, paymentLineOf } from "@packages/utils/payment-copy";
 import { buyerMoneyBlockOf, refundStatusInForce, type BuyerMoneyLine } from "@packages/utils/buyer-money-block";
+import { chargebackBankTookLine, type ChargebackLossFacts } from "@packages/utils/chargeback-close-copy";
 import { moneyOutcomeOf } from "@packages/utils/money-outcome";
 import { paymentDeclineOf } from "apps/user-ui/src/shared/payment-decline";
 // The zone the buyer lives in, named once for the whole app rather than here.
@@ -432,6 +433,17 @@ const page = () => {
   const refundView = order
     ? refundViewOf({ ...order, refundStatus: refundStatusForTheView, state: order.state ?? null }, { moneyOutcome, refundHandPaid })
     : ({ kind: "silent" } as const);
+  // A lost chargeback, as the two figures it is. The order row carries the SHOP'S LOSS and the payload
+  // carries what the bank took beside it, and neither is derived from the other: on the order this was
+  // found on the bank took 380.00 and the shop's loss was 28.31. Null when neither figure exists, so an
+  // order with no chargeback prints nothing at all rather than a block of zeros.
+  const chargebackFacts: ChargebackLossFacts | null = (() => {
+    const bankMinor = typeof order?.chargebackBankMinor === "number" ? order.chargebackBankMinor : null;
+    const shopLossMinor =
+      typeof order?.chargebackLostMinor === "number" ? order.chargebackLostMinor : null;
+    if (bankMinor === null && shopLossMinor === null) return null;
+    return { bankMinor, shopLossMinor };
+  })();
   const replacesRefusal = (refundView.kind === "partial" || refundView.kind === "settled") &&
     refundView.replacesRefusal === true;
   // A cash order is the one row the resolver does not ordinarily speak for: nothing went through
@@ -1719,6 +1731,25 @@ const page = () => {
             <span className="font-medium">{cardCaseRefundLine}</span>
           </p>
         )}
+        {/* A lost chargeback is its own fact and gets its own heading.
+            It used to appear only inside the refund block: a "Refund:" line with no figure, beside
+            "Refunded: None recorded on the order" - two sentences that read as a contradiction, and
+            neither of them the number the buyer needs. The two figures are named the way every other
+            surface names them (chargeback-close-copy): what the bank took.
+
+            It prints the bank's figure and NOT the shop's loss, and that is deliberate rather than a
+            missing half. The shop's loss is the smaller of the bank's figure and what the shop earned
+            on this order, so printing it tells the buyer the shop's margin on the sale - a
+            commercial figure about somebody else, on a page that belongs to the buyer. The buyer
+            already has the fact they need: their bank took the money, which this line states, and
+            the label above it says the payment was reversed. Whether the shop's own loss belongs on
+            a buyer's page is a decision for the money lane, not a sentence to add here. */}
+        {chargebackFacts && chargebackFacts.bankMinor !== null ? (
+          <p>
+            <span className="font-semibold">Chargeback:</span>{" "}
+            <span className="font-medium">{chargebackBankTookLine(chargebackFacts)}</span>
+          </p>
+        ) : null}
         {!replacesRefusal && !stateCarriesMoneyFact(order?.state) && cashRefundLine ? (
           // A cash order: the case row is the only place its refund is described,
           // and the sentence is the copy module's, not a second one written here.
