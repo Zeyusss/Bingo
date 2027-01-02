@@ -118,6 +118,29 @@ beforeEach(() => {
   process.env.ENABLE_COD = "true";
 });
 
+describe("cash on delivery for a shop that delivers itself", () => {
+  it("refuses the order with a sentence the buyer can act on", async () => {
+    // Bingo's money model is collecting the payment and paying the shop from the wallet; a shop's own
+    // courier taking the cash leaves the commission as a debt nothing holds money against.
+    db.orders.findMany.mockResolvedValue([
+      {
+        ...orderWith({ isBlocked: false, isDeleted: false }),
+        shop: {
+          sellerId: "seller-1",
+          shippingMode: "own",
+          sellers: { isBlocked: false, isDeleted: false },
+        },
+      },
+    ]);
+
+    const { res } = await run();
+
+    expect(completeOrders).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(JSON.stringify(res.json.mock.calls[0]?.[0] ?? {})).toMatch(/delivers its own orders/);
+  });
+});
+
 describe("cash on delivery with a blocked or deleted seller", () => {
   it("refuses the order instead of placing it", async () => {
     db.orders.findMany.mockResolvedValue([orderWith({ isBlocked: true, isDeleted: false })]);
