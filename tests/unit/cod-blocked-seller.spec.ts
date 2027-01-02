@@ -119,6 +119,35 @@ beforeEach(() => {
 });
 
 describe("cash on delivery for a shop that delivers itself", () => {
+  it("refuses when the platform has switched cash on delivery off, and writes nothing", async () => {
+    // The operator's kill switch, and the arm that had no case: every other case here sets
+    // `ENABLE_COD = "true"` precisely to get past this check, so deleting the guard or moving it below
+    // the shop guard reddened nothing across the whole file. It wins today by statement order alone -
+    // it is the first statement in the handler, ahead of the session read and the DB query.
+    //
+    // The shop is on the platform's own rates, so nothing else in the handler would have refused this
+    // order: the 403 is the flag and nothing else. And the assertion is on what was NOT written as well
+    // as on the refusal - a 403 after `completeOrders` would be a placed cash order with an error
+    // printed over it, which is the shape a moved guard would produce.
+    process.env.ENABLE_COD = "false";
+    db.orders.findMany.mockResolvedValue([
+      {
+        ...orderWith({ isBlocked: false, isDeleted: false }),
+        shop: { sellerId: "seller-1", shippingMode: "platform", sellers: { isBlocked: false, isDeleted: false } },
+      },
+    ]);
+
+    const { res } = await run();
+
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(JSON.stringify(res.json.mock.calls[0]?.[0] ?? {})).toMatch(/not available/);
+    expect(completeOrders).not.toHaveBeenCalled();
+    expect(db.orders.updateMany).not.toHaveBeenCalled();
+    expect(db.products.updateMany).not.toHaveBeenCalled();
+    // The flag answers before the session is even read, which is what "first statement" buys.
+    expect(cache.get).not.toHaveBeenCalled();
+  });
+
   it("refuses the order with a sentence the buyer can act on", async () => {
     // Bingo's money model is collecting the payment and paying the shop from the wallet; a shop's own
     // courier taking the cash leaves the commission as a debt nothing holds money against.
